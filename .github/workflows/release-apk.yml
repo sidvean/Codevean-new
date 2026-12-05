@@ -32,37 +32,59 @@ jobs:
       - name: Grant execute permission for gradlew
         run: chmod +x gradlew
 
-      - name: Decode release keystore & optional google-services.json
+      - name: Validate Firebase configuration and decode release keystore
         env:
-          RELEASE_KEYSTORE_BASE64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
-          GOOGLE_SERVICES_JSON_BASE64: ${{ secrets.GOOGLE_SERVICES_JSON_BASE64 }}
+          ROTATED_RELEASE_KEYSTORE_BASE64: ${{ secrets.ROTATED_RELEASE_KEYSTORE_BASE64 }}
+          ROTATED_RELEASE_KEYSTORE_PASSWORD: ${{ secrets.ROTATED_RELEASE_KEYSTORE_PASSWORD }}
+          ROTATED_RELEASE_KEY_PASSWORD: ${{ secrets.ROTATED_RELEASE_KEY_PASSWORD }}
         run: |
-          if [ -z "$RELEASE_KEYSTORE_BASE64" ]; then
-            echo "::error::Missing RELEASE_KEYSTORE_BASE64 secret. Configure signing secrets in GitHub repository settings."
+          if [ -z "$ROTATED_RELEASE_KEYSTORE_BASE64" ] || [ -z "$ROTATED_RELEASE_KEYSTORE_PASSWORD" ] || [ -z "$ROTATED_RELEASE_KEY_PASSWORD" ]; then
+            echo "::error::Release signing requires ROTATED_RELEASE_KEYSTORE_BASE64, ROTATED_RELEASE_KEYSTORE_PASSWORD, and ROTATED_RELEASE_KEY_PASSWORD. Do not configure the previously exposed signing credentials."
             exit 1
           fi
-          KEYSTORE_FILE="${RUNNER_TEMP}/codevean-release.jks"
-          printf '%s' "$RELEASE_KEYSTORE_BASE64" | base64 --decode > "$KEYSTORE_FILE"
-          echo "RELEASE_KEYSTORE_FILE=$KEYSTORE_FILE" >> "$GITHUB_ENV"
 
-          if [ -n "$GOOGLE_SERVICES_JSON_BASE64" ]; then
-            printf '%s' "$GOOGLE_SERVICES_JSON_BASE64" | base64 --decode > app/google-services.json
-            echo "DECODED_GOOGLE_SERVICES=true" >> "$GITHUB_ENV"
-          else
-            echo "GOOGLE_SERVICES_JSON_BASE64 not set; building with offline-first auth degradation."
+          if [ ! -f app/google-services.json ]; then
+            echo "::error::app/google-services.json is required for release authentication. Add the Firebase client configuration for this app package."
+            exit 1
           fi
+          python3 - <<'PY'
+          import json
+          import sys
+
+          with open("app/google-services.json", encoding="utf-8") as config_file:
+              config = json.load(config_file)
+          package_name = "com.aistudio.codevean.xkmrzt"
+          clients = [
+              client for client in config.get("client", [])
+              if client.get("client_info", {}).get("android_client_info", {}).get("package_name") == package_name
+          ]
+          if not clients:
+              sys.exit("::error::Firebase config has no Android client matching the release applicationId.")
+          if not any(
+              str(oauth_client.get("client_type")) == "3"
+              for client in clients
+              for oauth_client in client.get("oauth_client", [])
+          ):
+              sys.exit("::error::Firebase config has no web OAuth client (client_type 3) for Credential Manager.")
+          print("Firebase Android package and web OAuth client configuration validated.")
+          PY
+
+          KEYSTORE_FILE="${RUNNER_TEMP}/codevean-release.jks"
+          printf '%s' "$ROTATED_RELEASE_KEYSTORE_BASE64" | base64 --decode > "$KEYSTORE_FILE"
+          if ! keytool -list -keystore "$KEYSTORE_FILE" -storepass "$ROTATED_RELEASE_KEYSTORE_PASSWORD" -alias upload >/dev/null 2>&1; then
+            echo "::error::The configured release keystore/passwords are invalid or the required upload alias is missing."
+            exit 1
+          fi
+          echo "RELEASE_KEYSTORE_FILE=$KEYSTORE_FILE" >> "$GITHUB_ENV"
 
       - name: Assemble signed arm64-v8a Release APK
         env:
-          # Mapped to app/build.gradle.kts release signingConfig (alias: upload)
           KEYSTORE_PATH: ${{ env.RELEASE_KEYSTORE_FILE }}
-          STORE_PASSWORD: ${{ secrets.RELEASE_KEYSTORE_PASSWORD }}
-          KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
-          GOOGLE_WEB_CLIENT_ID: ${{ secrets.GOOGLE_WEB_CLIENT_ID }}
+          STORE_PASSWORD: ${{ secrets.ROTATED_RELEASE_KEYSTORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.ROTATED_RELEASE_KEY_PASSWORD }}
         run: |
           ./gradlew assembleRelease \
             -Pcodevean.abiSplit=true \
-            -Pcodevean.applicationId=com.codevean.app \
             --stacktrace
 
       - name: Verify APK alignment & v2/v3 signature with apksigner
@@ -102,7 +124,4 @@ jobs:
         run: |
           if [ -n "${RELEASE_KEYSTORE_FILE:-}" ] && [ -f "$RELEASE_KEYSTORE_FILE" ]; then
             rm -f "$RELEASE_KEYSTORE_FILE"
-          fi
-          if [ "${DECODED_GOOGLE_SERVICES:-false}" = "true" ] && [ -f app/google-services.json ]; then
-            rm -f app/google-services.json
           fi
