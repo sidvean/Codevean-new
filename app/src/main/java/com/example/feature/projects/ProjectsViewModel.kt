@@ -47,6 +47,9 @@ class ProjectsViewModel(
     init {
         observeProjects()
         observeAuthState()
+        if (secretVault.hasGitHubToken()) {
+            refreshGitHubAccountStatus()
+        }
     }
 
     private fun observeAuthState() {

@@ -25,12 +25,15 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
@@ -42,23 +45,29 @@ import androidx.compose.material.icons.automirrored.rounded.Sort
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.ContentCopy
+import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.Quiz
 import androidx.compose.material.icons.outlined.Splitscreen
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Restore
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DrawerValue
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.ModalNavigationDrawer
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberDrawerState
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -91,6 +100,7 @@ import com.example.core.data.preferences.CorePermissionMode
 import android.net.Uri
 import com.example.core.data.remote.AiProvider
 import com.example.core.data.remote.GitHubRepoDto
+import com.example.core.data.workspace.WorkspaceCheckpointItem
 import com.example.core.designsystem.CodeveanIcons
 import com.example.core.designsystem.HairlineDivider
 import com.example.core.designsystem.InterFontFamily
@@ -100,6 +110,10 @@ import com.example.core.designsystem.RedDotIndicator
 import com.example.core.designsystem.RobotoMonoFontFamily
 import com.example.core.designsystem.SecondaryPillButton
 import com.example.core.designsystem.codeveanQuickSpring
+import com.example.feature.projects.CodeveanSheetDragHandle
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -1543,6 +1557,198 @@ fun CoreComposerBar(
                     modifier = Modifier.size(20.dp)
                 )
             }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun CheckpointsBottomSheet(
+    checkpoints: List<WorkspaceCheckpointItem>,
+    onRestoreCheckpoint: (String) -> Unit,
+    onDeleteCheckpoint: (String) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val colors = LocalCodeveanColors.current
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = colors.surface,
+        contentColor = colors.textPrimary,
+        scrimColor = Color.Black.copy(alpha = 0.72f),
+        shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp),
+        dragHandle = { CodeveanSheetDragHandle() },
+        modifier = Modifier.testTag("checkpoints_bottom_sheet")
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .padding(horizontal = 20.dp)
+                .padding(bottom = 22.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    RedDotIndicator(size = 7.dp)
+                    Text(
+                        text = stringResource(R.string.core_checkpoints_title),
+                        style = MaterialTheme.typography.headlineSmall,
+                        color = colors.textPrimary
+                    )
+                }
+                IconButton(
+                    onClick = onDismiss,
+                    modifier = Modifier.testTag("checkpoints_close_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Close,
+                        contentDescription = stringResource(R.string.sheet_close_cd),
+                        tint = colors.textPrimary
+                    )
+                }
+            }
+
+            Text(
+                text = stringResource(R.string.core_checkpoints_subtitle),
+                style = MaterialTheme.typography.bodySmall,
+                color = colors.textMuted
+            )
+
+            Spacer(modifier = Modifier.height(14.dp))
+
+            if (checkpoints.isEmpty()) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(colors.canvas)
+                        .border(1.dp, colors.hairline, RoundedCornerShape(12.dp))
+                        .padding(24.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.History,
+                            contentDescription = null,
+                            tint = colors.textMuted,
+                            modifier = Modifier.size(26.dp)
+                        )
+                        Text(
+                            text = stringResource(R.string.core_checkpoints_empty),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = colors.textMuted
+                        )
+                    }
+                }
+            } else {
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 380.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    items(checkpoints, key = { it.id }) { item ->
+                        CheckpointRow(
+                            item = item,
+                            onRestore = { onRestoreCheckpoint(item.id) },
+                            onDelete = { onDeleteCheckpoint(item.id) }
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CheckpointRow(
+    item: WorkspaceCheckpointItem,
+    onRestore: () -> Unit,
+    onDelete: () -> Unit
+) {
+    val colors = LocalCodeveanColors.current
+    val timeLabel = SimpleDateFormat("MMM d · h:mm a", Locale.getDefault()).format(Date(item.createdAt))
+    val filesSummary = item.touchedFiles.joinToString(", ") { it.substringAfterLast('/') }
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(10.dp))
+            .background(colors.canvas)
+            .border(1.dp, colors.hairline, RoundedCornerShape(10.dp))
+            .padding(horizontal = 12.dp, vertical = 10.dp)
+            .testTag("checkpoint_row_${item.id}"),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = item.label,
+                style = MaterialTheme.typography.titleSmall,
+                color = colors.textPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                text = "$filesSummary · $timeLabel",
+                style = MaterialTheme.typography.bodySmall.copy(
+                    fontFamily = RobotoMonoFontFamily,
+                    fontSize = 11.5.sp
+                ),
+                color = colors.textMuted,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+
+        Row(
+            modifier = Modifier
+                .defaultMinSize(minHeight = 36.dp)
+                .clip(RoundedCornerShape(999.dp))
+                .background(colors.textPrimary)
+                .clickable(role = Role.Button, onClick = onRestore)
+                .padding(horizontal = 10.dp, vertical = 7.dp)
+                .testTag("checkpoint_restore_${item.id}"),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.Restore,
+                contentDescription = stringResource(R.string.core_checkpoints_restore),
+                tint = colors.canvas,
+                modifier = Modifier.size(14.dp)
+            )
+            Text(
+                text = stringResource(R.string.core_checkpoints_restore),
+                style = MaterialTheme.typography.labelSmall,
+                color = colors.canvas
+            )
+        }
+
+        IconButton(
+            onClick = onDelete,
+            modifier = Modifier
+                .size(40.dp)
+                .testTag("checkpoint_delete_${item.id}")
+        ) {
+            Icon(
+                imageVector = Icons.Outlined.DeleteOutline,
+                contentDescription = stringResource(R.string.core_checkpoints_delete_cd),
+                tint = colors.textMuted,
+                modifier = Modifier.size(18.dp)
+            )
         }
     }
 }

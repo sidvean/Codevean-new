@@ -92,7 +92,7 @@ data class ChatMessageEntity(
     val tokenCount: Int = 0,
     @ColumnInfo(name = "thought_text")
     val thoughtText: String? = null,
-    @ColumnInfo(name = "thinking_duration_ms")
+    @ColumnInfo(name = "thinking_duration_ms", defaultValue = "0")
     val thinkingDurationMs: Long = 0L,
     @ColumnInfo(name = "trace_steps_json")
     val traceStepsJson: String? = null,

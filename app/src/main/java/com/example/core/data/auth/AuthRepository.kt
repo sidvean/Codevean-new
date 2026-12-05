@@ -23,6 +23,7 @@ import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential.Co
 import com.google.android.libraries.identity.googleid.GoogleIdTokenParsingException
 import com.google.firebase.FirebaseApp
 import com.google.firebase.FirebaseNetworkException
+import com.google.firebase.auth.AuthCredential
 import com.google.firebase.auth.AuthResult
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.FirebaseAuthException
@@ -103,6 +104,9 @@ class AuthRepository(
     @Volatile
     private var isGitHubOAuthInFlight: Boolean = false
 
+    @Volatile
+    private var pendingGitHubLinkCredential: AuthCredential? = null
+
     private val _authState = MutableStateFlow(
         AuthUiState(
             mode = firebaseAuth?.currentUser?.toAuthMode() ?: AuthMode.Offline,
@@ -123,7 +127,8 @@ class AuthRepository(
                 preferredProvider = existingSignedIn
                     ?.takeIf { it.uid == user.uid }
                     ?.primaryProvider
-            ) ?: AuthMode.Offline
+            ) ?: existingSignedIn?.takeIf { it.uid == GITHUB_SESSION_UID && (hasToken || keepInFlightGitHub) }
+                ?: AuthMode.Offline
 
             state.copy(
                 mode = resolvedMode,
@@ -167,6 +172,16 @@ class AuthRepository(
                         AuthProvider.GITHUB
                     }
                 )
+            } catch (e: FirebaseAuthUserCollisionException) {
+                val recovered = recoverFromGitHubCollision(
+                    auth = auth,
+                    collision = e,
+                    fallbackUser = auth.currentUser
+                )
+                if (recovered == null) {
+                    val decision = mapFirebaseAuthError(e, providerLabel = "GitHub")
+                    _authState.update { it.copy(isBusy = false, errorMessage = decision.userMessage) }
+                }
             } catch (e: CancellationException) {
                 _authState.update { it.copy(isBusy = false) }
                 throw e
@@ -198,18 +213,44 @@ class AuthRepository(
             try {
                 val provider = buildGitHubProvider()
                 val pending = auth.pendingAuthResult
-                val authResult = if (pending != null) {
-                    pending.awaitResult()
-                } else {
-                    auth.startActivityForSignInWithProvider(activity, provider).awaitResult()
+                val currentUser = auth.currentUser
+                val authResult = when {
+                    pending != null -> pending.awaitResult()
+                    currentUser != null && currentUser.providerData.any { it.providerId == GOOGLE_PROVIDER_ID } ->
+                        currentUser.startActivityForLinkWithProvider(activity, provider).awaitResult()
+                    else ->
+                        auth.startActivityForSignInWithProvider(activity, provider).awaitResult()
                 }
 
                 val signedIn = completeGitHubAuthSuccess(
                     auth = auth,
                     authResult = authResult,
-                    preferredProvider = AuthProvider.GITHUB
+                    fallbackUser = currentUser,
+                    preferredProvider = if (currentUser?.providerData?.any { it.providerId == GOOGLE_PROVIDER_ID } == true) {
+                        AuthProvider.GOOGLE
+                    } else {
+                        AuthProvider.GITHUB
+                    }
                 )
                 Result.success(signedIn)
+            } catch (e: FirebaseAuthUserCollisionException) {
+                val recovered = recoverFromGitHubCollision(
+                    auth = auth,
+                    collision = e,
+                    fallbackUser = auth.currentUser
+                )
+                if (recovered != null) {
+                    Result.success(recovered)
+                } else {
+                    val decision = mapFirebaseAuthError(e, providerLabel = "GitHub")
+                    _authState.update {
+                        it.copy(
+                            isBusy = false,
+                            errorMessage = if (decision.isCancellation) null else decision.userMessage
+                        )
+                    }
+                    Result.failure(e)
+                }
             } catch (e: CancellationException) {
                 _authState.update { it.copy(isBusy = false, errorMessage = null) }
                 throw e
@@ -273,7 +314,26 @@ class AuthRepository(
 
                 val firebaseCredential = GoogleAuthProvider.getCredential(idToken, null)
                 val authResult = auth.signInWithCredential(firebaseCredential).awaitResult()
-                val user = authResult.user ?: auth.currentUser
+                var user = authResult.user ?: auth.currentUser
+
+                // If a GitHub OAuth credential was previously captured from a same-email collision,
+                // link it automatically to this Google Firebase user now.
+                val pendingToLink = pendingGitHubLinkCredential
+                val initialUser = user
+                if (initialUser != null && pendingToLink != null) {
+                    pendingGitHubLinkCredential = null
+                    runCatching {
+                        val linked = initialUser.linkWithCredential(pendingToLink).awaitResult()
+                        user = linked.user ?: initialUser
+                        val linkedToken = (linked.credential as? OAuthCredential)?.accessToken?.trim()
+                        if (!linkedToken.isNullOrBlank()) {
+                            secretVault.saveGitHubToken(linkedToken)
+                        }
+                    }.onFailure { err ->
+                        Log.w(TAG, "Best-effort pending GitHub credential link skipped: ${err.message}")
+                    }
+                }
+
                 val baseSignedIn = user?.toAuthMode(preferredProvider = AuthProvider.GOOGLE)
                     ?: throw IllegalStateException("Google authentication succeeded without a Firebase user.")
 
@@ -283,9 +343,18 @@ class AuthRepository(
                     avatarUrl = baseSignedIn.avatarUrl ?: googleCredential.profilePictureUri?.toString()
                 )
 
+                val hasGitHubToken = secretVault.hasGitHubToken()
+                val resolvedGitHubUser = if (hasGitHubToken && _authState.value.gitHubUsername.isNullOrBlank()) {
+                    gitHubApiClient.getAuthenticatedUser().getOrNull()?.login
+                } else {
+                    _authState.value.gitHubUsername
+                }
+
                 _authState.update { state ->
                     state.copy(
                         mode = signedIn,
+                        isGitHubConnected = hasGitHubToken,
+                        gitHubUsername = resolvedGitHubUser,
                         isFirebaseAvailable = true,
                         isBusy = false,
                         errorMessage = null
@@ -344,10 +413,19 @@ class AuthRepository(
                 )
                 Result.success(_authState.value.gitHubUsername)
             } catch (e: FirebaseAuthUserCollisionException) {
-                val msg = "This GitHub account is already linked to another Codevean login. Sign out and choose Continue with GitHub, or paste a Personal Access Token."
-                Log.w(TAG, "GitHub link collision encountered")
-                _authState.update { it.copy(isBusy = false, errorMessage = msg) }
-                Result.failure(e)
+                val recovered = recoverFromGitHubCollision(
+                    auth = auth,
+                    collision = e,
+                    fallbackUser = currentUser
+                )
+                if (recovered != null) {
+                    Result.success(_authState.value.gitHubUsername)
+                } else {
+                    val msg = "This GitHub account is already linked to another Codevean login. Sign out and choose Continue with GitHub, or paste a Personal Access Token."
+                    Log.w(TAG, "GitHub link collision encountered without recoverable token")
+                    _authState.update { it.copy(isBusy = false, errorMessage = msg) }
+                    Result.failure(e)
+                }
             } catch (e: CancellationException) {
                 _authState.update { it.copy(isBusy = false, errorMessage = null) }
                 throw e
@@ -365,6 +443,72 @@ class AuthRepository(
                 isGitHubOAuthInFlight = false
             }
         }
+    }
+
+    /**
+     * Recovers the GitHub OAuth accessToken from [FirebaseAuthUserCollisionException.getUpdatedCredential]
+     * when the user uses the same email address across Google and GitHub in Firebase.
+     */
+    private suspend fun recoverFromGitHubCollision(
+        auth: FirebaseAuth,
+        collision: FirebaseAuthUserCollisionException,
+        fallbackUser: FirebaseUser?
+    ): AuthMode.SignedIn? {
+        val updatedCredential = collision.updatedCredential
+        if (updatedCredential != null) {
+            pendingGitHubLinkCredential = updatedCredential
+        }
+
+        // If the collision is ERROR_CREDENTIAL_ALREADY_IN_USE and no user is signed in,
+        // try signing in directly with the updated credential.
+        if (updatedCredential != null && fallbackUser == null && collision.errorCode == "ERROR_CREDENTIAL_ALREADY_IN_USE") {
+            val directResult = runCatching {
+                auth.signInWithCredential(updatedCredential).awaitResult()
+            }.getOrNull()
+            if (directResult != null) {
+                pendingGitHubLinkCredential = null
+                return completeGitHubAuthSuccess(
+                    auth = auth,
+                    authResult = directResult,
+                    fallbackUser = directResult.user,
+                    preferredProvider = AuthProvider.GITHUB
+                )
+            }
+        }
+
+        val accessToken = (updatedCredential as? OAuthCredential)?.accessToken?.trim()
+        if (!accessToken.isNullOrBlank()) {
+            secretVault.saveGitHubToken(accessToken)
+        }
+
+        if (!secretVault.hasGitHubToken()) {
+            return null
+        }
+
+        val ghUser = gitHubApiClient.getAuthenticatedUser().getOrNull()
+        val resolvedHandle = ghUser?.login ?: _authState.value.gitHubUsername
+        val existingSignedIn = _authState.value.mode as? AuthMode.SignedIn
+        val signedIn = fallbackUser?.toAuthMode(preferredProvider = existingSignedIn?.primaryProvider)
+            ?: existingSignedIn
+            ?: AuthMode.SignedIn(
+                uid = GITHUB_SESSION_UID,
+                displayName = ghUser?.name?.takeIf { it.isNotBlank() } ?: resolvedHandle,
+                email = collision.email?.takeIf { it.isNotBlank() },
+                avatarUrl = ghUser?.avatarUrl?.takeIf { it.isNotBlank() },
+                primaryProvider = AuthProvider.GITHUB
+            )
+
+        _authState.update { state ->
+            state.copy(
+                mode = signedIn,
+                isGitHubConnected = true,
+                gitHubUsername = resolvedHandle ?: state.gitHubUsername,
+                isFirebaseAvailable = true,
+                isBusy = false,
+                errorMessage = null
+            )
+        }
+        return signedIn
     }
 
     private suspend fun completeGitHubAuthSuccess(
@@ -388,7 +532,7 @@ class AuthRepository(
         val user = authResult.user ?: fallbackUser ?: auth.currentUser
         val signedIn = user?.toAuthMode(preferredProvider = preferredProvider)
             ?: AuthMode.SignedIn(
-                uid = "github_session",
+                uid = GITHUB_SESSION_UID,
                 displayName = resolvedHandle,
                 email = null,
                 avatarUrl = null,
@@ -534,6 +678,7 @@ class AuthRepository(
         private const val TAG = "CodeveanAuth"
         private const val GITHUB_PROVIDER_ID = "github.com"
         private const val GOOGLE_PROVIDER_ID = "google.com"
+        private const val GITHUB_SESSION_UID = "github_session"
         private const val GOOGLE_CLIENT_ID_SUFFIX = ".apps.googleusercontent.com"
 
         /**
