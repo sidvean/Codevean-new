@@ -1,0 +1,256 @@
+package com.example.feature.projects
+
+import com.example.core.data.auth.AuthMode
+import com.example.core.data.auth.AuthProvider
+import java.net.URI
+
+/**
+ * Source of a Codevean workspace.
+ */
+enum class ProjectSource {
+    LOCAL,
+    GITHUB
+}
+
+/**
+ * Available language templates for creating a new local project.
+ */
+enum class LanguageTemplate(
+    val label: String,
+    val creationHelperText: String,
+    val defaultBranch: String = "main"
+) {
+    KOTLIN_ANDROID(
+        label = "Kotlin Android",
+        creationHelperText = "Creates MainScreen.kt, build.gradle.kts, and README.md on this device."
+    ),
+    C(
+        label = "C",
+        creationHelperText = "Creates main.c and README.md on this device."
+    ),
+    PYTHON(
+        label = "Python",
+        creationHelperText = "Creates main.py and README.md on this device."
+    ),
+    WEB(
+        label = "Web",
+        creationHelperText = "Creates index.html, style.css, app.js, and README.md on this device."
+    );
+
+    companion object {
+        fun fromId(id: String): LanguageTemplate =
+            entries.firstOrNull { it.name.equals(id, ignoreCase = true) } ?: KOTLIN_ANDROID
+    }
+}
+
+/**
+ * Minimal Git status badge indicator shown on workspace rows.
+ */
+enum class GitStatusBadge(val symbol: String) {
+    MODIFIED("M"),
+    UNTRACKED("U"),
+    ADDED("A");
+
+    companion object {
+        fun fromSymbol(symbol: String?): GitStatusBadge? =
+            symbol?.let { raw -> entries.firstOrNull { it.symbol.equals(raw, ignoreCase = true) } }
+    }
+}
+
+/**
+ * Domain model representing a local or cloned Codevean workspace stored in Room and on disk.
+ */
+data class WorkspaceProject(
+    val id: String,
+    val name: String,
+    val template: LanguageTemplate,
+    val source: ProjectSource,
+    val branch: String,
+    val remoteSlug: String? = null,
+    val workspacePath: String,
+    val createdAt: Long = 0L,
+    val lastOpenedAt: Long = 0L,
+    val lastOpenedLabel: String,
+    val isOfflineReady: Boolean = true,
+    val gitBadge: GitStatusBadge? = null
+) {
+    val recentSubtitle: String
+        get() = "${template.label} · $branch · $lastOpenedLabel"
+
+    val workspaceSubtitle: String
+        get() = when (source) {
+            ProjectSource.GITHUB -> {
+                if (!remoteSlug.isNullOrBlank()) {
+                    "GitHub · $remoteSlug"
+                } else {
+                    "GitHub · $lastOpenedLabel"
+                }
+            }
+            ProjectSource.LOCAL -> "Local · ${template.label} · $lastOpenedLabel"
+        }
+}
+
+/**
+ * Authorized GitHub repository preview descriptor for CloneRepoSheet.
+ */
+data class AuthorizedGitHubRepo(
+    val displaySlug: String,
+    val slug: String,
+    val defaultBranch: String,
+    val branches: List<String>,
+    val defaultDirectoryName: String,
+    val template: LanguageTemplate
+)
+
+/**
+ * Account and connected services state displayed in Screen 16 (Account & connections).
+ */
+data class AccountConnectionsState(
+    val authMode: AuthMode = AuthMode.Offline,
+    val isSignedIn: Boolean = false,
+    val primaryProvider: AuthProvider? = null,
+    val displayName: String? = null,
+    val accountEmail: String = "Offline local workspace",
+    val isGitHubConnected: Boolean = false,
+    val gitHubHandle: String = "Not connected",
+    val authorizedRepos: List<AuthorizedGitHubRepo> = emptyList(),
+    val firebaseSyncEnabled: Boolean = false,
+    val byokKeystoreActive: Boolean = true,
+    val hasStoredApiKey: Boolean = false,
+    val isAuthBusy: Boolean = false,
+    val isFirebaseAvailable: Boolean = false,
+    val authErrorMessage: String? = null
+)
+
+/**
+ * Active modal bottom sheet for Screens 16–18.
+ */
+sealed interface ProjectsSheetState {
+    data object None : ProjectsSheetState
+
+    data object AccountConnections : ProjectsSheetState
+
+    data class CreateLocalProject(
+        val selectedTemplate: LanguageTemplate = LanguageTemplate.KOTLIN_ANDROID,
+        val projectName: String = "Nimbus Notes",
+        val workspacePath: String = "",
+        val validationError: String? = null,
+        val isCreating: Boolean = false
+    ) : ProjectsSheetState
+
+    data class CloneGitHubRepo(
+        val repositoryInput: String = "",
+        val selectedBranch: String = "main",
+        val availableBranches: List<String> = listOf("main", "develop"),
+        val workspacePath: String = "",
+        val validationError: String? = null,
+        val infoMessage: String? = null,
+        val isCloning: Boolean = false
+    ) : ProjectsSheetState
+}
+
+/**
+ * Explicit Loading / Empty / Content / Error states for the Projects Hub.
+ */
+sealed interface ProjectsLoadState {
+    data object Loading : ProjectsLoadState
+    data object Empty : ProjectsLoadState
+    data class Error(val message: String) : ProjectsLoadState
+    data class Content(
+        val recentProject: WorkspaceProject?,
+        val workspaces: List<WorkspaceProject>
+    ) : ProjectsLoadState
+}
+
+/**
+ * Single immutable UI state for the Projects feature (UDF).
+ */
+data class ProjectsUiState(
+    val loadState: ProjectsLoadState = ProjectsLoadState.Loading,
+    val searchQuery: String = "",
+    val isSearchActive: Boolean = false,
+    val activeWorkspaceId: String? = null,
+    val account: AccountConnectionsState = AccountConnectionsState(),
+    val activeSheet: ProjectsSheetState = ProjectsSheetState.None,
+    val pendingDeleteProject: WorkspaceProject? = null,
+    val pendingExportProject: WorkspaceProject? = null,
+    val snackbarMessage: String? = null
+) {
+    val activeWorkspaceName: String
+        get() {
+            val content = loadState as? ProjectsLoadState.Content ?: return "No workspace selected"
+            return content.workspaces.firstOrNull { it.id == activeWorkspaceId }?.name
+                ?: content.recentProject?.name
+                ?: "No workspace selected"
+        }
+
+    val filteredWorkspaces: List<WorkspaceProject>
+        get() {
+            val content = loadState as? ProjectsLoadState.Content ?: return emptyList()
+            val query = searchQuery.trim()
+            if (query.isEmpty()) return content.workspaces
+            return content.workspaces.filter { project ->
+                project.name.contains(query, ignoreCase = true) ||
+                    project.template.label.contains(query, ignoreCase = true) ||
+                    project.branch.contains(query, ignoreCase = true) ||
+                    (project.remoteSlug?.contains(query, ignoreCase = true) == true)
+            }
+        }
+}
+
+sealed interface GitHubUrlValidationResult {
+    data class Valid(val owner: String, val repo: String) : GitHubUrlValidationResult {
+        val slug: String get() = "$owner/$repo"
+    }
+
+    data class Invalid(val reason: String) : GitHubUrlValidationResult
+}
+
+/**
+ * Validates a GitHub repository URL (`https://github.com/owner/repo[.git]`) or `owner/repo` slug.
+ */
+fun validateGitHubRepoInput(rawInput: String): GitHubUrlValidationResult {
+    val trimmed = rawInput.trim()
+    if (trimmed.isEmpty()) {
+        return GitHubUrlValidationResult.Invalid("Enter a GitHub repository URL or owner/repo.")
+    }
+
+    val ownerRepoPattern = Regex("^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})/[A-Za-z0-9._-]{1,100}$")
+
+    if (trimmed.startsWith("http://", ignoreCase = true) ||
+        trimmed.startsWith("https://", ignoreCase = true)
+    ) {
+        val uri = runCatching { URI(trimmed) }.getOrNull()
+            ?: return GitHubUrlValidationResult.Invalid("Enter a valid https://github.com/owner/repo URL.")
+        if (!uri.scheme.equals("https", ignoreCase = true)) {
+            return GitHubUrlValidationResult.Invalid("Use an HTTPS GitHub URL (https://github.com/owner/repo).")
+        }
+        val host = uri.host?.lowercase().orEmpty()
+        if (host != "github.com" && host != "www.github.com") {
+            return GitHubUrlValidationResult.Invalid("Only github.com repository URLs are supported.")
+        }
+        val cleanPath = (uri.path ?: "")
+            .trim('/')
+            .removeSuffix(".git")
+        val segments = cleanPath.split('/').filter { it.isNotEmpty() }
+        if (segments.size != 2) {
+            return GitHubUrlValidationResult.Invalid("URL must point to a repository: https://github.com/owner/repo.")
+        }
+        val slug = "${segments[0]}/${segments[1]}"
+        if (!ownerRepoPattern.matches(slug)) {
+            return GitHubUrlValidationResult.Invalid("Repository owner or name contains unsupported characters.")
+        }
+        return GitHubUrlValidationResult.Valid(owner = segments[0], repo = segments[1])
+    }
+
+    val normalizedSlug = trimmed
+        .replace(Regex("\\s*/\\s*"), "/")
+        .removeSuffix(".git")
+        .trim('/')
+
+    if (!ownerRepoPattern.matches(normalizedSlug)) {
+        return GitHubUrlValidationResult.Invalid("Use owner/repo or https://github.com/owner/repo.")
+    }
+    val parts = normalizedSlug.split('/')
+    return GitHubUrlValidationResult.Valid(owner = parts[0], repo = parts[1])
+}

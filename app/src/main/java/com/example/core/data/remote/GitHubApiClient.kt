@@ -1,0 +1,903 @@
+package com.example.core.data.remote
+
+import android.util.Base64
+import com.example.core.data.security.SecretVault
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.SerialName
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
+import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.Response
+import java.io.BufferedInputStream
+import java.io.BufferedOutputStream
+import java.io.File
+import java.io.FileInputStream
+import java.io.FileOutputStream
+import java.io.IOException
+import java.net.URI
+import java.net.URLEncoder
+import java.util.concurrent.TimeUnit
+import java.util.zip.ZipInputStream
+
+@Serializable
+data class GitHubUserDto(
+    val login: String,
+    val name: String? = null,
+    @SerialName("avatar_url")
+    val avatarUrl: String? = null
+)
+
+@Serializable
+data class GitHubRepoDto(
+    val id: Long = 0L,
+    val name: String,
+    @SerialName("full_name")
+    val fullName: String,
+    val private: Boolean = false,
+    @SerialName("default_branch")
+    val defaultBranch: String = "main",
+    val language: String? = null,
+    val description: String? = null
+)
+
+@Serializable
+data class GitHubBranchDto(
+    val name: String
+)
+
+@Serializable
+data class GitHubWorkflowDto(
+    val id: Long,
+    val name: String,
+    val path: String = "",
+    val state: String = "active"
+)
+
+@Serializable
+private data class GitHubWorkflowsResponse(
+    val workflows: List<GitHubWorkflowDto> = emptyList()
+)
+
+@Serializable
+data class GitHubWorkflowRunDto(
+    val id: Long,
+    val name: String = "Workflow",
+    @SerialName("run_number")
+    val runNumber: Int = 0,
+    val status: String = "completed",
+    val conclusion: String? = null,
+    @SerialName("head_branch")
+    val headBranch: String = "main",
+    @SerialName("created_at")
+    val createdAt: String = "",
+    @SerialName("updated_at")
+    val updatedAt: String = "",
+    @SerialName("html_url")
+    val htmlUrl: String = ""
+)
+
+@Serializable
+private data class GitHubWorkflowRunsResponse(
+    @SerialName("workflow_runs")
+    val workflowRuns: List<GitHubWorkflowRunDto> = emptyList()
+)
+
+@Serializable
+data class GitHubJobStepDto(
+    val name: String,
+    val status: String = "",
+    val conclusion: String? = null,
+    val number: Int = 0
+)
+
+@Serializable
+data class GitHubWorkflowJobDto(
+    val id: Long,
+    val name: String,
+    val status: String = "",
+    val conclusion: String? = null,
+    val steps: List<GitHubJobStepDto> = emptyList()
+)
+
+@Serializable
+private data class GitHubWorkflowJobsResponse(
+    val jobs: List<GitHubWorkflowJobDto> = emptyList()
+)
+
+@Serializable
+data class GitHubArtifactDto(
+    val id: Long,
+    val name: String,
+    @SerialName("size_in_bytes")
+    val sizeInBytes: Long = 0L,
+    val expired: Boolean = false
+)
+
+@Serializable
+private data class GitHubArtifactsResponse(
+    val artifacts: List<GitHubArtifactDto> = emptyList()
+)
+
+@Serializable
+data class GitHubCodespaceDto(
+    val name: String,
+    val state: String = "Unknown",
+    @SerialName("web_url")
+    val webUrl: String = "",
+    val repository: GitHubCodespaceRepoDto? = null
+)
+
+@Serializable
+data class GitHubCodespaceRepoDto(
+    @SerialName("full_name")
+    val fullName: String = ""
+)
+
+@Serializable
+private data class GitHubCodespacesResponse(
+    val codespaces: List<GitHubCodespaceDto> = emptyList()
+)
+
+@Serializable
+private data class GitRefResponse(
+    val ref: String = "",
+    @SerialName("object")
+    val refObject: GitRefObjectDto
+)
+
+@Serializable
+private data class GitRefObjectDto(
+    val sha: String
+)
+
+@Serializable
+private data class GitCommitResponse(
+    val sha: String,
+    val tree: GitRefObjectDto
+)
+
+@Serializable
+private data class CreateBlobRequest(
+    val content: String,
+    val encoding: String = "base64"
+)
+
+@Serializable
+private data class CreateBlobResponse(
+    val sha: String
+)
+
+@Serializable
+private data class CreateTreeEntry(
+    val path: String,
+    val mode: String = "100644",
+    val type: String = "blob",
+    val sha: String
+)
+
+@Serializable
+private data class CreateTreeRequest(
+    @SerialName("base_tree")
+    val baseTree: String,
+    val tree: List<CreateTreeEntry>
+)
+
+@Serializable
+private data class CreateTreeResponse(
+    val sha: String
+)
+
+@Serializable
+private data class CreateCommitRequest(
+    val message: String,
+    val tree: String,
+    val parents: List<String>
+)
+
+@Serializable
+private data class UpdateRefRequest(
+    val sha: String,
+    val force: Boolean = false
+)
+
+@Serializable
+private data class WorkflowDispatchRequest(
+    val ref: String
+)
+
+@Serializable
+private data class CreateCodespaceRequest(
+    val ref: String
+)
+
+@Serializable
+private data class GitHubErrorBody(
+    val message: String? = null
+)
+
+data class GitHubCommitResult(
+    val commitSha: String,
+    val filesCommitted: Int
+)
+
+data class RepoCloneResult(
+    val filesExtracted: Int,
+    val detectedTemplateHint: String
+)
+
+sealed class GitHubApiException(
+    val userMessage: String,
+    val isAuthIssue: Boolean = false,
+    val isConflict: Boolean = false
+) : Exception(userMessage) {
+
+    data object MissingToken : GitHubApiException(
+        userMessage = "Add a GitHub Personal Access Token (Fine-Grained PAT) in Tools -> GitHub & builds first.",
+        isAuthIssue = true
+    )
+
+    data class Unauthorized(val httpCode: Int) : GitHubApiException(
+        userMessage = "GitHub token rejected (HTTP $httpCode). Check PAT scopes (Contents, Actions, Codespaces).",
+        isAuthIssue = true
+    )
+
+    data class Conflict(val detail: String) : GitHubApiException(
+        userMessage = "Pull/Sync required — $detail",
+        isConflict = true
+    )
+
+    data class NotFound(val detail: String) : GitHubApiException(
+        userMessage = detail
+    )
+
+    data class HttpFailure(val httpCode: Int, val detail: String) : GitHubApiException(
+        userMessage = "GitHub API error ($httpCode): $detail"
+    )
+
+    data class NetworkFailure(val detail: String) : GitHubApiException(
+        userMessage = "Network error reaching GitHub: $detail"
+    )
+}
+
+/**
+ * Production GitHub REST API client powered by OkHttp + kotlinx.serialization.
+ * Reads the user's Fine-Grained PAT / OAuth token strictly at request time from [SecretVault]
+ * and never logs or surfaces credential material.
+ */
+class GitHubApiClient(
+    private val secretVault: SecretVault,
+    private val okHttpClient: OkHttpClient = defaultOkHttpClient()
+) {
+
+    private val json = Json {
+        ignoreUnknownKeys = true
+        isLenient = true
+        explicitNulls = false
+    }
+
+    suspend fun getAuthenticatedUser(): Result<GitHubUserDto> = withContext(Dispatchers.IO) {
+        runCatching {
+            val token = requireToken()
+            val body = executeJsonRequest(
+                method = "GET",
+                path = "/user",
+                token = token
+            )
+            json.decodeFromString<GitHubUserDto>(body)
+        }
+    }
+
+    suspend fun listUserRepos(): Result<List<GitHubRepoDto>> = withContext(Dispatchers.IO) {
+        runCatching {
+            val token = requireToken()
+            val body = executeJsonRequest(
+                method = "GET",
+                path = "/user/repos?sort=updated&per_page=40",
+                token = token
+            )
+            json.decodeFromString<List<GitHubRepoDto>>(body)
+        }
+    }
+
+    suspend fun listBranches(owner: String, repo: String): Result<List<GitHubBranchDto>> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val safeOwner = encodeSegment(owner)
+                val safeRepo = encodeSegment(repo)
+                val token = secretVault.getSecret(SecretVault.KEY_GITHUB_OAUTH_TOKEN)?.trim()
+                    ?.takeIf { it.isNotEmpty() }
+                val body = executeJsonRequest(
+                    method = "GET",
+                    path = "/repos/$safeOwner/$safeRepo/branches?per_page=50",
+                    token = token
+                )
+                json.decodeFromString<List<GitHubBranchDto>>(body)
+            }
+        }
+
+    /**
+     * Downloads a GitHub repository ZIP archive (`GET /repos/{owner}/{repo}/zipball/{branch}`)
+     * and safely extracts it into [destDir] with canonical Zip Slip protection and size caps.
+     * Supports both public repositories (no token needed) and private repositories (using PAT).
+     */
+    suspend fun downloadRepoZipball(
+        owner: String,
+        repo: String,
+        branch: String,
+        destDir: File
+    ): Result<RepoCloneResult> = withContext(Dispatchers.IO) {
+        runCatching {
+            val safeOwner = encodeSegment(owner)
+            val safeRepo = encodeSegment(repo)
+            val safeRef = encodeSegment(branch.ifBlank { "main" })
+            val token = secretVault.getSecret(SecretVault.KEY_GITHUB_OAUTH_TOKEN)?.trim()
+                ?.takeIf { it.isNotEmpty() }
+
+            val requestBuilder = Request.Builder()
+                .url("$API_BASE/repos/$safeOwner/$safeRepo/zipball/$safeRef")
+                .header("Accept", GITHUB_ACCEPT)
+                .header("X-GitHub-Api-Version", GITHUB_API_VERSION)
+                .header("User-Agent", USER_AGENT)
+                .get()
+
+            if (token != null) {
+                requestBuilder.header("Authorization", "Bearer $token")
+            }
+
+            val response = try {
+                okHttpClient.newCall(requestBuilder.build()).execute()
+            } catch (io: IOException) {
+                throw GitHubApiException.NetworkFailure(io.message ?: "Unable to connect.")
+            }
+
+            response.use { res ->
+                if (!res.isSuccessful) {
+                    throw mapHttpError(res)
+                }
+                val bodyStream = res.body?.byteStream()
+                    ?: throw GitHubApiException.NetworkFailure("Empty repository archive stream.")
+
+                val canonicalDest = destDir.canonicalFile
+                if (!canonicalDest.exists()) {
+                    canonicalDest.mkdirs()
+                }
+
+                var filesExtracted = 0
+                var totalBytes = 0L
+                var hasGradleOrKt = false
+                var hasHtml = false
+                var hasPy = false
+                var hasC = false
+
+                ZipInputStream(BufferedInputStream(bodyStream)).use { zipIn ->
+                    val buffer = ByteArray(ZIP_BUFFER_BYTES)
+                    var entry = zipIn.nextEntry
+                    while (entry != null) {
+                        if (filesExtracted >= MAX_CLONE_FILES) {
+                            throw GitHubApiException.HttpFailure(
+                                413,
+                                "Repository exceeds local workspace file limit ($MAX_CLONE_FILES files)."
+                            )
+                        }
+                        val rawName = entry.name.replace('\\', '/')
+                        // Strip GitHub's top-level "<owner>-<repo>-<sha>/" prefix
+                        val stripped = rawName.substringAfter('/', missingDelimiterValue = "")
+                        if (stripped.isNotBlank() && !stripped.startsWith(".git/")) {
+                            val target = File(canonicalDest, stripped).canonicalFile
+                            val destPrefix = canonicalDest.path + File.separator
+                            if (!target.path.startsWith(destPrefix)) {
+                                throw SecurityException("Blocked unsafe archive entry path.")
+                            }
+
+                            if (entry.isDirectory) {
+                                target.mkdirs()
+                            } else {
+                                target.parentFile?.mkdirs()
+                                BufferedOutputStream(FileOutputStream(target)).use { out ->
+                                    while (true) {
+                                        val read = zipIn.read(buffer)
+                                        if (read < 0) break
+                                        totalBytes += read
+                                        if (totalBytes > MAX_CLONE_TOTAL_BYTES) {
+                                            throw GitHubApiException.HttpFailure(
+                                                413,
+                                                "Repository archive exceeds 64 MB local safety limit."
+                                            )
+                                        }
+                                        out.write(buffer, 0, read)
+                                    }
+                                }
+                                filesExtracted++
+                                val lower = stripped.lowercase()
+                                when {
+                                    lower.endsWith(".kt") || lower.endsWith("build.gradle.kts") -> hasGradleOrKt = true
+                                    lower.endsWith("index.html") || lower.endsWith(".html") -> hasHtml = true
+                                    lower.endsWith(".py") -> hasPy = true
+                                    lower.endsWith(".c") || lower.endsWith(".h") -> hasC = true
+                                }
+                            }
+                        }
+                        zipIn.closeEntry()
+                        entry = zipIn.nextEntry
+                    }
+                }
+
+                val hint = when {
+                    hasGradleOrKt -> "KOTLIN_ANDROID"
+                    hasHtml -> "WEB"
+                    hasPy -> "PYTHON"
+                    hasC -> "C"
+                    else -> "KOTLIN_ANDROID"
+                }
+
+                RepoCloneResult(
+                    filesExtracted = filesExtracted,
+                    detectedTemplateHint = hint
+                )
+            }
+        }
+    }
+
+    /**
+     * Commits and pushes one or more local files atomically via the GitHub Git Data API
+     * (blobs -> tree -> commit -> update ref without force).
+     * Surfaces HTTP 409 / 422 as [GitHubApiException.Conflict] ("Pull/Sync required").
+     */
+    suspend fun commitAndPushFiles(
+        owner: String,
+        repo: String,
+        branch: String,
+        message: String,
+        changedFiles: Map<String, ByteArray>
+    ): Result<GitHubCommitResult> = withContext(Dispatchers.IO) {
+        runCatching {
+            require(changedFiles.isNotEmpty()) { "No files selected to commit." }
+            require(message.isNotBlank()) { "Commit message must not be empty." }
+
+            val token = requireToken()
+            val safeOwner = encodeSegment(owner)
+            val safeRepo = encodeSegment(repo)
+            val safeBranch = encodeSegment(branch.ifBlank { "main" })
+
+            // 1. Read current branch HEAD ref
+            val refBody = executeJsonRequest(
+                method = "GET",
+                path = "/repos/$safeOwner/$safeRepo/git/ref/heads/$safeBranch",
+                token = token
+            )
+            val headSha = json.decodeFromString<GitRefResponse>(refBody).refObject.sha
+
+            // 2. Read HEAD commit to obtain base tree SHA
+            val commitBody = executeJsonRequest(
+                method = "GET",
+                path = "/repos/$safeOwner/$safeRepo/git/commits/$headSha",
+                token = token
+            )
+            val baseTreeSha = json.decodeFromString<GitCommitResponse>(commitBody).tree.sha
+
+            // 3. Create Git blob for each modified file
+            val treeEntries = changedFiles.entries.map { (relativePath, bytes) ->
+                val cleanPath = relativePath.trimStart('/')
+                val blobPayload = json.encodeToString(
+                    CreateBlobRequest(
+                        content = Base64.encodeToString(bytes, Base64.NO_WRAP),
+                        encoding = "base64"
+                    )
+                )
+                val blobResp = executeJsonRequest(
+                    method = "POST",
+                    path = "/repos/$safeOwner/$safeRepo/git/blobs",
+                    token = token,
+                    jsonBody = blobPayload
+                )
+                val blobSha = json.decodeFromString<CreateBlobResponse>(blobResp).sha
+                CreateTreeEntry(
+                    path = cleanPath,
+                    mode = "100644",
+                    type = "blob",
+                    sha = blobSha
+                )
+            }
+
+            // 4. Create new Git tree anchored to base_tree
+            val treePayload = json.encodeToString(
+                CreateTreeRequest(baseTree = baseTreeSha, tree = treeEntries)
+            )
+            val treeResp = executeJsonRequest(
+                method = "POST",
+                path = "/repos/$safeOwner/$safeRepo/git/trees",
+                token = token,
+                jsonBody = treePayload
+            )
+            val newTreeSha = json.decodeFromString<CreateTreeResponse>(treeResp).sha
+
+            // 5. Create commit object
+            val newCommitPayload = json.encodeToString(
+                CreateCommitRequest(
+                    message = message.trim(),
+                    tree = newTreeSha,
+                    parents = listOf(headSha)
+                )
+            )
+            val newCommitResp = executeJsonRequest(
+                method = "POST",
+                path = "/repos/$safeOwner/$safeRepo/git/commits",
+                token = token,
+                jsonBody = newCommitPayload
+            )
+            val newCommitSha = json.decodeFromString<GitCommitResponse>(newCommitResp).sha
+
+            // 6. Fast-forward update ref (force = false so remote divergence triggers HTTP 422 conflict)
+            val updateRefPayload = json.encodeToString(
+                UpdateRefRequest(sha = newCommitSha, force = false)
+            )
+            executeJsonRequest(
+                method = "PATCH",
+                path = "/repos/$safeOwner/$safeRepo/git/refs/heads/$safeBranch",
+                token = token,
+                jsonBody = updateRefPayload
+            )
+
+            GitHubCommitResult(
+                commitSha = newCommitSha,
+                filesCommitted = changedFiles.size
+            )
+        }
+    }
+
+    suspend fun listWorkflows(owner: String, repo: String): Result<List<GitHubWorkflowDto>> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val token = requireToken()
+                val body = executeJsonRequest(
+                    method = "GET",
+                    path = "/repos/${encodeSegment(owner)}/${encodeSegment(repo)}/actions/workflows",
+                    token = token
+                )
+                json.decodeFromString<GitHubWorkflowsResponse>(body).workflows
+            }
+        }
+
+    suspend fun listWorkflowRuns(
+        owner: String,
+        repo: String,
+        perPage: Int = 8
+    ): Result<List<GitHubWorkflowRunDto>> = withContext(Dispatchers.IO) {
+        runCatching {
+            val token = requireToken()
+            val body = executeJsonRequest(
+                method = "GET",
+                path = "/repos/${encodeSegment(owner)}/${encodeSegment(repo)}/actions/runs?per_page=$perPage",
+                token = token
+            )
+            json.decodeFromString<GitHubWorkflowRunsResponse>(body).workflowRuns
+        }
+    }
+
+    suspend fun listRunJobs(
+        owner: String,
+        repo: String,
+        runId: Long
+    ): Result<List<GitHubWorkflowJobDto>> = withContext(Dispatchers.IO) {
+        runCatching {
+            val token = requireToken()
+            val body = executeJsonRequest(
+                method = "GET",
+                path = "/repos/${encodeSegment(owner)}/${encodeSegment(repo)}/actions/runs/$runId/jobs",
+                token = token
+            )
+            json.decodeFromString<GitHubWorkflowJobsResponse>(body).jobs
+        }
+    }
+
+    suspend fun triggerWorkflowDispatch(
+        owner: String,
+        repo: String,
+        workflowId: String,
+        ref: String
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        runCatching {
+            val token = requireToken()
+            val payload = json.encodeToString(WorkflowDispatchRequest(ref = ref.ifBlank { "main" }))
+            executeJsonRequest(
+                method = "POST",
+                path = "/repos/${encodeSegment(owner)}/${encodeSegment(repo)}/actions/workflows/${encodeSegment(workflowId)}/dispatches",
+                token = token,
+                jsonBody = payload
+            )
+            Unit
+        }
+    }
+
+    suspend fun listRunArtifacts(
+        owner: String,
+        repo: String,
+        runId: Long
+    ): Result<List<GitHubArtifactDto>> = withContext(Dispatchers.IO) {
+        runCatching {
+            val token = requireToken()
+            val body = executeJsonRequest(
+                method = "GET",
+                path = "/repos/${encodeSegment(owner)}/${encodeSegment(repo)}/actions/runs/$runId/artifacts",
+                token = token
+            )
+            json.decodeFromString<GitHubArtifactsResponse>(body).artifacts
+        }
+    }
+
+    /**
+     * Downloads a GitHub Actions artifact ZIP to [destZip] and extracts the first `.apk`
+     * safely into [apkOutputDir] with strict canonical path confinement.
+     */
+    suspend fun downloadArtifactZipAndExtractApk(
+        owner: String,
+        repo: String,
+        artifactId: Long,
+        destZip: File,
+        apkOutputDir: File
+    ): Result<File> = withContext(Dispatchers.IO) {
+        runCatching {
+            val token = requireToken()
+            val request = Request.Builder()
+                .url("$API_BASE/repos/${encodeSegment(owner)}/${encodeSegment(repo)}/actions/artifacts/$artifactId/zip")
+                .header("Authorization", "Bearer $token")
+                .header("Accept", GITHUB_ACCEPT)
+                .header("X-GitHub-Api-Version", GITHUB_API_VERSION)
+                .header("User-Agent", USER_AGENT)
+                .get()
+                .build()
+
+            val response = try {
+                okHttpClient.newCall(request).execute()
+            } catch (io: IOException) {
+                throw GitHubApiException.NetworkFailure(io.message ?: "Unable to download artifact.")
+            }
+
+            response.use { res ->
+                if (!res.isSuccessful) {
+                    throw mapHttpError(res)
+                }
+                val stream = res.body?.byteStream()
+                    ?: throw GitHubApiException.NetworkFailure("Artifact download returned an empty body.")
+                destZip.parentFile?.mkdirs()
+                BufferedOutputStream(FileOutputStream(destZip)).use { out ->
+                    val buffer = ByteArray(ZIP_BUFFER_BYTES)
+                    var written = 0L
+                    while (true) {
+                        val read = stream.read(buffer)
+                        if (read < 0) break
+                        written += read
+                        if (written > MAX_ARTIFACT_BYTES) {
+                            throw GitHubApiException.HttpFailure(
+                                413,
+                                "Artifact exceeds 150 MB safety download cap."
+                            )
+                        }
+                        out.write(buffer, 0, read)
+                    }
+                }
+            }
+
+            extractApkFromZip(destZip, apkOutputDir)
+        }
+    }
+
+    /**
+     * Safely extracts the first `.apk` entry from [zipFile] into [outputDir] with Zip Slip confinement.
+     */
+    fun extractApkFromZip(zipFile: File, outputDir: File): File {
+        val canonicalOutDir = outputDir.canonicalFile
+        if (!canonicalOutDir.exists()) {
+            canonicalOutDir.mkdirs()
+        }
+
+        ZipInputStream(BufferedInputStream(FileInputStream(zipFile))).use { zipIn ->
+            val buffer = ByteArray(ZIP_BUFFER_BYTES)
+            var entry = zipIn.nextEntry
+            while (entry != null) {
+                val entryName = entry.name.replace('\\', '/')
+                if (!entry.isDirectory && entryName.endsWith(".apk", ignoreCase = true)) {
+                    val safeFileName = entryName.substringAfterLast('/')
+                        .replace(Regex("[^A-Za-z0-9._-]"), "_")
+                        .ifBlank { "app-debug.apk" }
+                    val target = File(canonicalOutDir, safeFileName).canonicalFile
+                    if (!target.path.startsWith(canonicalOutDir.path + File.separator)) {
+                        throw SecurityException("Blocked unsafe APK archive path.")
+                    }
+                    var extractedBytes = 0L
+                    BufferedOutputStream(FileOutputStream(target)).use { out ->
+                        while (true) {
+                            val read = zipIn.read(buffer)
+                            if (read < 0) break
+                            extractedBytes += read
+                            if (extractedBytes > MAX_ARTIFACT_BYTES) {
+                                throw GitHubApiException.HttpFailure(
+                                    413,
+                                    "Extracted APK exceeds 150 MB safety cap."
+                                )
+                            }
+                            out.write(buffer, 0, read)
+                        }
+                    }
+                    zipIn.closeEntry()
+                    return target
+                }
+                zipIn.closeEntry()
+                entry = zipIn.nextEntry
+            }
+        }
+        throw GitHubApiException.NotFound("No .apk file found inside the GitHub Actions artifact ZIP.")
+    }
+
+    // -------------------------------------------------------------------------
+    // GitHub Codespaces (Cloud Shell)
+    // -------------------------------------------------------------------------
+
+    suspend fun listCodespaces(): Result<List<GitHubCodespaceDto>> = withContext(Dispatchers.IO) {
+        runCatching {
+            val token = requireToken()
+            val body = executeJsonRequest(
+                method = "GET",
+                path = "/user/codespaces",
+                token = token
+            )
+            json.decodeFromString<GitHubCodespacesResponse>(body).codespaces
+        }
+    }
+
+    suspend fun createCodespace(
+        owner: String,
+        repo: String,
+        ref: String
+    ): Result<GitHubCodespaceDto> = withContext(Dispatchers.IO) {
+        runCatching {
+            val token = requireToken()
+            val payload = json.encodeToString(CreateCodespaceRequest(ref = ref.ifBlank { "main" }))
+            val body = executeJsonRequest(
+                method = "POST",
+                path = "/repos/${encodeSegment(owner)}/${encodeSegment(repo)}/codespaces",
+                token = token,
+                jsonBody = payload
+            )
+            json.decodeFromString<GitHubCodespaceDto>(body)
+        }
+    }
+
+    suspend fun startCodespace(name: String): Result<GitHubCodespaceDto> = withContext(Dispatchers.IO) {
+        runCatching {
+            val token = requireToken()
+            val body = executeJsonRequest(
+                method = "POST",
+                path = "/user/codespaces/${encodeSegment(name)}/start",
+                token = token,
+                jsonBody = "{}"
+            )
+            json.decodeFromString<GitHubCodespaceDto>(body)
+        }
+    }
+
+    suspend fun stopCodespace(name: String): Result<GitHubCodespaceDto> = withContext(Dispatchers.IO) {
+        runCatching {
+            val token = requireToken()
+            val body = executeJsonRequest(
+                method = "POST",
+                path = "/user/codespaces/${encodeSegment(name)}/stop",
+                token = token,
+                jsonBody = "{}"
+            )
+            json.decodeFromString<GitHubCodespaceDto>(body)
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // Internal HTTP & Validation Helpers
+    // -------------------------------------------------------------------------
+
+    private suspend fun requireToken(): String {
+        val token = secretVault.getSecret(SecretVault.KEY_GITHUB_OAUTH_TOKEN)?.trim().orEmpty()
+        if (token.isEmpty()) throw GitHubApiException.MissingToken
+        return token
+    }
+
+    private fun executeJsonRequest(
+        method: String,
+        path: String,
+        token: String?,
+        jsonBody: String? = null
+    ): String {
+        val url = (API_BASE + path).toHttpUrl()
+        val builder = Request.Builder()
+            .url(url)
+            .header("Accept", GITHUB_ACCEPT)
+            .header("X-GitHub-Api-Version", GITHUB_API_VERSION)
+            .header("User-Agent", USER_AGENT)
+
+        if (!token.isNullOrEmpty()) {
+            builder.header("Authorization", "Bearer $token")
+        }
+
+        val requestBody = jsonBody?.toRequestBody(JSON_MEDIA_TYPE)
+        when (method) {
+            "GET" -> builder.get()
+            "POST" -> builder.post(requestBody ?: "{}".toRequestBody(JSON_MEDIA_TYPE))
+            "PATCH" -> builder.patch(requestBody ?: "{}".toRequestBody(JSON_MEDIA_TYPE))
+            "PUT" -> builder.put(requestBody ?: "{}".toRequestBody(JSON_MEDIA_TYPE))
+            else -> builder.method(method, requestBody)
+        }
+
+        val response = try {
+            okHttpClient.newCall(builder.build()).execute()
+        } catch (io: IOException) {
+            throw GitHubApiException.NetworkFailure(io.message ?: "Connection failed.")
+        }
+
+        response.use { res ->
+            val responseText = res.body?.string().orEmpty()
+            if (!res.isSuccessful) {
+                throw mapHttpError(res, responseText)
+            }
+            return responseText
+        }
+    }
+
+    private fun mapHttpError(response: Response, cachedBody: String? = null): GitHubApiException {
+        val code = response.code
+        val rawBody = cachedBody ?: runCatching { response.body?.string().orEmpty() }.getOrDefault("")
+        val parsedMsg = runCatching {
+            json.decodeFromString<GitHubErrorBody>(rawBody).message
+        }.getOrNull()?.takeIf { it.isNotBlank() }
+
+        return when (code) {
+            401, 403 -> GitHubApiException.Unauthorized(code)
+            404 -> GitHubApiException.NotFound(
+                parsedMsg ?: "Repository, branch, or resource not found (check repo slug or PAT access)."
+            )
+            409, 422 -> GitHubApiException.Conflict(
+                parsedMsg ?: "Remote branch moved ahead or rejected commit. Sync before pushing."
+            )
+            else -> GitHubApiException.HttpFailure(
+                httpCode = code,
+                detail = parsedMsg ?: response.message.ifBlank { "Request failed." }
+            )
+        }
+    }
+
+    private fun encodeSegment(raw: String): String =
+        URLEncoder.encode(raw.trim(), "UTF-8").replace("+", "%20")
+
+    companion object {
+        private const val API_BASE = "https://api.github.com"
+        private const val GITHUB_ACCEPT = "application/vnd.github+json"
+        private const val GITHUB_API_VERSION = "2022-11-28"
+        private const val USER_AGENT = "Codevean-Android-IDE"
+        private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
+        private const val ZIP_BUFFER_BYTES = 16 * 1024
+        private const val MAX_CLONE_FILES = 2_500
+        private const val MAX_CLONE_TOTAL_BYTES = 64L * 1024L * 1024L
+        private const val MAX_ARTIFACT_BYTES = 150L * 1024L * 1024L
+
+        fun isTrustedCodespaceUrl(rawUrl: String): Boolean {
+            val uri = runCatching { URI(rawUrl.trim()) }.getOrNull() ?: return false
+            if (!uri.scheme.equals("https", ignoreCase = true)) return false
+            val host = uri.host?.lowercase().orEmpty()
+            return host == "github.com" ||
+                host.endsWith(".github.com") ||
+                host.endsWith(".github.dev") ||
+                host.endsWith(".app.github.dev")
+        }
+
+        private fun defaultOkHttpClient(): OkHttpClient = OkHttpClient.Builder()
+            .connectTimeout(20, TimeUnit.SECONDS)
+            .readTimeout(60, TimeUnit.SECONDS)
+            .writeTimeout(60, TimeUnit.SECONDS)
+            .followRedirects(true)
+            .followSslRedirects(true)
+            .build()
+    }
+}

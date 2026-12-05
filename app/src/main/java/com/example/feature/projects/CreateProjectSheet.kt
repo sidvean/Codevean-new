@@ -1,0 +1,247 @@
+package com.example.feature.projects
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Folder
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.Text
+import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import com.example.R
+import com.example.core.designsystem.CodeveanFieldCard
+import com.example.core.designsystem.CodeveanSectionLabel
+import com.example.core.designsystem.LocalCodeveanColors
+import com.example.core.designsystem.PrimaryPillButton
+import com.example.core.designsystem.SheetTwoTabSwitcher
+
+/**
+ * Screen 17 — New local project modal bottom sheet.
+ * Writes real starter files to app-scoped external storage and inserts into Room.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun CreateProjectSheet(
+    state: ProjectsSheetState.CreateLocalProject,
+    onDismiss: () -> Unit,
+    onSwitchToCloneGitHub: () -> Unit,
+    onTemplateSelected: (LanguageTemplate) -> Unit,
+    onProjectNameChanged: (String) -> Unit,
+    onSubmitCreate: () -> Unit
+) {
+    val colors = LocalCodeveanColors.current
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = colors.surface,
+        contentColor = colors.textPrimary,
+        scrimColor = Color.Black.copy(alpha = 0.72f),
+        shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp),
+        dragHandle = { CodeveanSheetDragHandle() },
+        modifier = Modifier.testTag("create_project_sheet")
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .imePadding()
+                .navigationBarsPadding()
+                .padding(horizontal = 20.dp)
+                .padding(bottom = 20.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(
+                    text = stringResource(R.string.create_sheet_title),
+                    style = MaterialTheme.typography.headlineMedium,
+                    color = colors.textPrimary,
+                    modifier = Modifier.weight(1f)
+                )
+                IconButton(
+                    onClick = onDismiss,
+                    modifier = Modifier.testTag("create_sheet_close_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Close,
+                        contentDescription = stringResource(R.string.sheet_close_cd),
+                        tint = colors.textPrimary,
+                        modifier = Modifier.size(22.dp)
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.height(6.dp))
+
+            Text(
+                text = stringResource(R.string.create_sheet_subtitle),
+                style = MaterialTheme.typography.bodyMedium,
+                color = colors.textMuted
+            )
+
+            Spacer(modifier = Modifier.height(14.dp))
+
+            SheetTwoTabSwitcher(
+                firstLabel = stringResource(R.string.sheet_tab_new_local),
+                secondLabel = stringResource(R.string.sheet_tab_clone_github),
+                selectedIndex = 0,
+                onSelect = { index ->
+                    if (index == 1) onSwitchToCloneGitHub()
+                }
+            )
+
+            Spacer(modifier = Modifier.height(18.dp))
+
+            CodeveanSectionLabel(text = stringResource(R.string.create_label_template))
+
+            Spacer(modifier = Modifier.height(10.dp))
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                LanguageTemplate.entries.forEach { template ->
+                    val selected = template == state.selectedTemplate
+                    TemplateOptionChip(
+                        label = template.label,
+                        selected = selected,
+                        onClick = { onTemplateSelected(template) },
+                        testTag = "template_chip_${template.name.lowercase()}"
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.height(14.dp))
+
+            CodeveanFieldCard(
+                label = stringResource(R.string.create_label_project_name),
+                value = state.projectName,
+                onValueChange = onProjectNameChanged,
+                placeholder = "Nimbus Notes",
+                testTag = "create_project_name_input"
+            )
+
+            Spacer(modifier = Modifier.height(12.dp))
+
+            CodeveanFieldCard(
+                label = stringResource(R.string.create_label_workspace_path),
+                value = state.workspacePath,
+                onValueChange = {},
+                readOnly = true,
+                monospaceValue = true,
+                trailingIcon = Icons.Outlined.Folder,
+                trailingContentDescription = null,
+                testTag = "create_workspace_path_input"
+            )
+
+            if (state.validationError != null) {
+                Spacer(modifier = Modifier.height(8.dp))
+                Text(
+                    text = state.validationError,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.error
+                )
+            }
+
+            Spacer(modifier = Modifier.height(14.dp))
+
+            Text(
+                text = state.selectedTemplate.creationHelperText,
+                style = MaterialTheme.typography.bodySmall,
+                color = colors.textMuted
+            )
+
+            Spacer(modifier = Modifier.height(16.dp))
+
+            PrimaryPillButton(
+                text = if (state.isCreating) {
+                    stringResource(R.string.create_cta_creating)
+                } else {
+                    stringResource(R.string.create_cta)
+                },
+                onClick = onSubmitCreate,
+                leadingIcon = if (state.isCreating) null else Icons.Rounded.Add,
+                enabled = state.projectName.isNotBlank() && !state.isCreating,
+                modifier = Modifier.fillMaxWidth(),
+                testTag = "create_project_submit_button"
+            )
+        }
+    }
+}
+
+@Composable
+private fun TemplateOptionChip(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+    testTag: String
+) {
+    val colors = LocalCodeveanColors.current
+    val shape = RoundedCornerShape(8.dp)
+    Box(
+        modifier = Modifier
+            .defaultMinSize(minHeight = 40.dp)
+            .clip(shape)
+            .then(
+                if (selected) {
+                    Modifier
+                        .background(colors.surfaceMuted)
+                        .border(1.dp, colors.surfaceElevated, shape)
+                } else {
+                    Modifier.background(Color.Transparent)
+                }
+            )
+            .clickable(role = Role.RadioButton, onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 9.dp)
+            .testTag(testTag),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelLarge.copy(
+                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                fontSize = MaterialTheme.typography.bodySmall.fontSize
+            ),
+            color = if (selected) colors.textPrimary else colors.textMuted
+        )
+    }
+}

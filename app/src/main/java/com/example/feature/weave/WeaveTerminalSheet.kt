@@ -1,0 +1,480 @@
+package com.example.feature.weave
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
+import androidx.compose.material.icons.automirrored.rounded.Send
+import androidx.compose.material.icons.outlined.Description
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.Text
+import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.example.R
+import com.example.core.designsystem.HairlineDivider
+import com.example.core.designsystem.LocalCodeveanColors
+import com.example.core.designsystem.RedDotIndicator
+import com.example.core.designsystem.RobotoMonoFontFamily
+import com.example.core.designsystem.SecondaryPillButton
+import com.example.feature.projects.CodeveanSheetDragHandle
+
+/**
+ * Screen 04 — Terminal & logs modal bottom sheet.
+ * Provides sandboxed Local shell, Build logs, and interactive Problems jump list.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun WeaveTerminalSheet(
+    activeTab: WeaveTerminalTab,
+    shellInput: String,
+    shellHistory: List<TerminalLine>,
+    buildLogs: List<TerminalLine>,
+    diagnostics: List<CodeDiagnostic>,
+    onDismiss: () -> Unit,
+    onSelectTab: (WeaveTerminalTab) -> Unit,
+    onShellInputChanged: (String) -> Unit,
+    onSubmitShellCommand: () -> Unit,
+    onRunCheckClick: () -> Unit,
+    onJumpToFileLine: (String, Int) -> Unit
+) {
+    val colors = LocalCodeveanColors.current
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val listState = rememberLazyListState()
+
+    LaunchedEffect(shellHistory.size, activeTab) {
+        if (activeTab == WeaveTerminalTab.LOCAL_SHELL && shellHistory.isNotEmpty()) {
+            listState.animateScrollToItem(shellHistory.lastIndex)
+        }
+    }
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = colors.surface,
+        contentColor = colors.textPrimary,
+        scrimColor = Color.Black.copy(alpha = 0.72f),
+        shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp),
+        dragHandle = { CodeveanSheetDragHandle() },
+        modifier = Modifier.testTag("weave_terminal_sheet")
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .imePadding()
+                .navigationBarsPadding()
+                .padding(horizontal = 20.dp)
+                .padding(bottom = 20.dp)
+        ) {
+            // Header
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(
+                    text = stringResource(R.string.weave_terminal_title),
+                    style = MaterialTheme.typography.headlineMedium,
+                    color = colors.textPrimary
+                )
+                IconButton(
+                    onClick = onDismiss,
+                    modifier = Modifier.testTag("terminal_close_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Close,
+                        contentDescription = stringResource(R.string.sheet_close_cd),
+                        tint = colors.textPrimary,
+                        modifier = Modifier.size(22.dp)
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.height(10.dp))
+
+            // 3-tab selector: Local shell | Build logs | Problems N
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(20.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                TerminalTabLabel(
+                    label = stringResource(R.string.weave_terminal_tab_shell),
+                    selected = activeTab == WeaveTerminalTab.LOCAL_SHELL,
+                    onClick = { onSelectTab(WeaveTerminalTab.LOCAL_SHELL) },
+                    testTag = "terminal_tab_shell"
+                )
+                TerminalTabLabel(
+                    label = stringResource(R.string.weave_terminal_tab_build),
+                    selected = activeTab == WeaveTerminalTab.BUILD_LOGS,
+                    onClick = { onSelectTab(WeaveTerminalTab.BUILD_LOGS) },
+                    testTag = "terminal_tab_build"
+                )
+                TerminalTabLabel(
+                    label = "${stringResource(R.string.weave_terminal_tab_problems)} ${diagnostics.size}",
+                    selected = activeTab == WeaveTerminalTab.PROBLEMS,
+                    onClick = { onSelectTab(WeaveTerminalTab.PROBLEMS) },
+                    testTag = "terminal_tab_problems"
+                )
+            }
+
+            Spacer(modifier = Modifier.height(14.dp))
+
+            // Console container (#0A0A0A bordered card)
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 210.dp, max = 300.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(colors.canvas)
+                    .border(1.dp, colors.hairline, RoundedCornerShape(10.dp))
+                    .padding(14.dp)
+            ) {
+                when (activeTab) {
+                    WeaveTerminalTab.LOCAL_SHELL -> {
+                        LazyColumn(
+                            state = listState,
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxWidth(),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            items(
+                                count = shellHistory.size,
+                                key = { index -> "shell_$index" }
+                            ) { index ->
+                                TerminalOutputLine(
+                                    line = shellHistory[index],
+                                    onJump = onJumpToFileLine
+                                )
+                            }
+                        }
+
+                        Spacer(modifier = Modifier.height(8.dp))
+                        HairlineDivider()
+                        Spacer(modifier = Modifier.height(8.dp))
+
+                        // Interactive local shell prompt
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "$ ",
+                                style = MaterialTheme.typography.bodyMedium.copy(
+                                    fontFamily = RobotoMonoFontFamily,
+                                    fontWeight = FontWeight.SemiBold
+                                ),
+                                color = colors.textMuted
+                            )
+                            BasicTextField(
+                                value = shellInput,
+                                onValueChange = onShellInputChanged,
+                                singleLine = true,
+                                textStyle = MaterialTheme.typography.bodyMedium.copy(
+                                    fontFamily = RobotoMonoFontFamily,
+                                    fontSize = 13.sp,
+                                    color = colors.textPrimary
+                                ),
+                                cursorBrush = SolidColor(colors.textPrimary),
+                                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                                keyboardActions = KeyboardActions(onSend = { onSubmitShellCommand() }),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("terminal_shell_input"),
+                                decorationBox = { inner ->
+                                    Box {
+                                        if (shellInput.isEmpty()) {
+                                            Text(
+                                                text = "ls, cat MainScreen.kt, check, help",
+                                                style = MaterialTheme.typography.bodySmall.copy(
+                                                    fontFamily = RobotoMonoFontFamily
+                                                ),
+                                                color = colors.textDim
+                                            )
+                                        }
+                                        inner()
+                                    }
+                                }
+                            )
+                            IconButton(
+                                onClick = onSubmitShellCommand,
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .testTag("terminal_shell_send_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Rounded.Send,
+                                    contentDescription = stringResource(R.string.weave_terminal_send_cd),
+                                    tint = colors.textPrimary,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
+                    }
+
+                    WeaveTerminalTab.BUILD_LOGS -> {
+                        if (buildLogs.isEmpty()) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .weight(1f),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.weave_build_logs_empty),
+                                    style = MaterialTheme.typography.bodySmall.copy(
+                                        fontFamily = RobotoMonoFontFamily
+                                    ),
+                                    color = colors.textMuted
+                                )
+                            }
+                        } else {
+                            LazyColumn(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .fillMaxWidth(),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                items(
+                                    count = buildLogs.size,
+                                    key = { index -> "build_log_$index" }
+                                ) { index ->
+                                    TerminalOutputLine(
+                                        line = buildLogs[index],
+                                        onJump = onJumpToFileLine
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    WeaveTerminalTab.PROBLEMS -> {
+                        if (diagnostics.isEmpty()) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .weight(1f),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.weave_problems_empty),
+                                    style = MaterialTheme.typography.bodySmall.copy(
+                                        fontFamily = RobotoMonoFontFamily
+                                    ),
+                                    color = colors.success
+                                )
+                            }
+                        } else {
+                            LazyColumn(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .fillMaxWidth(),
+                                verticalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                items(
+                                    count = diagnostics.size,
+                                    key = { index ->
+                                        val d = diagnostics[index]
+                                        "diag_${d.filePath}_${d.line}_$index"
+                                    }
+                                ) { index ->
+                                    val diag = diagnostics[index]
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .clickable(role = Role.Button) {
+                                                onJumpToFileLine(diag.filePath, diag.line)
+                                            }
+                                            .padding(vertical = 6.dp, horizontal = 4.dp),
+                                        verticalAlignment = Alignment.Top
+                                    ) {
+                                        RedDotIndicator(
+                                            size = 6.dp,
+                                            modifier = Modifier.padding(top = 6.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(10.dp))
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = diag.message,
+                                                style = MaterialTheme.typography.bodySmall.copy(
+                                                    fontFamily = RobotoMonoFontFamily
+                                                ),
+                                                color = colors.error
+                                            )
+                                            Spacer(modifier = Modifier.height(3.dp))
+                                            Text(
+                                                text = "${diag.filePath}:${diag.line}:${diag.column}",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = colors.textSecondary,
+                                                textDecoration = TextDecoration.Underline
+                                            )
+                                        }
+                                        Icon(
+                                            imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                                            contentDescription = null,
+                                            tint = colors.textMuted,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(14.dp))
+
+            // Footer row: ● Offline local | Run check button
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    RedDotIndicator(size = 6.dp)
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = stringResource(R.string.weave_offline_local_label),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.textMuted
+                    )
+                }
+                SecondaryPillButton(
+                    text = stringResource(R.string.weave_terminal_run_check),
+                    onClick = {
+                        onDismiss()
+                        onRunCheckClick()
+                    },
+                    minHeight = 42.dp,
+                    testTag = "terminal_run_check_button"
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun TerminalTabLabel(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+    testTag: String
+) {
+    val colors = LocalCodeveanColors.current
+    Box(
+        modifier = Modifier
+            .defaultMinSize(minHeight = 40.dp)
+            .clickable(role = Role.Tab, onClick = onClick)
+            .testTag(testTag),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.titleSmall.copy(
+                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal
+            ),
+            color = if (selected) colors.textPrimary else colors.textMuted
+        )
+    }
+}
+
+@Composable
+private fun TerminalOutputLine(
+    line: TerminalLine,
+    onJump: (String, Int) -> Unit
+) {
+    val colors = LocalCodeveanColors.current
+    val textColor = when {
+        line.isError -> colors.error
+        line.isSuccess -> colors.success
+        line.isCommand -> colors.textPrimary
+        else -> colors.textSecondary
+    }
+    if (line.jumpFilePath != null) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable(role = Role.Button) {
+                    onJump(line.jumpFilePath, line.jumpLine ?: 1)
+                }
+                .padding(vertical = 2.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Icon(
+                imageVector = Icons.Outlined.Description,
+                contentDescription = null,
+                tint = colors.textMuted,
+                modifier = Modifier.size(14.dp)
+            )
+            Spacer(modifier = Modifier.width(6.dp))
+            Text(
+                text = line.text,
+                style = MaterialTheme.typography.bodySmall.copy(
+                    fontFamily = RobotoMonoFontFamily,
+                    fontSize = 12.sp,
+                    textDecoration = TextDecoration.Underline
+                ),
+                color = textColor,
+                modifier = Modifier.weight(1f)
+            )
+            Icon(
+                imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                contentDescription = null,
+                tint = colors.textMuted,
+                modifier = Modifier.size(14.dp)
+            )
+        }
+    } else {
+        Text(
+            text = line.text,
+            style = MaterialTheme.typography.bodySmall.copy(
+                fontFamily = RobotoMonoFontFamily,
+                fontSize = 12.sp
+            ),
+            color = textColor
+        )
+    }
+}

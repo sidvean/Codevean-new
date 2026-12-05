@@ -1,0 +1,127 @@
+package com.example.core.data.local
+
+import androidx.room.ColumnInfo
+import androidx.room.Entity
+import androidx.room.ForeignKey
+import androidx.room.Index
+import androidx.room.PrimaryKey
+
+@Entity(
+    tableName = "projects",
+    indices = [
+        Index(value = ["last_opened_at"]),
+        Index(value = ["name"])
+    ]
+)
+data class ProjectEntity(
+    @PrimaryKey
+    val id: String,
+    val name: String,
+    @ColumnInfo(name = "template_id")
+    val templateId: String,
+    val source: String,
+    val branch: String,
+    @ColumnInfo(name = "remote_slug")
+    val remoteSlug: String? = null,
+    @ColumnInfo(name = "workspace_path")
+    val workspacePath: String,
+    @ColumnInfo(name = "created_at")
+    val createdAt: Long,
+    @ColumnInfo(name = "last_opened_at")
+    val lastOpenedAt: Long,
+    @ColumnInfo(name = "is_offline_ready")
+    val isOfflineReady: Boolean = true,
+    @ColumnInfo(name = "git_status_symbol")
+    val gitStatusSymbol: String? = null
+)
+
+@Entity(
+    tableName = "chat_sessions",
+    foreignKeys = [
+        ForeignKey(
+            entity = ProjectEntity::class,
+            parentColumns = ["id"],
+            childColumns = ["project_id"],
+            onDelete = ForeignKey.CASCADE
+        )
+    ],
+    indices = [
+        Index(value = ["project_id"]),
+        Index(value = ["updated_at"])
+    ]
+)
+data class ChatSessionEntity(
+    @PrimaryKey
+    val id: String,
+    @ColumnInfo(name = "project_id")
+    val projectId: String,
+    val title: String,
+    @ColumnInfo(name = "model_id")
+    val modelId: String,
+    @ColumnInfo(name = "created_at")
+    val createdAt: Long,
+    @ColumnInfo(name = "updated_at")
+    val updatedAt: Long
+)
+
+@Entity(
+    tableName = "chat_messages",
+    foreignKeys = [
+        ForeignKey(
+            entity = ChatSessionEntity::class,
+            parentColumns = ["id"],
+            childColumns = ["session_id"],
+            onDelete = ForeignKey.CASCADE
+        )
+    ],
+    indices = [
+        Index(value = ["session_id"]),
+        Index(value = ["created_at"])
+    ]
+)
+data class ChatMessageEntity(
+    @PrimaryKey
+    val id: String,
+    @ColumnInfo(name = "session_id")
+    val sessionId: String,
+    val role: String,
+    val content: String,
+    @ColumnInfo(name = "created_at")
+    val createdAt: Long,
+    @ColumnInfo(name = "token_count")
+    val tokenCount: Int = 0
+)
+
+@Entity(
+    tableName = "issues",
+    foreignKeys = [
+        ForeignKey(
+            entity = ProjectEntity::class,
+            parentColumns = ["id"],
+            childColumns = ["project_id"],
+            onDelete = ForeignKey.CASCADE
+        )
+    ],
+    indices = [
+        Index(value = ["project_id"]),
+        Index(value = ["is_done"])
+    ]
+)
+data class IssueEntity(
+    @PrimaryKey
+    val id: String,
+    @ColumnInfo(name = "project_id")
+    val projectId: String,
+    val title: String,
+    @ColumnInfo(name = "file_path")
+    val filePath: String? = null,
+    @ColumnInfo(name = "line_number")
+    val lineNumber: Int? = null,
+    val milestone: String? = null,
+    @ColumnInfo(name = "is_done")
+    val isDone: Boolean = false,
+    @ColumnInfo(name = "created_at")
+    val createdAt: Long,
+    @ColumnInfo(name = "updated_at")
+    val updatedAt: Long
+)

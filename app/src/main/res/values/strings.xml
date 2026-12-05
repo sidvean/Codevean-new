@@ -1,0 +1,455 @@
+<resources>
+    <string name="app_name">Codevean</string>
+
+    <!-- Bottom Navigation -->
+    <string name="nav_projects">Projects</string>
+    <string name="nav_weave">Weave</string>
+    <string name="nav_core">Core</string>
+    <string name="nav_tools">Tools</string>
+
+    <!-- Projects Screen -->
+    <string name="projects_brand">Codevean</string>
+    <string name="projects_title">Projects</string>
+    <string name="projects_subtitle">Your repositories and local workspaces.</string>
+    <string name="projects_section_recent">RECENT</string>
+    <string name="projects_section_all_workspaces">ALL WORKSPACES</string>
+    <string name="projects_badge_offline">Offline</string>
+    <string name="projects_action_new">New project</string>
+    <string name="projects_action_clone">Clone repo</string>
+    <string name="projects_search_placeholder">Search projects or repos…</string>
+    <string name="projects_search_cd">Search projects</string>
+    <string name="projects_account_cd">Account and connections</string>
+    <string name="projects_clear_search_cd">Clear search</string>
+    <string name="projects_empty_title">No workspaces yet</string>
+    <string name="projects_empty_subtitle">Create a local workspace or clone a GitHub repository to get started.</string>
+    <string name="projects_search_empty_title">No matching workspaces</string>
+    <string name="projects_search_empty_subtitle">Try a different project name, branch, or repository.</string>
+    <string name="projects_error_title">Could not load workspaces</string>
+    <string name="projects_error_retry">Retry</string>
+    <string name="projects_loading_label">Indexing local workspaces…</string>
+
+    <!-- Account & Connections Sheet -->
+    <string name="sheet_close_cd">Close sheet</string>
+    <string name="account_sheet_title">Account &amp; connections</string>
+    <string name="account_sheet_subtitle">Sign in only if you want sync. Local projects work without an account.</string>
+    <string name="account_continue_offline">Continue offline</string>
+    <string name="account_not_signed_in">You\'re not signed in to Codevean.</string>
+    <string name="account_signed_in_title">Signed in</string>
+    <string name="account_signed_in_github">Signed in with GitHub</string>
+    <string name="account_signed_in_google">Signed in with Google</string>
+    <string name="account_continue_with_github">Continue with GitHub</string>
+    <string name="account_continue_with_google">Continue with Google</string>
+    <string name="account_connecting">Connecting…</string>
+    <string name="account_connect_github_account">Connect GitHub account</string>
+    <string name="account_paste_pat_fallback">or paste Personal Access Token</string>
+    <string name="account_github_connected_badge">Connected</string>
+    <string name="account_github_ready_subtitle">Repos, Actions &amp; Codespaces ready</string>
+    <string name="account_github_not_linked_subtitle">Link GitHub to clone private repos, run Actions &amp; open Codespaces.</string>
+    <string name="account_manage_github">Manage</string>
+    <string name="account_sign_in">Sign in</string>
+    <string name="account_sign_out">Sign out</string>
+    <string name="account_section_connections">CONNECTIONS</string>
+    <string name="account_disconnect">Disconnect</string>
+    <string name="account_connect">Connect</string>
+    <string name="account_firebase_sync">Google / Firebase sync</string>
+    <string name="account_firebase_sync_subtitle">Sync settings and cloud quotas</string>
+    <string name="account_section_local_security">LOCAL SECURITY</string>
+    <string name="account_byok_title">BYOK API keys</string>
+    <string name="account_byok_subtitle">Stored locally in Android Keystore (encrypted)</string>
+    <string name="account_app_settings">App settings</string>
+
+    <!-- Create Project Sheet -->
+    <string name="create_sheet_title">Create a project</string>
+    <string name="create_sheet_subtitle">Start in a local workspace. No account required.</string>
+    <string name="sheet_tab_new_local">New Local Project</string>
+    <string name="sheet_tab_clone_github">Clone from GitHub</string>
+    <string name="create_label_template">LANGUAGE TEMPLATE</string>
+    <string name="create_label_project_name">PROJECT NAME</string>
+    <string name="create_label_workspace_path">WORKSPACE PATH</string>
+    <string name="create_cta">Create project</string>
+
+    <!-- Clone Repo Sheet -->
+    <string name="clone_sheet_title">Clone a repository</string>
+    <string name="clone_sheet_subtitle">Choose a repository and save a local working copy.</string>
+    <string name="clone_label_repository">REPOSITORY</string>
+    <string name="clone_label_branch">BRANCH</string>
+    <string name="clone_label_workspace_path">WORKSPACE PATH</string>
+    <string name="clone_cta">Clone repo</string>
+
+    <!-- Placeholder Tabs -->
+    <string name="placeholder_weave_title">Weave</string>
+    <string name="placeholder_weave_subtitle">Code editor, file explorer, diagnostics, and terminal for %1$s.</string>
+    <string name="placeholder_core_title">Core</string>
+    <string name="placeholder_core_subtitle">AI coding assistant and review workflow for %1$s.</string>
+    <string name="placeholder_tools_title">Tools</string>
+    <string name="placeholder_tools_subtitle">Connected services, GitHub CI/CD, API keys, and app settings.</string>
+    <string name="placeholder_active_workspace_label">ACTIVE WORKSPACE</string>
+    <string name="placeholder_batch_badge">Coming in next batch</string>
+    <string name="placeholder_back_to_projects">Back to Projects</string>
+
+    <!-- Workspace Overflow Actions & Dialogs -->
+    <string name="workspace_more_actions_cd">Workspace actions</string>
+    <string name="workspace_action_export_zip">Export Workspace ZIP</string>
+    <string name="workspace_action_delete">Delete</string>
+    <string name="workspace_delete_dialog_title">Delete workspace?</string>
+    <string name="workspace_delete_dialog_body">Permanently delete %1$s and its local files from this device?</string>
+    <string name="workspace_delete_confirm">Delete</string>
+    <string name="workspace_delete_cancel">Cancel</string>
+    <string name="clone_placeholder_url">https://github.com/owner/repo</string>
+    <string name="clone_cta_validate">Validate &amp; clone</string>
+    <string name="clone_cta_cloning">Cloning…</string>
+    <string name="clone_public_or_pat_hint">Public repos work directly · Add GitHub PAT in Tools for private repos</string>
+    <string name="create_cta_creating">Creating…</string>
+
+    <!-- Batch 2: Weave IDE -->
+    <string name="weave_open_files_cd">Open files explorer</string>
+    <string name="weave_back_to_editor_cd">Back to code editor</string>
+    <string name="weave_run_button">Run</string>
+    <string name="weave_save_cd">Save file</string>
+    <string name="weave_close_tab_cd">Close tab</string>
+    <string name="weave_no_file_open">No file open</string>
+    <string name="weave_browse_files">Browse files</string>
+    <string name="weave_empty_title">No active workspace</string>
+    <string name="weave_empty_subtitle">Create or select a project in Projects to edit files, run checks, and preview Web workspaces.</string>
+    <string name="weave_open_projects_cta">Open Projects</string>
+
+    <!-- Weave Files Explorer -->
+    <string name="weave_files_overline">WEAVE / PROJECT</string>
+    <string name="weave_files_title">Files</string>
+    <string name="weave_files_search_cd">Search workspace files</string>
+    <string name="weave_files_search_placeholder">Filter files…</string>
+    <string name="weave_new_file">New file</string>
+    <string name="weave_new_folder">New folder</string>
+    <string name="weave_dialog_new_file_title">New file</string>
+    <string name="weave_dialog_new_folder_title">New folder</string>
+    <string name="weave_dialog_rename_title">Rename entry</string>
+    <string name="weave_dialog_delete_title">Delete entry?</string>
+    <string name="weave_dialog_delete_body">Permanently delete %1$s from this workspace?</string>
+    <string name="weave_dialog_create">Create</string>
+    <string name="weave_dialog_rename">Rename</string>
+
+    <!-- Weave Terminal & Logs -->
+    <string name="weave_terminal_title">Terminal &amp; logs</string>
+    <string name="weave_terminal_tab_shell">Local shell</string>
+    <string name="weave_terminal_tab_build">Build logs</string>
+    <string name="weave_terminal_tab_problems">Problems</string>
+    <string name="weave_terminal_send_cd">Run shell command</string>
+    <string name="weave_build_logs_empty">No check logs yet. Tap Run to analyze the workspace.</string>
+    <string name="weave_problems_empty">0 problems across workspace files.</string>
+    <string name="weave_offline_local_label">Offline local</string>
+    <string name="weave_terminal_run_check">Run check</string>
+
+    <!-- Weave Run & Build -->
+    <string name="weave_run_build_title">Run &amp; build</string>
+    <string name="weave_run_tab_console">Console Output</string>
+    <string name="weave_run_tab_preview">Live Preview</string>
+    <string name="weave_run_status_running">Running local workspace check…</string>
+    <string name="weave_run_status_passed">Workspace check passed</string>
+    <string name="weave_run_status_failed">Issues found in workspace</string>
+    <string name="weave_run_status_idle">Ready to run check</string>
+    <string name="weave_run_stop">Stop check</string>
+    <string name="weave_run_rerun">Run check again</string>
+    <string name="weave_live_preview_label">LIVE WEB PREVIEW</string>
+    <string name="weave_local_summary_label">LOCAL WORKSPACE SUMMARY</string>
+    <string name="weave_native_build_note">Static syntax check runs locally on device. Full native compilation &amp; APK builds run via GitHub Actions CI (M4).</string>
+
+    <!-- Weave Commands Quick Access -->
+    <string name="weave_commands_title">Commands</string>
+    <string name="weave_commands_placeholder">Jump to file, symbol, or command…</string>
+    <string name="weave_commands_best_matches">BEST MATCHES</string>
+
+    <!-- Sora Editor Find & Replace + Accessory Bar -->
+    <string name="weave_find_replace_cd">Find and replace</string>
+    <string name="weave_toggle_replace_cd">Toggle replace field</string>
+    <string name="weave_find_placeholder">Find in file…</string>
+    <string name="weave_replace_placeholder">Replace with…</string>
+    <string name="weave_find_prev_cd">Previous match</string>
+    <string name="weave_find_next_cd">Next match</string>
+    <string name="weave_replace_one">Replace</string>
+    <string name="weave_replace_all">All</string>
+    <string name="weave_undo_cd">Undo</string>
+    <string name="weave_redo_cd">Redo</string>
+    <string name="weave_cursor_left_cd">Move cursor left</string>
+    <string name="weave_cursor_right_cd">Move cursor right</string>
+
+    <!-- Batch 3: Core AI -->
+    <string name="core_open_history_cd">Open chat history</string>
+    <string name="core_open_split_cd">Open Editor and Core split view</string>
+    <string name="core_new_chat_cd">Start new chat</string>
+    <string name="core_back_cd">Navigate back</string>
+    <string name="core_loading_label">Restoring Core session…</string>
+    <string name="core_empty_headline">What are you working on?</string>
+    <string name="core_empty_subtitle">Start a chat in %1$s.</string>
+    <string name="core_prompt_fix_diagnostic">Fix the editor diagnostic</string>
+    <string name="core_prompt_architecture">Architecture &amp; metrics</string>
+    <string name="core_prompt_debug_build">Run debug build</string>
+    <string name="core_error_retry">Retry</string>
+    <string name="core_error_check_key">Check Key</string>
+    <string name="core_read_allowed">Read allowed</string>
+    <string name="core_streaming_status">Core is streaming…</string>
+    <string name="core_composer_placeholder">Ask Core…</string>
+    <string name="core_attach_context_cd">Attach workspace context</string>
+    <string name="core_send_message_cd">Send message</string>
+    <string name="core_stop_streaming_cd">Stop streaming</string>
+
+    <!-- Core Write & Execute Gates -->
+    <string name="core_write_approval_needed">Write approval needed</string>
+    <string name="core_write_approval_title">Write approval</string>
+    <string name="core_review_edit">Review edit</string>
+    <string name="core_diff_unified">Unified</string>
+    <string name="core_diff_side_by_side">Side-by-side</string>
+    <string name="core_diff_before_label">BEFORE</string>
+    <string name="core_diff_proposed_label">PROPOSED</string>
+    <string name="core_diff_edit_proposed_label">EDIT PROPOSED HUNK</string>
+    <string name="core_review_empty">No pending edit hunk to review.</string>
+    <string name="core_action_accept">Accept</string>
+    <string name="core_action_reject">Reject</string>
+    <string name="core_action_edit">Edit</string>
+    <string name="core_action_preview">Preview</string>
+    <string name="core_gate_applied">Applied</string>
+    <string name="core_gate_rejected">Rejected</string>
+    <string name="core_explain_this_change">Explain this change</string>
+    <string name="core_explain_in_learn_mode">Explain in Learn mode</string>
+
+    <string name="core_execute_approval_title">Execute approval</string>
+    <string name="core_action_deny">Deny</string>
+    <string name="core_action_allow_session">Allow for session</string>
+    <string name="core_action_run_once">Run once</string>
+    <string name="core_exec_status_done">Ran via Termux</string>
+    <string name="core_exec_status_session">Allowed for session</string>
+    <string name="core_exec_status_denied">Denied</string>
+
+    <!-- Core Rich Blocks -->
+    <string name="core_copy_code_cd">Copy code</string>
+    <string name="core_copied_label">COPIED</string>
+    <string name="core_mermaid_label">MERMAID DIAGRAM</string>
+    <string name="core_mermaid_show_source">Source</string>
+    <string name="core_mermaid_show_diagram">Diagram</string>
+    <string name="core_mermaid_offline_fallback">OFFLINE FLOW PREVIEW</string>
+    <string name="core_quiz_label">CHECKPOINT QUIZ</string>
+    <string name="core_quiz_correct">CORRECT</string>
+    <string name="core_quiz_try_again">TRY AGAIN</string>
+
+    <!-- Core Split View -->
+    <string name="core_split_title">Editor + Core</string>
+    <string name="core_agent_drawer_overline">CORE  /  AGENT DRAWER</string>
+    <string name="core_split_headline">Fix this diagnostic</string>
+    <string name="core_split_default_body">NoteList exists in ui/components. I can import it in %1$s without changing the layout.</string>
+    <string name="core_expand_core">Expand Core</string>
+
+    <!-- Core Learn Mode -->
+    <string name="core_learn_overline">CORE  /  MENTOR</string>
+    <string name="core_learn_title">Learn mode</string>
+    <string name="core_learn_subtitle">Walk through the change before applying it.</string>
+    <string name="core_learn_pause_subtitle">Pause on generated changes</string>
+    <string name="core_learn_walkthrough_label">WALKTHROUGH</string>
+    <string name="core_learn_step_counter">Step %1$d of %2$d</string>
+    <string name="core_learn_back">Back</string>
+    <string name="core_learn_next_step">Next step ›</string>
+    <string name="core_learn_apply_edit">Apply edit</string>
+
+    <!-- Core History Drawer -->
+    <string name="core_drawer_title">Chat history</string>
+    <string name="core_drawer_search_placeholder">Search chats</string>
+    <string name="core_drawer_today">TODAY</string>
+    <string name="core_drawer_past_7_days">PAST 7 DAYS</string>
+    <string name="core_drawer_current_thread">Current thread · now</string>
+    <string name="core_drawer_no_matches">No matching threads.</string>
+    <string name="core_drawer_live_context">Live context</string>
+    <string name="core_drawer_byok_badge">BYOK</string>
+    <string name="core_drawer_byok_active">BYOK · Ready</string>
+    <string name="core_drawer_model_footer">%1$s · current thread</string>
+
+    <!-- Core Model & Permissions Sheet -->
+    <string name="core_model_sheet_title">Model &amp; permissions</string>
+    <string name="core_model_sheet_subtitle">Choose how Core works in %1$s.</string>
+    <string name="core_provider_section_label">PROVIDER</string>
+    <string name="core_model_section_label">MODEL</string>
+    <string name="core_model_current">Current model</string>
+    <string name="core_model_available">Available</string>
+    <string name="core_manage_local_keys">Manage local API keys</string>
+    <string name="core_key_stored_status">Key ••••%1$s</string>
+    <string name="core_key_not_set_status">No local key</string>
+    <string name="core_byok_keystore_note">Encrypted locally with AES-256-GCM in Android Keystore. Sent directly to %1$s for live SSE streaming.</string>
+    <string name="core_refresh_models_cd">Refresh available models</string>
+    <string name="core_byok_placeholder">AIza…</string>
+    <string name="core_byok_save">Save key</string>
+    <string name="core_byok_clear">Remove</string>
+    <string name="core_permission_section_label">PERMISSION MODE</string>
+    <string name="core_perm_default_title">Default</string>
+    <string name="core_perm_default_subtitle">Ask before edits and shell commands</string>
+    <string name="core_perm_auto_edit_title">Auto-Edit</string>
+    <string name="core_perm_auto_edit_subtitle">Apply edits automatically; ask before commands</string>
+    <string name="core_perm_read_only_title">Plan / Read-Only</string>
+    <string name="core_perm_read_only_subtitle">Inspect and plan without edits or execution</string>
+    <string name="core_done_cta">Done</string>
+
+    <!-- Batch 4: Tools Hub -->
+    <string name="tools_title">Tools</string>
+    <string name="tools_subtitle_format">%1$s · connected services</string>
+    <string name="tools_loading_label">Loading connected tools…</string>
+    <string name="tools_empty_title">No active workspace</string>
+    <string name="tools_empty_subtitle">Create or open a workspace in Projects to manage GitHub builds, issues, and models.</string>
+    <string name="tools_section_workspace">WORKSPACE</string>
+    <string name="tools_section_experimental">EXPERIMENTAL</string>
+    <string name="tools_section_app">APP</string>
+    <string name="tools_row_ai_brain_title">AI Brain &amp; API keys</string>
+    <string name="tools_row_github_title">GitHub &amp; CI/CD</string>
+    <string name="tools_row_runtime_title">Execution runtime</string>
+    <string name="tools_row_runtime_subtitle">Offline local · Cloud: Render or Firebase</string>
+    <string name="tools_row_issues_title">Issues &amp; milestones</string>
+    <string name="tools_row_app_settings_subtitle">Editor, appearance, and storage</string>
+    <string name="tools_row_keyboard_bar_title">Keyboard accessory bar</string>
+    <string name="tools_row_keyboard_bar_subtitle">Quick symbols, operators, and cursor keys</string>
+    <string name="tools_coming_in_v2_badge">Coming in v2</string>
+    <string name="tools_exp_lens_title">Lens · Video Studio</string>
+    <string name="tools_exp_lens_subtitle">Cloud video rendering</string>
+    <string name="tools_exp_live_screen_title">Live Screen Control</string>
+    <string name="tools_exp_live_screen_subtitle">Debug UI interaction · Off</string>
+    <string name="tools_exp_guided_vision_title">Guided Vision</string>
+    <string name="tools_exp_guided_vision_subtitle">On-screen guidance · Off</string>
+    <string name="tools_runtime_sheet_subtitle">Execution backends available for %1$s.</string>
+    <string name="tools_runtime_local_title">Offline local workspace</string>
+    <string name="tools_runtime_local_desc">Static diagnostics, file inspection, and sandboxed WebView previews run directly on device.</string>
+    <string name="tools_runtime_cloud_title">GitHub Codespaces &amp; Actions</string>
+    <string name="tools_runtime_cloud_desc">Remote Gradle builds, debug APK artifacts, and an interactive HTTPS Cloud Shell via GitHub.</string>
+    <string name="tools_runtime_termux_title">Termux RUN_COMMAND bridge</string>
+
+    <!-- Batch 4: AI Brain & API keys -->
+    <string name="tools_ai_brain_eyebrow">CONNECTED TOOLS / MODELS</string>
+    <string name="tools_ai_brain_subtitle">Choose the provider and model Core uses in %1$s.</string>
+    <string name="tools_ai_provider_label">AI PROVIDER</string>
+    <string name="tools_ai_base_url_label">OPENAI-COMPATIBLE BASE URL</string>
+    <string name="tools_ai_base_url_placeholder">https://api.deepseek.com/v1</string>
+    <string name="tools_ai_search_models_placeholder">Filter models (e.g. claude, gpt, deepseek)…</string>
+    <string name="tools_ai_custom_model_label">CUSTOM MODEL ID</string>
+    <string name="tools_ai_custom_model_placeholder">e.g. gemini-2.5-pro-preview</string>
+    <string name="tools_ai_save_selection">Save model selection</string>
+    <string name="tools_byok_section_label">BRING YOUR OWN KEY</string>
+    <string name="tools_byok_gemini_title">Gemini API key</string>
+    <string name="tools_byok_saved_key_label">SAVED KEY</string>
+    <string name="tools_byok_no_key_placeholder">Not configured</string>
+    <string name="tools_byok_privacy_note">Encrypted locally in Android Keystore (AES-256-GCM). Never printed or shared.</string>
+    <string name="tools_byok_add_key">Add key</string>
+    <string name="tools_byok_replace_key">Replace key</string>
+    <string name="tools_byok_remove_key">Remove key</string>
+    <string name="tools_byok_test_connection">Test connection</string>
+    <string name="tools_byok_testing">Testing connection…</string>
+    <string name="tools_byok_testing_hint">Querying %1$s /models…</string>
+    <string name="tools_byok_test_success">Verified · %1$d %2$s models reachable</string>
+
+    <!-- Batch 4: Issues & milestones -->
+    <string name="tools_issues_eyebrow">CONNECTED TOOLS / %1$s</string>
+    <string name="tools_issues_milestone_eyebrow">MILESTONE 01</string>
+    <string name="tools_issues_milestone_progress_format">%1$d of %2$d items complete</string>
+    <string name="tools_issues_checklist_label">PROJECT CHECKLIST</string>
+    <string name="tools_issues_empty_title">No issues logged yet</string>
+    <string name="tools_issues_filter_empty_title">No issues match this filter</string>
+    <string name="tools_issues_empty_subtitle">Add an issue linked to any workspace file and line number.</string>
+    <string name="tools_issues_add_cta">Add issue</string>
+    <string name="tools_issues_add_sheet_title">New workspace issue</string>
+    <string name="tools_issues_field_title">ISSUE TITLE</string>
+    <string name="tools_issues_field_title_placeholder">Fix missing import in MainScreen</string>
+    <string name="tools_issues_quick_pick_file">WORKSPACE FILES</string>
+    <string name="tools_issues_field_file">LINKED FILE</string>
+    <string name="tools_issues_field_line">LINE</string>
+    <string name="tools_issues_field_milestone">MILESTONE</string>
+    <string name="tools_issues_save_cta">Save issue</string>
+    <string name="tools_issues_jump_cd">Jump to file in Weave</string>
+
+    <!-- Batch 4: GitHub & builds -->
+    <string name="tools_github_eyebrow">CONNECTED TOOLS / GITHUB</string>
+    <string name="tools_github_title">GitHub &amp; builds</string>
+    <string name="tools_github_history_cd">Build history</string>
+    <string name="tools_github_switch_branch">Switch branch</string>
+    <string name="tools_github_sync_now">Sync now</string>
+    <string name="tools_github_actions_label">GITHUB ACTIONS</string>
+    <string name="tools_github_actions_preview_tag">GitHub REST</string>
+    <string name="tools_github_actions_live_tag">Connected</string>
+    <string name="tools_github_actions_connect_tag">Link repo + PAT</string>
+    <string name="tools_github_download_apk">Download APK</string>
+    <string name="tools_github_downloading_apk">Downloading…</string>
+    <string name="tools_github_run_actions">Run Actions</string>
+    <string name="tools_github_triggering_build">Dispatching…</string>
+    <string name="tools_github_syncing">Syncing…</string>
+    <string name="tools_github_pushing">Pushing…</string>
+    <string name="tools_github_open_cloud_shell">Open Cloud Shell</string>
+    <string name="tools_github_starting_cloud_shell">Starting Codespace…</string>
+    <string name="tools_github_link_repo">Link repo</string>
+    <string name="tools_github_change_repo">Change repo</string>
+    <string name="tools_github_no_repos_found">No repositories returned yet. Check your GitHub PAT Contents permission and tap Sync now.</string>
+    <string name="tools_github_pat_title">GitHub Fine-Grained PAT</string>
+    <string name="tools_github_pat_not_set">Not configured (encrypted in Keystore)</string>
+    <string name="tools_github_add_pat">Add PAT</string>
+    <string name="tools_github_pat_input_label">GITHUB PERSONAL ACCESS TOKEN</string>
+    <string name="tools_github_pat_placeholder">github_pat_… or ghp_…</string>
+    <string name="tools_github_pat_scopes_hint">Stored encrypted via AES-256-GCM in Android Keystore. Required scopes: Contents (Read/Write), Actions (Read/Write), Codespaces.</string>
+    <string name="tools_github_conflict_title">PULL / SYNC REQUIRED</string>
+    <string name="tools_github_notice_title">GITHUB STATUS</string>
+    <string name="tools_github_auth_expired_title">GITHUB SESSION EXPIRED</string>
+    <string name="tools_github_reconnect_cta">Reconnect GitHub</string>
+    <string name="tools_github_reconnecting">Reconnecting…</string>
+    <string name="tools_github_commit_section">COMMIT &amp; PUSH</string>
+    <string name="tools_github_clean_tree">Working tree is clean.</string>
+    <string name="tools_github_view_diff">Diff</string>
+    <string name="tools_github_commit_message_label">COMMIT MESSAGE</string>
+    <string name="tools_github_commit_placeholder">Describe your changes…</string>
+    <string name="tools_github_commit_push_cta">Commit &amp; push</string>
+
+    <!-- Cloud Shell WebView Sheet -->
+    <string name="cloud_shell_sheet_title">GitHub Codespaces</string>
+    <string name="cloud_shell_reload_cd">Reload Cloud Shell</string>
+    <string name="cloud_shell_stop_codespace">Stop Codespace</string>
+    <string name="cloud_shell_untrusted_url">Blocked non-HTTPS or untrusted Codespace URL.</string>
+
+    <!-- Batch 4: App Settings & Keyboard Accessory -->
+    <string name="settings_section_editor">EDITOR</string>
+    <string name="settings_font_size_title">Font size</string>
+    <string name="settings_font_size_subtitle">Applied live in Weave Sora editor</string>
+    <string name="settings_font_decrease_cd">Decrease font size</string>
+    <string name="settings_font_increase_cd">Increase font size</string>
+    <string name="settings_tab_width_title">Tab width</string>
+    <string name="settings_tab_width_subtitle">Spaces inserted per indent</string>
+    <string name="settings_word_wrap_title">Word wrap</string>
+    <string name="settings_word_wrap_subtitle">Wrap long lines in Weave</string>
+    <string name="settings_auto_save_title">Auto-save</string>
+    <string name="settings_auto_save_subtitle">Persist open buffers automatically</string>
+    <string name="settings_section_appearance">APPEARANCE</string>
+    <string name="settings_theme_title">Theme</string>
+    <string name="settings_theme_subtitle">Carbon OLED high-contrast surface</string>
+    <string name="settings_theme_oled">OLED Black</string>
+    <string name="settings_theme_dark">Dark</string>
+    <string name="settings_section_storage">STORAGE &amp; OFFLINE ENGINE</string>
+    <string name="settings_cache_title">Offline engine cache</string>
+    <string name="settings_cache_subtitle">Temporary build &amp; parser cache only. Project files are never deleted.</string>
+    <string name="settings_clear_cache_cta">Clear cache</string>
+    <string name="settings_clearing_cache">Clearing cache…</string>
+
+    <string name="keyboard_accessory_description">Choose what appears above the Android keyboard in Weave.</string>
+    <string name="keyboard_accessory_preview_label">ACCESSORY PREVIEW</string>
+    <string name="keyboard_accessory_preview_empty">All optional controls hidden (Save remains available).</string>
+    <string name="keyboard_accessory_visible_controls">VISIBLE CONTROLS</string>
+    <string name="keyboard_control_paired_title">Paired symbols</string>
+    <string name="keyboard_control_operators_title">Quick operators</string>
+    <string name="keyboard_control_tab_title">Tab key</string>
+    <string name="keyboard_control_undo_redo_title">Undo and redo</string>
+    <string name="keyboard_control_cursor_title">Cursor controls</string>
+    <string name="keyboard_control_extra_title">Extra symbols</string>
+
+    <!-- Batch 4: Honest Run & APK Ready Sheet -->
+    <string name="run_sheet_tab_apk_ready">APK Ready</string>
+    <string name="run_sheet_building_apk">Building debug APK…</string>
+    <string name="run_sheet_apk_ready_status">Debug APK ready</string>
+    <string name="run_sheet_web_ready">Web preview ready</string>
+    <string name="run_sheet_stop_build">Stop build</string>
+    <string name="run_sheet_apk_summary_eyebrow">APK BUILD SUMMARY</string>
+    <string name="run_sheet_meta_package">Package</string>
+    <string name="run_sheet_meta_version">Version</string>
+    <string name="run_sheet_meta_size">Artifact</string>
+    <string name="run_sheet_meta_duration">Duration</string>
+    <string name="run_sheet_apk_honest_note">Local static checks passed. Link a GitHub repository and add a Fine-Grained PAT in Tools -&gt; GitHub &amp; builds to run Android CI and download signed debug APKs.</string>
+    <string name="run_sheet_apk_downloaded_note">Debug APK extracted from GitHub Actions into app cache. Tap Install Debug APK to launch Android Package Installer via FileProvider.</string>
+    <string name="run_sheet_install_apk_cta">Install Debug APK</string>
+    <string name="run_sheet_share_apk_cta">Share APK</string>
+    <string name="run_sheet_view_logs_cta">View Build Logs</string>
+</resources>

@@ -1,0 +1,108 @@
+package com.example.core.data.local
+
+import androidx.room.Dao
+import androidx.room.Delete
+import androidx.room.Insert
+import androidx.room.OnConflictStrategy
+import androidx.room.Query
+import kotlinx.coroutines.flow.Flow
+
+@Dao
+interface ProjectDao {
+
+    @Query("SELECT * FROM projects ORDER BY last_opened_at DESC, created_at DESC")
+    fun observeAll(): Flow<List<ProjectEntity>>
+
+    @Query("SELECT * FROM projects ORDER BY last_opened_at DESC LIMIT 1")
+    fun observeRecent(): Flow<ProjectEntity?>
+
+    @Query(
+        """
+        SELECT * FROM projects
+        WHERE name LIKE '%' || :query || '%'
+           OR branch LIKE '%' || :query || '%'
+           OR COALESCE(remote_slug, '') LIKE '%' || :query || '%'
+           OR template_id LIKE '%' || :query || '%'
+        ORDER BY last_opened_at DESC
+        """
+    )
+    fun searchByName(query: String): Flow<List<ProjectEntity>>
+
+    @Query("SELECT * FROM projects WHERE id = :id LIMIT 1")
+    suspend fun getById(id: String): ProjectEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insert(project: ProjectEntity)
+
+    @Query("UPDATE projects SET last_opened_at = :timestamp WHERE id = :id")
+    suspend fun updateLastOpened(id: String, timestamp: Long)
+
+    @Query("UPDATE projects SET branch = :branch WHERE id = :id")
+    suspend fun updateBranch(id: String, branch: String)
+
+    @Query("UPDATE projects SET remote_slug = :remoteSlug, source = :source, branch = :branch WHERE id = :id")
+    suspend fun updateRemoteLink(id: String, remoteSlug: String, source: String, branch: String)
+
+    @Delete
+    suspend fun delete(project: ProjectEntity)
+
+    @Query("DELETE FROM projects WHERE id = :id")
+    suspend fun deleteById(id: String)
+}
+
+@Dao
+interface ChatSessionDao {
+
+    @Query("SELECT * FROM chat_sessions WHERE project_id = :projectId ORDER BY updated_at DESC")
+    fun observeByProject(projectId: String): Flow<List<ChatSessionEntity>>
+
+    @Query("SELECT * FROM chat_sessions WHERE id = :sessionId LIMIT 1")
+    suspend fun getById(sessionId: String): ChatSessionEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insert(session: ChatSessionEntity)
+
+    @Query("UPDATE chat_sessions SET updated_at = :timestamp WHERE id = :sessionId")
+    suspend fun touch(sessionId: String, timestamp: Long)
+
+    @Query("UPDATE chat_sessions SET title = :title, model_id = :modelId, updated_at = :timestamp WHERE id = :sessionId")
+    suspend fun updateMetadata(sessionId: String, title: String, modelId: String, timestamp: Long)
+
+    @Query("DELETE FROM chat_sessions WHERE id = :sessionId")
+    suspend fun deleteById(sessionId: String)
+}
+
+@Dao
+interface ChatMessageDao {
+
+    @Query("SELECT * FROM chat_messages WHERE session_id = :sessionId ORDER BY created_at ASC")
+    fun observeBySession(sessionId: String): Flow<List<ChatMessageEntity>>
+
+    @Query("SELECT * FROM chat_messages WHERE session_id = :sessionId ORDER BY created_at ASC")
+    suspend fun getBySessionOnce(sessionId: String): List<ChatMessageEntity>
+
+    @Query("SELECT COALESCE(SUM(token_count), 0) FROM chat_messages WHERE session_id = :sessionId")
+    suspend fun sumTokensBySession(sessionId: String): Int
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insert(message: ChatMessageEntity)
+
+    @Query("DELETE FROM chat_messages WHERE session_id = :sessionId")
+    suspend fun clearSession(sessionId: String)
+}
+
+@Dao
+interface IssueDao {
+
+    @Query("SELECT * FROM issues WHERE project_id = :projectId ORDER BY is_done ASC, updated_at DESC")
+    fun observeByProject(projectId: String): Flow<List<IssueEntity>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insert(issue: IssueEntity)
+
+    @Query("UPDATE issues SET is_done = :isDone, updated_at = :updatedAt WHERE id = :issueId")
+    suspend fun setDone(issueId: String, isDone: Boolean, updatedAt: Long)
+
+    @Query("DELETE FROM issues WHERE id = :issueId")
+    suspend fun deleteById(issueId: String)
+}

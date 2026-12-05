@@ -1,0 +1,561 @@
+package com.example.feature.weave
+
+import android.graphics.Typeface
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.Stable
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.content.res.ResourcesCompat
+import com.example.R
+import com.example.core.data.preferences.CodeveanSettings
+import io.github.rosemoe.sora.event.ContentChangeEvent
+import io.github.rosemoe.sora.event.SelectionChangeEvent
+import io.github.rosemoe.sora.lang.EmptyLanguage
+import io.github.rosemoe.sora.lang.Language
+import io.github.rosemoe.sora.lang.analysis.AnalyzeManager
+import io.github.rosemoe.sora.lang.analysis.SimpleAnalyzeManager
+import io.github.rosemoe.sora.lang.diagnostic.DiagnosticRegion
+import io.github.rosemoe.sora.lang.diagnostic.DiagnosticsContainer
+import io.github.rosemoe.sora.lang.styling.MappedSpans
+import io.github.rosemoe.sora.lang.styling.Styles
+import io.github.rosemoe.sora.lang.styling.TextStyle
+import io.github.rosemoe.sora.widget.CodeEditor
+import io.github.rosemoe.sora.widget.EditorSearcher
+import io.github.rosemoe.sora.widget.SelectionMovement
+import io.github.rosemoe.sora.widget.schemes.EditorColorScheme
+
+/**
+ * Imperative bridge over Sora [CodeEditor] for KeyboardAccessoryBar, FindReplaceBar,
+ * tab buffer swapping (preserving per-tab scroll & cursor), and Problems jumpToLine.
+ */
+@Stable
+class SoraEditorController {
+
+    private var editor: CodeEditor? = null
+    private var activeTabKey: String? = null
+    private var activeLanguage: EditorLanguage? = null
+    private var isSwappingBuffer: Boolean = false
+
+    private val savedScrollByTab = mutableMapOf<String, Pair<Int, Int>>()
+    private val savedCursorByTab = mutableMapOf<String, Pair<Int, Int>>()
+
+    internal fun attach(codeEditor: CodeEditor) {
+        editor = codeEditor
+    }
+
+    internal fun isIgnoringContentEvents(): Boolean = isSwappingBuffer
+
+    internal fun detachAndRelease() {
+        val current = editor
+        editor = null
+        activeTabKey = null
+        activeLanguage = null
+        runCatching { current?.searcher?.stopSearch() }
+        runCatching { current?.release() }
+    }
+
+    /**
+     * Switches the editor buffer cleanly to [tabKey] without triggering false dirty events,
+     * preserving scroll and cursor coordinates per open file tab.
+     */
+    fun bindTabBuffer(
+        tabKey: String,
+        content: String,
+        language: EditorLanguage
+    ) {
+        val ed = editor ?: return
+        val previousKey = activeTabKey
+        if (previousKey != null && previousKey != tabKey) {
+            savedScrollByTab[previousKey] = ed.offsetX to ed.offsetY
+            savedCursorByTab[previousKey] = ed.cursor.leftLine to ed.cursor.leftColumn
+        }
+
+        if (activeLanguage != language) {
+            activeLanguage = language
+            ed.setEditorLanguage(createSoraLanguage(language))
+        }
+
+        val needsTextReplace = previousKey != tabKey || ed.text.toString() != content
+        if (needsTextReplace) {
+            if (previousKey == tabKey) {
+                savedScrollByTab[tabKey] = ed.offsetX to ed.offsetY
+                savedCursorByTab[tabKey] = ed.cursor.leftLine to ed.cursor.leftColumn
+            }
+            isSwappingBuffer = true
+            try {
+                ed.setText(content)
+                val savedCursor = savedCursorByTab[tabKey]
+                if (savedCursor != null) {
+                    val lineCount = ed.text.lineCount.coerceAtLeast(1)
+                    val safeLine = savedCursor.first.coerceIn(0, lineCount - 1)
+                    val safeCol = savedCursor.second.coerceIn(0, ed.text.getColumnCount(safeLine))
+                    ed.setSelection(safeLine, safeCol)
+                }
+                val savedScroll = savedScrollByTab[tabKey]
+                if (savedScroll != null) {
+                    ed.post {
+                        runCatching {
+                            ed.scroller.startScroll(
+                                ed.offsetX,
+                                ed.offsetY,
+                                savedScroll.first - ed.offsetX,
+                                savedScroll.second - ed.offsetY,
+                                0
+                            )
+                            ed.invalidate()
+                        }
+                    }
+                }
+            } finally {
+                isSwappingBuffer = false
+            }
+        }
+        activeTabKey = tabKey
+    }
+
+    /**
+     * Applies static diagnostics as native Sora red error squiggles (#FF2A3C).
+     */
+    fun applyDiagnostics(diagnostics: List<CodeDiagnostic>) {
+        val ed = editor ?: return
+        val text = ed.text
+        val container = DiagnosticsContainer()
+        val lineCount = text.lineCount
+        diagnostics.forEach { diag ->
+            val zeroLine = (diag.line - 1).coerceIn(0, (lineCount - 1).coerceAtLeast(0))
+            val lineLen = text.getColumnCount(zeroLine)
+            val startCol = (diag.column - 1).coerceIn(0, lineLen)
+            val startIndex = text.getCharIndex(zeroLine, startCol)
+            val endCol = (startCol + 4).coerceAtMost(lineLen).coerceAtLeast(startCol)
+            var endIndex = text.getCharIndex(zeroLine, endCol)
+            if (endIndex <= startIndex && startIndex < text.length) {
+                endIndex = (startIndex + 1).coerceAtMost(text.length)
+            }
+            if (endIndex > startIndex) {
+                container.addDiagnostic(
+                    DiagnosticRegion(
+                        startIndex,
+                        endIndex,
+                        DiagnosticRegion.SEVERITY_ERROR
+                    )
+                )
+            }
+        }
+        ed.diagnostics = container
+    }
+
+    /**
+     * Moves cursor to 1-based [line] and [column] and scrolls the editor smoothly into view.
+     */
+    fun jumpToLine(line: Int, column: Int = 1) {
+        val ed = editor ?: return
+        val lineCount = ed.text.lineCount.coerceAtLeast(1)
+        val zeroLine = (line - 1).coerceIn(0, lineCount - 1)
+        val maxCol = ed.text.getColumnCount(zeroLine)
+        val zeroCol = (column - 1).coerceIn(0, maxCol)
+        ed.setSelection(zeroLine, zeroCol)
+        ed.ensurePositionVisible(zeroLine, zeroCol)
+        ed.requestFocus()
+    }
+
+    // --- KeyboardAccessoryBar operations ---
+
+    fun insertAccessoryToken(token: String, tabWidth: Int) {
+        val ed = editor ?: return
+        when (token) {
+            "TAB" -> ed.insertText(" ".repeat(tabWidth.coerceIn(2, 8)), tabWidth.coerceIn(2, 8))
+            "()" -> ed.insertText("()", 1)
+            "{}" -> ed.insertText("{}", 1)
+            "[]" -> ed.insertText("[]", 1)
+            "\"\"" -> ed.insertText("\"\"", 1)
+            else -> ed.insertText(token, token.length)
+        }
+        ed.requestFocus()
+    }
+
+    fun moveCursorLeft() {
+        editor?.moveSelection(SelectionMovement.LEFT)
+    }
+
+    fun moveCursorRight() {
+        editor?.moveSelection(SelectionMovement.RIGHT)
+    }
+
+    fun undo() {
+        val ed = editor ?: return
+        if (ed.canUndo()) ed.undo()
+    }
+
+    fun redo() {
+        val ed = editor ?: return
+        if (ed.canRedo()) ed.redo()
+    }
+
+    // --- FindReplaceBar operations via Sora native EditorSearcher ---
+
+    fun search(query: String, caseSensitive: Boolean = false, useRegex: Boolean = false) {
+        val ed = editor ?: return
+        if (query.isEmpty()) {
+            ed.searcher.stopSearch()
+            return
+        }
+        runCatching {
+            val options = EditorSearcher.SearchOptions(
+                /* ignoreCase = */ !caseSensitive,
+                /* useRegex = */ useRegex
+            )
+            ed.searcher.search(query, options)
+        }
+    }
+
+    fun stopSearch() {
+        runCatching { editor?.searcher?.stopSearch() }
+    }
+
+    fun findNext() {
+        val ed = editor ?: return
+        if (ed.searcher.hasQuery()) {
+            runCatching { ed.searcher.gotoNext() }
+        }
+    }
+
+    fun findPrevious() {
+        val ed = editor ?: return
+        if (ed.searcher.hasQuery()) {
+            runCatching { ed.searcher.gotoPrevious() }
+        }
+    }
+
+    fun replaceCurrent(replacement: String) {
+        val ed = editor ?: return
+        if (ed.searcher.hasQuery()) {
+            runCatching { ed.searcher.replaceThis(replacement) }
+        }
+    }
+
+    fun replaceAll(replacement: String) {
+        val ed = editor ?: return
+        if (ed.searcher.hasQuery()) {
+            runCatching { ed.searcher.replaceAll(replacement) }
+        }
+    }
+}
+
+@Composable
+fun rememberSoraEditorController(): SoraEditorController = remember { SoraEditorController() }
+
+/**
+ * Composable host for Sora [CodeEditor] with Carbon + Red Dot theme, Roboto Mono typeface,
+ * live SettingsRepository configuration, zero-crash syntax highlighting, and leak-free disposal.
+ */
+@Composable
+fun SoraEditorHost(
+    controller: SoraEditorController,
+    tabKey: String,
+    content: String,
+    language: EditorLanguage,
+    settings: CodeveanSettings,
+    diagnostics: List<CodeDiagnostic>,
+    pendingJump: JumpToLineRequest?,
+    onJumpConsumed: () -> Unit,
+    onContentChanged: (String) -> Unit,
+    onCursorChanged: (line: Int, column: Int) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val latestOnContentChanged = rememberUpdatedState(onContentChanged)
+    val latestOnCursorChanged = rememberUpdatedState(onCursorChanged)
+
+    DisposableEffect(Unit) {
+        onDispose {
+            controller.detachAndRelease()
+        }
+    }
+
+    AndroidView(
+        modifier = modifier.fillMaxSize(),
+        factory = { context ->
+            val monoTypeface = ResourcesCompat.getFont(context, R.font.roboto_mono)
+                ?: Typeface.MONOSPACE
+            CodeEditor(context).apply {
+                colorScheme = CodeveanEditorColorScheme()
+                typefaceText = monoTypeface
+                typefaceLineNumber = monoTypeface
+                setTextSize(settings.editorFontSizeSp.toFloat())
+                tabWidth = settings.tabWidth
+                isWordwrap = settings.wordWrap
+                isLineNumberEnabled = true
+                setPinLineNumber(true)
+                isHighlightCurrentLine = true
+                isHighlightBracketPair = true
+                nonPrintablePaintingFlags = 0
+                setLineSpacing(2f, 1.25f)
+
+                subscribeEvent(ContentChangeEvent::class.java) { _, _ ->
+                    if (!controller.isIgnoringContentEvents()) {
+                        latestOnContentChanged.value(text.toString())
+                    }
+                }
+                subscribeEvent(SelectionChangeEvent::class.java) { event, _ ->
+                    latestOnCursorChanged.value(
+                        event.left.line + 1,
+                        event.left.column + 1
+                    )
+                }
+
+                controller.attach(this)
+                controller.bindTabBuffer(tabKey, content, language)
+                controller.applyDiagnostics(diagnostics)
+            }
+        },
+        update = { editor ->
+            editor.setTextSize(settings.editorFontSizeSp.toFloat())
+            if (editor.tabWidth != settings.tabWidth) {
+                editor.tabWidth = settings.tabWidth
+            }
+            if (editor.isWordwrap != settings.wordWrap) {
+                editor.isWordwrap = settings.wordWrap
+            }
+            controller.bindTabBuffer(tabKey, content, language)
+            controller.applyDiagnostics(diagnostics)
+        }
+    )
+
+    LaunchedEffect(pendingJump?.requestId, tabKey) {
+        val jump = pendingJump ?: return@LaunchedEffect
+        if (jump.filePath == tabKey) {
+            controller.jumpToLine(jump.line, jump.column)
+            onJumpConsumed()
+        }
+    }
+}
+
+/**
+ * Lightweight, zero-crash Sora [Language] implementation using [SimpleAnalyzeManager].
+ * Never depends on external TextMate JSON/tmLanguage asset bundles that could crash at runtime.
+ */
+private fun createSoraLanguage(language: EditorLanguage): Language {
+    if (language == EditorLanguage.PLAIN || language == EditorLanguage.MARKDOWN) {
+        return EmptyLanguage()
+    }
+    return CodeveanRegexLanguage(language)
+}
+
+private class CodeveanRegexLanguage(
+    private val language: EditorLanguage
+) : EmptyLanguage() {
+
+    private val analyzer = CodeveanSimpleAnalyzeManager(language)
+
+    override fun getAnalyzeManager(): AnalyzeManager = analyzer
+
+    override fun getInterruptionLevel(): Int = Language.INTERRUPTION_LEVEL_SLIGHT
+}
+
+private class CodeveanSimpleAnalyzeManager(
+    private val language: EditorLanguage
+) : SimpleAnalyzeManager<Unit>() {
+
+    override fun analyze(text: StringBuilder, delegate: Delegate<Unit>): Styles {
+        val styles = Styles()
+        val spansBuilder = MappedSpans.Builder()
+        val lines = text.toString().split('\n')
+
+        val keywords = keywordsFor(language)
+        val normalStyle = TextStyle.makeStyle(EditorColorScheme.TEXT_NORMAL)
+        val keywordStyle = TextStyle.makeStyle(EditorColorScheme.KEYWORD, 0, false, false, false)
+        val stringStyle = TextStyle.makeStyle(EditorColorScheme.LITERAL)
+        val commentStyle = TextStyle.makeStyle(EditorColorScheme.COMMENT)
+        val htmlTagStyle = TextStyle.makeStyle(EditorColorScheme.HTML_TAG)
+
+        var inBlockComment = false
+
+        for (lineIdx in lines.indices) {
+            if (delegate.isCancelled) break
+            val line = lines[lineIdx]
+            if (line.isEmpty()) {
+                spansBuilder.addNormalIfNull()
+                continue
+            }
+
+            // Track color style per character column for deterministic non-overlapping spans
+            val colStyles = LongArray(line.length) { normalStyle }
+
+            if (language == EditorLanguage.HTML) {
+                HTML_TAG_REGEX.findAll(line).forEach { m ->
+                    fillRange(colStyles, m.range, htmlTagStyle)
+                }
+            }
+
+            if (keywords.isNotEmpty()) {
+                WORD_REGEX.findAll(line).forEach { m ->
+                    if (m.value in keywords) {
+                        fillRange(colStyles, m.range, keywordStyle)
+                    }
+                }
+            }
+
+            ANNOTATION_REGEX.findAll(line).forEach { m ->
+                fillRange(colStyles, m.range, keywordStyle)
+            }
+
+            STRING_REGEX.findAll(line).forEach { m ->
+                fillRange(colStyles, m.range, stringStyle)
+            }
+
+            // Line comments & block comments override earlier tokens
+            if (language == EditorLanguage.PYTHON) {
+                val hashIdx = findUnquotedCommentStart(line, "#")
+                if (hashIdx >= 0) {
+                    fillRange(colStyles, hashIdx until line.length, commentStyle)
+                }
+            } else if (language == EditorLanguage.HTML) {
+                HTML_COMMENT_REGEX.findAll(line).forEach { m ->
+                    fillRange(colStyles, m.range, commentStyle)
+                }
+            } else {
+                var pos = 0
+                if (inBlockComment) {
+                    val endIdx = line.indexOf("*/")
+                    if (endIdx >= 0) {
+                        fillRange(colStyles, 0 until (endIdx + 2), commentStyle)
+                        inBlockComment = false
+                        pos = endIdx + 2
+                    } else {
+                        fillRange(colStyles, 0 until line.length, commentStyle)
+                        pos = line.length
+                    }
+                }
+                while (pos < line.length) {
+                    val slashSlash = line.indexOf("//", pos)
+                    val slashStar = line.indexOf("/*", pos)
+                    if (slashSlash >= 0 && (slashStar < 0 || slashSlash < slashStar)) {
+                        val safeSlash = findUnquotedCommentStart(line, "//")
+                        if (safeSlash >= pos) {
+                            fillRange(colStyles, safeSlash until line.length, commentStyle)
+                        }
+                        break
+                    } else if (slashStar >= 0) {
+                        val endStar = line.indexOf("*/", slashStar + 2)
+                        if (endStar >= 0) {
+                            fillRange(colStyles, slashStar until (endStar + 2), commentStyle)
+                            pos = endStar + 2
+                        } else {
+                            fillRange(colStyles, slashStar until line.length, commentStyle)
+                            inBlockComment = true
+                            break
+                        }
+                    } else {
+                        break
+                    }
+                }
+            }
+
+            // Emit compact merged spans for this line
+            var runStart = 0
+            var currentStyle = colStyles[0]
+            spansBuilder.addIfNeeded(lineIdx, 0, currentStyle)
+            for (c in 1 until colStyles.size) {
+                if (colStyles[c] != currentStyle) {
+                    runStart = c
+                    currentStyle = colStyles[c]
+                    spansBuilder.addIfNeeded(lineIdx, runStart, currentStyle)
+                }
+            }
+        }
+
+        spansBuilder.determine(lines.size)
+        styles.spans = spansBuilder.build()
+        return styles
+    }
+
+    private fun fillRange(array: LongArray, range: IntRange, style: Long) {
+        val start = range.first.coerceAtLeast(0)
+        val end = range.last.coerceAtMost(array.lastIndex)
+        for (i in start..end) {
+            array[i] = style
+        }
+    }
+
+    private fun findUnquotedCommentStart(line: String, marker: String): Int {
+        var inDouble = false
+        var inSingle = false
+        var escaped = false
+        for (i in line.indices) {
+            val ch = line[i]
+            if (escaped) {
+                escaped = false
+                continue
+            }
+            if (ch == '\\' && (inDouble || inSingle)) {
+                escaped = true
+                continue
+            }
+            if (ch == '"' && !inSingle) {
+                inDouble = !inDouble
+                continue
+            }
+            if (ch == '\'' && !inDouble) {
+                inSingle = !inSingle
+                continue
+            }
+            if (!inDouble && !inSingle && line.startsWith(marker, i)) {
+                return i
+            }
+        }
+        return -1
+    }
+
+    companion object {
+        private val WORD_REGEX = Regex("\\b[A-Za-z_][A-Za-z0-9_]*\\b")
+        private val ANNOTATION_REGEX = Regex("@[A-Za-z_][A-Za-z0-9_]*")
+        private val STRING_REGEX = Regex("\"(?:\\\\.|[^\"\\\\\\n])*\"|'(?:\\\\.|[^'\\\\\\n])*'")
+        private val HTML_TAG_REGEX = Regex("</?[A-Za-z][A-Za-z0-9-]*|/?\\s*>")
+        private val HTML_COMMENT_REGEX = Regex("<!--[\\s\\S]*?-->")
+
+        private val KOTLIN_KEYWORDS = setOf(
+            "package", "import", "fun", "val", "var", "class", "interface", "object",
+            "data", "sealed", "enum", "private", "public", "internal", "protected",
+            "override", "return", "if", "else", "when", "for", "while", "true", "false",
+            "null", "suspend", "companion", "const", "typealias", "in", "is", "as", "by",
+            "String", "Int", "Long", "Boolean", "Float", "Double", "Unit", "List", "Map", "Set"
+        )
+
+        private val C_KEYWORDS = setOf(
+            "include", "define", "int", "void", "char", "float", "double", "long",
+            "unsigned", "signed", "struct", "typedef", "enum", "const", "static",
+            "return", "if", "else", "for", "while", "switch", "case", "break", "sizeof"
+        )
+
+        private val PYTHON_KEYWORDS = setOf(
+            "def", "class", "import", "from", "as", "return", "if", "elif", "else",
+            "for", "while", "in", "not", "and", "or", "True", "False", "None",
+            "with", "try", "except", "finally", "async", "await", "pass", "yield",
+            "str", "int", "float", "bool", "list", "dict"
+        )
+
+        private val JS_KEYWORDS = setOf(
+            "const", "let", "var", "function", "return", "if", "else", "for", "while",
+            "export", "import", "from", "default", "class", "new", "async", "await",
+            "true", "false", "null", "undefined", "document", "window"
+        )
+
+        private val CSS_KEYWORDS = setOf(
+            "root", "body", "main", "button", "display", "grid", "flex", "color",
+            "background", "border", "padding", "margin", "font", "cursor"
+        )
+
+        private fun keywordsFor(language: EditorLanguage): Set<String> = when (language) {
+            EditorLanguage.KOTLIN -> KOTLIN_KEYWORDS
+            EditorLanguage.C -> C_KEYWORDS
+            EditorLanguage.PYTHON -> PYTHON_KEYWORDS
+            EditorLanguage.JAVASCRIPT -> JS_KEYWORDS
+            EditorLanguage.CSS -> CSS_KEYWORDS
+            else -> emptySet()
+        }
+    }
+}

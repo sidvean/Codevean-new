@@ -1,0 +1,6 @@
+{
+  "name": "Codevean",
+  "description": "Native mobile IDE for Kotlin, C, Python, and Web workspaces with offline local builds and AI-assisted editing.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

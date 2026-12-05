@@ -1,0 +1,235 @@
+package com.example.feature.weave
+
+import com.example.core.data.preferences.CodeveanSettings
+import com.example.core.data.workspace.WorkspaceFileNode
+import com.example.feature.projects.WorkspaceProject
+
+enum class EditorLanguage(val displayName: String) {
+    KOTLIN("Kotlin"),
+    C("C"),
+    PYTHON("Python"),
+    HTML("HTML"),
+    CSS("CSS"),
+    JAVASCRIPT("JavaScript"),
+    MARKDOWN("Markdown"),
+    PLAIN("Text");
+
+    companion object {
+        fun fromPath(path: String): EditorLanguage =
+            when (path.substringAfterLast('.', "").lowercase()) {
+                "kt", "kts" -> KOTLIN
+                "c", "h" -> C
+                "py" -> PYTHON
+                "html", "htm" -> HTML
+                "css" -> CSS
+                "js", "mjs", "ts" -> JAVASCRIPT
+                "md" -> MARKDOWN
+                else -> PLAIN
+            }
+    }
+}
+
+data class CodeDiagnostic(
+    val filePath: String,
+    val line: Int,
+    val column: Int,
+    val message: String
+)
+
+data class CodeSymbol(
+    val name: String,
+    val kind: String,
+    val filePath: String,
+    val line: Int
+)
+
+data class JumpToLineRequest(
+    val filePath: String,
+    val line: Int,
+    val column: Int = 1,
+    val requestId: Long = System.nanoTime()
+)
+
+data class FindReplaceState(
+    val visible: Boolean = false,
+    val query: String = "",
+    val replaceText: String = "",
+    val caseSensitive: Boolean = false,
+    val showReplace: Boolean = false
+)
+
+data class OpenEditorTab(
+    val relativePath: String,
+    val fileName: String,
+    val content: String,
+    val isDirty: Boolean = false,
+    val cursorLine: Int = 1,
+    val cursorColumn: Int = 1
+) {
+    val language: EditorLanguage get() = EditorLanguage.fromPath(relativePath)
+}
+
+enum class WeaveSurfaceMode {
+    EDITOR,
+    FILES
+}
+
+enum class WeaveTerminalTab {
+    LOCAL_SHELL,
+    BUILD_LOGS,
+    PROBLEMS
+}
+
+enum class RunBuildTab {
+    CONSOLE_OUTPUT,
+    LIVE_PREVIEW
+}
+
+enum class RunBuildStatus {
+    IDLE,
+    RUNNING,
+    PASSED,
+    FAILED
+}
+
+data class TerminalLine(
+    val text: String,
+    val isCommand: Boolean = false,
+    val isError: Boolean = false,
+    val isSuccess: Boolean = false,
+    val jumpFilePath: String? = null,
+    val jumpLine: Int? = null
+)
+
+data class RunBuildState(
+    val visible: Boolean = false,
+    val activeTab: RunBuildTab = RunBuildTab.CONSOLE_OUTPUT,
+    val status: RunBuildStatus = RunBuildStatus.IDLE,
+    val elapsedSeconds: Int = 0,
+    val progressFraction: Float = 0f,
+    val logs: List<TerminalLine> = emptyList(),
+    val webPreviewHtml: String? = null,
+    val webPreviewBaseUrl: String? = null,
+    val filesCheckedCount: Int = 0,
+    val downloadedApkPath: String? = null,
+    val apkPackageName: String? = null,
+    val apkVersionLabel: String? = null,
+    val apkFileSizeLabel: String? = null,
+    val cloudRunNumber: Int? = null,
+    val runtimeNotice: String? = null
+)
+
+enum class CommandFilter(val label: String) {
+    ALL("All"),
+    FILES("Files"),
+    SYMBOLS("Symbols"),
+    COMMANDS("Commands")
+}
+
+sealed interface QuickAccessItem {
+    val id: String
+    val title: String
+    val subtitle: String
+
+    data class FileItem(
+        override val id: String,
+        override val title: String,
+        override val subtitle: String,
+        val relativePath: String
+    ) : QuickAccessItem
+
+    data class SymbolItem(
+        override val id: String,
+        override val title: String,
+        override val subtitle: String,
+        val filePath: String,
+        val line: Int
+    ) : QuickAccessItem
+
+    data class ActionItem(
+        override val id: String,
+        override val title: String,
+        override val subtitle: String,
+        val actionId: WeaveCommandAction
+    ) : QuickAccessItem
+}
+
+enum class WeaveCommandAction {
+    SAVE_FILE,
+    FIND_IN_FILE,
+    OPEN_FILES,
+    OPEN_TERMINAL,
+    RUN_WORKSPACE_CHECK,
+    NEW_FILE,
+    TOGGLE_WORD_WRAP
+}
+
+sealed interface FilesDialogState {
+    data object None : FilesDialogState
+    data class NewFile(val input: String = "", val error: String? = null) : FilesDialogState
+    data class NewFolder(val input: String = "", val error: String? = null) : FilesDialogState
+    data class RenameEntry(val relativePath: String, val input: String, val error: String? = null) : FilesDialogState
+    data class ConfirmDelete(val relativePath: String, val displayName: String) : FilesDialogState
+}
+
+/**
+ * Complete immutable UDF state for Weave IDE powered by Sora Editor.
+ */
+data class WeaveUiState(
+    val activeProject: WorkspaceProject? = null,
+    val surfaceMode: WeaveSurfaceMode = WeaveSurfaceMode.EDITOR,
+    val fileTree: List<WorkspaceFileNode> = emptyList(),
+    val collapsedFolders: Set<String> = emptySet(),
+    val filesSearchQuery: String = "",
+    val isFilesSearchActive: Boolean = false,
+    val openTabs: List<OpenEditorTab> = emptyList(),
+    val activeTabPath: String? = null,
+    val pendingJump: JumpToLineRequest? = null,
+    val findReplace: FindReplaceState = FindReplaceState(),
+    val diagnostics: List<CodeDiagnostic> = emptyList(),
+    val symbols: List<CodeSymbol> = emptyList(),
+    val settings: CodeveanSettings = CodeveanSettings(),
+    val terminalVisible: Boolean = false,
+    val terminalTab: WeaveTerminalTab = WeaveTerminalTab.LOCAL_SHELL,
+    val shellInput: String = "",
+    val shellHistory: List<TerminalLine> = defaultShellWelcome(),
+    val runBuild: RunBuildState = RunBuildState(),
+    val commandsVisible: Boolean = false,
+    val commandsQuery: String = "",
+    val commandsFilter: CommandFilter = CommandFilter.ALL,
+    val filesDialog: FilesDialogState = FilesDialogState.None,
+    val statusMessage: String? = null
+) {
+    val activeTab: OpenEditorTab?
+        get() = openTabs.firstOrNull { it.relativePath == activeTabPath } ?: openTabs.firstOrNull()
+
+    val activeFileDiagnostics: List<CodeDiagnostic>
+        get() {
+            val path = activeTab?.relativePath ?: return emptyList()
+            return diagnostics.filter { it.filePath == path }
+        }
+
+    val cursorLineAndColumn: Pair<Int, Int>
+        get() {
+            val tab = activeTab ?: return 1 to 1
+            return tab.cursorLine to tab.cursorColumn
+        }
+
+    val activeBreadcrumb: String
+        get() {
+            val tab = activeTab ?: return ""
+            val nearest = symbols
+                .filter { it.filePath == tab.relativePath && it.line <= tab.cursorLine }
+                .maxByOrNull { it.line }
+            return if (nearest != null) {
+                "${nearest.kind} · ${nearest.name}"
+            } else {
+                tab.relativePath
+            }
+        }
+}
+
+fun defaultShellWelcome(): List<TerminalLine> = listOf(
+    TerminalLine(text = "Codevean local workspace shell (type 'help' for commands)"),
+    TerminalLine(text = "$ ls", isCommand = true)
+)

@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths>
+    <!-- Downloaded debug APKs extracted from GitHub Actions artifacts -->
+    <cache-path
+        name="apk_cache"
+        path="apks/" />
+
+    <!-- App-scoped external workspace exports and ZIP archives -->
+    <external-files-path
+        name="external_workspaces"
+        path="." />
+</paths>

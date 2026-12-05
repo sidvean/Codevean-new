@@ -1,0 +1,18 @@
+package com.example
+
+import android.app.Application
+import com.example.core.di.AppContainer
+
+/**
+ * Application entry point owning the single-module manual DI container (AppContainer).
+ */
+class CodeveanApplication : Application() {
+
+    lateinit var appContainer: AppContainer
+        private set
+
+    override fun onCreate() {
+        super.onCreate()
+        appContainer = AppContainer(applicationContext)
+    }
+}
