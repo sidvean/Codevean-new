@@ -8,9 +8,11 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.runtime.getValue
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.lifecycleScope
 import com.example.core.data.preferences.CodeveanSettings
 import com.example.core.designsystem.CodeveanTheme
 import com.example.core.navigation.CodeveanAppShell
+import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
 
@@ -27,6 +29,14 @@ class MainActivity : ComponentActivity() {
             CodeveanTheme(themeMode = settings.themeMode) {
                 CodeveanAppShell(appContainer = appContainer)
             }
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        val appContainer = (application as CodeveanApplication).appContainer
+        lifecycleScope.launch {
+            appContainer.authRepository.consumePendingAuthResult()
         }
     }
 }

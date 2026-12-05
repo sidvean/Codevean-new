@@ -28,17 +28,73 @@ jobs:
       - name: Grant execute permission for gradlew
         run: chmod +x gradlew
 
-      - name: Create local debug keystore
+      - name: Prepare debug keystore & google-services.json
+        env:
+          DEBUG_KEYSTORE_BASE64: ${{ secrets.DEBUG_KEYSTORE_BASE64 }}
+          GOOGLE_SERVICES_JSON_BASE64: ${{ secrets.GOOGLE_SERVICES_JSON_BASE64 }}
+          GOOGLE_SERVICES_JSON: ${{ secrets.GOOGLE_SERVICES_JSON }}
         run: |
-          keytool -genkeypair -v \
-            -keystore "$GITHUB_WORKSPACE/debug.keystore" \
-            -storepass android \
-            -alias androiddebugkey \
-            -keypass android \
-            -keyalg RSA \
-            -keysize 2048 \
-            -validity 10000 \
-            -dname "CN=Android Debug,O=Android,C=US"
+          set -euo pipefail
+
+          # Ensure debug.keystore exists for app/build.gradle.kts debugConfig
+          if [ -n "$DEBUG_KEYSTORE_BASE64" ]; then
+            printf '%s' "$DEBUG_KEYSTORE_BASE64" | tr -d '\r\n' | base64 --decode > debug.keystore
+            echo "CREATED_DEBUG_KEYSTORE=true" >> "$GITHUB_ENV"
+          elif [ ! -f debug.keystore ]; then
+            keytool -genkeypair -v \
+              -keystore debug.keystore \
+              -storepass android \
+              -alias androiddebugkey \
+              -keypass android \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 10000 \
+              -dname "CN=Android Debug,O=Android,C=US" >/dev/null 2>&1
+            echo "CREATED_DEBUG_KEYSTORE=true" >> "$GITHUB_ENV"
+            echo "::notice::Generated ephemeral debug.keystore (set DEBUG_KEYSTORE_BASE64 secret to reuse a Firebase-registered debug SHA-1)."
+          fi
+
+          # Decode app/google-services.json from secret (base64 or raw JSON) if provided
+          RAW_GS_SECRET="${GOOGLE_SERVICES_JSON_BASE64:-${GOOGLE_SERVICES_JSON:-}}"
+          if [ -n "$RAW_GS_SECRET" ]; then
+            TRIMMED_FIRST_CHAR=$(printf '%s' "$RAW_GS_SECRET" | sed 's/^[[:space:]]*//' | cut -c1)
+            if [ "$TRIMMED_FIRST_CHAR" = "{" ]; then
+              printf '%s' "$RAW_GS_SECRET" > app/google-services.json
+            else
+              printf '%s' "$RAW_GS_SECRET" | tr -d '\r\n' | base64 --decode > app/google-services.json
+            fi
+            echo "DECODED_GOOGLE_SERVICES=true" >> "$GITHUB_ENV"
+          fi
+
+          if [ -f app/google-services.json ]; then
+            python3 - <<'PY'
+          import json, sys
+          expected_pkg = "com.aistudio.codevean.xkmrzt"
+          with open("app/google-services.json", "r", encoding="utf-8") as f:
+              data = json.load(f)
+          matched = next(
+              (c for c in data.get("client", []) if c.get("client_info", {}).get("android_client_info", {}).get("package_name") == expected_pkg),
+              None,
+          )
+          if not matched:
+              print(f"::error::app/google-services.json does not contain package_name {expected_pkg}.")
+              sys.exit(1)
+          web_clients = [c for c in matched.get("oauth_client", []) if c.get("client_type") == 3]
+          if not web_clients:
+              print("::warning::app/google-services.json is missing a Web OAuth client (client_type 3); Google Sign-In may fail.")
+          else:
+              print(f"Verified app/google-services.json for {expected_pkg} (Web OAuth clients: {len(web_clients)}).")
+          PY
+          else
+            echo "::warning::app/google-services.json not found. Set GOOGLE_SERVICES_JSON_BASE64 (or GOOGLE_SERVICES_JSON) secret to enable Google & GitHub Sign-In in CI debug builds."
+          fi
+
+      - name: Run authentication unit tests
+        run: |
+          ./gradlew :app:testDebugUnitTest \
+            --tests "com.example.core.data.auth.AuthRepositoryTest" \
+            --tests "com.example.ExampleUnitTest" \
+            --stacktrace
 
       - name: Assemble Debug APK
         env:
@@ -51,3 +107,13 @@ jobs:
           name: codevean-app-debug
           path: app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
+
+      - name: Clean up temporary files
+        if: always()
+        run: |
+          if [ "${DECODED_GOOGLE_SERVICES:-false}" = "true" ] && [ -f app/google-services.json ]; then
+            rm -f app/google-services.json
+          fi
+          if [ "${CREATED_DEBUG_KEYSTORE:-false}" = "true" ] && [ -f debug.keystore ]; then
+            rm -f debug.keystore
+          fi

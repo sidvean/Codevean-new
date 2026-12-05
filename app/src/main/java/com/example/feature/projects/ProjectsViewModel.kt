@@ -213,8 +213,17 @@ class ProjectsViewModel(
                 }
                 return@launch
             }
-            val user = gitHubApiClient.getAuthenticatedUser().getOrNull()
-            val repos = gitHubApiClient.listUserRepos().getOrDefault(emptyList())
+            val userResult = gitHubApiClient.getAuthenticatedUser()
+            val user = userResult.getOrNull()
+            val isUnauthorized = (userResult.exceptionOrNull() as? GitHubApiException)?.isAuthIssue == true
+            if (user != null) {
+                authRepository.syncGitHubConnectionState(user.login)
+            }
+            val repos = if (isUnauthorized) {
+                emptyList()
+            } else {
+                gitHubApiClient.listUserRepos().getOrDefault(emptyList())
+            }
             val mappedRepos = repos.take(8).map { dto ->
                 val template = when (dto.language?.lowercase()) {
                     "python" -> LanguageTemplate.PYTHON
@@ -234,8 +243,13 @@ class ProjectsViewModel(
             _uiState.update { state ->
                 state.copy(
                     account = state.account.copy(
-                        isGitHubConnected = user != null,
-                        gitHubHandle = user?.let { "@${it.login}" } ?: "GitHub token saved",
+                        isGitHubConnected = hasToken && !isUnauthorized,
+                        gitHubHandle = when {
+                            user != null -> "@${user.login}"
+                            isUnauthorized -> "GitHub session expired"
+                            state.account.gitHubHandle.startsWith("@") -> state.account.gitHubHandle
+                            else -> "GitHub token saved"
+                        },
                         authorizedRepos = mappedRepos
                     )
                 )
@@ -324,7 +338,7 @@ class ProjectsViewModel(
             state.copy(
                 account = state.account.copy(firebaseSyncEnabled = enabled),
                 snackbarMessage = if (enabled) {
-                    "Cloud sync preference saved (sync engine wires in M4)."
+                    "Cloud sync preference saved."
                 } else {
                     "Local-only mode active."
                 }

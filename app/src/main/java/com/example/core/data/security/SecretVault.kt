@@ -60,6 +60,9 @@ class SecretVault(context: Context) {
 
             val plaintextBytes = cipher.doFinal(ciphertext)
             String(plaintextBytes, StandardCharsets.UTF_8)
+        }.onFailure {
+            // Clear undecryptable ciphertext (e.g., after an OS Keystore reset) so stale state never persists.
+            prefs.edit().remove(key).apply()
         }.getOrNull()
     }
 

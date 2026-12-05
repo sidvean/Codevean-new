@@ -527,7 +527,7 @@ class CoreViewModel(
         updateExecuteApprovalById(executeGateId) { gate ->
             gate.copy(
                 status = status,
-                commandOutput = "Command approved (${gate.command}). Live local shell & Gradle execution bridges in Milestone 4 (M4)."
+                commandOutput = "Command approved (${gate.command}). Run it via Termux or GitHub Codespaces in Tools."
             )
         }
     }

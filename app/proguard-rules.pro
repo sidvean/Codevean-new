@@ -84,9 +84,13 @@
 # ------------------------------------------------------------------------------
 -keep class com.google.firebase.** { *; }
 -keep class com.google.android.gms.auth.** { *; }
+-keep class com.google.android.recaptcha.** { *; }
+-keep class androidx.browser.customtabs.** { *; }
 -keep class androidx.credentials.** { *; }
 -keep class com.google.android.libraries.identity.googleid.** { *; }
 -dontwarn com.google.firebase.**
+-dontwarn com.google.android.recaptcha.**
+-dontwarn androidx.browser.customtabs.**
 -dontwarn androidx.credentials.**
 -dontwarn com.google.android.libraries.identity.googleid.**
 

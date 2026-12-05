@@ -32,41 +32,136 @@ jobs:
       - name: Grant execute permission for gradlew
         run: chmod +x gradlew
 
-      - name: Decode release keystore & optional google-services.json
+      - name: Decode & validate release keystore and google-services.json
         env:
-          RELEASE_KEYSTORE_BASE64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
+          KEYSTORE_B64: ${{ secrets.RELEASE_KEYSTORE_BASE64 || secrets.KEYSTORE_BASE64 }}
+          STORE_PASS: ${{ secrets.RELEASE_KEYSTORE_PASSWORD || secrets.KEYSTORE_PASSWORD }}
+          KEY_PASS: ${{ secrets.RELEASE_KEY_PASSWORD || secrets.KEY_PASSWORD }}
+          SOURCE_ALIAS: ${{ secrets.RELEASE_KEY_ALIAS || secrets.KEY_ALIAS }}
           GOOGLE_SERVICES_JSON_BASE64: ${{ secrets.GOOGLE_SERVICES_JSON_BASE64 }}
+          GOOGLE_SERVICES_JSON: ${{ secrets.GOOGLE_SERVICES_JSON }}
         run: |
-          if [ -z "$RELEASE_KEYSTORE_BASE64" ]; then
-            echo "::error::Missing RELEASE_KEYSTORE_BASE64 secret. Configure signing secrets in GitHub repository settings."
+          set -euo pipefail
+
+          if [ -z "$KEYSTORE_B64" ]; then
+            echo "::error::Missing keystore secret. Set KEYSTORE_BASE64 (or RELEASE_KEYSTORE_BASE64) in GitHub repository secrets."
             exit 1
           fi
+          if [ -z "$STORE_PASS" ] || [ -z "$KEY_PASS" ]; then
+            echo "::error::Missing keystore password secrets. Set KEYSTORE_PASSWORD and KEY_PASSWORD (or RELEASE_KEYSTORE_PASSWORD / RELEASE_KEY_PASSWORD)."
+            exit 1
+          fi
+
           KEYSTORE_FILE="${RUNNER_TEMP}/codevean-release.jks"
-          printf '%s' "$RELEASE_KEYSTORE_BASE64" | base64 --decode > "$KEYSTORE_FILE"
+          printf '%s' "$KEYSTORE_B64" | tr -d '\r\n' | base64 --decode > "$KEYSTORE_FILE"
           echo "RELEASE_KEYSTORE_FILE=$KEYSTORE_FILE" >> "$GITHUB_ENV"
 
-          if [ -n "$GOOGLE_SERVICES_JSON_BASE64" ]; then
-            printf '%s' "$GOOGLE_SERVICES_JSON_BASE64" | base64 --decode > app/google-services.json
-            echo "DECODED_GOOGLE_SERVICES=true" >> "$GITHUB_ENV"
-          else
-            echo "GOOGLE_SERVICES_JSON_BASE64 not set; building with offline-first auth degradation."
+          # app/build.gradle.kts release signingConfig expects keyAlias = "upload".
+          # If the user's keystore uses a different KEY_ALIAS, remap it on the temporary runner copy (preserves exact key & SHA-1/SHA-256).
+          if ! keytool -list -keystore "$KEYSTORE_FILE" -storepass "$STORE_PASS" -alias upload >/dev/null 2>&1; then
+            if [ -n "$SOURCE_ALIAS" ] && [ "$SOURCE_ALIAS" != "upload" ]; then
+              keytool -changealias \
+                -keystore "$KEYSTORE_FILE" \
+                -storepass "$STORE_PASS" \
+                -alias "$SOURCE_ALIAS" \
+                -destalias upload \
+                -keypass "$KEY_PASS"
+            fi
           fi
+
+          if ! keytool -list -keystore "$KEYSTORE_FILE" -storepass "$STORE_PASS" -alias upload >/dev/null 2>&1; then
+            echo "::error::Could not open alias 'upload' (or KEY_ALIAS) in release keystore. Verify KEYSTORE_PASSWORD, KEY_ALIAS, and KEY_PASSWORD."
+            exit 1
+          fi
+
+          # Resolve app/google-services.json from secret (base64 or raw JSON) or committed file
+          RAW_GS_SECRET="${GOOGLE_SERVICES_JSON_BASE64:-${GOOGLE_SERVICES_JSON:-}}"
+          if [ -n "$RAW_GS_SECRET" ]; then
+            TRIMMED_FIRST_CHAR=$(printf '%s' "$RAW_GS_SECRET" | sed 's/^[[:space:]]*//' | cut -c1)
+            if [ "$TRIMMED_FIRST_CHAR" = "{" ]; then
+              printf '%s' "$RAW_GS_SECRET" > app/google-services.json
+            else
+              printf '%s' "$RAW_GS_SECRET" | tr -d '\r\n' | base64 --decode > app/google-services.json
+            fi
+            echo "DECODED_GOOGLE_SERVICES=true" >> "$GITHUB_ENV"
+          elif [ ! -f app/google-services.json ]; then
+            echo "::error::Missing Firebase config. Add GOOGLE_SERVICES_JSON (or GOOGLE_SERVICES_JSON_BASE64) secret in GitHub repository settings so Google and GitHub Sign-In work in the release APK."
+            exit 1
+          fi
+
+          # Extract release keystore SHA-1/SHA-256 and validate app/google-services.json for com.aistudio.codevean.xkmrzt
+          KEYSTORE_INFO=$(keytool -list -v -keystore "$KEYSTORE_FILE" -storepass "$STORE_PASS" -alias upload)
+          RELEASE_SHA1=$(printf '%s\n' "$KEYSTORE_INFO" | awk -F'SHA1: ' '/SHA1:/{print $2; exit}' | tr -d '[:space:]')
+          RELEASE_SHA256=$(printf '%s\n' "$KEYSTORE_INFO" | awk -F'SHA256: ' '/SHA256:/{print $2; exit}' | tr -d '[:space:]')
+          echo "Release signing certificate SHA-1:   $RELEASE_SHA1"
+          echo "Release signing certificate SHA-256: $RELEASE_SHA256"
+
+          RELEASE_SHA1="$RELEASE_SHA1" RELEASE_SHA256="$RELEASE_SHA256" python3 - <<'PY'
+          import json, os, sys
+
+          path = "app/google-services.json"
+          expected_pkg = "com.aistudio.codevean.xkmrzt"
+          with open(path, "r", encoding="utf-8") as f:
+              data = json.load(f)
+
+          project_id = data.get("project_info", {}).get("project_id", "")
+          if not project_id:
+              print("::error::app/google-services.json is missing project_info.project_id")
+              sys.exit(1)
+
+          clients = data.get("client", [])
+          matched = next(
+              (c for c in clients if c.get("client_info", {}).get("android_client_info", {}).get("package_name") == expected_pkg),
+              None,
+          )
+          if not matched:
+              print(f"::error::app/google-services.json does not contain an Android client for {expected_pkg}.")
+              sys.exit(1)
+
+          oauth_clients = matched.get("oauth_client", [])
+          web_clients = [c for c in oauth_clients if c.get("client_type") == 3]
+          if not web_clients:
+              print("::error::app/google-services.json is missing a Web OAuth client (client_type 3). Enable Google Sign-In in Firebase Console and re-download google-services.json.")
+              sys.exit(1)
+
+          cert_hashes = {
+              (c.get("android_info", {}).get("certificate_hash") or "").lower().replace(":", "")
+              for c in oauth_clients
+              if c.get("client_type") == 1
+          }
+          release_sha1_norm = os.environ.get("RELEASE_SHA1", "").lower().replace(":", "")
+          print(f"Firebase project_id: {project_id}")
+          print(f"Matched Android app: {expected_pkg} (Web OAuth clients: {len(web_clients)}, Android SHA-1 entries: {len(cert_hashes)})")
+          if release_sha1_norm and release_sha1_norm not in cert_hashes:
+              print(
+                  "::warning::Release keystore SHA-1 is NOT registered in app/google-services.json for "
+                  f"{expected_pkg}. Add SHA-1 ({os.environ.get('RELEASE_SHA1')}) and SHA-256 ({os.environ.get('RELEASE_SHA256')}) "
+                  "in Firebase Console -> Project Settings -> Your apps, then re-download google-services.json and update GOOGLE_SERVICES_JSON."
+              )
+          PY
+
+      - name: Run authentication unit tests
+        run: |
+          ./gradlew :app:testDebugUnitTest \
+            --tests "com.example.core.data.auth.AuthRepositoryTest" \
+            --tests "com.example.ExampleUnitTest" \
+            --stacktrace
 
       - name: Assemble signed arm64-v8a Release APK
         env:
           # Mapped to app/build.gradle.kts release signingConfig (alias: upload)
           KEYSTORE_PATH: ${{ env.RELEASE_KEYSTORE_FILE }}
-          STORE_PASSWORD: ${{ secrets.RELEASE_KEYSTORE_PASSWORD }}
-          KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
+          STORE_PASSWORD: ${{ secrets.RELEASE_KEYSTORE_PASSWORD || secrets.KEYSTORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD || secrets.KEY_PASSWORD }}
           GOOGLE_WEB_CLIENT_ID: ${{ secrets.GOOGLE_WEB_CLIENT_ID }}
         run: |
           ./gradlew assembleRelease \
             -Pcodevean.abiSplit=true \
-            -Pcodevean.applicationId=com.codevean.app \
             --stacktrace
 
       - name: Verify APK alignment & v2/v3 signature with apksigner
         run: |
+          set -euo pipefail
           VERSION_TAG="${GITHUB_REF_NAME}"
           if [[ "$VERSION_TAG" != v*.*.* ]]; then
             VERSION_TAG="${{ inputs.release_tag || 'v1.0.0' }}"

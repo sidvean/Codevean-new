@@ -14,8 +14,7 @@ android {
   compileSdk { version = release(36) { minorApiLevel = 1 } }
 
   defaultConfig {
-    applicationId = providers.gradleProperty("codevean.applicationId").orNull
-      ?: "com.aistudio.codevean.xkmrzt"
+    applicationId = "com.aistudio.codevean.xkmrzt"
     minSdk = 24
     targetSdk = 36
     versionCode = 1
