@@ -28,40 +28,94 @@ jobs:
       - name: Grant execute permission for gradlew
         run: chmod +x gradlew
 
-      - name: Prepare debug keystore & google-services.json
+      - name: Prepare signed debug keystore & google-services.json
         env:
           DEBUG_KEYSTORE_BASE64: ${{ secrets.DEBUG_KEYSTORE_BASE64 }}
+          KEYSTORE_B64: ${{ secrets.RELEASE_KEYSTORE_BASE64 || secrets.KEYSTORE_BASE64 }}
+          STORE_PASS: ${{ secrets.RELEASE_KEYSTORE_PASSWORD || secrets.KEYSTORE_PASSWORD }}
+          KEY_PASS: ${{ secrets.RELEASE_KEY_PASSWORD || secrets.KEY_PASSWORD }}
+          SOURCE_ALIAS: ${{ secrets.RELEASE_KEY_ALIAS || secrets.KEY_ALIAS }}
           GOOGLE_SERVICES_JSON_BASE64: ${{ secrets.GOOGLE_SERVICES_JSON_BASE64 }}
           GOOGLE_SERVICES_JSON: ${{ secrets.GOOGLE_SERVICES_JSON }}
         run: |
           set -euo pipefail
 
-          # Ensure debug.keystore exists for app/build.gradle.kts debugConfig
-          if [ -n "$DEBUG_KEYSTORE_BASE64" ]; then
-            python3 - <<'PY'
-          import base64, os
-          raw = "".join(os.environ["DEBUG_KEYSTORE_BASE64"].split())
-          with open("debug.keystore", "wb") as f:
-              f.write(base64.b64decode(raw))
-          PY
-            echo "CREATED_DEBUG_KEYSTORE=true" >> "$GITHUB_ENV"
-          elif [ ! -f debug.keystore ]; then
-            keytool -genkeypair -v \
-              -keystore debug.keystore \
-              -storepass android \
-              -alias androiddebugkey \
-              -keypass android \
-              -keyalg RSA \
-              -keysize 2048 \
-              -validity 10000 \
-              -dname "CN=Android Debug,O=Android,C=US" >/dev/null 2>&1
-            echo "CREATED_DEBUG_KEYSTORE=true" >> "$GITHUB_ENV"
-            echo "::notice::Generated ephemeral debug.keystore (set DEBUG_KEYSTORE_BASE64 secret to reuse a Firebase-registered debug SHA-1)."
-          fi
-
-          # Decode (raw JSON or base64) and validate app/google-services.json
+          # 1. Prepare debug.keystore for app/build.gradle.kts debugConfig (alias: androiddebugkey, pass: android).
+          # Prefer DEBUG_KEYSTORE_BASE64, then remap your Firebase-registered KEYSTORE_BASE64 so SHA-1 matches Firebase!
           python3 - <<'PY'
-          import base64, json, os, sys
+          import base64, os, subprocess, sys, tempfile
+
+          debug_b64 = (os.environ.get("DEBUG_KEYSTORE_BASE64") or "").strip()
+          rel_b64 = (os.environ.get("KEYSTORE_B64") or "").strip()
+          store_pass = os.environ.get("STORE_PASS") or ""
+          key_pass = os.environ.get("KEY_PASS") or store_pass
+          source_alias = (os.environ.get("SOURCE_ALIAS") or "").strip()
+
+          def decode_b64_to_file(b64_str: str, out_path: str):
+              compact = "".join(b64_str.split())
+              pad = (-len(compact)) % 4
+              with open(out_path, "wb") as f:
+                  f.write(base64.b64decode(compact + ("=" * pad)))
+
+          if debug_b64:
+              decode_b64_to_file(debug_b64, "debug.keystore")
+              with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as env_f:
+                  env_f.write("CREATED_DEBUG_KEYSTORE=true\n")
+              print("Using DEBUG_KEYSTORE_BASE64 for debug APK signing.")
+          elif rel_b64 and store_pass:
+              with tempfile.TemporaryDirectory() as tmp:
+                  src = os.path.join(tmp, "src.jks")
+                  decode_b64_to_file(rel_b64, src)
+                  alias = source_alias
+                  if not alias:
+                      out = subprocess.check_output(
+                          ["keytool", "-list", "-keystore", src, "-storepass", store_pass],
+                          text=True,
+                      )
+                      alias = next(
+                          (line.split(",")[0].strip() for line in out.splitlines() if "PrivateKeyEntry" in line),
+                          "",
+                      )
+                  if not alias:
+                      print("::error::Could not locate a PrivateKeyEntry alias in KEYSTORE_BASE64.")
+                      sys.exit(1)
+                  if os.path.exists("debug.keystore"):
+                      os.remove("debug.keystore")
+                  subprocess.run(
+                      [
+                          "keytool", "-importkeystore",
+                          "-srckeystore", src, "-srcstorepass", store_pass,
+                          "-srcalias", alias, "-srckeypass", key_pass,
+                          "-destkeystore", "debug.keystore", "-deststoretype", "PKCS12",
+                          "-deststorepass", "android", "-destalias", "androiddebugkey",
+                          "-destkeypass", "android", "-noprompt",
+                      ],
+                      check=True,
+                  )
+              with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as env_f:
+                  env_f.write("CREATED_DEBUG_KEYSTORE=true\n")
+              print("Mapped Firebase-registered KEYSTORE_BASE64 certificate into debug.keystore (preserves exact SHA-1/SHA-256).")
+          elif not os.path.isfile("debug.keystore"):
+              subprocess.run(
+                  [
+                      "keytool", "-genkeypair", "-v",
+                      "-keystore", "debug.keystore", "-storepass", "android",
+                      "-alias", "androiddebugkey", "-keypass", "android",
+                      "-keyalg", "RSA", "-keysize", "2048", "-validity", "10000",
+                      "-dname", "CN=Android Debug,O=Android,C=US",
+                  ],
+                  check=True,
+                  stdout=subprocess.DEVNULL,
+                  stderr=subprocess.DEVNULL,
+              )
+              with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as env_f:
+                  env_f.write("CREATED_DEBUG_KEYSTORE=true\n")
+              print("::warning::No keystore secret available; generated ephemeral debug.keystore. Google/GitHub Sign-In requires a Firebase-registered signing SHA-1.")
+          PY
+
+          # 2. Decode (raw JSON or base64) and validate app/google-services.json + SHA-1 match
+          python3 - <<'PY'
+          import base64, json, os, subprocess, sys
 
           path = "app/google-services.json"
           expected_pkg = "com.aistudio.codevean.xkmrzt"
@@ -88,7 +142,7 @@ jobs:
               with open(path, "r", encoding="utf-8") as f:
                   data = json.load(f)
           else:
-              print("::warning::app/google-services.json not found. Set GOOGLE_SERVICES_JSON (or GOOGLE_SERVICES_JSON_BASE64) secret to enable Google & GitHub Sign-In in CI debug builds.")
+              print("::warning::app/google-services.json not found. Set GOOGLE_SERVICES_JSON secret to enable Google & GitHub Sign-In.")
               sys.exit(0)
 
           matched = next(
@@ -100,11 +154,29 @@ jobs:
               print(f"::error::app/google-services.json does not contain package_name {expected_pkg}. Found: {found}")
               sys.exit(1)
 
-          web_clients = [c for c in matched.get("oauth_client", []) if c.get("client_type") == 3]
-          if not web_clients:
-              print("::warning::app/google-services.json is missing a Web OAuth client (client_type 3); Google Sign-In may fail.")
+          oauth_clients = matched.get("oauth_client", [])
+          web_clients = [c for c in oauth_clients if c.get("client_type") == 3]
+          cert_hashes = {
+              (c.get("android_info", {}).get("certificate_hash") or "").lower().replace(":", "")
+              for c in oauth_clients
+              if c.get("client_type") == 1
+          }
+
+          ks_out = subprocess.check_output(
+              ["keytool", "-list", "-v", "-keystore", "debug.keystore", "-storepass", "android", "-alias", "androiddebugkey"],
+              text=True,
+          )
+          apk_sha1 = next((l.split("SHA1:")[1].strip() for l in ks_out.splitlines() if "SHA1:" in l), "")
+          apk_sha256 = next((l.split("SHA256:")[1].strip() for l in ks_out.splitlines() if "SHA256:" in l), "")
+          apk_sha1_norm = apk_sha1.lower().replace(":", "")
+
+          print(f"Debug APK signing SHA-1:   {apk_sha1}")
+          print(f"Debug APK signing SHA-256: {apk_sha256}")
+          print(f"Verified app/google-services.json for {expected_pkg} (Web OAuth clients: {len(web_clients)}, registered SHA-1s: {len(cert_hashes)}).")
+          if apk_sha1_norm and apk_sha1_norm in cert_hashes:
+              print("SUCCESS: Debug APK signing SHA-1 matches a registered certificate_hash in app/google-services.json!")
           else:
-              print(f"Verified app/google-services.json for {expected_pkg} (Web OAuth clients: {len(web_clients)}).")
+              print(f"::warning::Debug APK signing SHA-1 ({apk_sha1}) is NOT in app/google-services.json. Add it in Firebase Console and update GOOGLE_SERVICES_JSON.")
           PY
 
       - name: Run authentication unit tests
