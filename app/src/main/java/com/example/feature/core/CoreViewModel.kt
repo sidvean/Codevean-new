@@ -1,5 +1,7 @@
 package com.example.feature.core
 
+import android.content.Context
+import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
@@ -12,9 +14,15 @@ import com.example.core.data.preferences.SettingsRepository
 import com.example.core.data.remote.AiProvider
 import com.example.core.data.remote.GeminiApiException
 import com.example.core.data.remote.GeminiContent
+import com.example.core.data.remote.GeminiInlineData
 import com.example.core.data.remote.GeminiPart
+import com.example.core.data.remote.GitHubApiClient
+import com.example.core.data.remote.GitHubApiException
+import com.example.core.data.remote.GitHubRepoDto
 import com.example.core.data.remote.MultiProviderAiClient
 import com.example.core.data.security.SecretVault
+import com.example.core.data.workspace.EditorFileLoadResult
+import com.example.core.data.workspace.WorkspaceCheckpointManager
 import com.example.core.data.workspace.WorkspaceFileManager
 import com.example.core.di.WorkspaceFileChangeEvent
 import com.example.feature.projects.ProjectsRepository
@@ -22,6 +30,10 @@ import com.example.feature.weave.CodeDiagnosticsEngine
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -39,16 +51,19 @@ import java.util.UUID
  * Production UDF ViewModel for Core AI (M3 Pass 2).
  * Wires live Gemini SSE streaming via [AgentEngine] + [GeminiApiClient],
  * Room session/message persistence, real `@file`/`@folder`/`@terminal` context injection,
- * 3-gate approval suspension, and shared workspace file-change broadcasts to Weave.
+ * camera/photo/file/GitHub repo attachments, 3-gate approval suspension, and shared workspace file-change broadcasts to Weave.
  */
 class CoreViewModel(
+    private val appContext: Context,
     private val projectsRepository: ProjectsRepository,
     private val chatSessionDao: ChatSessionDao,
     private val chatMessageDao: ChatMessageDao,
     private val workspaceFileManager: WorkspaceFileManager,
+    private val workspaceCheckpointManager: WorkspaceCheckpointManager,
     private val settingsRepository: SettingsRepository,
     private val secretVault: SecretVault,
     private val multiProviderAiClient: MultiProviderAiClient,
+    private val gitHubApiClient: GitHubApiClient,
     private val agentEngine: AgentEngine,
     private val workspaceFileChanges: MutableSharedFlow<WorkspaceFileChangeEvent>
 ) : ViewModel() {
@@ -59,7 +74,12 @@ class CoreViewModel(
     val uiState: StateFlow<CoreUiState> = _uiState.asStateFlow()
 
     private var streamingJob: Job? = null
+    private var thinkingTimerJob: Job? = null
+    private var activeStreamToken: String? = null
+    private var activeStreamSessionId: String? = null
+    private var activeStreamAssistantMsgId: String? = null
     private var sessionsObserverJob: Job? = null
+    private var checkpointsObserverJob: Job? = null
     private var lastSubmittedPrompt: String? = null
     private var observedProjectId: String? = null
     private var observedProvider: AiProvider? = null
@@ -111,7 +131,8 @@ class CoreViewModel(
                         customBaseUrl = settings.customProviderBaseUrl,
                         availableModels = candidateModels,
                         permissionMode = settings.defaultPermissionMode,
-                        selectedModel = syncedModel
+                        selectedModel = syncedModel,
+                        showThinking = settings.showThinking
                     )
                 }
 
@@ -126,19 +147,31 @@ class CoreViewModel(
                     sessionAllowedCommands.clear()
                     if (nextProjectId != null) {
                         observeProjectSessions(nextProjectId)
+                        observeProjectCheckpoints(nextProjectId)
                     } else {
                         sessionsObserverJob?.cancel()
+                        checkpointsObserverJob?.cancel()
                         _uiState.update {
                             it.copy(
                                 screenState = CoreScreenState.Empty,
                                 threads = emptyList(),
                                 activeThreadId = null,
                                 activeMessages = emptyList(),
-                                activeThreadTokenCount = 0
+                                activeThreadTokenCount = 0,
+                                checkpoints = emptyList()
                             )
                         }
                     }
                 }
+            }
+        }
+    }
+
+    private fun observeProjectCheckpoints(projectId: String) {
+        checkpointsObserverJob?.cancel()
+        checkpointsObserverJob = viewModelScope.launch {
+            workspaceCheckpointManager.observeCheckpoints(projectId).collect { list ->
+                _uiState.update { it.copy(checkpoints = list) }
             }
         }
     }
@@ -347,7 +380,180 @@ class CoreViewModel(
     }
 
     fun toggleAttachmentChipsRow() {
-        _uiState.update { it.copy(showAttachmentChips = !it.showAttachmentChips) }
+        openAttachmentSheet()
+    }
+
+    fun openAttachmentSheet() {
+        val ghConnected = secretVault.hasSecret(SecretVault.KEY_GITHUB_OAUTH_TOKEN)
+        _uiState.update {
+            it.copy(
+                isAttachmentSheetVisible = true,
+                isGitHubConnected = ghConnected
+            )
+        }
+    }
+
+    fun dismissAttachmentSheet() {
+        _uiState.update { it.copy(isAttachmentSheetVisible = false) }
+    }
+
+    fun loadGitHubReposForAttachment() {
+        val ghConnected = secretVault.hasSecret(SecretVault.KEY_GITHUB_OAUTH_TOKEN)
+        if (!ghConnected) {
+            _uiState.update {
+                it.copy(
+                    isGitHubConnected = false,
+                    isLoadingGitHubRepos = false,
+                    gitHubReposError = "Connect GitHub in Tools -> GitHub & builds first."
+                )
+            }
+            return
+        }
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    isGitHubConnected = true,
+                    isLoadingGitHubRepos = true,
+                    gitHubReposError = null
+                )
+            }
+            gitHubApiClient.listUserRepos()
+                .onSuccess { repos ->
+                    _uiState.update {
+                        it.copy(
+                            isLoadingGitHubRepos = false,
+                            gitHubRepos = repos,
+                            gitHubReposError = null
+                        )
+                    }
+                }
+                .onFailure { err ->
+                    val message = (err as? GitHubApiException)?.userMessage
+                        ?: err.message
+                        ?: "Unable to load GitHub repositories."
+                    _uiState.update {
+                        it.copy(
+                            isLoadingGitHubRepos = false,
+                            gitHubReposError = message
+                        )
+                    }
+                }
+        }
+    }
+
+    fun attachImageUri(uri: Uri, fromCamera: Boolean) {
+        val kind = if (fromCamera) CoreAttachmentKind.CAMERA else CoreAttachmentKind.PHOTO
+        viewModelScope.launch {
+            _uiState.update { it.copy(isAttachingItem = true) }
+            CoreAttachmentProcessor.processImageUri(appContext, uri, kind)
+                .onSuccess { attachment ->
+                    _uiState.update { state ->
+                        val updated = (state.pendingAttachments + attachment).takeLast(MAX_PENDING_ATTACHMENTS)
+                        state.copy(
+                            pendingAttachments = updated,
+                            isAttachingItem = false,
+                            statusMessage = "Attached ${attachment.displayName}"
+                        )
+                    }
+                }
+                .onFailure { err ->
+                    _uiState.update {
+                        it.copy(
+                            isAttachingItem = false,
+                            statusMessage = err.message ?: "Could not attach image."
+                        )
+                    }
+                }
+        }
+    }
+
+    fun attachDocumentUri(uri: Uri) {
+        viewModelScope.launch {
+            _uiState.update { it.copy(isAttachingItem = true) }
+            CoreAttachmentProcessor.processDocumentUri(appContext, uri)
+                .onSuccess { attachment ->
+                    _uiState.update { state ->
+                        val updated = (state.pendingAttachments + attachment).takeLast(MAX_PENDING_ATTACHMENTS)
+                        state.copy(
+                            pendingAttachments = updated,
+                            isAttachingItem = false,
+                            statusMessage = "Attached ${attachment.displayName}"
+                        )
+                    }
+                }
+                .onFailure { err ->
+                    _uiState.update {
+                        it.copy(
+                            isAttachingItem = false,
+                            statusMessage = err.message ?: "Could not read selected file."
+                        )
+                    }
+                }
+        }
+    }
+
+    fun attachGitHubRepo(repo: GitHubRepoDto) {
+        val parts = repo.fullName.split('/')
+        if (parts.size != 2) return
+        val owner = parts[0]
+        val repoName = parts[1]
+
+        _uiState.update {
+            it.copy(
+                isAttachmentSheetVisible = false,
+                isAttachingItem = true
+            )
+        }
+        viewModelScope.launch {
+            gitHubApiClient.fetchRepoContextSummary(
+                owner = owner,
+                repo = repoName,
+                branch = repo.defaultBranch,
+                description = repo.description,
+                language = repo.language
+            ).onSuccess { summary ->
+                val attachment = ComposerAttachment(
+                    id = "att_${UUID.randomUUID()}",
+                    kind = CoreAttachmentKind.GITHUB_REPO,
+                    displayName = repo.fullName,
+                    subtitle = repo.defaultBranch,
+                    mimeType = "text/plain",
+                    textContent = summary
+                )
+                _uiState.update { state ->
+                    val deduped = state.pendingAttachments.filterNot {
+                        it.kind == CoreAttachmentKind.GITHUB_REPO && it.displayName == repo.fullName
+                    }
+                    state.copy(
+                        pendingAttachments = (deduped + attachment).takeLast(MAX_PENDING_ATTACHMENTS),
+                        isAttachingItem = false,
+                        statusMessage = "Attached GitHub repo ${repo.fullName}"
+                    )
+                }
+            }.onFailure { err ->
+                val msg = (err as? GitHubApiException)?.userMessage
+                    ?: err.message
+                    ?: "Failed to fetch repository context."
+                _uiState.update {
+                    it.copy(
+                        isAttachingItem = false,
+                        statusMessage = msg
+                    )
+                }
+            }
+        }
+    }
+
+    fun removePendingAttachment(attachmentId: String) {
+        _uiState.update { state ->
+            state.copy(
+                pendingAttachments = state.pendingAttachments.filterNot { it.id == attachmentId }
+            )
+        }
+    }
+
+    fun reportAttachmentStatus(message: String) {
+        _uiState.update { it.copy(statusMessage = message) }
     }
 
     fun toggleContextChip(chip: ComposerContextChip) {
@@ -376,6 +582,7 @@ class CoreViewModel(
                 inlineError = null,
                 composerInput = "",
                 selectedContextChips = emptySet(),
+                pendingAttachments = emptyList(),
                 activeReviewWriteId = null
             )
         }
@@ -411,6 +618,13 @@ class CoreViewModel(
             settingsRepository.setDefaultPermissionMode(mode)
         }
         _uiState.update { it.copy(permissionMode = mode) }
+    }
+
+    fun setShowThinking(enabled: Boolean) {
+        viewModelScope.launch {
+            settingsRepository.setShowThinking(enabled)
+        }
+        _uiState.update { it.copy(showThinking = enabled) }
     }
 
     fun updateSplitRatio(deltaFraction: Float) {
@@ -458,6 +672,7 @@ class CoreViewModel(
 
         // Direct fallback if user accepts a pending write gate after stream paused or from Review/Learn
         val gate = findWriteApproval(writeGateId) ?: return
+        if (gate.status != WriteGateStatus.PENDING) return
         val workspacePath = _uiState.value.activeWorkspacePath ?: return
         viewModelScope.launch {
             val targetFile = runCatching {
@@ -465,11 +680,23 @@ class CoreViewModel(
             }.getOrNull() ?: return@launch
 
             val finalContent = overrideContent ?: gate.proposedContent
+            val projectId = _uiState.value.activeWorkspaceId
+            if (!projectId.isNullOrBlank()) {
+                runCatching {
+                    workspaceCheckpointManager.captureBeforeMutation(
+                        projectId = projectId,
+                        workspacePath = workspacePath,
+                        relativePaths = listOf(gate.filePath),
+                        label = "Core edit: ${gate.fileName}"
+                    )
+                }
+            }
             when (
                 val result = UnifiedDiffEngine.applyPatchSafely(
                     file = targetFile,
                     expectedOriginalHash = gate.originalHash,
-                    proposedContent = finalContent
+                    proposedContent = finalContent,
+                    expectedExisted = gate.originalFileExisted
                 )
             ) {
                 is PatchApplyResult.Applied -> {
@@ -480,13 +707,21 @@ class CoreViewModel(
                             beforeLines = recomputed.beforeLines,
                             proposedLines = recomputed.proposedLines,
                             unifiedLines = recomputed.unifiedLines,
-                            status = WriteGateStatus.ACCEPTED
+                            status = WriteGateStatus.ACCEPTED,
+                            conflictMessage = null
                         )
                     }
                     workspaceFileChanges.tryEmit(WorkspaceFileChangeEvent(workspacePath, gate.filePath))
                     _uiState.update { it.copy(statusMessage = "Patched ${gate.fileName} (${result.bytesWritten} bytes).") }
                 }
                 is PatchApplyResult.Conflict -> {
+                    updateWriteApprovalById(writeGateId) { current ->
+                        current.copy(
+                            status = WriteGateStatus.CONFLICT,
+                            conflictMessage = result.message,
+                            isExpandedInline = true
+                        )
+                    }
                     _uiState.update { it.copy(statusMessage = result.message) }
                 }
                 is PatchApplyResult.Failure -> {
@@ -502,8 +737,11 @@ class CoreViewModel(
             deferred.complete(WriteGateDecision.Reject)
             return
         }
-        updateWriteApprovalById(writeGateId) { gate ->
-            gate.copy(status = WriteGateStatus.REJECTED)
+        val gate = findWriteApproval(writeGateId) ?: return
+        if (gate.status != WriteGateStatus.PENDING) return
+        // Strictly no-op on disk: update gate UI status only without writing or broadcasting file changes.
+        updateWriteApprovalById(writeGateId) { current ->
+            current.copy(status = WriteGateStatus.REJECTED, conflictMessage = null)
         }
         _uiState.update { it.copy(statusMessage = "Rejected proposed edit. File left unchanged on disk.") }
     }
@@ -638,19 +876,83 @@ class CoreViewModel(
         sendMessage()
     }
 
+    /**
+     * One-tap cross-feature entry point from Weave (Problems tab, failed Run & Build, or editor text selection).
+     */
+    fun launchContextualPrompt(prompt: String, autoSend: Boolean = true) {
+        _uiState.update { it.copy(composerInput = prompt) }
+        if (autoSend) {
+            sendMessage()
+        }
+    }
+
+    fun openCheckpointsSheet() {
+        _uiState.update { it.copy(isCheckpointsSheetVisible = true) }
+    }
+
+    fun dismissCheckpointsSheet() {
+        _uiState.update { it.copy(isCheckpointsSheetVisible = false) }
+    }
+
+    fun restoreCheckpoint(checkpointId: String) {
+        val workspacePath = _uiState.value.activeWorkspacePath ?: return
+        viewModelScope.launch {
+            workspaceCheckpointManager.restoreCheckpoint(
+                checkpointId = checkpointId,
+                workspacePath = workspacePath
+            ).onSuccess { restoredPaths ->
+                restoredPaths.forEach { relPath ->
+                    workspaceFileChanges.emit(WorkspaceFileChangeEvent(workspacePath, relPath))
+                }
+                _uiState.update {
+                    it.copy(
+                        isCheckpointsSheetVisible = false,
+                        statusMessage = "Restored ${restoredPaths.size} file(s) from checkpoint."
+                    )
+                }
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(statusMessage = err.message ?: "Could not restore checkpoint.")
+                }
+            }
+        }
+    }
+
+    fun deleteCheckpoint(checkpointId: String) {
+        viewModelScope.launch {
+            workspaceCheckpointManager.deleteCheckpoint(checkpointId)
+            _uiState.update { it.copy(statusMessage = "Deleted checkpoint.") }
+        }
+    }
+
     fun dismissInlineError() {
         _uiState.update { it.copy(inlineError = null) }
     }
 
     fun sendMessage() {
-        val rawPrompt = _uiState.value.composerInput.trim()
-        if (rawPrompt.isEmpty() || _uiState.value.isStreaming) return
-
         val stateSnapshot = _uiState.value
+        val rawInput = stateSnapshot.composerInput.trim()
+        val attachments = stateSnapshot.pendingAttachments
+        if ((rawInput.isEmpty() && attachments.isEmpty()) ||
+            stateSnapshot.isStreaming ||
+            activeStreamToken != null
+        ) {
+            return
+        }
+
+        val rawPrompt = rawInput.ifEmpty {
+            when {
+                attachments.any { it.kind == CoreAttachmentKind.CAMERA || it.kind == CoreAttachmentKind.PHOTO } ->
+                    "Analyze the attached image(s)."
+                attachments.any { it.kind == CoreAttachmentKind.GITHUB_REPO } ->
+                    "Summarize and analyze the attached GitHub repository."
+                else -> "Analyze the attached file(s)."
+            }
+        }
         val selectedChips = stateSnapshot.selectedContextChips
         lastSubmittedPrompt = rawPrompt
 
-        // Check active provider BYOK API key upfront without losing the user's draft prompt
+        // Check active provider BYOK API key upfront without losing the user's draft prompt or attachments
         val activeProvider = stateSnapshot.selectedProvider
         if (!secretVault.hasSecret(activeProvider.vaultKey)) {
             val missing = GeminiApiException.MissingProviderApiKey(activeProvider.displayName)
@@ -658,102 +960,196 @@ class CoreViewModel(
                 title = missing.userTitle,
                 message = missing.userMessage,
                 isKeyIssue = true,
-                restoreDraft = rawPrompt
+                restoreDraft = rawInput,
+                restoreAttachments = attachments
             )
             return
         }
 
+        // Lock stream immediately before any suspending setup so rapid double-taps cannot duplicate turns
+        val streamToken = "stream_${UUID.randomUUID()}"
+        activeStreamToken = streamToken
+        _uiState.update { it.copy(isStreaming = true, inlineError = null) }
+
         streamingJob?.cancel()
         streamingJob = viewModelScope.launch {
-            val sessionId = ensureActiveSessionPersisted(rawPrompt, stateSnapshot)
-            val userMsgId = "user_${UUID.randomUUID()}"
-            val nowMs = System.currentTimeMillis()
-            val userMessage = CoreMessage(
-                id = userMsgId,
-                role = CoreMessageRole.USER,
-                text = rawPrompt,
-                timestampLabel = formatTimeShort(nowMs),
-                attachedContexts = selectedChips.map { it.tag }
-            )
+            var sessionId: String? = stateSnapshot.activeThreadId
+            var assistantMsgId: String? = null
+            try {
+                sessionId = ensureActiveSessionPersisted(rawPrompt, stateSnapshot)
+                currentCoroutineContext().ensureActive()
 
-            // Build real context injection from active workspace for @file / @folder / @terminal
-            val injectedPrompt = buildContextEnrichedPrompt(
-                rawPrompt = rawPrompt,
-                chips = selectedChips,
-                workspacePath = stateSnapshot.activeWorkspacePath,
-                activeFilePath = stateSnapshot.activeFilePath
-            )
+                // Build bounded context injection from active workspace + device files + GitHub repos
+                val contextPayload = buildContextEnrichedPrompt(
+                    rawPrompt = rawPrompt,
+                    chips = selectedChips,
+                    attachments = attachments,
+                    workspacePath = stateSnapshot.activeWorkspacePath,
+                    activeFilePath = stateSnapshot.activeFilePath
+                )
+                currentCoroutineContext().ensureActive()
 
-            // Build Gemini conversation history prior to this turn + current user turn
-            val priorHistory = _uiState.value.activeMessages
-                .filter { !it.isStreaming && it.text.isNotBlank() }
-                .takeLast(18)
-                .map { msg ->
-                    GeminiContent(
-                        role = if (msg.role == CoreMessageRole.USER) "user" else "model",
-                        parts = listOf(GeminiPart(text = msg.text))
-                    )
+                val userMsgId = "user_${UUID.randomUUID()}"
+                val nowMs = System.currentTimeMillis()
+                val userMessage = CoreMessage(
+                    id = userMsgId,
+                    role = CoreMessageRole.USER,
+                    text = rawPrompt,
+                    timestampLabel = formatTimeShort(nowMs),
+                    attachedContexts = contextPayload.badges
+                )
+
+                // Build multimodal user parts (text + inline images/PDFs)
+                val currentUserParts = buildList {
+                    add(GeminiPart(text = contextPayload.prompt))
+                    attachments.forEach { attachment ->
+                        val b64 = attachment.inlineDataBase64
+                        val mime = attachment.inlineDataMimeType
+                        if (!b64.isNullOrBlank() && !mime.isNullOrBlank()) {
+                            add(
+                                GeminiPart(
+                                    inlineData = GeminiInlineData(
+                                        mimeType = mime,
+                                        data = b64
+                                    )
+                                )
+                            )
+                        }
+                    }
                 }
-            val fullHistory = priorHistory + GeminiContent(
-                role = "user",
-                parts = listOf(GeminiPart(text = injectedPrompt))
-            )
 
-            val assistantMsgId = "ai_${UUID.randomUUID()}"
-            val streamingPlaceholder = CoreMessage(
-                id = assistantMsgId,
-                role = CoreMessageRole.ASSISTANT,
-                text = "",
-                timestampLabel = formatTimeShort(nowMs),
-                isStreaming = true
-            )
+                // Build Gemini conversation history prior to this turn + current user turn
+                val priorHistory = _uiState.value.activeMessages
+                    .filter { !it.isStreaming && it.text.isNotBlank() }
+                    .takeLast(18)
+                    .map { msg ->
+                        GeminiContent(
+                            role = if (msg.role == CoreMessageRole.USER) "user" else "model",
+                            parts = listOf(GeminiPart(text = msg.text))
+                        )
+                    }
+                val fullHistory = priorHistory + GeminiContent(
+                    role = "user",
+                    parts = currentUserParts
+                )
 
-            _uiState.update { state ->
-                state.copy(
-                    activeThreadId = sessionId,
-                    activeMessages = state.activeMessages + userMessage + streamingPlaceholder,
-                    composerInput = "",
-                    selectedContextChips = emptySet(),
-                    showAttachmentChips = false,
-                    inlineError = null,
-                    screenState = CoreScreenState.Content,
+                val createdAssistantMsgId = "ai_${UUID.randomUUID()}"
+                assistantMsgId = createdAssistantMsgId
+                activeStreamSessionId = sessionId
+                activeStreamAssistantMsgId = createdAssistantMsgId
+
+                val streamingPlaceholder = CoreMessage(
+                    id = createdAssistantMsgId,
+                    role = CoreMessageRole.ASSISTANT,
+                    text = "",
+                    timestampLabel = formatTimeShort(nowMs),
                     isStreaming = true
                 )
-            }
 
-            // Persist user turn to Room if a project exists
-            if (sessionId != null) {
-                runCatching {
-                    chatMessageDao.insert(
-                        ChatMessageEntity(
-                            id = userMsgId,
-                            sessionId = sessionId,
-                            role = ROLE_USER,
-                            content = rawPrompt,
-                            createdAt = nowMs,
-                            tokenCount = estimateTokens(rawPrompt)
-                        )
+                _uiState.update { state ->
+                    state.copy(
+                        activeThreadId = sessionId,
+                        activeMessages = state.activeMessages + userMessage + streamingPlaceholder,
+                        composerInput = "",
+                        selectedContextChips = emptySet(),
+                        pendingAttachments = emptyList(),
+                        showAttachmentChips = false,
+                        isAttachmentSheetVisible = false,
+                        inlineError = null,
+                        screenState = CoreScreenState.Content,
+                        isStreaming = true,
+                        statusMessage = contextPayload.truncationSummary ?: state.statusMessage
                     )
-                    chatSessionDao.touch(sessionId, nowMs)
                 }
-            }
 
-            try {
+                // Persist user turn to Room if a project exists
+                if (sessionId != null) {
+                    runCatching {
+                        chatMessageDao.insert(
+                            ChatMessageEntity(
+                                id = userMsgId,
+                                sessionId = sessionId,
+                                role = ROLE_USER,
+                                content = rawPrompt,
+                                createdAt = nowMs,
+                                tokenCount = estimateTokens(rawPrompt),
+                                attachmentsJson = CoreTraceSerializer.encodeAttachmentBadges(contextPayload.badges)
+                            )
+                        )
+                        chatSessionDao.touch(sessionId, nowMs)
+                    }
+                }
+
                 val callbacks = object : AgentGateCallbacks {
+                    private fun isCurrentStream(): Boolean = activeStreamToken == streamToken
+
+                    override fun onThoughtDelta(accumulatedThought: String) {
+                        if (!isCurrentStream()) return
+                        updateActiveMessage(createdAssistantMsgId) { msg ->
+                            msg.copy(thoughtText = accumulatedThought)
+                        }
+                    }
+
+                    override fun onThinkingStateChanged(isThinking: Boolean, durationMs: Long) {
+                        if (!isCurrentStream()) return
+                        if (isThinking) {
+                            val startWallMs = System.currentTimeMillis()
+                            updateActiveMessage(createdAssistantMsgId) { msg ->
+                                msg.copy(
+                                    isThinking = true,
+                                    thinkingDurationMs = maxOf(msg.thinkingDurationMs, durationMs)
+                                )
+                            }
+                            thinkingTimerJob?.cancel()
+                            thinkingTimerJob = viewModelScope.launch {
+                                while (isActive && activeStreamToken == streamToken) {
+                                    val liveElapsed = durationMs + (System.currentTimeMillis() - startWallMs).coerceAtLeast(0L)
+                                    updateActiveMessage(createdAssistantMsgId) { msg ->
+                                        if (msg.isThinking) {
+                                            msg.copy(thinkingDurationMs = maxOf(msg.thinkingDurationMs, liveElapsed))
+                                        } else {
+                                            msg
+                                        }
+                                    }
+                                    delay(250L)
+                                }
+                            }
+                        } else {
+                            thinkingTimerJob?.cancel()
+                            thinkingTimerJob = null
+                            updateActiveMessage(createdAssistantMsgId) { msg ->
+                                msg.copy(
+                                    isThinking = false,
+                                    thinkingDurationMs = maxOf(msg.thinkingDurationMs, durationMs)
+                                )
+                            }
+                        }
+                    }
+
+                    override fun onTraceStepAdded(step: AgentTraceStep) {
+                        if (!isCurrentStream()) return
+                        updateActiveMessage(createdAssistantMsgId) { msg ->
+                            msg.copy(traceSteps = msg.traceSteps + step)
+                        }
+                    }
+
                     override fun onTextDelta(accumulatedText: String) {
-                        updateActiveMessage(assistantMsgId) { msg ->
+                        if (!isCurrentStream()) return
+                        updateActiveMessage(createdAssistantMsgId) { msg ->
                             msg.copy(text = accumulatedText, isStreaming = true)
                         }
                     }
 
                     override fun onUsageUpdated(promptTokens: Int, candidatesTokens: Int, totalTokens: Int) {
+                        if (!isCurrentStream()) return
                         if (totalTokens > 0) {
                             _uiState.update { it.copy(activeThreadTokenCount = totalTokens) }
                         }
                     }
 
                     override fun onReadActivity(inspectedPaths: List<String>) {
-                        updateActiveMessage(assistantMsgId) { msg ->
+                        if (!isCurrentStream()) return
+                        updateActiveMessage(createdAssistantMsgId) { msg ->
                             msg.copy(
                                 readStatus = ReadStatusCardData(
                                     summary = "No files changed",
@@ -764,7 +1160,8 @@ class CoreViewModel(
                     }
 
                     override fun onWriteAutoApplied(writeApproval: WriteApprovalData, resultMessage: String) {
-                        updateActiveMessage(assistantMsgId) { msg ->
+                        if (!isCurrentStream()) return
+                        updateActiveMessage(createdAssistantMsgId) { msg ->
                             msg.copy(writeApproval = writeApproval)
                         }
                         _uiState.update {
@@ -778,7 +1175,7 @@ class CoreViewModel(
                     override suspend fun awaitWriteApproval(writeApproval: WriteApprovalData): WriteGateDecision {
                         val deferred = CompletableDeferred<WriteGateDecision>()
                         pendingWriteDeferreds[writeApproval.id] = deferred
-                        updateActiveMessage(assistantMsgId) { msg ->
+                        updateActiveMessage(createdAssistantMsgId) { msg ->
                             msg.copy(writeApproval = writeApproval)
                         }
                         _uiState.update { it.copy(activeReviewWriteId = writeApproval.id) }
@@ -796,6 +1193,8 @@ class CoreViewModel(
                         message: String
                     ) {
                         updateWriteApprovalById(writeGateId) { current ->
+                            val conflictMsg = if (status == WriteGateStatus.CONFLICT) message else null
+                            val expandCard = if (status == WriteGateStatus.CONFLICT) true else current.isExpandedInline
                             if (updatedProposedContent != null && updatedProposedContent != current.proposedContent) {
                                 val recomputed = UnifiedDiffEngine.generateDiff(
                                     current.originalContent,
@@ -806,10 +1205,16 @@ class CoreViewModel(
                                     beforeLines = recomputed.beforeLines,
                                     proposedLines = recomputed.proposedLines,
                                     unifiedLines = recomputed.unifiedLines,
-                                    status = status
+                                    status = status,
+                                    conflictMessage = conflictMsg,
+                                    isExpandedInline = expandCard
                                 )
                             } else {
-                                current.copy(status = status)
+                                current.copy(
+                                    status = status,
+                                    conflictMessage = conflictMsg,
+                                    isExpandedInline = expandCard
+                                )
                             }
                         }
                         _uiState.update { it.copy(statusMessage = message) }
@@ -818,7 +1223,7 @@ class CoreViewModel(
                     override suspend fun awaitExecuteApproval(executeApproval: ExecuteApprovalData): ExecuteGateDecision {
                         val deferred = CompletableDeferred<ExecuteGateDecision>()
                         pendingExecuteDeferreds[executeApproval.id] = deferred
-                        updateActiveMessage(assistantMsgId) { msg ->
+                        updateActiveMessage(createdAssistantMsgId) { msg ->
                             msg.copy(executeApproval = executeApproval)
                         }
                         return try {
@@ -839,6 +1244,19 @@ class CoreViewModel(
                         _uiState.update { it.copy(statusMessage = outputMessage) }
                     }
 
+                    override suspend fun onBeforeWorkspaceWrite(relativePaths: List<String>, label: String) {
+                        val projectId = _uiState.value.activeWorkspaceId ?: return
+                        val path = _uiState.value.activeWorkspacePath ?: return
+                        runCatching {
+                            workspaceCheckpointManager.captureBeforeMutation(
+                                projectId = projectId,
+                                workspacePath = path,
+                                relativePaths = relativePaths,
+                                label = label
+                            )
+                        }
+                    }
+
                     override suspend fun onWorkspaceFilePatched(relativePath: String) {
                         val path = _uiState.value.activeWorkspacePath ?: return
                         workspaceFileChanges.emit(WorkspaceFileChangeEvent(path, relativePath))
@@ -849,6 +1267,7 @@ class CoreViewModel(
                     provider = _uiState.value.selectedProvider,
                     modelId = _uiState.value.selectedModel.id,
                     customBaseUrl = _uiState.value.customBaseUrl,
+                    enableThinking = _uiState.value.showThinking,
                     workspaceName = _uiState.value.workspaceName,
                     workspacePath = _uiState.value.activeWorkspacePath,
                     permissionMode = _uiState.value.permissionMode,
@@ -857,9 +1276,13 @@ class CoreViewModel(
                     callbacks = callbacks
                 )
 
+                if (activeStreamToken != streamToken) return@launch
+
+                thinkingTimerJob?.cancel()
+                thinkingTimerJob = null
                 val finalText = runResult.finalText.ifBlank { "Done." }
-                updateActiveMessage(assistantMsgId) { msg ->
-                    msg.copy(text = finalText, isStreaming = false)
+                updateActiveMessage(createdAssistantMsgId) { msg ->
+                    msg.copy(text = finalText, isThinking = false, isStreaming = false)
                 }
 
                 val finishedAt = System.currentTimeMillis()
@@ -875,46 +1298,49 @@ class CoreViewModel(
                     )
                 }
 
-                if (sessionId != null) {
-                    runCatching {
-                        chatMessageDao.insert(
-                            ChatMessageEntity(
-                                id = assistantMsgId,
-                                sessionId = sessionId,
-                                role = ROLE_ASSISTANT,
-                                content = finalText,
-                                createdAt = finishedAt,
-                                tokenCount = estimateTokens(finalText)
-                            )
-                        )
-                        chatSessionDao.touch(sessionId, finishedAt)
-                    }
-                }
+                persistAssistantMessage(sessionId, createdAssistantMsgId, finalText, finishedAt)
             } catch (ce: CancellationException) {
                 throw ce
             } catch (apiErr: GeminiApiException) {
-                removeEmptyStreamingPlaceholder(assistantMsgId)
-                showRecoverableError(
-                    title = apiErr.userTitle,
-                    message = apiErr.userMessage,
-                    isKeyIssue = apiErr.isKeyIssue,
-                    restoreDraft = rawPrompt
-                )
+                if (activeStreamToken == streamToken) {
+                    handleStreamFailure(
+                        assistantMsgId = assistantMsgId,
+                        sessionId = sessionId,
+                        title = apiErr.userTitle,
+                        message = apiErr.userMessage,
+                        isKeyIssue = apiErr.isKeyIssue,
+                        rawPrompt = rawPrompt,
+                        attachments = attachments
+                    )
+                }
             } catch (err: Exception) {
-                removeEmptyStreamingPlaceholder(assistantMsgId)
-                showRecoverableError(
-                    title = "Core request interrupted",
-                    message = err.message ?: "Unexpected error while streaming from Gemini.",
-                    isKeyIssue = false,
-                    restoreDraft = rawPrompt
-                )
+                if (activeStreamToken == streamToken) {
+                    handleStreamFailure(
+                        assistantMsgId = assistantMsgId,
+                        sessionId = sessionId,
+                        title = "Core request interrupted",
+                        message = err.message ?: "Connection dropped while streaming response.",
+                        isKeyIssue = false,
+                        rawPrompt = rawPrompt,
+                        attachments = attachments
+                    )
+                }
             } finally {
-                _uiState.update { it.copy(isStreaming = false) }
+                if (activeStreamToken == streamToken) {
+                    thinkingTimerJob?.cancel()
+                    thinkingTimerJob = null
+                    activeStreamToken = null
+                    activeStreamSessionId = null
+                    activeStreamAssistantMsgId = null
+                    streamingJob = null
+                    _uiState.update { it.copy(isStreaming = false) }
+                }
             }
         }
     }
 
     fun retryAfterError() {
+        if (_uiState.value.isStreaming || activeStreamToken != null) return
         val draft = _uiState.value.composerInput.trim().ifEmpty { lastSubmittedPrompt.orEmpty() }
         _uiState.update {
             it.copy(
@@ -929,6 +1355,22 @@ class CoreViewModel(
     }
 
     fun stopStreaming() {
+        val hadActiveStream = activeStreamToken != null ||
+            streamingJob != null ||
+            _uiState.value.isStreaming ||
+            pendingWriteDeferreds.isNotEmpty() ||
+            pendingExecuteDeferreds.isNotEmpty()
+        if (!hadActiveStream) return
+
+        val stoppedSessionId = activeStreamSessionId
+        val stoppedAssistantMsgId = activeStreamAssistantMsgId
+
+        activeStreamToken = null
+        activeStreamSessionId = null
+        activeStreamAssistantMsgId = null
+
+        thinkingTimerJob?.cancel()
+        thinkingTimerJob = null
         streamingJob?.cancel()
         streamingJob = null
         pendingWriteDeferreds.values.forEach { it.cancel() }
@@ -936,15 +1378,27 @@ class CoreViewModel(
         pendingExecuteDeferreds.values.forEach { it.cancel() }
         pendingExecuteDeferreds.clear()
 
+        var finalizedPartialText: String? = null
         _uiState.update { state ->
             val updatedMessages = state.activeMessages.map { msg ->
-                if (msg.isStreaming) {
+                if (msg.isStreaming || msg.isThinking) {
+                    val finalized = if (msg.text.isBlank() &&
+                        msg.writeApproval == null &&
+                        msg.executeApproval == null
+                    ) {
+                        "Generation stopped."
+                    } else {
+                        finalizePartialMarkdown(
+                            rawText = msg.text,
+                            appendMarker = STOPPED_BY_USER_MARKER
+                        )
+                    }
+                    if (msg.id == stoppedAssistantMsgId) {
+                        finalizedPartialText = finalized
+                    }
                     msg.copy(
-                        text = if (msg.text.isBlank()) {
-                            "Generation stopped."
-                        } else {
-                            "${msg.text}\n\n> [!ALERT] Stopped by user before completion."
-                        },
+                        text = finalized,
+                        isThinking = false,
                         isStreaming = false
                     )
                 } else {
@@ -956,10 +1410,101 @@ class CoreViewModel(
                 isStreaming = false
             )
         }
+
+        val textToPersist = finalizedPartialText
+        if (stoppedSessionId != null && stoppedAssistantMsgId != null && !textToPersist.isNullOrBlank()) {
+            val stoppedAt = System.currentTimeMillis()
+            viewModelScope.launch {
+                persistAssistantMessage(stoppedSessionId, stoppedAssistantMsgId, textToPersist, stoppedAt)
+            }
+        }
     }
 
     fun consumeStatusMessage() {
         _uiState.update { it.copy(statusMessage = null) }
+    }
+
+    private suspend fun persistAssistantMessage(
+        sessionId: String?,
+        messageId: String,
+        content: String,
+        timestampMs: Long
+    ) {
+        if (sessionId == null || content.isBlank()) return
+        val currentMsg = _uiState.value.activeMessages.firstOrNull { it.id == messageId }
+        runCatching {
+            chatMessageDao.insert(
+                ChatMessageEntity(
+                    id = messageId,
+                    sessionId = sessionId,
+                    role = ROLE_ASSISTANT,
+                    content = content,
+                    createdAt = timestampMs,
+                    tokenCount = estimateTokens(content),
+                    thoughtText = currentMsg?.thoughtText.orEmpty(),
+                    thinkingDurationMs = currentMsg?.thinkingDurationMs ?: 0L,
+                    traceStepsJson = CoreTraceSerializer.encodeTraceSteps(currentMsg?.traceSteps.orEmpty())
+                )
+            )
+            chatSessionDao.touch(sessionId, timestampMs)
+        }
+    }
+
+    private suspend fun handleStreamFailure(
+        assistantMsgId: String?,
+        sessionId: String?,
+        title: String,
+        message: String,
+        isKeyIssue: Boolean,
+        rawPrompt: String,
+        attachments: List<ComposerAttachment>
+    ) {
+        thinkingTimerJob?.cancel()
+        thinkingTimerJob = null
+        val currentMsg = assistantMsgId?.let { id ->
+            _uiState.value.activeMessages.firstOrNull { it.id == id }
+        }
+        val hasPartialContent = currentMsg != null && (
+            currentMsg.text.isNotBlank() ||
+                currentMsg.thoughtText.isNotBlank() ||
+                currentMsg.traceSteps.isNotEmpty() ||
+                currentMsg.writeApproval != null ||
+                currentMsg.executeApproval != null
+            )
+
+        if (hasPartialContent && assistantMsgId != null && currentMsg != null) {
+            val cleanedPartial = finalizePartialMarkdown(
+                rawText = currentMsg.text,
+                appendMarker = STREAM_INTERRUPTED_MARKER
+            )
+            updateActiveMessage(assistantMsgId) { msg ->
+                msg.copy(text = cleanedPartial, isThinking = false, isStreaming = false)
+            }
+            persistAssistantMessage(
+                sessionId = sessionId,
+                messageId = assistantMsgId,
+                content = cleanedPartial,
+                timestampMs = System.currentTimeMillis()
+            )
+            showRecoverableError(
+                title = title,
+                message = "$message Partial response preserved.",
+                isKeyIssue = isKeyIssue,
+                restoreDraft = "",
+                restoreAttachments = emptyList()
+            )
+        } else {
+            if (assistantMsgId != null) {
+                removeEmptyStreamingPlaceholder(assistantMsgId)
+            }
+            showRecoverableError(
+                title = title,
+                message = message,
+                isKeyIssue = isKeyIssue,
+                restoreDraft = rawPrompt,
+                restoreAttachments = attachments
+            )
+        }
     }
 
     private suspend fun ensureActiveSessionPersisted(
@@ -990,91 +1535,210 @@ class CoreViewModel(
         return newId
     }
 
+    private data class ContextInjectionPayload(
+        val prompt: String,
+        val badges: List<String>,
+        val truncationSummary: String?
+    )
+
     private suspend fun buildContextEnrichedPrompt(
         rawPrompt: String,
         chips: Set<ComposerContextChip>,
+        attachments: List<ComposerAttachment>,
         workspacePath: String?,
         activeFilePath: String?
-    ): String {
-        if (chips.isEmpty() || workspacePath.isNullOrBlank()) return rawPrompt
+    ): ContextInjectionPayload {
         val blocks = mutableListOf<String>()
+        val badges = mutableListOf<String>()
+        val truncatedSources = mutableListOf<String>()
 
-        if (ComposerContextChip.FILE in chips) {
-            val targetPath = activeFilePath ?: runCatching {
-                workspaceFileManager.listWorkspaceTree(workspacePath)
-                    .firstOrNull { !it.isDirectory }
-                    ?.relativePath
-            }.getOrNull()
+        if (chips.isNotEmpty() && !workspacePath.isNullOrBlank()) {
+            if (ComposerContextChip.FILE in chips) {
+                val targetPath = activeFilePath ?: runCatching {
+                    workspaceFileManager.listWorkspaceTree(workspacePath)
+                        .firstOrNull { !it.isDirectory }
+                        ?.relativePath
+                }.getOrNull()
 
-            if (!targetPath.isNullOrBlank()) {
+                var fileTruncated = false
+                if (!targetPath.isNullOrBlank()) {
+                    when (val load = workspaceFileManager.readEditorFileSafe(workspacePath, targetPath)) {
+                        is EditorFileLoadResult.Success -> {
+                            val bounded = CoreContextBudget.truncate(
+                                rawText = load.text,
+                                maxLines = CoreContextBudget.MAX_FILE_CONTEXT_LINES,
+                                maxChars = CoreContextBudget.MAX_FILE_CONTEXT_CHARS,
+                                unitLabel = "lines"
+                            )
+                            fileTruncated = bounded.wasTruncated
+                            if (fileTruncated) {
+                                truncatedSources += "@file (${bounded.includedLines}/${bounded.totalLines} lines)"
+                            }
+                            blocks += "<attached_file path=\"$targetPath\" truncated=\"${bounded.wasTruncated}\">\n${bounded.content}\n</attached_file>"
+                        }
+                        is EditorFileLoadResult.TooLarge -> {
+                            fileTruncated = true
+                            val kb = (load.sizeBytes / 1024L).coerceAtLeast(1L)
+                            truncatedSources += "@file (skipped >1 MB)"
+                            blocks += "<attached_file path=\"$targetPath\" skipped=\"too_large\">\n[File skipped: $kb KB exceeds 1 MB context cap]\n</attached_file>"
+                        }
+                        is EditorFileLoadResult.BinaryOrInvalidUtf8 -> {
+                            truncatedSources += "@file (binary skipped)"
+                            blocks += "<attached_file path=\"$targetPath\" skipped=\"binary\">\n[File skipped: binary or non-UTF-8 content]\n</attached_file>"
+                        }
+                        is EditorFileLoadResult.Error -> Unit
+                    }
+                }
+                badges += if (fileTruncated) "${ComposerContextChip.FILE.tag} (truncated)" else ComposerContextChip.FILE.tag
+            }
+
+            if (ComposerContextChip.FOLDER in chips) {
+                var folderTruncated = false
                 runCatching {
-                    val content = workspaceFileManager.readFileText(workspacePath, targetPath)
-                        .take(16_000)
-                    blocks += "<attached_file path=\"$targetPath\">\n$content\n</attached_file>"
+                    val allEntries = workspaceFileManager.listWorkspaceTree(workspacePath)
+                        .map { node ->
+                            if (node.isDirectory) "${node.relativePath}/" else node.relativePath
+                        }
+                    if (allEntries.isNotEmpty()) {
+                        val bounded = CoreContextBudget.truncate(
+                            rawText = allEntries.joinToString("\n"),
+                            maxLines = CoreContextBudget.MAX_FOLDER_ENTRIES,
+                            maxChars = CoreContextBudget.MAX_FOLDER_CHARS,
+                            unitLabel = "entries"
+                        )
+                        folderTruncated = bounded.wasTruncated
+                        if (folderTruncated) {
+                            truncatedSources += "@folder (${bounded.includedLines}/${bounded.totalLines} entries)"
+                        }
+                        blocks += "<attached_workspace_tree truncated=\"${bounded.wasTruncated}\">\n${bounded.content}\n</attached_workspace_tree>"
+                    }
+                }
+                badges += if (folderTruncated) "${ComposerContextChip.FOLDER.tag} (truncated)" else ComposerContextChip.FOLDER.tag
+            }
+
+            if (ComposerContextChip.TERMINAL in chips) {
+                var terminalTruncated = false
+                runCatching {
+                    val nodes = workspaceFileManager.listWorkspaceTree(workspacePath)
+                    val fileContents = mutableMapOf<String, String>()
+                    nodes.filterNot { it.isDirectory }.take(MAX_DIAGNOSTIC_SCAN_FILES).forEach { node ->
+                        val load = workspaceFileManager.readEditorFileSafe(workspacePath, node.relativePath)
+                        if (load is EditorFileLoadResult.Success) {
+                            fileContents[node.relativePath] = load.text
+                        }
+                    }
+                    val diagnostics = fileContents.flatMap { (path, content) ->
+                        CodeDiagnosticsEngine.analyze(path, content)
+                    }
+                    val rawDiag = if (diagnostics.isEmpty()) {
+                        "0 static diagnostics across ${fileContents.size} workspace files."
+                    } else {
+                        diagnostics.joinToString("\n") { d ->
+                            "${d.filePath}:${d.line}:${d.column} — ${d.message}"
+                        }
+                    }
+                    val bounded = CoreContextBudget.truncate(
+                        rawText = rawDiag,
+                        maxLines = CoreContextBudget.MAX_TERMINAL_DIAGNOSTIC_LINES,
+                        maxChars = CoreContextBudget.MAX_TERMINAL_CHARS,
+                        unitLabel = "diagnostics"
+                    )
+                    terminalTruncated = bounded.wasTruncated
+                    if (terminalTruncated) {
+                        truncatedSources += "@terminal (${bounded.includedLines}/${bounded.totalLines} lines)"
+                    }
+                    blocks += "<attached_terminal_diagnostics truncated=\"${bounded.wasTruncated}\">\n${bounded.content}\n</attached_terminal_diagnostics>"
+                }
+                badges += if (terminalTruncated) "${ComposerContextChip.TERMINAL.tag} (truncated)" else ComposerContextChip.TERMINAL.tag
+            }
+        } else if (chips.isNotEmpty()) {
+            badges += chips.map { it.tag }
+        }
+
+        attachments.forEach { attachment ->
+            when (attachment.kind) {
+                CoreAttachmentKind.FILE -> {
+                    val text = attachment.textContent
+                    if (!text.isNullOrBlank()) {
+                        val bounded = CoreContextBudget.truncate(
+                            rawText = text,
+                            maxLines = CoreContextBudget.MAX_FILE_CONTEXT_LINES,
+                            maxChars = CoreContextBudget.MAX_FILE_CONTEXT_CHARS,
+                            unitLabel = "lines"
+                        )
+                        if (bounded.wasTruncated) {
+                            truncatedSources += "${attachment.displayName} (truncated)"
+                        }
+                        badges += if (bounded.wasTruncated) "${attachment.badgeTag} (truncated)" else attachment.badgeTag
+                        blocks += "<attached_device_file name=\"${attachment.displayName}\" truncated=\"${bounded.wasTruncated}\">\n${bounded.content}\n</attached_device_file>"
+                    } else if (!attachment.inlineDataBase64.isNullOrBlank()) {
+                        badges += attachment.badgeTag
+                        blocks += "<attached_binary_file name=\"${attachment.displayName}\" mime=\"${attachment.inlineDataMimeType}\" />"
+                    }
+                }
+                CoreAttachmentKind.GITHUB_REPO -> {
+                    val summary = attachment.textContent
+                    if (!summary.isNullOrBlank()) {
+                        val bounded = CoreContextBudget.truncate(
+                            rawText = summary,
+                            maxLines = CoreContextBudget.MAX_FILE_CONTEXT_LINES,
+                            maxChars = CoreContextBudget.MAX_FILE_CONTEXT_CHARS,
+                            unitLabel = "lines"
+                        )
+                        if (bounded.wasTruncated) {
+                            truncatedSources += "${attachment.displayName} (truncated)"
+                        }
+                        badges += if (bounded.wasTruncated) "${attachment.badgeTag} (truncated)" else attachment.badgeTag
+                        blocks += "<attached_github_repo name=\"${attachment.displayName}\" truncated=\"${bounded.wasTruncated}\">\n${bounded.content}\n</attached_github_repo>"
+                    }
+                }
+                CoreAttachmentKind.CAMERA,
+                CoreAttachmentKind.PHOTO -> {
+                    badges += attachment.badgeTag
+                    blocks += "<attached_image name=\"${attachment.displayName}\" source=\"${attachment.kind.name.lowercase()}\" />"
                 }
             }
         }
 
-        if (ComposerContextChip.FOLDER in chips) {
-            runCatching {
-                val tree = workspaceFileManager.listWorkspaceTree(workspacePath)
-                    .take(80)
-                    .joinToString("\n") { node ->
-                        if (node.isDirectory) "${node.relativePath}/" else node.relativePath
-                    }
-                if (tree.isNotBlank()) {
-                    blocks += "<attached_workspace_tree>\n$tree\n</attached_workspace_tree>"
+        val prompt = if (blocks.isEmpty()) {
+            rawPrompt
+        } else {
+            buildString {
+                blocks.forEach { block ->
+                    appendLine(block)
+                    appendLine()
                 }
+                append(rawPrompt)
             }
         }
-
-        if (ComposerContextChip.TERMINAL in chips) {
-            runCatching {
-                val nodes = workspaceFileManager.listWorkspaceTree(workspacePath)
-                val fileContents = mutableMapOf<String, String>()
-                nodes.filterNot { it.isDirectory }.take(15).forEach { node ->
-                    runCatching {
-                        fileContents[node.relativePath] =
-                            workspaceFileManager.readFileText(workspacePath, node.relativePath)
-                    }
-                }
-                val diagnostics = fileContents.flatMap { (path, content) ->
-                    CodeDiagnosticsEngine.analyze(path, content)
-                }
-                val diagSummary = if (diagnostics.isEmpty()) {
-                    "0 static diagnostics across ${fileContents.size} workspace files."
-                } else {
-                    diagnostics.take(20).joinToString("\n") { d ->
-                        "${d.filePath}:${d.line}:${d.column} — ${d.message}"
-                    }
-                }
-                blocks += "<attached_terminal_diagnostics>\n$diagSummary\n</attached_terminal_diagnostics>"
-            }
+        val summary = if (truncatedSources.isNotEmpty()) {
+            "Context capped to protect quota: ${truncatedSources.joinToString(", ")}"
+        } else {
+            null
         }
-
-        if (blocks.isEmpty()) return rawPrompt
-        return buildString {
-            blocks.forEach { block ->
-                appendLine(block)
-                appendLine()
-            }
-            append(rawPrompt)
-        }
+        return ContextInjectionPayload(
+            prompt = prompt,
+            badges = badges,
+            truncationSummary = summary
+        )
     }
 
     private fun showRecoverableError(
         title: String,
         message: String,
         isKeyIssue: Boolean,
-        restoreDraft: String
+        restoreDraft: String,
+        restoreAttachments: List<ComposerAttachment> = emptyList()
     ) {
         _uiState.update { state ->
             val keptDraft = state.composerInput.ifBlank { restoreDraft }
+            val keptAttachments = state.pendingAttachments.ifEmpty { restoreAttachments }
             if (state.activeMessages.isEmpty()) {
                 state.copy(
                     screenState = CoreScreenState.Error(title, message, isKeyIssue),
                     inlineError = null,
                     composerInput = keptDraft,
+                    pendingAttachments = keptAttachments,
                     isStreaming = false
                 )
             } else {
@@ -1082,6 +1746,7 @@ class CoreViewModel(
                     screenState = CoreScreenState.Content,
                     inlineError = CoreInlineError(title, message, isKeyIssue),
                     composerInput = keptDraft,
+                    pendingAttachments = keptAttachments,
                     isStreaming = false
                 )
             }
@@ -1181,6 +1846,11 @@ class CoreViewModel(
         role = if (role == ROLE_USER) CoreMessageRole.USER else CoreMessageRole.ASSISTANT,
         text = content,
         timestampLabel = formatTimeShort(createdAt),
+        attachedContexts = CoreTraceSerializer.decodeAttachmentBadges(attachmentsJson),
+        thoughtText = thoughtText.orEmpty(),
+        thinkingDurationMs = thinkingDurationMs,
+        isThinking = false,
+        traceSteps = CoreTraceSerializer.decodeTraceSteps(traceStepsJson),
         isStreaming = false
     )
 
@@ -1210,29 +1880,84 @@ class CoreViewModel(
     companion object {
         private const val ROLE_USER = "user"
         private const val ROLE_ASSISTANT = "assistant"
+        private const val MAX_PENDING_ATTACHMENTS = 5
+        private const val MAX_DIAGNOSTIC_SCAN_FILES = 15
+        internal const val STOPPED_BY_USER_MARKER = "> [!ALERT] Stopped by user before completion."
+        internal const val STREAM_INTERRUPTED_MARKER = "> [!ALERT] Connection interrupted. Partial response preserved."
+
+        /**
+         * Safely finalizes partial Markdown from an aborted or network-dropped SSE stream:
+         * - Closes any dangling unclosed fenced code block (```) or display math fence ($$)
+         *   so `CoreBlockRenderer` renders cleanly after streaming stops.
+         * - Appends [appendMarker] idempotently (never duplicating if already present).
+         */
+        fun finalizePartialMarkdown(
+            rawText: String,
+            appendMarker: String? = null
+        ): String {
+            var cleaned = rawText.trimEnd()
+            if (cleaned.isEmpty()) {
+                return appendMarker.orEmpty()
+            }
+
+            // Detect unclosed fenced code blocks (lines starting with ```)
+            val lines = cleaned.replace("\r\n", "\n").split("\n")
+            var inCodeFence = false
+            var inMathFence = false
+            for (line in lines) {
+                val trimmed = line.trim()
+                if (!inMathFence && trimmed.startsWith("```")) {
+                    inCodeFence = !inCodeFence
+                } else if (!inCodeFence && trimmed == "$$") {
+                    inMathFence = !inMathFence
+                } else if (!inCodeFence && trimmed.startsWith("$$") && trimmed.endsWith("$$") && trimmed.length > 4) {
+                    // Single-line display math $$...$$ is self-closing
+                } else if (!inCodeFence && (trimmed.startsWith("$$") || trimmed.endsWith("$$"))) {
+                    inMathFence = !inMathFence
+                }
+            }
+
+            if (inCodeFence) {
+                cleaned = "$cleaned\n```"
+            }
+            if (inMathFence) {
+                cleaned = "$cleaned\n$$"
+            }
+
+            if (!appendMarker.isNullOrBlank() && !cleaned.endsWith(appendMarker)) {
+                cleaned = "$cleaned\n\n$appendMarker"
+            }
+            return cleaned
+        }
     }
 
     class Factory(
+        private val appContext: Context,
         private val projectsRepository: ProjectsRepository,
         private val chatSessionDao: ChatSessionDao,
         private val chatMessageDao: ChatMessageDao,
         private val workspaceFileManager: WorkspaceFileManager,
+        private val workspaceCheckpointManager: WorkspaceCheckpointManager,
         private val settingsRepository: SettingsRepository,
         private val secretVault: SecretVault,
         private val multiProviderAiClient: MultiProviderAiClient,
+        private val gitHubApiClient: GitHubApiClient,
         private val agentEngine: AgentEngine,
         private val workspaceFileChanges: MutableSharedFlow<WorkspaceFileChangeEvent>
     ) : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")
         override fun <T : ViewModel> create(modelClass: Class<T>): T {
             return CoreViewModel(
+                appContext = appContext,
                 projectsRepository = projectsRepository,
                 chatSessionDao = chatSessionDao,
                 chatMessageDao = chatMessageDao,
                 workspaceFileManager = workspaceFileManager,
+                workspaceCheckpointManager = workspaceCheckpointManager,
                 settingsRepository = settingsRepository,
                 secretVault = secretVault,
                 multiProviderAiClient = multiProviderAiClient,
+                gitHubApiClient = gitHubApiClient,
                 agentEngine = agentEngine,
                 workspaceFileChanges = workspaceFileChanges
             ) as T

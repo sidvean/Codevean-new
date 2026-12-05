@@ -1,7 +1,10 @@
 package com.example.feature.core
 
+import androidx.compose.ui.graphics.ImageBitmap
 import com.example.core.data.preferences.CorePermissionMode
 import com.example.core.data.remote.AiProvider
+import com.example.core.data.remote.GitHubRepoDto
+import com.example.core.data.workspace.WorkspaceCheckpointItem
 
 /**
  * Dynamic Gemini model descriptor populated from `GET /v1beta/models` (filtered for `generateContent`),
@@ -65,7 +68,8 @@ data class DiffLine(
 enum class WriteGateStatus {
     PENDING,
     ACCEPTED,
-    REJECTED
+    REJECTED,
+    CONFLICT
 }
 
 enum class ExecuteGateStatus {
@@ -93,8 +97,10 @@ data class WriteApprovalData(
     val originalContent: String = "",
     val proposedContent: String = "",
     val originalHash: String = "",
+    val originalFileExisted: Boolean = true,
     val explanation: String = "",
     val status: WriteGateStatus = WriteGateStatus.PENDING,
+    val conflictMessage: String? = null,
     val isExpandedInline: Boolean = false
 )
 
@@ -107,12 +113,34 @@ data class ExecuteApprovalData(
     val commandOutput: String? = null
 )
 
+sealed interface AgentTraceStep {
+    data class ReadFile(val path: String, val lineCount: Int) : AgentTraceStep
+    data class ListFiles(val path: String, val count: Int) : AgentTraceStep
+    data class ProposedEdit(
+        val path: String,
+        val added: Int,
+        val removed: Int,
+        val applied: Boolean = true
+    ) : AgentTraceStep
+    data class ExecutedCommand(val cmd: String, val success: Boolean) : AgentTraceStep
+    data class SearchedFiles(val query: String, val matchCount: Int) : AgentTraceStep
+    data class FileOperation(
+        val actionLabel: String,
+        val path: String,
+        val success: Boolean = true
+    ) : AgentTraceStep
+}
+
 data class CoreMessage(
     val id: String,
     val role: CoreMessageRole,
     val text: String,
     val timestampLabel: String = "now",
     val attachedContexts: List<String> = emptyList(),
+    val thoughtText: String = "",
+    val thinkingDurationMs: Long = 0L,
+    val isThinking: Boolean = false,
+    val traceSteps: List<AgentTraceStep> = emptyList(),
     val readStatus: ReadStatusCardData? = null,
     val writeApproval: WriteApprovalData? = null,
     val executeApproval: ExecuteApprovalData? = null,
@@ -150,6 +178,33 @@ enum class ComposerContextChip(val tag: String) {
     FILE("@file"),
     FOLDER("@folder"),
     TERMINAL("@terminal")
+}
+
+enum class CoreAttachmentKind {
+    CAMERA,
+    PHOTO,
+    FILE,
+    GITHUB_REPO
+}
+
+data class ComposerAttachment(
+    val id: String,
+    val kind: CoreAttachmentKind,
+    val displayName: String,
+    val subtitle: String? = null,
+    val mimeType: String? = null,
+    val textContent: String? = null,
+    val inlineDataBase64: String? = null,
+    val inlineDataMimeType: String? = null,
+    val thumbnail: ImageBitmap? = null
+) {
+    val badgeTag: String
+        get() = when (kind) {
+            CoreAttachmentKind.CAMERA -> "camera:$displayName"
+            CoreAttachmentKind.PHOTO -> "photo:$displayName"
+            CoreAttachmentKind.FILE -> "file:$displayName"
+            CoreAttachmentKind.GITHUB_REPO -> "repo:$displayName"
+        }
 }
 
 data class CoreInlineError(
@@ -190,6 +245,7 @@ data class CoreUiState(
     val isFetchingModels: Boolean = false,
     val modelsLoadError: String? = null,
     val selectedModel: CoreModelOption = CoreModelOption.DEFAULT,
+    val showThinking: Boolean = true,
     val permissionMode: CorePermissionMode = CorePermissionMode.DEFAULT,
     val hasLocalApiKey: Boolean = false,
     val maskedApiKeySuffix: String? = null,
@@ -201,6 +257,13 @@ data class CoreUiState(
     val composerInput: String = "",
     val selectedContextChips: Set<ComposerContextChip> = emptySet(),
     val showAttachmentChips: Boolean = false,
+    val pendingAttachments: List<ComposerAttachment> = emptyList(),
+    val isAttachmentSheetVisible: Boolean = false,
+    val isAttachingItem: Boolean = false,
+    val isGitHubConnected: Boolean = false,
+    val isLoadingGitHubRepos: Boolean = false,
+    val gitHubRepos: List<GitHubRepoDto> = emptyList(),
+    val gitHubReposError: String? = null,
     val isStreaming: Boolean = false,
     val isModelSheetVisible: Boolean = false,
     val activeReviewWriteId: String? = null,
@@ -208,7 +271,9 @@ data class CoreUiState(
     val isReviewSideBySideOverride: Boolean? = null,
     val learnState: LearnWalkthroughState = LearnWalkthroughState(),
     val splitRatio: Float = 0.55f,
-    val statusMessage: String? = null
+    val statusMessage: String? = null,
+    val checkpoints: List<WorkspaceCheckpointItem> = emptyList(),
+    val isCheckpointsSheetVisible: Boolean = false
 ) {
     val activeThread: CoreThread?
         get() = threads.firstOrNull { it.id == activeThreadId }

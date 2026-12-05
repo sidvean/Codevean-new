@@ -56,17 +56,23 @@ class MultiProviderAiClient(
         provider: AiProvider,
         modelId: String,
         requestPayload: GeminiGenerateRequest,
-        customBaseUrl: String? = null
+        customBaseUrl: String? = null,
+        enableThinking: Boolean = true
     ): Flow<GeminiStreamEvent> = when (provider) {
-        AiProvider.GEMINI -> geminiApiClient.streamGenerateContent(modelId, requestPayload)
-        AiProvider.ANTHROPIC -> streamAnthropicMessages(modelId, requestPayload)
+        AiProvider.GEMINI -> geminiApiClient.streamGenerateContent(
+            modelId = modelId,
+            requestPayload = requestPayload,
+            enableThinking = enableThinking
+        )
+        AiProvider.ANTHROPIC -> streamAnthropicMessages(modelId, requestPayload, enableThinking)
         AiProvider.OPENROUTER,
         AiProvider.OPENAI,
         AiProvider.CUSTOM_OPENAI -> streamOpenAiCompatible(
             provider = provider,
             modelId = modelId,
             requestPayload = requestPayload,
-            customBaseUrl = customBaseUrl
+            customBaseUrl = customBaseUrl,
+            enableThinking = enableThinking
         )
     }
 
@@ -89,7 +95,8 @@ class MultiProviderAiClient(
         provider: AiProvider,
         modelId: String,
         requestPayload: GeminiGenerateRequest,
-        customBaseUrl: String?
+        customBaseUrl: String?,
+        enableThinking: Boolean
     ): Flow<GeminiStreamEvent> = callbackFlow {
         val apiKey = secretVault.getSecret(provider.vaultKey)?.trim().orEmpty()
         if (apiKey.isEmpty()) {
@@ -211,9 +218,17 @@ class MultiProviderAiClient(
                         val delta = choice["delta"]?.let { runCatching { it.jsonObject }.getOrNull() }
                             ?: continue
 
+                        if (enableThinking) {
+                            val reasoningDelta = delta["reasoning_content"]?.jsonPrimitive?.contentOrNull
+                                ?: delta["reasoning"]?.jsonPrimitive?.contentOrNull
+                            if (!reasoningDelta.isNullOrEmpty()) {
+                                trySend(GeminiStreamEvent.ThoughtChunk(reasoningDelta))
+                            }
+                        }
+
                         val textDelta = delta["content"]?.jsonPrimitive?.contentOrNull
                         if (!textDelta.isNullOrEmpty()) {
-                            trySend(GeminiStreamEvent.TextDelta(textDelta))
+                            trySend(GeminiStreamEvent.TextChunk(textDelta))
                         }
 
                         val toolCalls = delta["tool_calls"]
@@ -382,7 +397,8 @@ class MultiProviderAiClient(
 
     private fun streamAnthropicMessages(
         modelId: String,
-        requestPayload: GeminiGenerateRequest
+        requestPayload: GeminiGenerateRequest,
+        enableThinking: Boolean
     ): Flow<GeminiStreamEvent> = callbackFlow {
         val apiKey = secretVault.getSecret(AiProvider.ANTHROPIC.vaultKey)?.trim().orEmpty()
         if (apiKey.isEmpty()) {
@@ -468,10 +484,18 @@ class MultiProviderAiClient(
                             val delta = root["delta"]
                                 ?.let { runCatching { it.jsonObject }.getOrNull() } ?: return
                             when (delta["type"]?.jsonPrimitive?.contentOrNull) {
+                                "thinking_delta" -> {
+                                    if (enableThinking) {
+                                        val thinking = delta["thinking"]?.jsonPrimitive?.contentOrNull
+                                        if (!thinking.isNullOrEmpty()) {
+                                            trySend(GeminiStreamEvent.ThoughtChunk(thinking))
+                                        }
+                                    }
+                                }
                                 "text_delta" -> {
                                     val text = delta["text"]?.jsonPrimitive?.contentOrNull
                                     if (!text.isNullOrEmpty()) {
-                                        trySend(GeminiStreamEvent.TextDelta(text))
+                                        trySend(GeminiStreamEvent.TextChunk(text))
                                     }
                                 }
                                 "input_json_delta" -> {
@@ -735,7 +759,42 @@ class MultiProviderAiClient(
                     }
 
                     else -> {
-                        if (textBody.isNotEmpty()) {
+                        val inlineImages = content.parts
+                            .mapNotNull { it.inlineData }
+                            .filter { it.mimeType.startsWith("image/", ignoreCase = true) }
+                        if (inlineImages.isNotEmpty()) {
+                            add(
+                                buildJsonObject {
+                                    put("role", "user")
+                                    put(
+                                        "content",
+                                        buildJsonArray {
+                                            if (textBody.isNotEmpty()) {
+                                                add(
+                                                    buildJsonObject {
+                                                        put("type", "text")
+                                                        put("text", textBody)
+                                                    }
+                                                )
+                                            }
+                                            inlineImages.forEach { img ->
+                                                add(
+                                                    buildJsonObject {
+                                                        put("type", "image_url")
+                                                        put(
+                                                            "image_url",
+                                                            buildJsonObject {
+                                                                put("url", "data:${img.mimeType};base64,${img.data}")
+                                                            }
+                                                        )
+                                                    }
+                                                )
+                                            }
+                                        }
+                                    )
+                                }
+                            )
+                        } else if (textBody.isNotEmpty()) {
                             add(
                                 buildJsonObject {
                                     put("role", "user")
@@ -893,7 +952,44 @@ class MultiProviderAiClient(
                     }
 
                     else -> {
-                        if (textBody.isNotEmpty()) {
+                        val inlineImages = content.parts
+                            .mapNotNull { it.inlineData }
+                            .filter { it.mimeType.startsWith("image/", ignoreCase = true) }
+                        if (inlineImages.isNotEmpty()) {
+                            add(
+                                buildJsonObject {
+                                    put("role", "user")
+                                    put(
+                                        "content",
+                                        buildJsonArray {
+                                            inlineImages.forEach { img ->
+                                                add(
+                                                    buildJsonObject {
+                                                        put("type", "image")
+                                                        put(
+                                                            "source",
+                                                            buildJsonObject {
+                                                                put("type", "base64")
+                                                                put("media_type", img.mimeType)
+                                                                put("data", img.data)
+                                                            }
+                                                        )
+                                                    }
+                                                )
+                                            }
+                                            if (textBody.isNotEmpty()) {
+                                                add(
+                                                    buildJsonObject {
+                                                        put("type", "text")
+                                                        put("text", textBody)
+                                                    }
+                                                )
+                                            }
+                                        }
+                                    )
+                                }
+                            )
+                        } else if (textBody.isNotEmpty()) {
                             add(
                                 buildJsonObject {
                                     put("role", "user")

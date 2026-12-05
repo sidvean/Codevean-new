@@ -14,14 +14,123 @@ import com.example.core.data.remote.GeminiTool
 import com.example.core.data.remote.MultiProviderAiClient
 import com.example.core.data.runtime.ExecutionRuntimeManager
 import com.example.core.data.runtime.TermuxExecutionResult
+import com.example.core.data.workspace.EditorFileLoadResult
 import com.example.core.data.workspace.WorkspaceFileManager
+import com.example.core.data.workspace.WorkspaceSearchEngine
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
+
+data class ContextTruncationResult(
+    val content: String,
+    val wasTruncated: Boolean,
+    val totalLines: Int,
+    val includedLines: Int,
+    val totalChars: Int,
+    val includedChars: Int,
+    val notice: String?
+)
+
+/**
+ * Pure line- and character-bounded truncation helper shared by Core's `@file` / `@folder` / `@terminal`
+ * context injector and `AgentEngine` tool reads so oversized workspace data never wastes quota.
+ */
+object CoreContextBudget {
+    const val MAX_FILE_CONTEXT_LINES = 300
+    const val MAX_FILE_CONTEXT_CHARS = 12_000
+    const val MAX_FOLDER_ENTRIES = 60
+    const val MAX_FOLDER_CHARS = 4_000
+    const val MAX_TERMINAL_DIAGNOSTIC_LINES = 40
+    const val MAX_TERMINAL_CHARS = 4_000
+    const val MAX_TOOL_READ_LINES = 400
+    const val MAX_TOOL_READ_CHARS = 24_000
+
+    fun truncate(
+        rawText: String,
+        maxLines: Int,
+        maxChars: Int,
+        unitLabel: String = "lines"
+    ): ContextTruncationResult {
+        if (rawText.isEmpty()) {
+            return ContextTruncationResult(
+                content = "",
+                wasTruncated = false,
+                totalLines = 0,
+                includedLines = 0,
+                totalChars = 0,
+                includedChars = 0,
+                notice = null
+            )
+        }
+
+        val normalized = rawText.replace("\r\n", "\n")
+        val allLines = normalized.split("\n")
+        val totalLines = allLines.size
+        val totalChars = normalized.length
+
+        val sb = StringBuilder(minOf(totalChars, maxChars))
+        var includedLines = 0
+        var truncatedByLineOrChar = false
+
+        for (i in allLines.indices) {
+            if (i >= maxLines) {
+                truncatedByLineOrChar = true
+                break
+            }
+            val line = allLines[i]
+            val separatorLen = if (sb.isEmpty()) 0 else 1
+            val remaining = maxChars - sb.length - separatorLen
+            if (remaining <= 0) {
+                truncatedByLineOrChar = true
+                break
+            }
+            if (separatorLen == 1) sb.append('\n')
+            if (line.length <= remaining) {
+                sb.append(line)
+                includedLines++
+            } else {
+                sb.append(line, 0, remaining)
+                includedLines++
+                truncatedByLineOrChar = true
+                break
+            }
+        }
+
+        if (!truncatedByLineOrChar && (includedLines < totalLines || sb.length < totalChars)) {
+            truncatedByLineOrChar = true
+        }
+
+        val includedChars = sb.length
+        val notice = if (truncatedByLineOrChar) {
+            "[... truncated: showing $includedLines of $totalLines $unitLabel ($includedChars / $totalChars chars)]"
+        } else {
+            null
+        }
+        val finalContent = if (notice != null) {
+            "${sb}\n$notice"
+        } else {
+            sb.toString()
+        }
+
+        return ContextTruncationResult(
+            content = finalContent,
+            wasTruncated = truncatedByLineOrChar,
+            totalLines = totalLines,
+            includedLines = includedLines,
+            totalChars = totalChars,
+            includedChars = includedChars,
+            notice = notice
+        )
+    }
+}
 
 sealed interface WriteGateDecision {
     data class Accept(val overrideContent: String? = null) : WriteGateDecision
@@ -44,6 +153,9 @@ data class AgentRunResult(
  * and human-in-the-loop permission gates.
  */
 interface AgentGateCallbacks {
+    fun onThoughtDelta(accumulatedThought: String) {}
+    fun onThinkingStateChanged(isThinking: Boolean, durationMs: Long) {}
+    fun onTraceStepAdded(step: AgentTraceStep) {}
     fun onTextDelta(accumulatedText: String)
     fun onUsageUpdated(promptTokens: Int, candidatesTokens: Int, totalTokens: Int)
     fun onReadActivity(inspectedPaths: List<String>)
@@ -52,6 +164,7 @@ interface AgentGateCallbacks {
     fun onWriteResolved(writeGateId: String, status: WriteGateStatus, updatedProposedContent: String?, message: String)
     suspend fun awaitExecuteApproval(executeApproval: ExecuteApprovalData): ExecuteGateDecision
     fun onExecuteResolved(executeGateId: String, status: ExecuteGateStatus, outputMessage: String)
+    suspend fun onBeforeWorkspaceWrite(relativePaths: List<String>, label: String) {}
     suspend fun onWorkspaceFilePatched(relativePath: String)
 }
 
@@ -75,6 +188,7 @@ class AgentEngine(
         provider: AiProvider = AiProvider.GEMINI,
         modelId: String,
         customBaseUrl: String? = null,
+        enableThinking: Boolean = true,
         workspaceName: String,
         workspacePath: String?,
         permissionMode: CorePermissionMode,
@@ -91,91 +205,139 @@ class AgentEngine(
         )
 
         val accumulatedAssistantText = StringBuilder()
+        val accumulatedThoughtText = StringBuilder()
         var latestTotalTokens = 0
         val inspectedPaths = linkedSetOf<String>()
 
-        for (turn in 0 until MAX_TOOL_TURNS) {
-            val request = GeminiGenerateRequest(
-                systemInstruction = systemInstruction,
-                contents = workingContents,
-                tools = tools,
-                generationConfig = GeminiGenerationConfig(
-                    temperature = 0.25,
-                    maxOutputTokens = 8192
-                )
-            )
+        var isCurrentlyThinking = false
+        var thinkingStartedAtMs: Long? = null
+        var accumulatedThinkingMs = 0L
 
-            val turnText = StringBuilder()
-            val turnCalls = mutableListOf<GeminiFunctionCall>()
+        fun freezeThinkingIfActive() {
+            if (!isCurrentlyThinking) return
+            val elapsed = (System.currentTimeMillis() - (thinkingStartedAtMs ?: System.currentTimeMillis()))
+                .coerceAtLeast(0L)
+            accumulatedThinkingMs += elapsed
+            thinkingStartedAtMs = null
+            isCurrentlyThinking = false
+            callbacks.onThinkingStateChanged(isThinking = false, durationMs = accumulatedThinkingMs)
+        }
 
-            multiProviderAiClient.streamGenerateContent(
-                provider = provider,
-                modelId = modelId,
-                requestPayload = request,
-                customBaseUrl = customBaseUrl
-            ).collect { event ->
-                when (event) {
-                    is GeminiStreamEvent.TextDelta -> {
-                        if (accumulatedAssistantText.isNotEmpty() && turnText.isEmpty()) {
-                            accumulatedAssistantText.append("\n\n")
-                        }
-                        turnText.append(event.text)
-                        accumulatedAssistantText.append(event.text)
-                        callbacks.onTextDelta(accumulatedAssistantText.toString())
-                    }
-                    is GeminiStreamEvent.FunctionCallReceived -> {
-                        turnCalls += event.call
-                    }
-                    is GeminiStreamEvent.UsageUpdated -> {
-                        if (event.totalTokens > 0) {
-                            latestTotalTokens = event.totalTokens
-                        }
-                        callbacks.onUsageUpdated(
-                            promptTokens = event.promptTokens,
-                            candidatesTokens = event.candidatesTokens,
-                            totalTokens = latestTotalTokens
-                        )
-                    }
-                    is GeminiStreamEvent.Completed -> Unit
-                }
-            }
-
-            // Record model turn in conversation history
-            val modelParts = buildList {
-                if (turnText.isNotEmpty()) add(GeminiPart(text = turnText.toString()))
-                turnCalls.forEach { add(GeminiPart(functionCall = it)) }
-            }
-            if (modelParts.isNotEmpty()) {
-                workingContents += GeminiContent(role = "model", parts = modelParts)
-            }
-
-            // Stop looping if model finished without invoking tools
-            if (turnCalls.isEmpty()) {
-                break
-            }
-
-            // Execute each tool call through the strict 3-gate policy
-            val responseParts = mutableListOf<GeminiPart>()
-            for (call in turnCalls) {
-                val toolOutput = executeToolCall(
-                    call = call,
-                    workspaceName = workspaceName,
-                    workspacePath = workspacePath,
-                    permissionMode = permissionMode,
-                    sessionAllowedCommands = sessionAllowedCommands,
-                    inspectedPaths = inspectedPaths,
-                    callbacks = callbacks
-                )
-                responseParts += GeminiPart(
-                    functionResponse = GeminiFunctionResponse(
-                        name = call.name,
-                        response = toolOutput,
-                        callId = call.callId
+        try {
+            for (turn in 0 until MAX_TOOL_TURNS) {
+                currentCoroutineContext().ensureActive()
+                val request = GeminiGenerateRequest(
+                    systemInstruction = systemInstruction,
+                    contents = workingContents,
+                    tools = tools,
+                    generationConfig = GeminiGenerationConfig(
+                        temperature = 0.25,
+                        maxOutputTokens = 8192
                     )
                 )
-            }
 
-            workingContents += GeminiContent(role = "user", parts = responseParts)
+                val turnText = StringBuilder()
+                val turnThought = StringBuilder()
+                val turnCalls = mutableListOf<GeminiFunctionCall>()
+
+                multiProviderAiClient.streamGenerateContent(
+                    provider = provider,
+                    modelId = modelId,
+                    requestPayload = request,
+                    customBaseUrl = customBaseUrl,
+                    enableThinking = enableThinking
+                ).collect { event ->
+                    currentCoroutineContext().ensureActive()
+                    when (event) {
+                        is GeminiStreamEvent.ThoughtChunk -> {
+                            if (event.text.isNotEmpty()) {
+                                if (!isCurrentlyThinking) {
+                                    isCurrentlyThinking = true
+                                    thinkingStartedAtMs = System.currentTimeMillis()
+                                    callbacks.onThinkingStateChanged(
+                                        isThinking = true,
+                                        durationMs = accumulatedThinkingMs
+                                    )
+                                }
+                                if (accumulatedThoughtText.isNotEmpty() && turnThought.isEmpty()) {
+                                    accumulatedThoughtText.append("\n\n")
+                                }
+                                turnThought.append(event.text)
+                                accumulatedThoughtText.append(event.text)
+                                callbacks.onThoughtDelta(accumulatedThoughtText.toString())
+                            }
+                        }
+                        is GeminiStreamEvent.TextChunk -> {
+                            freezeThinkingIfActive()
+                            if (accumulatedAssistantText.isNotEmpty() && turnText.isEmpty()) {
+                                accumulatedAssistantText.append("\n\n")
+                            }
+                            turnText.append(event.text)
+                            accumulatedAssistantText.append(event.text)
+                            callbacks.onTextDelta(accumulatedAssistantText.toString())
+                        }
+                        is GeminiStreamEvent.FunctionCallReceived -> {
+                            freezeThinkingIfActive()
+                            turnCalls += event.call
+                        }
+                        is GeminiStreamEvent.UsageUpdated -> {
+                            if (event.totalTokens > 0) {
+                                latestTotalTokens = event.totalTokens
+                            }
+                            callbacks.onUsageUpdated(
+                                promptTokens = event.promptTokens,
+                                candidatesTokens = event.candidatesTokens,
+                                totalTokens = latestTotalTokens
+                            )
+                        }
+                        is GeminiStreamEvent.Completed -> {
+                            freezeThinkingIfActive()
+                        }
+                    }
+                }
+
+                freezeThinkingIfActive()
+
+                // Record model turn in conversation history
+                val modelParts = buildList {
+                    if (turnText.isNotEmpty()) add(GeminiPart(text = turnText.toString()))
+                    turnCalls.forEach { add(GeminiPart(functionCall = it)) }
+                }
+                if (modelParts.isNotEmpty()) {
+                    workingContents += GeminiContent(role = "model", parts = modelParts)
+                }
+
+                // Stop looping if model finished without invoking tools
+                if (turnCalls.isEmpty()) {
+                    break
+                }
+
+                // Execute each tool call through the strict 3-gate policy
+                val responseParts = mutableListOf<GeminiPart>()
+                for (call in turnCalls) {
+                    currentCoroutineContext().ensureActive()
+                    val toolOutput = executeToolCall(
+                        call = call,
+                        workspaceName = workspaceName,
+                        workspacePath = workspacePath,
+                        permissionMode = permissionMode,
+                        sessionAllowedCommands = sessionAllowedCommands,
+                        inspectedPaths = inspectedPaths,
+                        callbacks = callbacks
+                    )
+                    responseParts += GeminiPart(
+                        functionResponse = GeminiFunctionResponse(
+                            name = call.name,
+                            response = toolOutput,
+                            callId = call.callId
+                        )
+                    )
+                }
+
+                workingContents += GeminiContent(role = "user", parts = responseParts)
+            }
+        } finally {
+            freezeThinkingIfActive()
         }
 
         return AgentRunResult(
@@ -213,7 +375,25 @@ class AgentEngine(
                 inspectedPaths = inspectedPaths,
                 callbacks = callbacks
             )
+            TOOL_SEARCH_FILES -> handleSearchFiles(
+                args = call.args,
+                workspacePath = workspacePath,
+                inspectedPaths = inspectedPaths,
+                callbacks = callbacks
+            )
             TOOL_PROPOSE_EDIT -> handleProposeEdit(
+                args = call.args,
+                workspacePath = workspacePath,
+                permissionMode = permissionMode,
+                callbacks = callbacks
+            )
+            TOOL_DELETE_FILE -> handleDeleteFile(
+                args = call.args,
+                workspacePath = workspacePath,
+                permissionMode = permissionMode,
+                callbacks = callbacks
+            )
+            TOOL_RENAME_FILE -> handleRenameFile(
                 args = call.args,
                 workspacePath = workspacePath,
                 permissionMode = permissionMode,
@@ -246,14 +426,31 @@ class AgentEngine(
             val label = if (relativePath.isEmpty() || relativePath == ".") "./" else "$relativePath/"
             inspectedPaths += label
             callbacks.onReadActivity(inspectedPaths.toList())
+            callbacks.onTraceStepAdded(
+                AgentTraceStep.ListFiles(
+                    path = relativePath.ifEmpty { "." },
+                    count = nodes.size
+                )
+            )
 
+            val included = nodes.take(MAX_LIST_ENTRIES)
+            val truncated = nodes.size > MAX_LIST_ENTRIES
             buildJsonObject {
                 put("status", "ok")
                 put("basePath", relativePath.ifEmpty { "." })
+                put("totalEntries", nodes.size)
+                put("includedEntries", included.size)
+                put("truncated", truncated)
+                if (truncated) {
+                    put(
+                        "truncationNotice",
+                        "Showing ${included.size} of ${nodes.size} entries. Pass a narrower relativePath to inspect subdirectories."
+                    )
+                }
                 put(
                     "entries",
                     JsonArray(
-                        nodes.take(MAX_LIST_ENTRIES).map { node ->
+                        included.map { node ->
                             buildJsonObject {
                                 put("path", node.relativePath)
                                 put("isDirectory", node.isDirectory)
@@ -278,30 +475,77 @@ class AgentEngine(
         callbacks: AgentGateCallbacks
     ): JsonObject {
         val relativePath = args["relativePath"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+        val startLineArg = args["start_line"]?.jsonPrimitive?.intOrNull
+        val endLineArg = args["end_line"]?.jsonPrimitive?.intOrNull
         if (relativePath.isEmpty()) {
             return buildJsonObject {
                 put("status", "error")
                 put("error", "relativePath is required.")
             }
         }
-        return runCatching {
-            val raw = workspaceFileManager.readFileText(workspacePath, relativePath)
-            inspectedPaths += relativePath
-            callbacks.onReadActivity(inspectedPaths.toList())
+        return when (val load = workspaceFileManager.readEditorFileSafe(workspacePath, relativePath)) {
+            is EditorFileLoadResult.Success -> {
+                inspectedPaths += relativePath
+                callbacks.onReadActivity(inspectedPaths.toList())
 
-            val truncated = raw.length > MAX_READ_CHARS
-            val content = if (truncated) raw.take(MAX_READ_CHARS) else raw
-            buildJsonObject {
-                put("status", "ok")
-                put("relativePath", relativePath)
-                put("sha256", UnifiedDiffEngine.sha256Hex(raw))
-                put("truncated", truncated)
-                put("content", content)
+                val targetFile = runCatching {
+                    workspaceFileManager.resolveConfinedFile(workspacePath, relativePath)
+                }.getOrNull()
+                val sha256 = targetFile?.let { UnifiedDiffEngine.sha256Hex(it) }
+                    ?: UnifiedDiffEngine.sha256Hex(load.text)
+                val allLines = load.text.replace("\r\n", "\n").split("\n")
+                val totalFileLines = allLines.size
+                val sliceText = if (startLineArg != null || endLineArg != null) {
+                    val s = (startLineArg ?: 1).coerceIn(1, totalFileLines.coerceAtLeast(1))
+                    val e = (endLineArg ?: totalFileLines).coerceIn(s, totalFileLines.coerceAtLeast(s))
+                    allLines.subList(s - 1, e).joinToString("\n")
+                } else {
+                    load.text
+                }
+                val bounded = CoreContextBudget.truncate(
+                    rawText = sliceText,
+                    maxLines = CoreContextBudget.MAX_TOOL_READ_LINES,
+                    maxChars = CoreContextBudget.MAX_TOOL_READ_CHARS,
+                    unitLabel = "lines"
+                )
+                callbacks.onTraceStepAdded(
+                    AgentTraceStep.ReadFile(
+                        path = relativePath,
+                        lineCount = bounded.includedLines
+                    )
+                )
+                buildJsonObject {
+                    put("status", "ok")
+                    put("relativePath", relativePath)
+                    put("sha256", sha256)
+                    put("truncated", bounded.wasTruncated)
+                    put("totalLines", totalFileLines)
+                    put("includedLines", bounded.includedLines)
+                    if (startLineArg != null) put("startLine", startLineArg)
+                    if (endLineArg != null) put("endLine", endLineArg)
+                    bounded.notice?.let { put("truncationNotice", it) }
+                    put("content", bounded.content)
+                }
             }
-        }.getOrElse { err ->
-            buildJsonObject {
-                put("status", "error")
-                put("error", err.message ?: "Unable to read '$relativePath'.")
+            is EditorFileLoadResult.TooLarge -> {
+                val kb = (load.sizeBytes / 1024L).coerceAtLeast(1L)
+                val limitKb = (load.limitBytes / 1024L).coerceAtLeast(1L)
+                buildJsonObject {
+                    put("status", "error")
+                    put("error", "File '$relativePath' is too large to read ($kb KB exceeds ${limitKb} KB safety cap).")
+                }
+            }
+            is EditorFileLoadResult.BinaryOrInvalidUtf8 -> {
+                buildJsonObject {
+                    put("status", "error")
+                    put("error", "File '$relativePath' appears to be binary or non-UTF-8 (${load.reason}).")
+                }
+            }
+            is EditorFileLoadResult.Error -> {
+                buildJsonObject {
+                    put("status", "error")
+                    put("error", load.message)
+                }
             }
         }
     }
@@ -340,12 +584,41 @@ class AgentEngine(
             }
         }
 
-        val existingContent = if (targetFile.exists() && targetFile.isFile) {
-            runCatching { workspaceFileManager.readFileText(workspacePath, relativePath) }
-                .getOrDefault("")
+        if (targetFile.exists() && !targetFile.isFile) {
+            return buildJsonObject {
+                put("status", "error")
+                put("error", "'$relativePath' is a directory, not an editable file.")
+            }
+        }
+
+        val originalFileExisted = targetFile.exists() && targetFile.isFile
+        val existingContent = if (originalFileExisted) {
+            when (val load = workspaceFileManager.readEditorFileSafe(workspacePath, relativePath)) {
+                is EditorFileLoadResult.Success -> load.text
+                is EditorFileLoadResult.TooLarge -> {
+                    val kb = (load.sizeBytes / 1024L).coerceAtLeast(1L)
+                    return buildJsonObject {
+                        put("status", "error")
+                        put("error", "Cannot patch '$relativePath' ($kb KB exceeds 1 MB safe edit limit).")
+                    }
+                }
+                is EditorFileLoadResult.BinaryOrInvalidUtf8 -> {
+                    return buildJsonObject {
+                        put("status", "error")
+                        put("error", "Cannot patch binary or non-UTF-8 file '$relativePath'.")
+                    }
+                }
+                is EditorFileLoadResult.Error -> {
+                    return buildJsonObject {
+                        put("status", "error")
+                        put("error", load.message)
+                    }
+                }
+            }
         } else {
             ""
         }
+        val exactDiskHash = UnifiedDiffEngine.sha256Hex(targetFile)
 
         val diffResult = UnifiedDiffEngine.generateDiff(existingContent, proposedContent)
         if (!diffResult.hasChanges) {
@@ -369,23 +642,37 @@ class AgentEngine(
             unifiedLines = diffResult.unifiedLines,
             originalContent = existingContent,
             proposedContent = proposedContent,
-            originalHash = diffResult.originalHash,
+            originalHash = exactDiskHash,
+            originalFileExisted = originalFileExisted,
             explanation = explanation,
             status = WriteGateStatus.PENDING,
             isExpandedInline = false
         )
 
-        // Auto-edit mode applies immediately after hash verification
+        // Auto-edit mode applies immediately after exact hash + existence verification
         if (permissionMode == CorePermissionMode.AUTO_EDIT) {
+            callbacks.onBeforeWorkspaceWrite(
+                relativePaths = listOf(relativePath),
+                label = "Core edit: $fileName"
+            )
             return when (
                 val applyResult = UnifiedDiffEngine.applyPatchSafely(
                     file = targetFile,
-                    expectedOriginalHash = diffResult.originalHash,
-                    proposedContent = proposedContent
+                    expectedOriginalHash = exactDiskHash,
+                    proposedContent = proposedContent,
+                    expectedExisted = originalFileExisted
                 )
             ) {
                 is PatchApplyResult.Applied -> {
                     callbacks.onWorkspaceFilePatched(relativePath)
+                    callbacks.onTraceStepAdded(
+                        AgentTraceStep.ProposedEdit(
+                            path = relativePath,
+                            added = diffResult.addedCount,
+                            removed = diffResult.removedCount,
+                            applied = true
+                        )
+                    )
                     callbacks.onWriteAutoApplied(
                         writeApproval = writeApproval.copy(status = WriteGateStatus.ACCEPTED),
                         resultMessage = "Auto-applied edit to $fileName (${diffResult.summaryLabel})."
@@ -398,8 +685,20 @@ class AgentEngine(
                     }
                 }
                 is PatchApplyResult.Conflict -> {
+                    callbacks.onTraceStepAdded(
+                        AgentTraceStep.ProposedEdit(
+                            path = relativePath,
+                            added = diffResult.addedCount,
+                            removed = diffResult.removedCount,
+                            applied = false
+                        )
+                    )
                     callbacks.onWriteAutoApplied(
-                        writeApproval = writeApproval.copy(status = WriteGateStatus.REJECTED),
+                        writeApproval = writeApproval.copy(
+                            status = WriteGateStatus.CONFLICT,
+                            conflictMessage = applyResult.message,
+                            isExpandedInline = true
+                        ),
                         resultMessage = applyResult.message
                     )
                     buildJsonObject {
@@ -420,6 +719,15 @@ class AgentEngine(
         val decision = callbacks.awaitWriteApproval(writeApproval)
         return when (decision) {
             is WriteGateDecision.Reject -> {
+                // Strictly no-op on disk: never touch targetFile or emit workspace change events.
+                callbacks.onTraceStepAdded(
+                    AgentTraceStep.ProposedEdit(
+                        path = relativePath,
+                        added = diffResult.addedCount,
+                        removed = diffResult.removedCount,
+                        applied = false
+                    )
+                )
                 callbacks.onWriteResolved(
                     writeGateId = gateId,
                     status = WriteGateStatus.REJECTED,
@@ -434,15 +742,33 @@ class AgentEngine(
             }
             is WriteGateDecision.Accept -> {
                 val finalContent = decision.overrideContent ?: proposedContent
+                val finalDiff = if (finalContent != proposedContent) {
+                    UnifiedDiffEngine.generateDiff(existingContent, finalContent)
+                } else {
+                    diffResult
+                }
+                callbacks.onBeforeWorkspaceWrite(
+                    relativePaths = listOf(relativePath),
+                    label = "Core edit: $fileName"
+                )
                 when (
                     val applyResult = UnifiedDiffEngine.applyPatchSafely(
                         file = targetFile,
-                        expectedOriginalHash = diffResult.originalHash,
-                        proposedContent = finalContent
+                        expectedOriginalHash = exactDiskHash,
+                        proposedContent = finalContent,
+                        expectedExisted = originalFileExisted
                     )
                 ) {
                     is PatchApplyResult.Applied -> {
                         callbacks.onWorkspaceFilePatched(relativePath)
+                        callbacks.onTraceStepAdded(
+                            AgentTraceStep.ProposedEdit(
+                                path = relativePath,
+                                added = finalDiff.addedCount,
+                                removed = finalDiff.removedCount,
+                                applied = true
+                            )
+                        )
                         callbacks.onWriteResolved(
                             writeGateId = gateId,
                             status = WriteGateStatus.ACCEPTED,
@@ -457,9 +783,17 @@ class AgentEngine(
                         }
                     }
                     is PatchApplyResult.Conflict -> {
+                        callbacks.onTraceStepAdded(
+                            AgentTraceStep.ProposedEdit(
+                                path = relativePath,
+                                added = finalDiff.addedCount,
+                                removed = finalDiff.removedCount,
+                                applied = false
+                            )
+                        )
                         callbacks.onWriteResolved(
                             writeGateId = gateId,
-                            status = WriteGateStatus.REJECTED,
+                            status = WriteGateStatus.CONFLICT,
                             updatedProposedContent = null,
                             message = applyResult.message
                         )
@@ -469,6 +803,14 @@ class AgentEngine(
                         }
                     }
                     is PatchApplyResult.Failure -> {
+                        callbacks.onTraceStepAdded(
+                            AgentTraceStep.ProposedEdit(
+                                path = relativePath,
+                                added = finalDiff.addedCount,
+                                removed = finalDiff.removedCount,
+                                applied = false
+                            )
+                        )
                         callbacks.onWriteResolved(
                             writeGateId = gateId,
                             status = WriteGateStatus.REJECTED,
@@ -481,6 +823,257 @@ class AgentEngine(
                         }
                     }
                 }
+            }
+        }
+    }
+
+    private suspend fun handleSearchFiles(
+        args: JsonObject,
+        workspacePath: String,
+        inspectedPaths: MutableSet<String>,
+        callbacks: AgentGateCallbacks
+    ): JsonObject {
+        val query = args["query"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+        val isRegex = args["is_regex"]?.jsonPrimitive?.booleanOrNull ?: false
+        val caseSensitive = args["case_sensitive"]?.jsonPrimitive?.booleanOrNull ?: false
+        if (query.isEmpty()) {
+            return buildJsonObject {
+                put("status", "error")
+                put("error", "query is required.")
+            }
+        }
+        return runCatching {
+            val result = WorkspaceSearchEngine.search(
+                workspaceFileManager = workspaceFileManager,
+                workspacePath = workspacePath,
+                query = query,
+                caseSensitive = caseSensitive,
+                isRegex = isRegex,
+                maxMatches = 80
+            )
+            result.matches.map { it.relativePath }.distinct().forEach { inspectedPaths += it }
+            callbacks.onReadActivity(inspectedPaths.toList())
+            callbacks.onTraceStepAdded(
+                AgentTraceStep.SearchedFiles(
+                    query = query,
+                    matchCount = result.matches.size
+                )
+            )
+            buildJsonObject {
+                put("status", "ok")
+                put("query", query)
+                put("matchCount", result.matches.size)
+                put("scannedFiles", result.scannedFiles)
+                put("truncated", result.truncated)
+                result.errorMessage?.let { put("regexError", it) }
+                put(
+                    "matches",
+                    JsonArray(
+                        result.matches.map { m ->
+                            buildJsonObject {
+                                put("relativePath", m.relativePath)
+                                put("lineNumber", m.lineNumber)
+                                put("columnStart", m.columnStart)
+                                put("linePreview", m.linePreview)
+                            }
+                        }
+                    )
+                )
+            }
+        }.getOrElse { err ->
+            buildJsonObject {
+                put("status", "error")
+                put("error", err.message ?: "Workspace search failed.")
+            }
+        }
+    }
+
+    private suspend fun handleDeleteFile(
+        args: JsonObject,
+        workspacePath: String,
+        permissionMode: CorePermissionMode,
+        callbacks: AgentGateCallbacks
+    ): JsonObject {
+        val relativePath = args["relativePath"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+        val reason = args["reason"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+        if (relativePath.isEmpty()) {
+            return buildJsonObject {
+                put("status", "error")
+                put("error", "relativePath is required.")
+            }
+        }
+        if (permissionMode == CorePermissionMode.PLAN_READ_ONLY) {
+            return buildJsonObject {
+                put("status", "blocked")
+                put("relativePath", relativePath)
+                put("reason", "Plan / Read-Only mode prohibits deleting files.")
+            }
+        }
+        val targetFile = runCatching {
+            workspaceFileManager.resolveConfinedFile(workspacePath, relativePath)
+        }.getOrElse { err ->
+            return buildJsonObject {
+                put("status", "error")
+                put("error", err.message ?: "Invalid path.")
+            }
+        }
+        if (!targetFile.exists() || !targetFile.isFile) {
+            return buildJsonObject {
+                put("status", "error")
+                put("error", "File '$relativePath' does not exist.")
+            }
+        }
+        val existingContent = when (val load = workspaceFileManager.readEditorFileSafe(workspacePath, relativePath)) {
+            is EditorFileLoadResult.Success -> load.text
+            else -> ""
+        }
+        val diffResult = UnifiedDiffEngine.generateDiff(existingContent, "")
+        val gateId = "write_del_${System.nanoTime()}"
+        val fileName = relativePath.substringAfterLast('/')
+        val writeApproval = WriteApprovalData(
+            id = gateId,
+            filePath = relativePath,
+            fileName = fileName,
+            shortSummary = reason.ifBlank { "Delete $fileName" },
+            hunkLabel = "Delete file",
+            beforeLines = diffResult.beforeLines,
+            proposedLines = emptyList(),
+            unifiedLines = diffResult.unifiedLines,
+            originalContent = existingContent,
+            proposedContent = "",
+            originalHash = UnifiedDiffEngine.sha256Hex(targetFile),
+            originalFileExisted = true,
+            explanation = reason.ifBlank { "Delete $relativePath from workspace." },
+            status = WriteGateStatus.PENDING
+        )
+
+        val approved = if (permissionMode == CorePermissionMode.AUTO_EDIT) {
+            true
+        } else {
+            callbacks.awaitWriteApproval(writeApproval) is WriteGateDecision.Accept
+        }
+
+        if (!approved) {
+            callbacks.onTraceStepAdded(
+                AgentTraceStep.FileOperation(actionLabel = "Deleted", path = relativePath, success = false)
+            )
+            callbacks.onWriteResolved(gateId, WriteGateStatus.REJECTED, null, "Rejected deleting $fileName.")
+            return buildJsonObject {
+                put("status", "rejected")
+                put("relativePath", relativePath)
+            }
+        }
+
+        callbacks.onBeforeWorkspaceWrite(listOf(relativePath), "Core delete: $fileName")
+        val deleted = runCatching { workspaceFileManager.deleteWorkspaceEntry(workspacePath, relativePath) }.isSuccess
+        callbacks.onTraceStepAdded(
+            AgentTraceStep.FileOperation(actionLabel = "Deleted", path = relativePath, success = deleted)
+        )
+        if (deleted) {
+            if (permissionMode == CorePermissionMode.AUTO_EDIT) {
+                callbacks.onWriteAutoApplied(writeApproval.copy(status = WriteGateStatus.ACCEPTED), "Deleted $fileName.")
+            } else {
+                callbacks.onWriteResolved(gateId, WriteGateStatus.ACCEPTED, "", "Deleted $fileName.")
+            }
+            callbacks.onWorkspaceFilePatched(relativePath)
+            return buildJsonObject {
+                put("status", "deleted")
+                put("relativePath", relativePath)
+            }
+        } else {
+            return buildJsonObject {
+                put("status", "error")
+                put("error", "Failed to delete '$relativePath'.")
+            }
+        }
+    }
+
+    private suspend fun handleRenameFile(
+        args: JsonObject,
+        workspacePath: String,
+        permissionMode: CorePermissionMode,
+        callbacks: AgentGateCallbacks
+    ): JsonObject {
+        val oldPath = args["oldRelativePath"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+        val newPath = args["newRelativePath"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+        val reason = args["reason"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+        if (oldPath.isEmpty() || newPath.isEmpty()) {
+            return buildJsonObject {
+                put("status", "error")
+                put("error", "oldRelativePath and newRelativePath are required.")
+            }
+        }
+        if (permissionMode == CorePermissionMode.PLAN_READ_ONLY) {
+            return buildJsonObject {
+                put("status", "blocked")
+                put("reason", "Plan / Read-Only mode prohibits renaming files.")
+            }
+        }
+        val gateId = "write_ren_${System.nanoTime()}"
+        val writeApproval = WriteApprovalData(
+            id = gateId,
+            filePath = "$oldPath -> $newPath",
+            fileName = oldPath.substringAfterLast('/'),
+            shortSummary = reason.ifBlank { "Rename $oldPath to $newPath" },
+            hunkLabel = "Rename file",
+            beforeLines = listOf(oldPath),
+            proposedLines = listOf(newPath),
+            unifiedLines = listOf(
+                DiffLine(kind = DiffLineKind.REMOVED, text = oldPath, oldLineNumber = 1, newLineNumber = null),
+                DiffLine(kind = DiffLineKind.ADDED, text = newPath, oldLineNumber = null, newLineNumber = 1)
+            ),
+            originalContent = oldPath,
+            proposedContent = newPath,
+            explanation = reason.ifBlank { "Rename $oldPath to $newPath" },
+            status = WriteGateStatus.PENDING
+        )
+
+        val approved = if (permissionMode == CorePermissionMode.AUTO_EDIT) {
+            true
+        } else {
+            callbacks.awaitWriteApproval(writeApproval) is WriteGateDecision.Accept
+        }
+        if (!approved) {
+            callbacks.onTraceStepAdded(
+                AgentTraceStep.FileOperation(actionLabel = "Renamed", path = "$oldPath -> $newPath", success = false)
+            )
+            callbacks.onWriteResolved(gateId, WriteGateStatus.REJECTED, null, "Rejected rename.")
+            return buildJsonObject {
+                put("status", "rejected")
+            }
+        }
+
+        callbacks.onBeforeWorkspaceWrite(
+            relativePaths = listOf(oldPath, newPath),
+            label = "Core rename: ${oldPath.substringAfterLast('/')} -> ${newPath.substringAfterLast('/')}"
+        )
+        return runCatching {
+            val sourceFile = workspaceFileManager.resolveConfinedFile(workspacePath, oldPath)
+            val destFile = workspaceFileManager.resolveConfinedFile(workspacePath, newPath)
+            require(sourceFile.exists()) { "Source '$oldPath' does not exist." }
+            destFile.parentFile?.mkdirs()
+            check(sourceFile.renameTo(destFile)) { "Could not rename '$oldPath' to '$newPath'." }
+            callbacks.onTraceStepAdded(
+                AgentTraceStep.FileOperation(actionLabel = "Renamed", path = "$oldPath -> $newPath", success = true)
+            )
+            if (permissionMode == CorePermissionMode.AUTO_EDIT) {
+                callbacks.onWriteAutoApplied(writeApproval.copy(status = WriteGateStatus.ACCEPTED), "Renamed to $newPath.")
+            } else {
+                callbacks.onWriteResolved(gateId, WriteGateStatus.ACCEPTED, newPath, "Renamed to $newPath.")
+            }
+            callbacks.onWorkspaceFilePatched(newPath)
+            buildJsonObject {
+                put("status", "renamed")
+                put("oldRelativePath", oldPath)
+                put("newRelativePath", newPath)
+            }
+        }.getOrElse { err ->
+            callbacks.onTraceStepAdded(
+                AgentTraceStep.FileOperation(actionLabel = "Renamed", path = "$oldPath -> $newPath", success = false)
+            )
+            buildJsonObject {
+                put("status", "error")
+                put("error", err.message ?: "Rename failed.")
             }
         }
     }
@@ -535,6 +1128,9 @@ class AgentEngine(
 
         return when (decision) {
             ExecuteGateDecision.DENY -> {
+                callbacks.onTraceStepAdded(
+                    AgentTraceStep.ExecutedCommand(cmd = command, success = false)
+                )
                 callbacks.onExecuteResolved(
                     executeGateId = gateId,
                     status = ExecuteGateStatus.DENIED,
@@ -567,6 +1163,9 @@ class AgentEngine(
                                 append(" Stderr: ${exec.stderr.lines().first().take(120)}")
                             }
                         }
+                        callbacks.onTraceStepAdded(
+                            AgentTraceStep.ExecutedCommand(cmd = command, success = exec.exitCode == 0)
+                        )
                         callbacks.onExecuteResolved(
                             executeGateId = gateId,
                             status = resolvedStatus,
@@ -584,6 +1183,9 @@ class AgentEngine(
                     }
 
                     is TermuxExecutionResult.NotInstalled -> {
+                        callbacks.onTraceStepAdded(
+                            AgentTraceStep.ExecutedCommand(cmd = command, success = false)
+                        )
                         callbacks.onExecuteResolved(
                             executeGateId = gateId,
                             status = resolvedStatus,
@@ -598,6 +1200,9 @@ class AgentEngine(
                     }
 
                     is TermuxExecutionResult.PermissionMissing -> {
+                        callbacks.onTraceStepAdded(
+                            AgentTraceStep.ExecutedCommand(cmd = command, success = false)
+                        )
                         callbacks.onExecuteResolved(
                             executeGateId = gateId,
                             status = resolvedStatus,
@@ -612,6 +1217,9 @@ class AgentEngine(
                     }
 
                     is TermuxExecutionResult.Failure -> {
+                        callbacks.onTraceStepAdded(
+                            AgentTraceStep.ExecutedCommand(cmd = command, success = false)
+                        )
                         callbacks.onExecuteResolved(
                             executeGateId = gateId,
                             status = resolvedStatus,
@@ -647,9 +1255,12 @@ class AgentEngine(
             Permission policy: $modeGuidance
 
             Formatting rules:
-            - Use clean Markdown, inline code backticks, and fenced code blocks with language tags.
-            - Use semantic callouts (`> [!INFO]`, `> [!PASS]`, `> [!ERROR]`, `> [!ALERT]`) sparingly when highlighting key diagnostics or status.
-            - Emit fenced ```mermaid```, ```chart``` (JSON: {"type":"bar"|"line","title":"...","unit":"...","points":[{"label":"...","value":12,"highlight":false}]}), or ```quiz``` (JSON: {"question":"...","options":["..."],"correctIndex":0,"explanation":"..."}) blocks ONLY when they genuinely clarify an explanation, architecture flow, metrics breakdown, or Learn Mode walkthrough.
+            - Structure explanations with clear Markdown `##` headings, concise bullets with **bold lead-ins**, and `>` callouts for key takeaways (you may prefix callouts with `[!NOTE]`, `[!WARNING]`, `[!TIP]`, `[!EXAMPLE]`, `[!INFO]`, `[!PASS]`, `[!ERROR]`, or `[!ALERT]`).
+            - NEVER draw ASCII art diagrams. Whenever the user asks for a diagram, geometry figure, physics schematic, or visual proof, emit a clean dark-mode ```svg``` block (`viewBox="0 0 360 220"`, transparent background, crisp `#FFFFFF` strokes, `#7DD3FC` / `#4ADE80` / `#FF4D5E` accents, clear readable labels) or ```mermaid``` for flowcharts and architectures.
+            - Put display equations and multi-step calculations inside `${'$'}${'$'} ... ${'$'}${'$'}` blocks with one step per line — never chain multiple equations onto one line.
+            - Do NOT wrap single math variables like a, b, c in inline code backticks. Use inline code backticks for real code identifiers, commands, and file paths, and fenced code blocks with language tags for code snippets.
+            - Use semantic color tags selectively for clarity (never color whole paragraphs): `{blue:...}` for key concepts/variables, `{green:...}` for final answers/results, `{amber:...}` for tips/rules, `{red:...}` for warnings/common mistakes, `{purple:...}` for categories/analogies, and `==...==` sparingly (1–2 per answer) for the core takeaway. Never put color tags inside code, `${'$'}${'$'}` math, `svg`, or `mermaid` blocks.
+            - Emit fenced ```chart``` (JSON: {"type":"bar"|"line","title":"...","unit":"...","points":[{"label":"...","value":12,"highlight":false}]}) or ```quiz``` (JSON: {"question":"...","options":["..."],"correctIndex":0,"explanation":"..."}) blocks when they clarify metrics or interactive checks.
             - Never invent command output if a tool returns `runtime_unavailable` or `runtime_permission_missing`; state the exact setup requirement returned by the tool.
         """.trimIndent()
     }
@@ -676,7 +1287,7 @@ class AgentEngine(
         ),
         GeminiFunctionDeclaration(
             name = TOOL_READ_FILE,
-            description = "Read UTF-8 text content of a file inside the active workspace.",
+            description = "Read UTF-8 text content of a file inside the active workspace, optionally sliced to a 1-based line range.",
             parameters = buildJsonObject {
                 put("type", "OBJECT")
                 put(
@@ -689,9 +1300,57 @@ class AgentEngine(
                                 put("description", "Workspace-relative path to the file, e.g. MainScreen.kt")
                             }
                         )
+                        put(
+                            "start_line",
+                            buildJsonObject {
+                                put("type", "INTEGER")
+                                put("description", "Optional 1-based inclusive start line.")
+                            }
+                        )
+                        put(
+                            "end_line",
+                            buildJsonObject {
+                                put("type", "INTEGER")
+                                put("description", "Optional 1-based inclusive end line.")
+                            }
+                        )
                     }
                 )
                 put("required", JsonArray(listOf(JsonPrimitive("relativePath"))))
+            }
+        ),
+        GeminiFunctionDeclaration(
+            name = TOOL_SEARCH_FILES,
+            description = "Search across all text files in the active workspace for a text or regex pattern.",
+            parameters = buildJsonObject {
+                put("type", "OBJECT")
+                put(
+                    "properties",
+                    buildJsonObject {
+                        put(
+                            "query",
+                            buildJsonObject {
+                                put("type", "STRING")
+                                put("description", "Text or regular expression pattern to search for.")
+                            }
+                        )
+                        put(
+                            "is_regex",
+                            buildJsonObject {
+                                put("type", "BOOLEAN")
+                                put("description", "True if query is a regular expression.")
+                            }
+                        )
+                        put(
+                            "case_sensitive",
+                            buildJsonObject {
+                                put("type", "BOOLEAN")
+                                put("description", "True for case-sensitive matching.")
+                            }
+                        )
+                    }
+                )
+                put("required", JsonArray(listOf(JsonPrimitive("query"))))
             }
         ),
         GeminiFunctionDeclaration(
@@ -738,6 +1397,70 @@ class AgentEngine(
             }
         ),
         GeminiFunctionDeclaration(
+            name = TOOL_DELETE_FILE,
+            description = "Propose deleting a file inside the active workspace (gated by Write approval).",
+            parameters = buildJsonObject {
+                put("type", "OBJECT")
+                put(
+                    "properties",
+                    buildJsonObject {
+                        put(
+                            "relativePath",
+                            buildJsonObject {
+                                put("type", "STRING")
+                                put("description", "Workspace-relative path of the file to delete.")
+                            }
+                        )
+                        put(
+                            "reason",
+                            buildJsonObject {
+                                put("type", "STRING")
+                                put("description", "Short explanation of why this file should be deleted.")
+                            }
+                        )
+                    }
+                )
+                put("required", JsonArray(listOf(JsonPrimitive("relativePath"))))
+            }
+        ),
+        GeminiFunctionDeclaration(
+            name = TOOL_RENAME_FILE,
+            description = "Propose renaming or moving a file inside the active workspace (gated by Write approval).",
+            parameters = buildJsonObject {
+                put("type", "OBJECT")
+                put(
+                    "properties",
+                    buildJsonObject {
+                        put(
+                            "oldRelativePath",
+                            buildJsonObject {
+                                put("type", "STRING")
+                                put("description", "Current workspace-relative path.")
+                            }
+                        )
+                        put(
+                            "newRelativePath",
+                            buildJsonObject {
+                                put("type", "STRING")
+                                put("description", "Destination workspace-relative path.")
+                            }
+                        )
+                        put(
+                            "reason",
+                            buildJsonObject {
+                                put("type", "STRING")
+                                put("description", "Short explanation for renaming.")
+                            }
+                        )
+                    }
+                )
+                put(
+                    "required",
+                    JsonArray(listOf(JsonPrimitive("oldRelativePath"), JsonPrimitive("newRelativePath")))
+                )
+            }
+        ),
+        GeminiFunctionDeclaration(
             name = TOOL_RUN_COMMAND,
             description = "Request user approval to run a workspace shell or Gradle command.",
             parameters = buildJsonObject {
@@ -772,10 +1495,12 @@ class AgentEngine(
     companion object {
         private const val TOOL_LIST_FILES = "list_files"
         private const val TOOL_READ_FILE = "read_file"
+        private const val TOOL_SEARCH_FILES = "search_files"
         private const val TOOL_PROPOSE_EDIT = "propose_edit"
+        private const val TOOL_DELETE_FILE = "delete_file"
+        private const val TOOL_RENAME_FILE = "rename_file"
         private const val TOOL_RUN_COMMAND = "run_command"
-        private const val MAX_TOOL_TURNS = 6
-        private const val MAX_READ_CHARS = 32_000
+        private const val MAX_TOOL_TURNS = 12
         private const val MAX_LIST_ENTRIES = 120
     }
 }

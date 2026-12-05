@@ -98,8 +98,25 @@ data class GitHubWorkspaceUiState(
     val isAuthExpired: Boolean = false,
     val isReconnectingAuth: Boolean = false,
     val codespaceSession: CodespaceSession? = null,
+    val activeCodespaceRepoSlug: String? = null,
     val isStartingCodespace: Boolean = false,
-    val isCloudShellSheetVisible: Boolean = false
+    val isStoppingCodespace: Boolean = false,
+    val codespacePhaseLabel: String? = null,
+    val codespaceTimedOut: Boolean = false,
+    val codespaceError: String? = null,
+    val isCloudShellSheetVisible: Boolean = false,
+    val launchCloudShellAfterRepoLink: Boolean = false,
+    val isCreateRepoSheetVisible: Boolean = false,
+    val createRepoNameInput: String = "",
+    val createRepoDescriptionInput: String = "",
+    val createRepoIsPrivate: Boolean = true,
+    val isCreatingRepo: Boolean = false,
+    val createRepoError: String? = null,
+    val isPullPreviewSheetVisible: Boolean = false,
+    val isLoadingPullPreview: Boolean = false,
+    val isApplyingPull: Boolean = false,
+    val pullPreviewItems: List<RemotePullPreviewItem> = emptyList(),
+    val pullPreviewError: String? = null
 )
 
 /**

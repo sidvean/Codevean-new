@@ -1,20 +1,30 @@
 package com.example.feature.weave
 
+import android.content.Context
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
+import com.example.core.data.local.TerminalCommandDao
+import com.example.core.data.local.TerminalCommandEntity
 import com.example.core.data.preferences.SettingsRepository
 import com.example.core.data.runtime.AndroidBuildOutcome
+import com.example.core.data.runtime.ExecutionRuntime
 import com.example.core.data.runtime.ExecutionRuntimeManager
 import com.example.core.data.runtime.TermuxExecutionResult
+import com.example.core.data.workspace.EditorFileLoadResult
+import com.example.core.data.workspace.GitLineDiffSummary
+import com.example.core.data.workspace.GitSyncBaselineStore
 import com.example.core.data.workspace.WorkspaceFileManager
 import com.example.core.data.workspace.WorkspaceFileNode
+import com.example.core.data.workspace.WorkspaceSearchEngine
 import com.example.core.di.WorkspaceFileChangeEvent
 import com.example.feature.projects.LanguageTemplate
 import com.example.feature.projects.ProjectsRepository
 import com.example.feature.projects.WorkspaceProject
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -24,21 +34,28 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.File
+import java.util.UUID
 
 class WeaveViewModel(
+    private val appContext: Context,
     private val projectsRepository: ProjectsRepository,
     private val workspaceFileManager: WorkspaceFileManager,
     private val settingsRepository: SettingsRepository,
     private val workspaceFileChanges: SharedFlow<WorkspaceFileChangeEvent>,
-    private val executionRuntimeManager: ExecutionRuntimeManager
+    private val executionRuntimeManager: ExecutionRuntimeManager,
+    private val terminalCommandDao: TerminalCommandDao
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(WeaveUiState())
     val uiState: StateFlow<WeaveUiState> = _uiState.asStateFlow()
 
-    private var autoSaveJob: Job? = null
+    private val autoSaveJobs = mutableMapOf<String, Job>()
+    private val persistenceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var diagnosticsJob: Job? = null
     private var runBuildJob: Job? = null
+    private var workspaceSearchJob: Job? = null
+    private var terminalCommandsJob: Job? = null
     private var loadedProjectId: String? = null
 
     init {
@@ -56,35 +73,97 @@ class WeaveViewModel(
                     workspaceFileManager.listWorkspaceTree(project.workspacePath)
                 }.getOrDefault(_uiState.value.fileTree)
 
-                val reloadedContent = runCatching {
-                    workspaceFileManager.readFileText(project.workspacePath, event.relativePath)
-                }.getOrNull()
+                val reloadedContent = when (
+                    val res = workspaceFileManager.readEditorFileSafe(project.workspacePath, event.relativePath)
+                ) {
+                    is EditorFileLoadResult.Success -> res.text
+                    else -> null
+                }
 
                 var updatedTabs = _uiState.value.openTabs
+                var skippedDirtyReload = false
                 if (reloadedContent != null) {
-                    val hasTab = updatedTabs.any { it.relativePath == event.relativePath }
-                    updatedTabs = if (hasTab) {
-                        updatedTabs.map { tab ->
-                            if (tab.relativePath == event.relativePath) {
-                                tab.copy(content = reloadedContent, isDirty = false)
-                            } else {
-                                tab
+                    val existingTab = updatedTabs.firstOrNull { it.relativePath == event.relativePath }
+                    if (existingTab != null) {
+                        if (existingTab.hasUnsavedChanges) {
+                            skippedDirtyReload = true
+                        } else {
+                            updatedTabs = updatedTabs.map { tab ->
+                                if (tab.relativePath == event.relativePath) {
+                                    tab.copy(content = reloadedContent, isDirty = false)
+                                } else {
+                                    tab
+                                }
                             }
                         }
-                    } else {
-                        updatedTabs
                     }
                 }
 
                 _uiState.update { state ->
+                    val updatedPendingReloads = if (skippedDirtyReload) {
+                        state.pendingExternalReloadPaths + event.relativePath
+                    } else {
+                        state.pendingExternalReloadPaths - event.relativePath
+                    }
                     state.copy(
                         fileTree = updatedNodes,
                         openTabs = updatedTabs,
-                        statusMessage = "Reloaded ${event.relativePath.substringAfterLast('/')} from Core patch"
+                        pendingExternalReloadPaths = updatedPendingReloads,
+                        statusMessage = if (skippedDirtyReload) {
+                            "${event.relativePath.substringAfterLast('/')} changed on disk; kept local unsaved edits"
+                        } else {
+                            "Reloaded ${event.relativePath.substringAfterLast('/')} from Core patch"
+                        }
                     )
                 }
 
+                notifyWebPreviewIfRelevant(event.relativePath)
+                refreshActiveFileGitDiff()
                 refreshWorkspaceAnalysis(project.workspacePath, updatedNodes, updatedTabs)
+            }
+        }
+    }
+
+    fun keepLocalBufferForExternalChange(relativePath: String) {
+        _uiState.update { state ->
+            state.copy(
+                pendingExternalReloadPaths = state.pendingExternalReloadPaths - relativePath,
+                statusMessage = "Kept local edits for ${relativePath.substringAfterLast('/')}"
+            )
+        }
+    }
+
+    fun reloadTabFromDisk(relativePath: String) {
+        val project = _uiState.value.activeProject ?: return
+        autoSaveJobs.remove(relativePath)?.cancel()
+        viewModelScope.launch {
+            when (val res = workspaceFileManager.readEditorFileSafe(project.workspacePath, relativePath)) {
+                is EditorFileLoadResult.Success -> {
+                    _uiState.update { state ->
+                        val updatedTabs = state.openTabs.map { tab ->
+                            if (tab.relativePath == relativePath) {
+                                tab.copy(content = res.text, isDirty = false)
+                            } else {
+                                tab
+                            }
+                        }
+                        state.copy(
+                            openTabs = updatedTabs,
+                            pendingExternalReloadPaths = state.pendingExternalReloadPaths - relativePath,
+                            statusMessage = "Reloaded ${relativePath.substringAfterLast('/')} from disk"
+                        )
+                    }
+                    scheduleLiveAnalysis(relativePath, res.text)
+                    refreshActiveFileGitDiff()
+                }
+                else -> {
+                    _uiState.update {
+                        it.copy(
+                            pendingExternalReloadPaths = it.pendingExternalReloadPaths - relativePath,
+                            statusMessage = "Could not reload ${relativePath.substringAfterLast('/')} from disk"
+                        )
+                    }
+                }
             }
         }
     }
@@ -102,7 +181,14 @@ class WeaveViewModel(
             }.collect { (project, settings) ->
                 _uiState.update { it.copy(settings = settings) }
 
+                val currentState = _uiState.value
+                val previousProject = currentState.activeProject
+
                 if (project == null) {
+                    if (previousProject != null && currentState.hasUnsavedChanges && settings.autoSave) {
+                        persistDirtyTabs(previousProject.workspacePath, currentState.openTabs)
+                    }
+                    cancelAllAutoSaves()
                     loadedProjectId = null
                     _uiState.update {
                         it.copy(
@@ -112,14 +198,38 @@ class WeaveViewModel(
                             activeTabPath = null,
                             diagnostics = emptyList(),
                             symbols = emptyList(),
-                            findReplace = FindReplaceState()
+                            findReplace = FindReplaceState(),
+                            unsavedChangesPrompt = UnsavedChangesPrompt.None
                         )
                     }
                 } else if (project.id != loadedProjectId ||
-                    _uiState.value.activeProject?.workspacePath != project.workspacePath
+                    previousProject?.workspacePath != project.workspacePath
                 ) {
-                    loadedProjectId = project.id
-                    loadWorkspaceFromDisk(project)
+                    if (previousProject != null && currentState.hasUnsavedChanges) {
+                        if (settings.autoSave) {
+                            persistDirtyTabs(previousProject.workspacePath, currentState.openTabs)
+                            cancelAllAutoSaves()
+                            loadedProjectId = project.id
+                            loadWorkspaceFromDisk(project)
+                        } else {
+                            val unsavedNames = currentState.openTabs
+                                .filter { it.hasUnsavedChanges }
+                                .map { it.fileName }
+                            _uiState.update {
+                                it.copy(
+                                    unsavedChangesPrompt = UnsavedChangesPrompt.SwitchWorkspace(
+                                        previousProject = previousProject,
+                                        targetProject = project,
+                                        unsavedFileNames = unsavedNames
+                                    )
+                                )
+                            }
+                        }
+                    } else {
+                        cancelAllAutoSaves()
+                        loadedProjectId = project.id
+                        loadWorkspaceFromDisk(project)
+                    }
                 } else {
                     _uiState.update { it.copy(activeProject = project) }
                 }
@@ -134,17 +244,17 @@ class WeaveViewModel(
 
         val primaryFile = pickPrimaryFile(nodes, project.template)
         val initialTabs = if (primaryFile != null) {
-            val content = runCatching {
-                workspaceFileManager.readFileText(project.workspacePath, primaryFile.relativePath)
-            }.getOrDefault("")
-            listOf(
-                OpenEditorTab(
-                    relativePath = primaryFile.relativePath,
-                    fileName = primaryFile.name,
-                    content = content,
-                    isDirty = false
+            when (val res = workspaceFileManager.readEditorFileSafe(project.workspacePath, primaryFile.relativePath)) {
+                is EditorFileLoadResult.Success -> listOf(
+                    OpenEditorTab(
+                        relativePath = primaryFile.relativePath,
+                        fileName = primaryFile.name,
+                        content = res.text,
+                        isDirty = false
+                    )
                 )
-            )
+                else -> emptyList()
+            }
         } else {
             emptyList()
         }
@@ -160,15 +270,75 @@ class WeaveViewModel(
                 fileTree = nodes,
                 collapsedFolders = emptySet(),
                 openTabs = initialTabs,
-                activeTabPath = primaryFile?.relativePath,
+                activeTabPath = initialTabs.firstOrNull()?.relativePath,
                 pendingJump = null,
                 findReplace = FindReplaceState(),
+                unsavedChangesPrompt = UnsavedChangesPrompt.None,
+                pendingExternalReloadPaths = emptySet(),
+                workspaceSearch = WorkspaceSearchUiState(),
                 shellHistory = initialShell,
                 runBuild = RunBuildState()
             )
         }
 
+        observeProjectTerminalCommands(project.id)
+        refreshActiveFileGitDiff()
         refreshWorkspaceAnalysis(project.workspacePath, nodes, initialTabs)
+    }
+
+    private fun observeProjectTerminalCommands(projectId: String) {
+        terminalCommandsJob?.cancel()
+        terminalCommandsJob = viewModelScope.launch {
+            terminalCommandDao.observeByProject(projectId).collect { entities ->
+                val pinned = entities.filter { it.isPinned }.map { it.command }
+                val recents = entities.filterNot { it.isPinned }.map { it.command }.distinct().take(8)
+                val defaultPresets = listOf(
+                    "ls",
+                    "check",
+                    "clang main.c -o /tmp/a.out && /tmp/a.out",
+                    "python3 main.py"
+                )
+                _uiState.update {
+                    it.copy(
+                        terminalPresets = (pinned + defaultPresets).distinct(),
+                        recentTerminalCommands = recents
+                    )
+                }
+            }
+        }
+    }
+
+    private fun refreshActiveFileGitDiff() {
+        val project = _uiState.value.activeProject ?: return
+        val tab = _uiState.value.activeTab ?: run {
+            _uiState.update { it.copy(activeFileGitDiff = GitLineDiffSummary()) }
+            return
+        }
+        viewModelScope.launch {
+            val baseline = GitSyncBaselineStore.loadBaselineFileContent(
+                context = appContext,
+                projectId = project.id,
+                relativePath = tab.relativePath
+            )
+            val diff = if (baseline != null) {
+                GitSyncBaselineStore.computeLineDiff(baseline, tab.content)
+            } else {
+                GitLineDiffSummary()
+            }
+            _uiState.update { it.copy(activeFileGitDiff = diff) }
+        }
+    }
+
+    private fun notifyWebPreviewIfRelevant(relativePath: String) {
+        val lower = relativePath.lowercase()
+        if (lower.endsWith(".html") || lower.endsWith(".htm") ||
+            lower.endsWith(".css") || lower.endsWith(".js") || lower.endsWith(".mjs")
+        ) {
+            val rev = executionRuntimeManager.notifyWebPreviewContentSaved()
+            _uiState.update { state ->
+                state.copy(runBuild = state.runBuild.copy(previewRevision = rev))
+            }
+        }
     }
 
     private fun pickPrimaryFile(
@@ -210,31 +380,52 @@ class WeaveViewModel(
                 return@launch
             }
 
-            runCatching {
-                workspaceFileManager.readFileText(project.workspacePath, relativePath)
-            }.onSuccess { text ->
-                val fileName = relativePath.substringAfterLast('/')
-                val newTab = OpenEditorTab(
-                    relativePath = relativePath,
-                    fileName = fileName,
-                    content = text,
-                    isDirty = false,
-                    cursorLine = targetLine ?: 1,
-                    cursorColumn = targetColumn
-                )
-                _uiState.update { state ->
-                    state.copy(
-                        surfaceMode = WeaveSurfaceMode.EDITOR,
-                        openTabs = state.openTabs + newTab,
-                        activeTabPath = relativePath,
-                        pendingJump = jump,
-                        terminalVisible = false,
-                        commandsVisible = false
+            when (val loadResult = workspaceFileManager.readEditorFileSafe(project.workspacePath, relativePath)) {
+                is EditorFileLoadResult.Success -> {
+                    val fileName = relativePath.substringAfterLast('/')
+                    val newTab = OpenEditorTab(
+                        relativePath = relativePath,
+                        fileName = fileName,
+                        content = loadResult.text,
+                        isDirty = false,
+                        cursorLine = targetLine ?: 1,
+                        cursorColumn = targetColumn
                     )
+                    _uiState.update { state ->
+                        state.copy(
+                            surfaceMode = WeaveSurfaceMode.EDITOR,
+                            openTabs = state.openTabs + newTab,
+                            activeTabPath = relativePath,
+                            pendingJump = jump,
+                            terminalVisible = false,
+                            commandsVisible = false,
+                            workspaceSearch = state.workspaceSearch.copy(visible = false)
+                        )
+                    }
+                    refreshActiveFileGitDiff()
                 }
-            }.onFailure { error ->
-                _uiState.update {
-                    it.copy(statusMessage = error.message ?: "Unable to open $relativePath")
+                is EditorFileLoadResult.TooLarge -> {
+                    val name = relativePath.substringAfterLast('/')
+                    val actualSize = WorkspaceFileManager.formatByteSize(loadResult.sizeBytes)
+                    val limitSize = WorkspaceFileManager.formatByteSize(loadResult.limitBytes)
+                    _uiState.update {
+                        it.copy(
+                            statusMessage = "Cannot open $name ($actualSize): files over $limitSize are blocked to protect editor performance."
+                        )
+                    }
+                }
+                is EditorFileLoadResult.BinaryOrInvalidUtf8 -> {
+                    val name = relativePath.substringAfterLast('/')
+                    _uiState.update {
+                        it.copy(
+                            statusMessage = "Cannot open $name: ${loadResult.reason}"
+                        )
+                    }
+                }
+                is EditorFileLoadResult.Error -> {
+                    _uiState.update {
+                        it.copy(statusMessage = loadResult.message)
+                    }
                 }
             }
         }
@@ -251,9 +442,126 @@ class WeaveViewModel(
                 surfaceMode = WeaveSurfaceMode.EDITOR
             )
         }
+        refreshActiveFileGitDiff()
     }
 
     fun closeTab(relativePath: String) {
+        val state = _uiState.value
+        val targetTab = state.openTabs.firstOrNull { it.relativePath == relativePath } ?: return
+        if (!targetTab.hasUnsavedChanges) {
+            removeTabImmediate(relativePath)
+            return
+        }
+
+        if (state.settings.autoSave) {
+            val project = state.activeProject
+            autoSaveJobs.remove(relativePath)?.cancel()
+            viewModelScope.launch {
+                if (project != null) {
+                    runCatching {
+                        workspaceFileManager.writeFileText(
+                            projectPath = project.workspacePath,
+                            relativePath = targetTab.relativePath,
+                            content = targetTab.content
+                        )
+                    }
+                }
+                removeTabImmediate(relativePath)
+            }
+        } else {
+            _uiState.update {
+                it.copy(
+                    unsavedChangesPrompt = UnsavedChangesPrompt.CloseTab(
+                        relativePath = targetTab.relativePath,
+                        fileName = targetTab.fileName
+                    )
+                )
+            }
+        }
+    }
+
+    fun confirmUnsavedPromptSave() {
+        val snapshot = _uiState.value
+        val project = snapshot.activeProject
+        when (val prompt = snapshot.unsavedChangesPrompt) {
+            UnsavedChangesPrompt.None -> return
+            is UnsavedChangesPrompt.CloseTab -> {
+                val tab = snapshot.openTabs.firstOrNull { it.relativePath == prompt.relativePath }
+                _uiState.update { it.copy(unsavedChangesPrompt = UnsavedChangesPrompt.None) }
+                viewModelScope.launch {
+                    if (project != null && tab != null) {
+                        val saved = runCatching {
+                            workspaceFileManager.writeFileText(project.workspacePath, tab.relativePath, tab.content)
+                        }
+                        if (saved.isFailure) {
+                            _uiState.update {
+                                it.copy(
+                                    statusMessage = saved.exceptionOrNull()?.message
+                                        ?: "Failed to save ${tab.fileName}"
+                                )
+                            }
+                            return@launch
+                        }
+                    }
+                    removeTabImmediate(prompt.relativePath)
+                }
+            }
+            is UnsavedChangesPrompt.RunBuild -> {
+                _uiState.update { it.copy(unsavedChangesPrompt = UnsavedChangesPrompt.None) }
+                executeRunAndBuild(saveDirtyTabsFirst = true)
+            }
+            is UnsavedChangesPrompt.SwitchWorkspace -> {
+                _uiState.update { it.copy(unsavedChangesPrompt = UnsavedChangesPrompt.None) }
+                viewModelScope.launch {
+                    val savedAll = persistDirtyTabs(prompt.previousProject.workspacePath, snapshot.openTabs)
+                    if (!savedAll) {
+                        _uiState.update {
+                            it.copy(statusMessage = "Failed to save one or more files before switching workspace.")
+                        }
+                        return@launch
+                    }
+                    cancelAllAutoSaves()
+                    loadedProjectId = prompt.targetProject.id
+                    loadWorkspaceFromDisk(prompt.targetProject)
+                }
+            }
+        }
+    }
+
+    fun confirmUnsavedPromptDiscard() {
+        when (val prompt = _uiState.value.unsavedChangesPrompt) {
+            UnsavedChangesPrompt.None -> return
+            is UnsavedChangesPrompt.CloseTab -> {
+                _uiState.update { it.copy(unsavedChangesPrompt = UnsavedChangesPrompt.None) }
+                removeTabImmediate(prompt.relativePath)
+            }
+            is UnsavedChangesPrompt.RunBuild -> {
+                _uiState.update { it.copy(unsavedChangesPrompt = UnsavedChangesPrompt.None) }
+                executeRunAndBuild(saveDirtyTabsFirst = false)
+            }
+            is UnsavedChangesPrompt.SwitchWorkspace -> {
+                _uiState.update { it.copy(unsavedChangesPrompt = UnsavedChangesPrompt.None) }
+                cancelAllAutoSaves()
+                viewModelScope.launch {
+                    loadedProjectId = prompt.targetProject.id
+                    loadWorkspaceFromDisk(prompt.targetProject)
+                }
+            }
+        }
+    }
+
+    fun dismissUnsavedPrompt() {
+        val prompt = _uiState.value.unsavedChangesPrompt
+        _uiState.update { it.copy(unsavedChangesPrompt = UnsavedChangesPrompt.None) }
+        if (prompt is UnsavedChangesPrompt.SwitchWorkspace) {
+            viewModelScope.launch {
+                settingsRepository.setActiveWorkspaceId(prompt.previousProject.id)
+            }
+        }
+    }
+
+    private fun removeTabImmediate(relativePath: String) {
+        autoSaveJobs.remove(relativePath)?.cancel()
         _uiState.update { state ->
             val remaining = state.openTabs.filterNot { it.relativePath == relativePath }
             val nextActive = if (state.activeTabPath == relativePath) {
@@ -282,9 +590,25 @@ class WeaveViewModel(
         _uiState.update { it.copy(openTabs = updatedTabs) }
 
         scheduleLiveAnalysis(currentTab.relativePath, newText)
+        refreshActiveFileGitDiff()
         if (_uiState.value.settings.autoSave) {
             scheduleAutoSave(currentTab.relativePath, newText)
         }
+    }
+
+    fun formatActiveFile() {
+        val tab = _uiState.value.activeTab ?: return
+        val formatted = CodeFormatter.format(
+            language = tab.language,
+            content = tab.content,
+            tabWidth = _uiState.value.settings.tabWidth
+        )
+        if (formatted == tab.content) {
+            _uiState.update { it.copy(statusMessage = "${tab.fileName} is already formatted") }
+            return
+        }
+        onEditorTextChanged(formatted)
+        _uiState.update { it.copy(statusMessage = "Formatted ${tab.fileName}") }
     }
 
     fun onCursorPositionChanged(line: Int, column: Int) {
@@ -304,10 +628,28 @@ class WeaveViewModel(
         }
     }
 
+    fun onScrollPositionChanged(relativePath: String, scrollX: Int, scrollY: Int) {
+        val safeX = scrollX.coerceAtLeast(0)
+        val safeY = scrollY.coerceAtLeast(0)
+        _uiState.update { state ->
+            val current = state.openTabs.firstOrNull { it.relativePath == relativePath } ?: return@update state
+            if (current.scrollX == safeX && current.scrollY == safeY) return@update state
+            state.copy(
+                openTabs = state.openTabs.map { tab ->
+                    if (tab.relativePath == relativePath) {
+                        tab.copy(scrollX = safeX, scrollY = safeY)
+                    } else {
+                        tab
+                    }
+                }
+            )
+        }
+    }
+
     fun saveActiveFile() {
         val project = _uiState.value.activeProject ?: return
         val tab = _uiState.value.activeTab ?: return
-        autoSaveJob?.cancel()
+        autoSaveJobs.remove(tab.relativePath)?.cancel()
         viewModelScope.launch {
             runCatching {
                 workspaceFileManager.writeFileText(
@@ -319,16 +661,197 @@ class WeaveViewModel(
                 _uiState.update { state ->
                     state.copy(
                         openTabs = state.openTabs.map {
-                            if (it.relativePath == tab.relativePath) it.copy(isDirty = false) else it
+                            if (it.relativePath == tab.relativePath && it.content == tab.content) {
+                                it.copy(isDirty = false)
+                            } else {
+                                it
+                            }
                         },
+                        pendingExternalReloadPaths = state.pendingExternalReloadPaths - tab.relativePath,
                         statusMessage = "Saved ${tab.fileName}"
                     )
                 }
+                notifyWebPreviewIfRelevant(tab.relativePath)
+                refreshActiveFileGitDiff()
             }.onFailure { error ->
                 _uiState.update {
                     it.copy(statusMessage = error.message ?: "Failed to save ${tab.fileName}")
                 }
             }
+        }
+    }
+
+    // --- Search & Replace in Project ---
+
+    fun openWorkspaceSearch() {
+        _uiState.update { state ->
+            state.copy(
+                workspaceSearch = state.workspaceSearch.copy(visible = true),
+                commandsVisible = false
+            )
+        }
+        val query = _uiState.value.workspaceSearch.query
+        if (query.isNotBlank()) {
+            triggerWorkspaceSearch()
+        }
+    }
+
+    fun dismissWorkspaceSearch() {
+        workspaceSearchJob?.cancel()
+        _uiState.update { state ->
+            state.copy(workspaceSearch = state.workspaceSearch.copy(visible = false))
+        }
+    }
+
+    fun onWorkspaceSearchQueryChanged(query: String) {
+        _uiState.update { state ->
+            state.copy(
+                workspaceSearch = state.workspaceSearch.copy(
+                    query = query,
+                    errorMessage = null
+                )
+            )
+        }
+        triggerWorkspaceSearch()
+    }
+
+    fun onWorkspaceReplaceTextChanged(replacement: String) {
+        _uiState.update { state ->
+            state.copy(workspaceSearch = state.workspaceSearch.copy(replaceText = replacement))
+        }
+    }
+
+    fun toggleWorkspaceSearchCase() {
+        _uiState.update { state ->
+            state.copy(
+                workspaceSearch = state.workspaceSearch.copy(
+                    caseSensitive = !state.workspaceSearch.caseSensitive
+                )
+            )
+        }
+        triggerWorkspaceSearch()
+    }
+
+    fun toggleWorkspaceSearchRegex() {
+        _uiState.update { state ->
+            state.copy(
+                workspaceSearch = state.workspaceSearch.copy(
+                    isRegex = !state.workspaceSearch.isRegex,
+                    errorMessage = null
+                )
+            )
+        }
+        triggerWorkspaceSearch()
+    }
+
+    fun toggleWorkspaceSearchReplace() {
+        _uiState.update { state ->
+            state.copy(
+                workspaceSearch = state.workspaceSearch.copy(
+                    showReplace = !state.workspaceSearch.showReplace
+                )
+            )
+        }
+    }
+
+    private fun triggerWorkspaceSearch() {
+        val project = _uiState.value.activeProject ?: return
+        val searchState = _uiState.value.workspaceSearch
+        val query = searchState.query.trim()
+        workspaceSearchJob?.cancel()
+        if (query.isEmpty()) {
+            _uiState.update { state ->
+                state.copy(
+                    workspaceSearch = state.workspaceSearch.copy(
+                        isSearching = false,
+                        matches = emptyList(),
+                        scannedFiles = 0,
+                        truncated = false,
+                        errorMessage = null
+                    )
+                )
+            }
+            return
+        }
+        workspaceSearchJob = viewModelScope.launch {
+            _uiState.update { state ->
+                state.copy(workspaceSearch = state.workspaceSearch.copy(isSearching = true))
+            }
+            delay(180L)
+            val result = WorkspaceSearchEngine.search(
+                workspaceFileManager = workspaceFileManager,
+                workspacePath = project.workspacePath,
+                query = query,
+                caseSensitive = searchState.caseSensitive,
+                isRegex = searchState.isRegex
+            )
+            _uiState.update { state ->
+                state.copy(
+                    workspaceSearch = state.workspaceSearch.copy(
+                        isSearching = false,
+                        matches = result.matches,
+                        scannedFiles = result.scannedFiles,
+                        truncated = result.truncated,
+                        errorMessage = result.errorMessage
+                    )
+                )
+            }
+        }
+    }
+
+    fun replaceAllInWorkspace() {
+        val project = _uiState.value.activeProject ?: return
+        val searchState = _uiState.value.workspaceSearch
+        val query = searchState.query
+        if (query.isEmpty()) return
+
+        viewModelScope.launch {
+            if (_uiState.value.hasUnsavedChanges) {
+                persistDirtyTabs(project.workspacePath, _uiState.value.openTabs)
+            }
+            val outcome = WorkspaceSearchEngine.replaceAllInWorkspace(
+                workspaceFileManager = workspaceFileManager,
+                workspacePath = project.workspacePath,
+                query = query,
+                replacement = searchState.replaceText,
+                caseSensitive = searchState.caseSensitive,
+                isRegex = searchState.isRegex
+            )
+            if (outcome.errorMessage != null) {
+                _uiState.update { state ->
+                    state.copy(
+                        workspaceSearch = state.workspaceSearch.copy(errorMessage = outcome.errorMessage)
+                    )
+                }
+                return@launch
+            }
+
+            // Reload any modified open tabs from disk
+            val reloadedTabs = _uiState.value.openTabs.map { tab ->
+                if (tab.relativePath in outcome.modifiedPaths) {
+                    when (val res = workspaceFileManager.readEditorFileSafe(project.workspacePath, tab.relativePath)) {
+                        is EditorFileLoadResult.Success -> tab.copy(content = res.text, isDirty = false)
+                        else -> tab
+                    }
+                } else {
+                    tab
+                }
+            }
+            val nodes = runCatching {
+                workspaceFileManager.listWorkspaceTree(project.workspacePath)
+            }.getOrDefault(_uiState.value.fileTree)
+
+            _uiState.update { state ->
+                state.copy(
+                    fileTree = nodes,
+                    openTabs = reloadedTabs,
+                    statusMessage = "Replaced ${outcome.totalReplacements} occurrence(s) across ${outcome.filesModified} file(s)."
+                )
+            }
+            outcome.modifiedPaths.forEach { notifyWebPreviewIfRelevant(it) }
+            refreshActiveFileGitDiff()
+            refreshWorkspaceAnalysis(project.workspacePath, nodes, reloadedTabs)
+            triggerWorkspaceSearch()
         }
     }
 
@@ -381,8 +904,8 @@ class WeaveViewModel(
 
     private fun scheduleAutoSave(relativePath: String, content: String) {
         val project = _uiState.value.activeProject ?: return
-        autoSaveJob?.cancel()
-        autoSaveJob = viewModelScope.launch {
+        autoSaveJobs.remove(relativePath)?.cancel()
+        autoSaveJobs[relativePath] = viewModelScope.launch {
             delay(650L)
             runCatching {
                 workspaceFileManager.writeFileText(project.workspacePath, relativePath, content)
@@ -395,11 +918,71 @@ class WeaveViewModel(
                             } else {
                                 it
                             }
+                        },
+                        pendingExternalReloadPaths = state.pendingExternalReloadPaths - relativePath
+                    )
+                }
+                notifyWebPreviewIfRelevant(relativePath)
+            }
+            autoSaveJobs.remove(relativePath)
+        }
+    }
+
+    private suspend fun persistDirtyTabs(
+        workspacePath: String,
+        tabs: List<OpenEditorTab>
+    ): Boolean {
+        val dirtyTabs = tabs.filter { it.hasUnsavedChanges }
+        if (dirtyTabs.isEmpty()) return true
+        var allSucceeded = true
+        dirtyTabs.forEach { tab ->
+            autoSaveJobs.remove(tab.relativePath)?.cancel()
+            val result = runCatching {
+                workspaceFileManager.writeFileText(workspacePath, tab.relativePath, tab.content)
+            }
+            if (result.isSuccess) {
+                _uiState.update { state ->
+                    state.copy(
+                        openTabs = state.openTabs.map {
+                            if (it.relativePath == tab.relativePath && it.content == tab.content) {
+                                it.copy(isDirty = false)
+                            } else {
+                                it
+                            }
                         }
                     )
                 }
+            } else {
+                allSucceeded = false
             }
         }
+        return allSucceeded
+    }
+
+    private fun cancelAllAutoSaves() {
+        autoSaveJobs.values.forEach { it.cancel() }
+        autoSaveJobs.clear()
+    }
+
+    override fun onCleared() {
+        val snapshot = _uiState.value
+        val project = snapshot.activeProject
+        val dirtyTabs = snapshot.openTabs.filter { it.hasUnsavedChanges }
+        cancelAllAutoSaves()
+        if (project != null && snapshot.settings.autoSave && dirtyTabs.isNotEmpty()) {
+            persistenceScope.launch {
+                dirtyTabs.forEach { tab ->
+                    runCatching {
+                        workspaceFileManager.writeFileText(
+                            projectPath = project.workspacePath,
+                            relativePath = tab.relativePath,
+                            content = tab.content
+                        )
+                    }
+                }
+            }
+        }
+        super.onCleared()
     }
 
     private fun scheduleLiveAnalysis(relativePath: String, content: String) {
@@ -433,9 +1016,10 @@ class WeaveViewModel(
                 val symbolList = mutableListOf<CodeSymbol>()
                 nodes.filterNot { it.isDirectory }.forEach { node ->
                     val content = openMap[node.relativePath]?.content
-                        ?: runCatching {
-                            workspaceFileManager.readFileText(projectPath, node.relativePath)
-                        }.getOrNull()
+                        ?: when (val res = workspaceFileManager.readEditorFileSafe(projectPath, node.relativePath)) {
+                            is EditorFileLoadResult.Success -> res.text
+                            else -> null
+                        }
                         ?: return@forEach
                     diagList += CodeDiagnosticsEngine.analyze(node.relativePath, content)
                     symbolList += CodeDiagnosticsEngine.extractSymbols(node.relativePath, content)
@@ -711,6 +1295,18 @@ class WeaveViewModel(
         val arg = raw.substringAfter(' ', "").trim()
 
         viewModelScope.launch {
+            runCatching {
+                terminalCommandDao.insert(
+                    TerminalCommandEntity(
+                        id = "cmd_${UUID.randomUUID()}",
+                        projectId = project.id,
+                        command = raw,
+                        isPreset = false,
+                        executedAt = System.currentTimeMillis()
+                    )
+                )
+                terminalCommandDao.pruneOldNonPinned(project.id)
+            }
             val outputLines: List<TerminalLine> = when (cmd) {
                 "clear" -> {
                     _uiState.update { it.copy(shellHistory = emptyList()) }
@@ -718,7 +1314,8 @@ class WeaveViewModel(
                 }
 
                 "help" -> listOf(
-                    TerminalLine("Available sandboxed workspace commands:"),
+                    TerminalLine("Available workspace & cloud commands:"),
+                    TerminalLine("  cloud         Open GitHub Codespaces Cloud Shell"),
                     TerminalLine("  ls            List workspace files"),
                     TerminalLine("  pwd           Print active workspace directory"),
                     TerminalLine("  cat <file>    Display file contents"),
@@ -730,6 +1327,16 @@ class WeaveViewModel(
                     TerminalLine("  termux <cmd>  Forward command to Termux RUN_COMMAND bridge"),
                     TerminalLine("  clear         Clear terminal output")
                 )
+
+                "cloud", "codespace", "codespaces" -> {
+                    _uiState.update { it.copy(pendingOpenCloudShell = true) }
+                    listOf(
+                        TerminalLine(
+                            text = "Opening GitHub Codespaces Cloud Shell…",
+                            isSuccess = true
+                        )
+                    )
+                }
 
                 "pwd" -> listOf(TerminalLine(project.workspacePath))
 
@@ -882,7 +1489,7 @@ class WeaveViewModel(
                 }
 
                 else -> listOf(
-                    TerminalLine("Unknown command '$cmd'. Type 'help' or prefix with 'termux <cmd>'.", isError = true)
+                    TerminalLine("Unknown command '$cmd'. Type 'help', 'cloud' for Codespaces, or 'termux <cmd>'.", isError = true)
                 )
             }
 
@@ -892,33 +1499,84 @@ class WeaveViewModel(
         }
     }
 
+    fun runTerminalQuickCommand(command: String) {
+        _uiState.update { it.copy(shellInput = command) }
+        submitShellCommand()
+    }
+
+    fun saveCurrentInputAsPreset() {
+        val raw = _uiState.value.shellInput.trim()
+        val project = _uiState.value.activeProject ?: return
+        if (raw.isEmpty()) return
+        viewModelScope.launch {
+            runCatching {
+                terminalCommandDao.insert(
+                    TerminalCommandEntity(
+                        id = "preset_${project.id}_${raw.hashCode()}",
+                        projectId = project.id,
+                        command = raw,
+                        isPreset = true,
+                        executedAt = System.currentTimeMillis()
+                    )
+                )
+            }
+            _uiState.update { it.copy(statusMessage = "Saved preset '$raw'") }
+        }
+    }
+
     // --- Run & Build Sheet ---
 
     fun startRunAndBuild() {
-        val project = _uiState.value.activeProject ?: return
+        val snapshot = _uiState.value
+        if (snapshot.activeProject == null) return
+        if (snapshot.hasUnsavedChanges && !snapshot.settings.autoSave) {
+            val unsavedNames = snapshot.openTabs
+                .filter { it.hasUnsavedChanges }
+                .map { it.fileName }
+            _uiState.update {
+                it.copy(unsavedChangesPrompt = UnsavedChangesPrompt.RunBuild(unsavedNames))
+            }
+            return
+        }
+        executeRunAndBuild(saveDirtyTabsFirst = snapshot.settings.autoSave)
+    }
+
+    private fun executeRunAndBuild(saveDirtyTabsFirst: Boolean) {
+        val snapshot = _uiState.value
+        val project = snapshot.activeProject ?: return
+        val activeFilePath = snapshot.activeTab?.relativePath
         runBuildJob?.cancel()
 
         runBuildJob = viewModelScope.launch {
-            _uiState.value.openTabs.filter { it.isDirty }.forEach { tab ->
-                runCatching {
-                    workspaceFileManager.writeFileText(
-                        project.workspacePath,
-                        tab.relativePath,
-                        tab.content
-                    )
-                }
+            if (saveDirtyTabsFirst && snapshot.hasUnsavedChanges) {
+                persistDirtyTabs(project.workspacePath, snapshot.openTabs)
             }
+
+            val workspaceDir = File(project.workspacePath)
+            val resolvedRuntime = withContext(Dispatchers.IO) {
+                executionRuntimeManager.resolveRuntime(
+                    activeFilePath = activeFilePath,
+                    workspaceDir = workspaceDir,
+                    projectTemplate = project.template.name
+                )
+            }
+
+            val startTargetLabel = activeFilePath ?: project.name
             _uiState.update { state ->
                 state.copy(
-                    openTabs = state.openTabs.map { it.copy(isDirty = false) },
                     runBuild = RunBuildState(
                         visible = true,
                         activeTab = RunBuildTab.CONSOLE_OUTPUT,
                         status = RunBuildStatus.RUNNING,
+                        resolvedRuntime = resolvedRuntime,
+                        targetFilePath = activeFilePath,
                         elapsedSeconds = 0,
                         progressFraction = 0.25f,
                         logs = listOf(
-                            TerminalLine(text = "$ codevean check --workspace ${project.name}", isCommand = true),
+                            TerminalLine(
+                                text = "$ codevean run --target $startTargetLabel (${resolvedRuntime.runnerLabel})",
+                                isCommand = true
+                            ),
                             TerminalLine(text = "> Scanning workspace directory on disk...")
                         )
                     )
@@ -946,9 +1604,12 @@ class WeaveViewModel(
                 val diagList = mutableListOf<CodeDiagnostic>()
                 val symList = mutableListOf<CodeSymbol>()
                 files.forEach { node ->
-                    val content = runCatching {
-                        workspaceFileManager.readFileText(project.workspacePath, node.relativePath)
-                    }.getOrNull() ?: return@forEach
+                    val content = when (
+                        val res = workspaceFileManager.readEditorFileSafe(project.workspacePath, node.relativePath)
+                    ) {
+                        is EditorFileLoadResult.Success -> res.text
+                        else -> null
+                    } ?: return@forEach
                     diagList += CodeDiagnosticsEngine.analyze(node.relativePath, content)
                     symList += CodeDiagnosticsEngine.extractSymbols(node.relativePath, content)
                 }
@@ -1003,33 +1664,54 @@ class WeaveViewModel(
                 )
             }
 
-            when (project.template) {
-                LanguageTemplate.WEB -> {
-                    val webHandle = executionRuntimeManager.resolveWebPreview(project)
+            when (resolvedRuntime) {
+                ExecutionRuntime.WEB_PREVIEW -> {
+                    val webHandle = executionRuntimeManager.resolveWebPreview(
+                        project = project,
+                        activeFilePath = activeFilePath
+                    )
                     val elapsedSec = ((System.currentTimeMillis() - startMs) / 1000L).toInt().coerceAtLeast(1)
+                    val previewLogs = if (webHandle != null) {
+                        buildList {
+                            add(
+                                TerminalLine(
+                                    text = if (!webHandle.serverUrl.isNullOrBlank()) {
+                                        "✓ Local HTTP server ready: ${webHandle.serverUrl}"
+                                    } else {
+                                        "✓ Live Web preview ready (${webHandle.entryPath}) — open the Live Preview tab."
+                                    },
+                                    isSuccess = true
+                                )
+                            )
+                            if (!webHandle.serverUrl.isNullOrBlank()) {
+                                add(
+                                    TerminalLine(
+                                        text = "> Tap 'Open in Browser' in Live Preview to open ${webHandle.entryPath} in Chrome/system browser."
+                                    )
+                                )
+                            }
+                        }
+                    } else {
+                        listOf(TerminalLine(text = "No HTML entry file found in workspace."))
+                    }
                     _uiState.update { state ->
                         state.copy(
                             runBuild = state.runBuild.copy(
                                 status = RunBuildStatus.PASSED,
+                                targetFilePath = webHandle?.entryPath ?: activeFilePath,
                                 elapsedSeconds = elapsedSec,
                                 progressFraction = 1f,
                                 webPreviewHtml = webHandle?.htmlContent,
                                 webPreviewBaseUrl = webHandle?.baseUrl,
-                                logs = state.runBuild.logs + TerminalLine(
-                                    text = if (webHandle != null) {
-                                        "✓ Live Web preview ready — open the Live Preview tab."
-                                    } else {
-                                        "No index.html found in workspace root."
-                                    },
-                                    isSuccess = webHandle != null
-                                ),
+                                webPreviewUrl = webHandle?.serverUrl,
+                                logs = state.runBuild.logs + previewLogs,
                                 activeTab = if (webHandle != null) RunBuildTab.LIVE_PREVIEW else RunBuildTab.CONSOLE_OUTPUT
                             )
                         )
                     }
                 }
 
-                LanguageTemplate.KOTLIN_ANDROID -> {
+                ExecutionRuntime.ANDROID_APK -> {
                     val outcome = executionRuntimeManager.runAndroidCloudBuild(
                         project = project,
                         onLog = { text, isError, isSuccess ->
@@ -1109,23 +1791,41 @@ class WeaveViewModel(
                     }
                 }
 
-                LanguageTemplate.PYTHON, LanguageTemplate.C -> {
-                    val runCmd = if (project.template == LanguageTemplate.PYTHON) {
-                        "python3 main.py"
+                ExecutionRuntime.C_RUNNER, ExecutionRuntime.PYTHON_RUNNER -> {
+                    val isC = resolvedRuntime == ExecutionRuntime.C_RUNNER
+                    val ext = if (isC) ".c" else ".py"
+                    val targetFile = activeFilePath?.takeIf { it.endsWith(ext, ignoreCase = true) }
+                        ?: files.firstOrNull { it.relativePath.endsWith(ext, ignoreCase = true) }?.relativePath
+                        ?: if (isC) "main.c" else "main.py"
+
+                    val displayCmd = if (isC) {
+                        """clang "$targetFile" -o /tmp/a.out && /tmp/a.out"""
                     } else {
-                        "clang main.c -o main && ./main"
+                        """python3 "$targetFile""""
                     }
+                    val execCmd = if (isC) {
+                        ExecutionRuntimeManager.buildTermuxCRunCommand(targetFile)
+                    } else {
+                        ExecutionRuntimeManager.buildTermuxPythonRunCommand(targetFile)
+                    }
+
+                    _uiState.update { state ->
+                        state.copy(
+                            runBuild = state.runBuild.copy(targetFilePath = targetFile)
+                        )
+                    }
+
                     if (executionRuntimeManager.isTermuxInstalled() &&
                         executionRuntimeManager.hasTermuxRunCommandPermission()
                     ) {
                         _uiState.update { state ->
                             state.copy(
                                 runBuild = state.runBuild.copy(
-                                    logs = state.runBuild.logs + TerminalLine("$ $runCmd (via Termux)", isCommand = true)
+                                    logs = state.runBuild.logs + TerminalLine("$ $displayCmd (via Termux)", isCommand = true)
                                 )
                             )
                         }
-                        val exec = executionRuntimeManager.executeViaTermux(runCmd, project.workspacePath)
+                        val exec = executionRuntimeManager.executeViaTermux(execCmd, project.workspacePath)
                         val elapsedSec = ((System.currentTimeMillis() - startMs) / 1000L).toInt().coerceAtLeast(1)
                         val extraLogs = when (exec) {
                             is TermuxExecutionResult.Completed -> buildList {
@@ -1133,7 +1833,7 @@ class WeaveViewModel(
                                 if (exec.stderr.isNotBlank()) exec.stderr.lines().take(25).forEach { add(TerminalLine(it, isError = true)) }
                                 add(
                                     TerminalLine(
-                                        text = if (exec.exitCode == 0) "✓ Termux execution finished (exit 0)." else "✗ Termux exited with code ${exec.exitCode}.",
+                                        text = if (exec.exitCode == 0) "✓ ${resolvedRuntime.runnerLabel} finished (exit 0)." else "✗ ${resolvedRuntime.runnerLabel} exited with code ${exec.exitCode}.",
                                         isSuccess = exec.exitCode == 0,
                                         isError = exec.exitCode != 0
                                     )
@@ -1143,6 +1843,18 @@ class WeaveViewModel(
                             is TermuxExecutionResult.PermissionMissing -> listOf(TerminalLine(exec.message, isError = true))
                             is TermuxExecutionResult.Failure -> listOf(TerminalLine(exec.message, isError = true))
                         }
+                        val missingToolNotice = when {
+                            exec is TermuxExecutionResult.Completed && exec.exitCode == 127 -> {
+                                if (isC) {
+                                    "clang is not installed in Termux. Open Termux and run: pkg install clang"
+                                } else {
+                                    "python3 is not installed in Termux. Open Termux and run: pkg install python"
+                                }
+                            }
+                            exec is TermuxExecutionResult.NotInstalled -> exec.message
+                            exec is TermuxExecutionResult.PermissionMissing -> exec.message
+                            else -> null
+                        }
                         val failed = exec !is TermuxExecutionResult.Completed || exec.exitCode != 0
                         _uiState.update { state ->
                             state.copy(
@@ -1150,13 +1862,15 @@ class WeaveViewModel(
                                     status = if (failed) RunBuildStatus.FAILED else RunBuildStatus.PASSED,
                                     elapsedSeconds = elapsedSec,
                                     progressFraction = 1f,
+                                    runtimeNotice = missingToolNotice,
                                     logs = state.runBuild.logs + extraLogs
                                 )
                             )
                         }
                     } else {
+                        val toolPkg = if (isC) "clang" else "python"
                         val tip = if (!executionRuntimeManager.isTermuxInstalled()) {
-                            "Local static check passed. Install Termux or use GitHub Codespaces Cloud Shell in Tools to execute ${project.template.label} natively."
+                            "Termux is not installed. Install Termux (F-Droid/GitHub) and run `pkg install $toolPkg` to execute $targetFile natively, or use GitHub Codespaces Cloud Shell in Tools."
                         } else {
                             ExecutionRuntimeManager.TERMUX_SETUP_TIP
                         }
@@ -1164,11 +1878,11 @@ class WeaveViewModel(
                         _uiState.update { state ->
                             state.copy(
                                 runBuild = state.runBuild.copy(
-                                    status = RunBuildStatus.PASSED,
+                                    status = RunBuildStatus.FAILED,
                                     elapsedSeconds = elapsedSec,
                                     progressFraction = 1f,
                                     runtimeNotice = tip,
-                                    logs = state.runBuild.logs + TerminalLine(text = "Note: $tip")
+                                    logs = state.runBuild.logs + TerminalLine(text = "Setup required: $tip", isError = true)
                                 )
                             )
                         }
@@ -1234,6 +1948,11 @@ class WeaveViewModel(
                         setSurfaceMode(WeaveSurfaceMode.EDITOR)
                         toggleFindReplace(true)
                     }
+                    WeaveCommandAction.SEARCH_IN_PROJECT -> openWorkspaceSearch()
+                    WeaveCommandAction.FORMAT_FILE -> {
+                        setSurfaceMode(WeaveSurfaceMode.EDITOR)
+                        formatActiveFile()
+                    }
                     WeaveCommandAction.OPEN_FILES -> setSurfaceMode(WeaveSurfaceMode.FILES)
                     WeaveCommandAction.OPEN_TERMINAL -> openTerminal(WeaveTerminalTab.LOCAL_SHELL)
                     WeaveCommandAction.RUN_WORKSPACE_CHECK -> startRunAndBuild()
@@ -1284,6 +2003,18 @@ class WeaveViewModel(
 
         if (state.commandsFilter == CommandFilter.ALL || state.commandsFilter == CommandFilter.COMMANDS) {
             items += listOf(
+                QuickAccessItem.ActionItem(
+                    id = "cmd:search_project",
+                    title = "Search & replace in project",
+                    subtitle = "Weave · Cross-file regex/text search",
+                    actionId = WeaveCommandAction.SEARCH_IN_PROJECT
+                ),
+                QuickAccessItem.ActionItem(
+                    id = "cmd:format_file",
+                    title = "Format active file",
+                    subtitle = "Editor · Language-aware indentation",
+                    actionId = WeaveCommandAction.FORMAT_FILE
+                ),
                 QuickAccessItem.ActionItem(
                     id = "cmd:find",
                     title = "Find & replace in file",
@@ -1339,26 +2070,34 @@ class WeaveViewModel(
         }
     }
 
+    fun consumePendingOpenCloudShell() {
+        _uiState.update { it.copy(pendingOpenCloudShell = false) }
+    }
+
     fun consumeStatusMessage() {
         _uiState.update { it.copy(statusMessage = null) }
     }
 
     class Factory(
+        private val appContext: Context,
         private val projectsRepository: ProjectsRepository,
         private val workspaceFileManager: WorkspaceFileManager,
         private val settingsRepository: SettingsRepository,
         private val workspaceFileChanges: SharedFlow<WorkspaceFileChangeEvent>,
-        private val executionRuntimeManager: ExecutionRuntimeManager
+        private val executionRuntimeManager: ExecutionRuntimeManager,
+        private val terminalCommandDao: TerminalCommandDao
     ) : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")
         override fun <T : ViewModel> create(modelClass: Class<T>): T {
             if (modelClass.isAssignableFrom(WeaveViewModel::class.java)) {
                 return WeaveViewModel(
+                    appContext = appContext,
                     projectsRepository = projectsRepository,
                     workspaceFileManager = workspaceFileManager,
                     settingsRepository = settingsRepository,
                     workspaceFileChanges = workspaceFileChanges,
-                    executionRuntimeManager = executionRuntimeManager
+                    executionRuntimeManager = executionRuntimeManager,
+                    terminalCommandDao = terminalCommandDao
                 ) as T
             }
             throw IllegalArgumentException("Unknown ViewModel class: ${modelClass.name}")

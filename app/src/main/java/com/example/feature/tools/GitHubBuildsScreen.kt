@@ -35,6 +35,7 @@ import androidx.compose.material.icons.rounded.DownloadDone
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Sync
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -99,6 +100,15 @@ fun GitHubBuildsScreen(
     onCommitMessageChanged: (String) -> Unit,
     onCommitAndPush: () -> Unit,
     onReconnectGitHub: () -> Unit,
+    onOpenCreateRepoSheet: () -> Unit = {},
+    onDismissCreateRepoSheet: () -> Unit = {},
+    onCreateRepoNameChanged: (String) -> Unit = {},
+    onCreateRepoDescriptionChanged: (String) -> Unit = {},
+    onCreateRepoPrivateChanged: (Boolean) -> Unit = {},
+    onSubmitCreateAndPushRepo: () -> Unit = {},
+    onOpenPullPreviewSheet: () -> Unit = {},
+    onDismissPullPreviewSheet: () -> Unit = {},
+    onApplyPulledChanges: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val colors = LocalCodeveanColors.current
@@ -193,31 +203,52 @@ fun GitHubBuildsScreen(
                         if (github.hasGitHubToken) {
                             Spacer(modifier = Modifier.width(8.dp))
                             Row(
-                                modifier = Modifier
-                                    .clip(CircleShape)
-                                    .background(colors.surface)
-                                    .border(1.dp, colors.hairline, CircleShape)
-                                    .clickable(role = Role.Button, onClick = onOpenRepoPicker)
-                                    .padding(horizontal = 10.dp, vertical = 5.dp)
-                                    .testTag("github_link_repo_button"),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Icon(
-                                    imageVector = Icons.Outlined.Link,
-                                    contentDescription = null,
-                                    tint = colors.textSecondary,
-                                    modifier = Modifier.size(14.dp)
-                                )
-                                Spacer(modifier = Modifier.width(5.dp))
-                                Text(
-                                    text = if (github.isLinkedToGitHub) {
-                                        stringResource(R.string.tools_github_change_repo)
-                                    } else {
-                                        stringResource(R.string.tools_github_link_repo)
-                                    },
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = colors.textSecondary
-                                )
+                                Row(
+                                    modifier = Modifier
+                                        .clip(CircleShape)
+                                        .background(colors.surface)
+                                        .border(1.dp, colors.hairline, CircleShape)
+                                        .clickable(role = Role.Button, onClick = onOpenCreateRepoSheet)
+                                        .padding(horizontal = 10.dp, vertical = 5.dp)
+                                        .testTag("github_create_repo_button"),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = "+ Create Repo",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = colors.textPrimary
+                                    )
+                                }
+                                Row(
+                                    modifier = Modifier
+                                        .clip(CircleShape)
+                                        .background(colors.surface)
+                                        .border(1.dp, colors.hairline, CircleShape)
+                                        .clickable(role = Role.Button, onClick = onOpenRepoPicker)
+                                        .padding(horizontal = 10.dp, vertical = 5.dp)
+                                        .testTag("github_link_repo_button"),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.Link,
+                                        contentDescription = null,
+                                        tint = colors.textSecondary,
+                                        modifier = Modifier.size(14.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(5.dp))
+                                    Text(
+                                        text = if (github.isLinkedToGitHub) {
+                                            stringResource(R.string.tools_github_change_repo)
+                                        } else {
+                                            stringResource(R.string.tools_github_link_repo)
+                                        },
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = colors.textSecondary
+                                    )
+                                }
                             }
                         }
                     }
@@ -282,13 +313,22 @@ fun GitHubBuildsScreen(
                                 )
                             } else if (github.isConflictBanner) {
                                 Spacer(modifier = Modifier.height(10.dp))
-                                SecondaryPillButton(
-                                    text = stringResource(R.string.tools_github_sync_now),
-                                    onClick = onSyncNow,
-                                    leadingIcon = Icons.Rounded.Sync,
-                                    minHeight = 38.dp,
-                                    testTag = "github_conflict_sync_button"
-                                )
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    SecondaryPillButton(
+                                        text = "Pull & preview",
+                                        onClick = onOpenPullPreviewSheet,
+                                        leadingIcon = Icons.Rounded.Download,
+                                        minHeight = 38.dp,
+                                        testTag = "github_conflict_pull_button"
+                                    )
+                                    SecondaryPillButton(
+                                        text = stringResource(R.string.tools_github_sync_now),
+                                        onClick = onSyncNow,
+                                        leadingIcon = Icons.Rounded.Sync,
+                                        minHeight = 38.dp,
+                                        testTag = "github_conflict_sync_button"
+                                    )
+                                }
                             }
                         }
                         Spacer(modifier = Modifier.height(14.dp))
@@ -475,6 +515,17 @@ fun GitHubBuildsScreen(
                                 testTag = "github_sync_now_button"
                             )
                         }
+                        if (github.isLinkedToGitHub && github.hasGitHubToken) {
+                            Spacer(modifier = Modifier.height(10.dp))
+                            SecondaryPillButton(
+                                text = "Pull & preview remote changes",
+                                onClick = onOpenPullPreviewSheet,
+                                leadingIcon = Icons.Rounded.Download,
+                                minHeight = 40.dp,
+                                modifier = Modifier.fillMaxWidth(),
+                                testTag = "github_pull_preview_button"
+                            )
+                        }
                     }
                     Spacer(modifier = Modifier.height(22.dp))
                 }
@@ -619,19 +670,42 @@ fun GitHubBuildsScreen(
 
                         Spacer(modifier = Modifier.height(10.dp))
 
-                        SecondaryPillButton(
-                            text = if (github.isStartingCodespace) {
-                                stringResource(R.string.tools_github_starting_cloud_shell)
-                            } else {
-                                stringResource(R.string.tools_github_open_cloud_shell)
-                            },
-                            onClick = onOpenCloudShell,
-                            leadingIcon = Icons.Outlined.CloudQueue,
-                            enabled = !github.isStartingCodespace && github.isLinkedToGitHub && github.hasGitHubToken,
-                            minHeight = 42.dp,
+                        Row(
                             modifier = Modifier.fillMaxWidth(),
-                            testTag = "github_open_cloud_shell_button"
-                        )
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            SecondaryPillButton(
+                                text = when {
+                                    github.isStartingCodespace ->
+                                        github.codespacePhaseLabel
+                                            ?: stringResource(R.string.tools_github_starting_cloud_shell)
+                                    github.hasGitHubToken && !github.isLinkedToGitHub ->
+                                        stringResource(R.string.tools_runtime_select_repo_cloud_shell)
+                                    else ->
+                                        stringResource(R.string.tools_github_open_cloud_shell)
+                                },
+                                onClick = onOpenCloudShell,
+                                leadingIcon = Icons.Outlined.CloudQueue,
+                                enabled = !github.isStartingCodespace && github.hasGitHubToken,
+                                minHeight = 42.dp,
+                                modifier = Modifier.weight(1f),
+                                testTag = "github_open_cloud_shell_button"
+                            )
+                            val runningCodespace = github.codespaceSession
+                            if (runningCodespace != null) {
+                                SecondaryPillButton(
+                                    text = if (github.isStoppingCodespace) {
+                                        stringResource(R.string.cloud_shell_stopping_short)
+                                    } else {
+                                        stringResource(R.string.cloud_shell_stop_short)
+                                    },
+                                    onClick = { onStopCodespace(runningCodespace.name) },
+                                    enabled = !github.isStoppingCodespace,
+                                    minHeight = 42.dp,
+                                    testTag = "github_stop_codespace_button"
+                                )
+                            }
+                        }
                     }
                     Spacer(modifier = Modifier.height(22.dp))
                 }
@@ -758,30 +832,41 @@ fun GitHubBuildsScreen(
         )
     }
 
-    if (github.isRepoPickerVisible) {
-        RepoLinkPickerSheet(
-            repos = github.userRepos,
-            currentSlug = github.repoSlug,
-            onSelectRepo = onLinkRepository,
-            onDismiss = onDismissRepoPicker
+    if (github.isCreateRepoSheetVisible) {
+        CreateGitHubRepoSheet(
+            repoName = github.createRepoNameInput,
+            description = github.createRepoDescriptionInput,
+            isPrivate = github.createRepoIsPrivate,
+            isCreating = github.isCreatingRepo,
+            errorMessage = github.createRepoError,
+            onRepoNameChanged = onCreateRepoNameChanged,
+            onDescriptionChanged = onCreateRepoDescriptionChanged,
+            onPrivateChanged = onCreateRepoPrivateChanged,
+            onSubmitCreateAndPush = onSubmitCreateAndPushRepo,
+            onDismiss = onDismissCreateRepoSheet
         )
     }
 
-    val activeSession = github.codespaceSession
-    if (github.isCloudShellSheetVisible && activeSession != null) {
-        CloudShellWebViewSheet(
-            session = activeSession,
-            onDismiss = onDismissCloudShell,
-            onStopCodespace = onStopCodespace
+    if (github.isPullPreviewSheetVisible) {
+        PullPreviewSheet(
+            repoSlug = github.repoSlug,
+            branch = github.currentBranch,
+            isLoading = github.isLoadingPullPreview,
+            isApplying = github.isApplyingPull,
+            items = github.pullPreviewItems,
+            errorMessage = github.pullPreviewError,
+            onApplyRemoteChanges = onApplyPulledChanges,
+            onDismiss = onDismissPullPreviewSheet
         )
     }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun RepoLinkPickerSheet(
+fun RepoLinkPickerSheet(
     repos: List<GitHubRepoDto>,
     currentSlug: String,
+    isLoading: Boolean = false,
     onSelectRepo: (GitHubRepoDto) -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -824,7 +909,26 @@ private fun RepoLinkPickerSheet(
                 }
             }
             Spacer(modifier = Modifier.height(10.dp))
-            if (repos.isEmpty()) {
+            if (isLoading && repos.isEmpty()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 24.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    CircularProgressIndicator(
+                        color = colors.textPrimary,
+                        strokeWidth = 2.dp,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Text(
+                        text = "Loading GitHub repositories…",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = colors.textMuted
+                    )
+                }
+            } else if (repos.isEmpty()) {
                 Text(
                     text = stringResource(R.string.tools_github_no_repos_found),
                     style = MaterialTheme.typography.bodyMedium,

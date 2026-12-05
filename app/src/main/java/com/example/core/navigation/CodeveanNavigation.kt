@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
@@ -81,9 +82,11 @@ import com.example.feature.projects.ProjectsScreen
 import com.example.feature.projects.ProjectsViewModel
 import com.example.feature.tools.AiBrainKeysScreen
 import com.example.feature.tools.AppSettingsScreen
+import com.example.feature.tools.CloudShellWebViewSheet
 import com.example.feature.tools.GitHubBuildsScreen
 import com.example.feature.tools.IssuesMilestonesScreen
 import com.example.feature.tools.KeyboardAccessorySettingsScreen
+import com.example.feature.tools.RepoLinkPickerSheet
 import com.example.feature.tools.ToolsScreen
 import com.example.feature.tools.ToolsViewModel
 import com.example.feature.weave.WeaveScreen
@@ -248,6 +251,7 @@ fun CodeveanAppShell(
                         modifier = Modifier
                             .fillMaxSize()
                             .padding(innerPadding)
+                            .consumeWindowInsets(innerPadding)
                             .navigationBarsPadding()
                     )
                 }
@@ -280,6 +284,7 @@ fun CodeveanAppShell(
                     modifier = Modifier
                         .fillMaxSize()
                         .padding(innerPadding)
+                        .consumeWindowInsets(innerPadding)
                 )
             }
         }
@@ -320,9 +325,36 @@ private fun CodeveanNavHost(
         }
     }
 
+    val importZipLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
+        contract = androidx.activity.result.contract.ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            val stream = runCatching { context.contentResolver.openInputStream(uri) }.getOrNull()
+            if (stream != null) {
+                val suggestedName = runCatching {
+                    context.contentResolver.query(uri, null, null, null, null)?.use { cursor ->
+                        val nameIdx = cursor.getColumnIndex(android.provider.OpenableColumns.DISPLAY_NAME)
+                        if (nameIdx >= 0 && cursor.moveToFirst()) cursor.getString(nameIdx) else null
+                    }
+                }.getOrNull() ?: uri.lastPathSegment?.substringAfterLast('/') ?: "Imported Project"
+                projectsViewModel.importWorkspaceFromZipStream(suggestedName, stream)
+            } else {
+                onShowSnackbar("Could not open selected ZIP file.")
+            }
+        }
+    }
+
     LaunchedEffect(projectsUiState.pendingExportProject) {
         val projectToExport = projectsUiState.pendingExportProject ?: return@LaunchedEffect
         exportZipLauncher.launch(projectsViewModel.suggestedZipFileName(projectToExport))
+    }
+
+    LaunchedEffect(weaveUiState.pendingOpenCloudShell) {
+        if (weaveUiState.pendingOpenCloudShell) {
+            weaveViewModel.consumePendingOpenCloudShell()
+            weaveViewModel.dismissTerminal()
+            toolsViewModel.openCloudShell()
+        }
     }
 
     NavHost(
@@ -389,7 +421,12 @@ private fun CodeveanNavHost(
                 onSubmitCreateProject = projectsViewModel::submitCreateLocalProject,
                 onCloneRepoInputChanged = projectsViewModel::onCloneRepositoryInputChanged,
                 onCloneBranchSelected = projectsViewModel::onCloneBranchSelected,
-                onSubmitCloneRepo = projectsViewModel::submitCloneRepository
+                onSubmitCloneRepo = projectsViewModel::submitCloneRepository,
+                onImportWorkspaceZipClick = {
+                    importZipLauncher.launch(arrayOf("application/zip", "application/x-zip-compressed", "application/octet-stream"))
+                },
+                onRenameWorkspace = projectsViewModel::renameWorkspace,
+                onDuplicateWorkspace = projectsViewModel::duplicateWorkspace
             )
         }
 
@@ -468,7 +505,51 @@ private fun CodeveanNavHost(
                 onDismissCommands = weaveViewModel::dismissCommandsPalette,
                 onCommandsQueryChanged = weaveViewModel::onCommandsQueryChanged,
                 onCommandsFilterSelected = weaveViewModel::onCommandsFilterSelected,
-                onQuickAccessItemSelected = weaveViewModel::executeQuickAccessItem
+                onQuickAccessItemSelected = weaveViewModel::executeQuickAccessItem,
+                isGitHubConnected = toolsUiState.github.hasGitHubToken,
+                gitHubUserLogin = toolsUiState.github.gitHubUserLogin,
+                linkedRepoSlug = toolsUiState.github.repoSlug.takeIf { toolsUiState.github.isLinkedToGitHub },
+                isTermuxReady = toolsUiState.isTermuxInstalled && toolsUiState.hasTermuxPermission,
+                isStartingCodespace = toolsUiState.github.isStartingCodespace,
+                onOpenCloudShell = {
+                    if (toolsUiState.github.hasGitHubToken) {
+                        toolsViewModel.openCloudShell()
+                    } else {
+                        navController.navigate(ROUTE_TOOLS_GITHUB)
+                        onShowSnackbar("Sign in with GitHub or add a PAT to launch Codespaces Cloud Shell.")
+                    }
+                },
+                onScrollPositionChanged = weaveViewModel::onScrollPositionChanged,
+                onConfirmUnsavedSave = weaveViewModel::confirmUnsavedPromptSave,
+                onConfirmUnsavedDiscard = weaveViewModel::confirmUnsavedPromptDiscard,
+                onDismissUnsavedPrompt = weaveViewModel::dismissUnsavedPrompt,
+                onKeepLocalBufferForExternalChange = weaveViewModel::keepLocalBufferForExternalChange,
+                onReloadTabFromDisk = weaveViewModel::reloadTabFromDisk,
+                onFormatActiveFile = weaveViewModel::formatActiveFile,
+                onOpenWorkspaceSearch = weaveViewModel::openWorkspaceSearch,
+                onDismissWorkspaceSearch = weaveViewModel::dismissWorkspaceSearch,
+                onWorkspaceSearchQueryChanged = weaveViewModel::onWorkspaceSearchQueryChanged,
+                onWorkspaceReplaceTextChanged = weaveViewModel::onWorkspaceReplaceTextChanged,
+                onToggleWorkspaceSearchCase = weaveViewModel::toggleWorkspaceSearchCase,
+                onToggleWorkspaceSearchRegex = weaveViewModel::toggleWorkspaceSearchRegex,
+                onToggleWorkspaceSearchReplace = weaveViewModel::toggleWorkspaceSearchReplace,
+                onReplaceAllInWorkspace = weaveViewModel::replaceAllInWorkspace,
+                onRunQuickTerminalCommand = weaveViewModel::runTerminalQuickCommand,
+                onSaveTerminalPreset = weaveViewModel::saveCurrentInputAsPreset,
+                onFixProblemWithCore = { diag ->
+                    coreViewModel.launchContextualPrompt(
+                        "Please inspect and fix the diagnostic in `${diag.filePath}` at line ${diag.line}, col ${diag.column}: ${diag.message}"
+                    )
+                    onNavigateToTab(CodeveanTab.CORE)
+                },
+                onAskCoreWithSelection = { prompt ->
+                    coreViewModel.launchContextualPrompt(prompt)
+                    onNavigateToTab(CodeveanTab.CORE)
+                },
+                onAskCoreToFixBuild = { prompt ->
+                    coreViewModel.launchContextualPrompt(prompt)
+                    onNavigateToTab(CodeveanTab.CORE)
+                }
             )
         }
 
@@ -492,6 +573,7 @@ private fun CodeveanNavHost(
                 onSelectModel = coreViewModel::selectModel,
                 onRefreshModels = coreViewModel::refreshAvailableModels,
                 onSelectPermissionMode = coreViewModel::selectPermissionMode,
+                onToggleShowThinking = coreViewModel::setShowThinking,
                 onSaveLocalApiKey = coreViewModel::saveLocalApiKey,
                 onClearLocalApiKey = coreViewModel::clearLocalApiKey,
                 onToggleWriteInlineExpand = coreViewModel::toggleInlineDiffExpanded,
@@ -513,7 +595,23 @@ private fun CodeveanNavHost(
                     coreViewModel.approveExecuteCommand(execId, allowForSession = false)
                 },
                 onRetryAfterError = coreViewModel::retryAfterError,
-                onDismissInlineError = coreViewModel::dismissInlineError
+                onDismissInlineError = coreViewModel::dismissInlineError,
+                onDismissAttachmentSheet = coreViewModel::dismissAttachmentSheet,
+                onAttachCameraPhoto = { uri -> coreViewModel.attachImageUri(uri, fromCamera = true) },
+                onAttachGalleryPhoto = { uri -> coreViewModel.attachImageUri(uri, fromCamera = false) },
+                onAttachDocumentFile = coreViewModel::attachDocumentUri,
+                onLoadGitHubRepos = coreViewModel::loadGitHubReposForAttachment,
+                onSelectGitHubRepo = coreViewModel::attachGitHubRepo,
+                onConnectGitHub = {
+                    toolsViewModel.refreshGitHubTokenState()
+                    navController.navigate(ROUTE_TOOLS_GITHUB)
+                },
+                onRemoveAttachment = coreViewModel::removePendingAttachment,
+                onAttachmentStatus = coreViewModel::reportAttachmentStatus,
+                onOpenCheckpointsSheet = coreViewModel::openCheckpointsSheet,
+                onDismissCheckpointsSheet = coreViewModel::dismissCheckpointsSheet,
+                onRestoreCheckpoint = coreViewModel::restoreCheckpoint,
+                onDeleteCheckpoint = coreViewModel::deleteCheckpoint
             )
         }
 
@@ -562,7 +660,19 @@ private fun CodeveanNavHost(
                 onReviewEdit = {
                     coreViewModel.openReviewForWriteGate(coreUiState.latestWriteApproval?.id)
                     navController.navigate(ROUTE_CORE_REVIEW)
-                }
+                },
+                onDismissAttachmentSheet = coreViewModel::dismissAttachmentSheet,
+                onAttachCameraPhoto = { uri -> coreViewModel.attachImageUri(uri, fromCamera = true) },
+                onAttachGalleryPhoto = { uri -> coreViewModel.attachImageUri(uri, fromCamera = false) },
+                onAttachDocumentFile = coreViewModel::attachDocumentUri,
+                onLoadGitHubRepos = coreViewModel::loadGitHubReposForAttachment,
+                onSelectGitHubRepo = coreViewModel::attachGitHubRepo,
+                onConnectGitHub = {
+                    toolsViewModel.refreshGitHubTokenState()
+                    navController.navigate(ROUTE_TOOLS_GITHUB)
+                },
+                onRemoveAttachment = coreViewModel::removePendingAttachment,
+                onAttachmentStatus = coreViewModel::reportAttachmentStatus
             )
         }
 
@@ -711,7 +821,16 @@ private fun CodeveanNavHost(
                     } else {
                         onShowSnackbar("Unable to launch GitHub reconnect from this window.")
                     }
-                }
+                },
+                onOpenCreateRepoSheet = toolsViewModel::openCreateRepoSheet,
+                onDismissCreateRepoSheet = toolsViewModel::dismissCreateRepoSheet,
+                onCreateRepoNameChanged = toolsViewModel::onCreateRepoNameChanged,
+                onCreateRepoDescriptionChanged = toolsViewModel::onCreateRepoDescriptionChanged,
+                onCreateRepoPrivateChanged = toolsViewModel::onCreateRepoPrivateChanged,
+                onSubmitCreateAndPushRepo = toolsViewModel::createAndPushGitHubRepo,
+                onOpenPullPreviewSheet = toolsViewModel::openPullPreviewSheet,
+                onDismissPullPreviewSheet = toolsViewModel::dismissPullPreviewSheet,
+                onApplyPulledChanges = toolsViewModel::applyPulledChanges
             )
         }
 
@@ -764,6 +883,33 @@ private fun CodeveanNavHost(
                 onToggleExtraSymbols = toolsViewModel::setAccessoryExtraSymbols
             )
         }
+    }
+
+    // Shared global overlays so GitHub Repo Picker & Codespaces Cloud Shell work from Weave, Tools, and GitHub & builds
+    if (toolsUiState.github.isRepoPickerVisible) {
+        RepoLinkPickerSheet(
+            repos = toolsUiState.github.userRepos,
+            currentSlug = toolsUiState.github.repoSlug,
+            isLoading = toolsUiState.github.isLoading,
+            onSelectRepo = toolsViewModel::linkWorkspaceToRepo,
+            onDismiss = toolsViewModel::dismissRepoPicker
+        )
+    }
+
+    if (toolsUiState.github.isCloudShellSheetVisible) {
+        val gh = toolsUiState.github
+        CloudShellWebViewSheet(
+            session = gh.codespaceSession,
+            repoSlug = gh.activeCodespaceRepoSlug ?: gh.repoSlug,
+            phaseLabel = gh.codespacePhaseLabel,
+            isStarting = gh.isStartingCodespace,
+            isTimedOut = gh.codespaceTimedOut,
+            isStopping = gh.isStoppingCodespace,
+            errorMessage = gh.codespaceError,
+            onRetry = toolsViewModel::retryOpenCloudShell,
+            onDismiss = toolsViewModel::dismissCloudShellSheet,
+            onStopCodespace = toolsViewModel::stopCodespace
+        )
     }
 }
 

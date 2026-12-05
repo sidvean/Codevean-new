@@ -14,6 +14,7 @@ import androidx.core.content.res.ResourcesCompat
 import com.example.R
 import com.example.core.data.preferences.CodeveanSettings
 import io.github.rosemoe.sora.event.ContentChangeEvent
+import io.github.rosemoe.sora.event.ScrollEvent
 import io.github.rosemoe.sora.event.SelectionChangeEvent
 import io.github.rosemoe.sora.lang.EmptyLanguage
 import io.github.rosemoe.sora.lang.Language
@@ -43,12 +44,24 @@ class SoraEditorController {
 
     private val savedScrollByTab = mutableMapOf<String, Pair<Int, Int>>()
     private val savedCursorByTab = mutableMapOf<String, Pair<Int, Int>>()
+    private var pendingSearchQuery: String = ""
+    private var pendingSearchCaseSensitive: Boolean = false
+    private var pendingSearchUseRegex: Boolean = false
 
     internal fun attach(codeEditor: CodeEditor) {
         editor = codeEditor
     }
 
     internal fun isIgnoringContentEvents(): Boolean = isSwappingBuffer
+
+    internal fun currentTabKey(): String? = activeTabKey
+
+    internal fun snapshotCurrentViewport(): Pair<Pair<Int, Int>, Pair<Int, Int>>? {
+        val ed = editor ?: return null
+        val cursor = (ed.cursor.leftLine + 1) to (ed.cursor.leftColumn + 1)
+        val scroll = ed.offsetX to ed.offsetY
+        return cursor to scroll
+    }
 
     internal fun detachAndRelease() {
         val current = editor
@@ -61,18 +74,30 @@ class SoraEditorController {
 
     /**
      * Switches the editor buffer cleanly to [tabKey] without triggering false dirty events,
-     * preserving scroll and cursor coordinates per open file tab.
+     * preserving scroll and cursor coordinates per open file tab across tab switches and rotation.
      */
     fun bindTabBuffer(
         tabKey: String,
         content: String,
-        language: EditorLanguage
+        language: EditorLanguage,
+        initialCursorLine: Int = 1,
+        initialCursorColumn: Int = 1,
+        initialScrollX: Int = 0,
+        initialScrollY: Int = 0
     ) {
         val ed = editor ?: return
         val previousKey = activeTabKey
         if (previousKey != null && previousKey != tabKey) {
             savedScrollByTab[previousKey] = ed.offsetX to ed.offsetY
             savedCursorByTab[previousKey] = ed.cursor.leftLine to ed.cursor.leftColumn
+        }
+
+        if (tabKey !in savedCursorByTab && (initialCursorLine > 1 || initialCursorColumn > 1)) {
+            savedCursorByTab[tabKey] = (initialCursorLine - 1).coerceAtLeast(0) to
+                (initialCursorColumn - 1).coerceAtLeast(0)
+        }
+        if (tabKey !in savedScrollByTab && (initialScrollX > 0 || initialScrollY > 0)) {
+            savedScrollByTab[tabKey] = initialScrollX.coerceAtLeast(0) to initialScrollY.coerceAtLeast(0)
         }
 
         if (activeLanguage != language) {
@@ -116,6 +141,7 @@ class SoraEditorController {
             }
         }
         activeTabKey = tabKey
+        applyPendingSearchIfNeeded(ed)
     }
 
     /**
@@ -178,6 +204,14 @@ class SoraEditorController {
         ed.requestFocus()
     }
 
+    fun insertSnippet(body: String, tabWidth: Int) {
+        val ed = editor ?: return
+        val indentUnit = " ".repeat(tabWidth.coerceIn(2, 8))
+        val expanded = body.replace("    ", indentUnit)
+        ed.insertText(expanded, expanded.length)
+        ed.requestFocus()
+    }
+
     fun moveCursorLeft() {
         editor?.moveSelection(SelectionMovement.LEFT)
     }
@@ -199,22 +233,30 @@ class SoraEditorController {
     // --- FindReplaceBar operations via Sora native EditorSearcher ---
 
     fun search(query: String, caseSensitive: Boolean = false, useRegex: Boolean = false) {
+        pendingSearchQuery = query
+        pendingSearchCaseSensitive = caseSensitive
+        pendingSearchUseRegex = useRegex
         val ed = editor ?: return
-        if (query.isEmpty()) {
-            ed.searcher.stopSearch()
+        applyPendingSearchIfNeeded(ed)
+    }
+
+    fun stopSearch() {
+        pendingSearchQuery = ""
+        runCatching { editor?.searcher?.stopSearch() }
+    }
+
+    private fun applyPendingSearchIfNeeded(ed: CodeEditor) {
+        if (pendingSearchQuery.isEmpty()) {
+            runCatching { ed.searcher.stopSearch() }
             return
         }
         runCatching {
             val options = EditorSearcher.SearchOptions(
-                /* ignoreCase = */ !caseSensitive,
-                /* useRegex = */ useRegex
+                /* ignoreCase = */ !pendingSearchCaseSensitive,
+                /* useRegex = */ pendingSearchUseRegex
             )
-            ed.searcher.search(query, options)
+            ed.searcher.search(pendingSearchQuery, options)
         }
-    }
-
-    fun stopSearch() {
-        runCatching { editor?.searcher?.stopSearch() }
     }
 
     fun findNext() {
@@ -265,13 +307,27 @@ fun SoraEditorHost(
     onJumpConsumed: () -> Unit,
     onContentChanged: (String) -> Unit,
     onCursorChanged: (line: Int, column: Int) -> Unit,
+    initialCursorLine: Int = 1,
+    initialCursorColumn: Int = 1,
+    initialScrollX: Int = 0,
+    initialScrollY: Int = 0,
+    onScrollChanged: (tabKey: String, scrollX: Int, scrollY: Int) -> Unit = { _, _, _ -> },
+    onSelectedTextChanged: (String) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val latestOnContentChanged = rememberUpdatedState(onContentChanged)
     val latestOnCursorChanged = rememberUpdatedState(onCursorChanged)
+    val latestOnScrollChanged = rememberUpdatedState(onScrollChanged)
+    val latestOnSelectedTextChanged = rememberUpdatedState(onSelectedTextChanged)
+    val latestTabKey = rememberUpdatedState(tabKey)
 
     DisposableEffect(Unit) {
         onDispose {
+            val key = controller.currentTabKey() ?: latestTabKey.value
+            controller.snapshotCurrentViewport()?.let { (cursor, scroll) ->
+                latestOnCursorChanged.value(cursor.first, cursor.second)
+                latestOnScrollChanged.value(key, scroll.first, scroll.second)
+            }
             controller.detachAndRelease()
         }
     }
@@ -301,14 +357,38 @@ fun SoraEditorHost(
                     }
                 }
                 subscribeEvent(SelectionChangeEvent::class.java) { event, _ ->
-                    latestOnCursorChanged.value(
-                        event.left.line + 1,
-                        event.left.column + 1
-                    )
+                    if (!controller.isIgnoringContentEvents()) {
+                        latestOnCursorChanged.value(
+                            event.left.line + 1,
+                            event.left.column + 1
+                        )
+                        val selectedSnippet = if (event.isSelected) {
+                            runCatching {
+                                text.subSequence(event.left.index, event.right.index).toString()
+                            }.getOrDefault("")
+                        } else {
+                            ""
+                        }
+                        latestOnSelectedTextChanged.value(selectedSnippet)
+                    }
+                }
+                subscribeEvent(ScrollEvent::class.java) { event, _ ->
+                    if (!controller.isIgnoringContentEvents()) {
+                        val key = controller.currentTabKey() ?: latestTabKey.value
+                        latestOnScrollChanged.value(key, event.endX, event.endY)
+                    }
                 }
 
                 controller.attach(this)
-                controller.bindTabBuffer(tabKey, content, language)
+                controller.bindTabBuffer(
+                    tabKey = tabKey,
+                    content = content,
+                    language = language,
+                    initialCursorLine = initialCursorLine,
+                    initialCursorColumn = initialCursorColumn,
+                    initialScrollX = initialScrollX,
+                    initialScrollY = initialScrollY
+                )
                 controller.applyDiagnostics(diagnostics)
             }
         },
@@ -320,7 +400,15 @@ fun SoraEditorHost(
             if (editor.isWordwrap != settings.wordWrap) {
                 editor.isWordwrap = settings.wordWrap
             }
-            controller.bindTabBuffer(tabKey, content, language)
+            controller.bindTabBuffer(
+                tabKey = tabKey,
+                content = content,
+                language = language,
+                initialCursorLine = initialCursorLine,
+                initialCursorColumn = initialCursorColumn,
+                initialScrollX = initialScrollX,
+                initialScrollY = initialScrollY
+            )
             controller.applyDiagnostics(diagnostics)
         }
     )
@@ -365,6 +453,17 @@ private class CodeveanSimpleAnalyzeManager(
         val spansBuilder = MappedSpans.Builder()
         val lines = text.toString().split('\n')
 
+        // Protect UI/analyzer threads on very large or minified text buffers
+        if (text.length > MAX_SYNTAX_HIGHLIGHT_CHARS) {
+            for (lineIdx in lines.indices) {
+                if (delegate.isCancelled) break
+                spansBuilder.addNormalIfNull()
+            }
+            spansBuilder.determine(lines.size)
+            styles.spans = spansBuilder.build()
+            return styles
+        }
+
         val keywords = keywordsFor(language)
         val normalStyle = TextStyle.makeStyle(EditorColorScheme.TEXT_NORMAL)
         val keywordStyle = TextStyle.makeStyle(EditorColorScheme.KEYWORD, 0, false, false, false)
@@ -377,7 +476,7 @@ private class CodeveanSimpleAnalyzeManager(
         for (lineIdx in lines.indices) {
             if (delegate.isCancelled) break
             val line = lines[lineIdx]
-            if (line.isEmpty()) {
+            if (line.isEmpty() || line.length > MAX_HIGHLIGHT_LINE_LENGTH) {
                 spansBuilder.addNormalIfNull()
                 continue
             }
@@ -511,6 +610,8 @@ private class CodeveanSimpleAnalyzeManager(
     }
 
     companion object {
+        private const val MAX_SYNTAX_HIGHLIGHT_CHARS = 200_000
+        private const val MAX_HIGHLIGHT_LINE_LENGTH = 4_000
         private val WORD_REGEX = Regex("\\b[A-Za-z_][A-Za-z0-9_]*\\b")
         private val ANNOTATION_REGEX = Regex("@[A-Za-z_][A-Za-z0-9_]*")
         private val STRING_REGEX = Regex("\"(?:\\\\.|[^\"\\\\\\n])*\"|'(?:\\\\.|[^'\\\\\\n])*'")

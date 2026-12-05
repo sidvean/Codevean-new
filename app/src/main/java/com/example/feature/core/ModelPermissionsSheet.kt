@@ -30,6 +30,8 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
@@ -76,6 +78,7 @@ fun ModelPermissionsSheet(
     onSelectModel: (CoreModelOption) -> Unit,
     onRefreshModels: () -> Unit,
     onSelectPermissionMode: (CorePermissionMode) -> Unit,
+    onToggleShowThinking: (Boolean) -> Unit = {},
     onSaveLocalApiKey: (String) -> Unit,
     onClearLocalApiKey: () -> Unit
 ) {
@@ -415,8 +418,51 @@ fun ModelPermissionsSheet(
                 onClick = { onSelectPermissionMode(CorePermissionMode.PLAN_READ_ONLY) },
                 testTag = "permission_mode_read_only"
             )
+            HairlineDivider()
 
-            Spacer(modifier = Modifier.height(20.dp))
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .defaultMinSize(minHeight = 60.dp)
+                    .clickable(role = Role.Switch) { onToggleShowThinking(!uiState.showThinking) }
+                    .padding(vertical = 10.dp)
+                    .testTag("show_thinking_toggle_row"),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(end = 12.dp)
+                ) {
+                    Text(
+                        text = stringResource(R.string.core_show_thinking_title),
+                        style = MaterialTheme.typography.titleMedium,
+                        color = colors.textPrimary
+                    )
+                    Spacer(modifier = Modifier.height(2.dp))
+                    Text(
+                        text = stringResource(R.string.core_show_thinking_subtitle),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.textMuted
+                    )
+                }
+                Switch(
+                    checked = uiState.showThinking,
+                    onCheckedChange = onToggleShowThinking,
+                    colors = SwitchDefaults.colors(
+                        checkedThumbColor = colors.textPrimary,
+                        checkedTrackColor = colors.redDot,
+                        checkedBorderColor = colors.redDot,
+                        uncheckedThumbColor = colors.textMuted,
+                        uncheckedTrackColor = colors.canvas,
+                        uncheckedBorderColor = colors.hairline
+                    ),
+                    modifier = Modifier.testTag("show_thinking_toggle")
+                )
+            }
+
+            Spacer(modifier = Modifier.height(16.dp))
 
             PrimaryPillButton(
                 text = stringResource(R.string.core_done_cta),

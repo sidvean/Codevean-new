@@ -2,13 +2,12 @@ package com.example.feature.weave
 
 /**
  * Lightweight static syntax and symbol analyzer running locally on workspace source files.
+ * Upgraded with a stateful cross-line lexer that tracks multi-line block comments (`/* ... */`,
+ * nested in Kotlin), triple-quoted raw strings (`"""` / `'''`), JavaScript template literals (`` `...` ``),
+ * and character literals (`'}'`, `'\''`) so comments and docstrings never trigger false-positive diagnostics.
  */
 object CodeDiagnosticsEngine {
 
-    /**
-     * Scans [content] for genuine structural issues (unbalanced delimiters, unterminated strings,
-     * Python missing colons on blocks) and returns ordered [CodeDiagnostic] items.
-     */
     fun analyze(relativePath: String, content: String): List<CodeDiagnostic> {
         val language = EditorLanguage.fromPath(relativePath)
         if (language == EditorLanguage.MARKDOWN || language == EditorLanguage.PLAIN) {
@@ -16,21 +15,90 @@ object CodeDiagnosticsEngine {
         }
 
         val diagnostics = mutableListOf<CodeDiagnostic>()
-        val lines = content.split('\n')
+        val normalized = content.replace("\r\n", "\n")
+        val lines = normalized.split('\n')
 
         data class OpenDelim(val char: Char, val line: Int, val col: Int)
         val stack = ArrayDeque<OpenDelim>()
 
+        var blockCommentDepth = 0
+        var blockCommentStartLine = 1
+        var blockCommentStartCol = 1
+        var rawStringDelim: String? = null
+        var rawStringStartLine = 1
+        var rawStringStartCol = 1
+        var inTemplateLiteral = false
+        var templateStartLine = 1
+        var templateStartCol = 1
+
+        val supportsBlockComments = language == EditorLanguage.KOTLIN ||
+            language == EditorLanguage.C ||
+            language == EditorLanguage.JAVASCRIPT ||
+            language == EditorLanguage.CSS
+        val supportsNestedBlockComments = language == EditorLanguage.KOTLIN
+        val supportsTripleDoubleQuote = language == EditorLanguage.KOTLIN || language == EditorLanguage.PYTHON
+        val supportsTripleSingleQuote = language == EditorLanguage.PYTHON
+        val supportsBacktickTemplate = language == EditorLanguage.JAVASCRIPT
+
         for (lineIndex in lines.indices) {
             val line = lines[lineIndex]
             val lineNumber = lineIndex + 1
+
             var inDoubleQuote = false
+            var doubleQuoteStartCol = 1
             var inSingleQuote = false
+            var singleQuoteStartCol = 1
             var escaped = false
 
             var i = 0
             while (i < line.length) {
+                // 1. Inside multi-line block comment /* ... */
+                if (blockCommentDepth > 0) {
+                    if (supportsNestedBlockComments && line.startsWith("/*", i)) {
+                        blockCommentDepth++
+                        i += 2
+                        continue
+                    }
+                    if (line.startsWith("*/", i)) {
+                        blockCommentDepth--
+                        i += 2
+                        continue
+                    }
+                    i++
+                    continue
+                }
+
+                // 2. Inside multi-line raw string """...""" or '''...'''
+                val activeRawDelim = rawStringDelim
+                if (activeRawDelim != null) {
+                    if (language == EditorLanguage.PYTHON && line[i] == '\\' && i + 1 < line.length) {
+                        i += 2
+                        continue
+                    }
+                    if (line.startsWith(activeRawDelim, i)) {
+                        rawStringDelim = null
+                        i += activeRawDelim.length
+                        continue
+                    }
+                    i++
+                    continue
+                }
+
+                // 3. Inside JavaScript multi-line template literal `...`
+                if (inTemplateLiteral) {
+                    if (line[i] == '\\' && i + 1 < line.length) {
+                        i += 2
+                        continue
+                    }
+                    if (line[i] == '`') {
+                        inTemplateLiteral = false
+                    }
+                    i++
+                    continue
+                }
+
                 val ch = line[i]
+
                 if (escaped) {
                     escaped = false
                     i++
@@ -42,28 +110,72 @@ object CodeDiagnosticsEngine {
                     continue
                 }
 
-                // Skip line comments
-                if (!inDoubleQuote && !inSingleQuote) {
-                    if (language == EditorLanguage.PYTHON && ch == '#') break
-                    if (language != EditorLanguage.PYTHON && language != EditorLanguage.HTML &&
-                        ch == '/' && i + 1 < line.length && line[i + 1] == '/'
-                    ) {
-                        break
+                // 4. Inside single-line string or char literal
+                if (inDoubleQuote) {
+                    if (ch == '"') {
+                        inDoubleQuote = false
                     }
-                }
-
-                if (ch == '"' && !inSingleQuote) {
-                    inDoubleQuote = !inDoubleQuote
                     i++
                     continue
                 }
-                if (ch == '\'' && !inDoubleQuote && language != EditorLanguage.KOTLIN) {
-                    inSingleQuote = !inSingleQuote
+                if (inSingleQuote) {
+                    if (ch == '\'') {
+                        inSingleQuote = false
+                    }
                     i++
                     continue
                 }
 
-                if (!inDoubleQuote && !inSingleQuote && language != EditorLanguage.HTML) {
+                // 5. Normal code state — check comment/string openers first
+                if (language == EditorLanguage.PYTHON && ch == '#') {
+                    break
+                }
+                if (supportsBlockComments && line.startsWith("//", i)) {
+                    break
+                }
+                if (supportsBlockComments && line.startsWith("/*", i)) {
+                    blockCommentDepth = 1
+                    blockCommentStartLine = lineNumber
+                    blockCommentStartCol = i + 1
+                    i += 2
+                    continue
+                }
+                if (supportsTripleDoubleQuote && line.startsWith("\"\"\"", i)) {
+                    rawStringDelim = "\"\"\""
+                    rawStringStartLine = lineNumber
+                    rawStringStartCol = i + 1
+                    i += 3
+                    continue
+                }
+                if (supportsTripleSingleQuote && line.startsWith("'''", i)) {
+                    rawStringDelim = "'''"
+                    rawStringStartLine = lineNumber
+                    rawStringStartCol = i + 1
+                    i += 3
+                    continue
+                }
+                if (supportsBacktickTemplate && ch == '`') {
+                    inTemplateLiteral = true
+                    templateStartLine = lineNumber
+                    templateStartCol = i + 1
+                    i++
+                    continue
+                }
+                if (ch == '"') {
+                    inDoubleQuote = true
+                    doubleQuoteStartCol = i + 1
+                    i++
+                    continue
+                }
+                if (ch == '\'' && language != EditorLanguage.HTML) {
+                    inSingleQuote = true
+                    singleQuoteStartCol = i + 1
+                    i++
+                    continue
+                }
+
+                // 6. Structural bracket tracking outside strings/comments
+                if (language != EditorLanguage.HTML) {
                     when (ch) {
                         '{', '(', '[' -> stack.addLast(OpenDelim(ch, lineNumber, i + 1))
                         '}', ')', ']' -> {
@@ -101,14 +213,25 @@ object CodeDiagnosticsEngine {
                     CodeDiagnostic(
                         filePath = relativePath,
                         line = lineNumber,
-                        column = (line.lastIndexOf('"') + 1).coerceAtLeast(1),
+                        column = doubleQuoteStartCol,
                         message = "Unterminated string literal"
                     )
                 )
             }
+            if (inSingleQuote && language != EditorLanguage.KOTLIN) {
+                diagnostics.add(
+                    CodeDiagnostic(
+                        filePath = relativePath,
+                        line = lineNumber,
+                        column = singleQuoteStartCol,
+                        message = "Unterminated character or single-quoted literal"
+                    )
+                )
+            }
 
-            if (language == EditorLanguage.PYTHON) {
-                val trimmed = line.substringBefore('#').trim()
+            // Only check Python block colon when not inside a docstring or multi-line parenthesized signature
+            if (language == EditorLanguage.PYTHON && rawStringDelim == null && stack.isEmpty()) {
+                val trimmed = stripPythonInlineComment(line).trim()
                 val startsBlock = trimmed.startsWith("def ") ||
                     trimmed.startsWith("class ") ||
                     trimmed.startsWith("if ") ||
@@ -129,6 +252,39 @@ object CodeDiagnosticsEngine {
             }
         }
 
+        if (blockCommentDepth > 0) {
+            diagnostics.add(
+                CodeDiagnostic(
+                    filePath = relativePath,
+                    line = blockCommentStartLine,
+                    column = blockCommentStartCol,
+                    message = "Unclosed block comment '/*'"
+                )
+            )
+        }
+
+        if (rawStringDelim != null) {
+            diagnostics.add(
+                CodeDiagnostic(
+                    filePath = relativePath,
+                    line = rawStringStartLine,
+                    column = rawStringStartCol,
+                    message = "Unclosed multi-line string ($rawStringDelim)"
+                )
+            )
+        }
+
+        if (inTemplateLiteral) {
+            diagnostics.add(
+                CodeDiagnostic(
+                    filePath = relativePath,
+                    line = templateStartLine,
+                    column = templateStartCol,
+                    message = "Unclosed template literal (`)"
+                )
+            )
+        }
+
         while (stack.isNotEmpty()) {
             val unclosed = stack.removeLast()
             diagnostics.add(
@@ -144,9 +300,27 @@ object CodeDiagnosticsEngine {
         return diagnostics.sortedWith(compareBy<CodeDiagnostic> { it.line }.thenBy { it.column })
     }
 
-    /**
-     * Extracts real symbols (functions, classes, composables) for breadcrumbs & Quick Access Commands.
-     */
+    private fun stripPythonInlineComment(line: String): String {
+        var inDouble = false
+        var inSingle = false
+        var escaped = false
+        for (i in line.indices) {
+            val ch = line[i]
+            if (escaped) {
+                escaped = false
+                continue
+            }
+            if (ch == '\\' && (inDouble || inSingle)) {
+                escaped = true
+                continue
+            }
+            if (ch == '"' && !inSingle) inDouble = !inDouble
+            else if (ch == '\'' && !inDouble) inSingle = !inSingle
+            else if (ch == '#' && !inDouble && !inSingle) return line.substring(0, i)
+        }
+        return line
+    }
+
     fun extractSymbols(relativePath: String, content: String): List<CodeSymbol> {
         val symbols = mutableListOf<CodeSymbol>()
         val lines = content.split('\n')

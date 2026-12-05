@@ -1,5 +1,6 @@
 package com.example.feature.core
 
+import android.net.Uri
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -90,6 +91,15 @@ fun EditorCoreSplitScreen(
     onStopStreaming: () -> Unit,
     onExpandCore: () -> Unit,
     onReviewEdit: () -> Unit,
+    onDismissAttachmentSheet: () -> Unit = {},
+    onAttachCameraPhoto: (Uri) -> Unit = {},
+    onAttachGalleryPhoto: (Uri) -> Unit = {},
+    onAttachDocumentFile: (Uri) -> Unit = {},
+    onLoadGitHubRepos: () -> Unit = {},
+    onSelectGitHubRepo: (com.example.core.data.remote.GitHubRepoDto) -> Unit = {},
+    onConnectGitHub: () -> Unit = {},
+    onRemoveAttachment: (String) -> Unit = {},
+    onAttachmentStatus: (String) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val colors = LocalCodeveanColors.current
@@ -341,10 +351,20 @@ fun EditorCoreSplitScreen(
                         }
                     }
 
+                    if (coreUiState.pendingAttachments.isNotEmpty() || coreUiState.isAttachingItem) {
+                        PendingAttachmentsStrip(
+                            attachments = coreUiState.pendingAttachments,
+                            isAttaching = coreUiState.isAttachingItem,
+                            onRemoveAttachment = onRemoveAttachment,
+                            modifier = Modifier.padding(top = 6.dp)
+                        )
+                    }
+
                     CoreComposerBar(
                         input = coreUiState.composerInput,
                         selectedChips = coreUiState.selectedContextChips,
                         showExtraChips = coreUiState.showAttachmentChips,
+                        hasAttachments = coreUiState.pendingAttachments.isNotEmpty(),
                         isStreaming = coreUiState.isStreaming,
                         onInputChanged = onComposerInputChanged,
                         onToggleExtraChips = onToggleAttachmentChips,
@@ -358,6 +378,24 @@ fun EditorCoreSplitScreen(
             }
         }
     }
+
+    CoreAttachmentSheetHost(
+        isVisible = coreUiState.isAttachmentSheetVisible,
+        isGitHubConnected = coreUiState.isGitHubConnected,
+        isLoadingGitHubRepos = coreUiState.isLoadingGitHubRepos,
+        gitHubRepos = coreUiState.gitHubRepos,
+        gitHubReposError = coreUiState.gitHubReposError,
+        selectedContextChips = coreUiState.selectedContextChips,
+        onDismiss = onDismissAttachmentSheet,
+        onAttachCameraPhoto = onAttachCameraPhoto,
+        onAttachGalleryPhoto = onAttachGalleryPhoto,
+        onAttachDocumentFile = onAttachDocumentFile,
+        onLoadGitHubRepos = onLoadGitHubRepos,
+        onSelectGitHubRepo = onSelectGitHubRepo,
+        onConnectGitHub = onConnectGitHub,
+        onToggleContextChip = onToggleContextChip,
+        onAttachmentStatus = onAttachmentStatus
+    )
 }
 
 @Composable

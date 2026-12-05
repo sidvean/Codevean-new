@@ -8,8 +8,23 @@ import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
 import java.io.File
 import java.io.OutputStream
+import java.nio.ByteBuffer
+import java.nio.charset.CharacterCodingException
+import java.nio.charset.CodingErrorAction
+import java.util.Locale
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
+
+/**
+ * Result of safely inspecting and reading a workspace file on [Dispatchers.IO]
+ * before loading into Sora Editor.
+ */
+sealed interface EditorFileLoadResult {
+    data class Success(val text: String, val sizeBytes: Long) : EditorFileLoadResult
+    data class TooLarge(val relativePath: String, val sizeBytes: Long, val limitBytes: Long) : EditorFileLoadResult
+    data class BinaryOrInvalidUtf8(val relativePath: String, val reason: String) : EditorFileLoadResult
+    data class Error(val message: String) : EditorFileLoadResult
+}
 
 /**
  * Immutable node representing a real file or directory inside a local Codevean workspace.
@@ -198,6 +213,27 @@ class WorkspaceFileManager(context: Context) {
             require(target.isFile) { "File not found: $relativePath" }
             target.readText(Charsets.UTF_8)
         }
+
+    /**
+     * Safely validates size (<= [maxBytes], default 1 MB), binary content, and strict UTF-8
+     * encoding on [Dispatchers.IO] before loading text into Sora Editor.
+     */
+    suspend fun readEditorFileSafe(
+        projectPath: String,
+        relativePath: String,
+        maxBytes: Long = MAX_EDITOR_FILE_BYTES
+    ): EditorFileLoadResult = withContext(Dispatchers.IO) {
+        val target = runCatching {
+            resolveConfinedEntry(projectPath, relativePath)
+        }.getOrElse { err ->
+            return@withContext EditorFileLoadResult.Error(err.message ?: "Invalid path: $relativePath")
+        }
+        validateAndReadEditorFile(
+            target = target,
+            relativePath = relativePath,
+            maxBytes = maxBytes
+        )
+    }
 
     /**
      * Writes UTF-8 text to a file safely confined inside [projectPath].
@@ -597,6 +633,99 @@ class WorkspaceFileManager(context: Context) {
     }
 
     companion object {
+        const val MAX_EDITOR_FILE_BYTES: Long = 1_048_576L // 1 MB
+        private const val BINARY_SAMPLE_BYTES = 8 * 1024
         private const val ZIP_BUFFER_BYTES = 8 * 1024
+
+        private val KNOWN_BINARY_EXTENSIONS = setOf(
+            "png", "jpg", "jpeg", "gif", "webp", "bmp", "ico", "heic", "avif",
+            "mp3", "wav", "ogg", "flac", "aac", "mp4", "mkv", "webm", "mov",
+            "pdf", "zip", "jar", "apk", "aab", "tar", "gz", "7z", "rar",
+            "so", "dex", "class", "o", "a", "exe", "dll", "bin", "wasm",
+            "ttf", "otf", "woff", "woff2", "db", "sqlite", "sqlite3", "keystore", "jks"
+        )
+
+        /**
+         * Pure file guard that blocks files larger than [maxBytes] (without loading them into memory)
+         * and rejects binary or malformed non-UTF-8 files.
+         */
+        fun validateAndReadEditorFile(
+            target: File,
+            relativePath: String,
+            maxBytes: Long = MAX_EDITOR_FILE_BYTES
+        ): EditorFileLoadResult {
+            if (!target.exists() || !target.isFile) {
+                return EditorFileLoadResult.Error("File not found: $relativePath")
+            }
+
+            val sizeBytes = target.length()
+            if (sizeBytes > maxBytes) {
+                return EditorFileLoadResult.TooLarge(
+                    relativePath = relativePath,
+                    sizeBytes = sizeBytes,
+                    limitBytes = maxBytes
+                )
+            }
+
+            val ext = target.name.substringAfterLast('.', "").lowercase(Locale.US)
+            if (ext in KNOWN_BINARY_EXTENSIONS) {
+                return EditorFileLoadResult.BinaryOrInvalidUtf8(
+                    relativePath = relativePath,
+                    reason = "Binary file (.$ext) cannot be edited as text."
+                )
+            }
+
+            if (sizeBytes == 0L) {
+                return EditorFileLoadResult.Success(text = "", sizeBytes = 0L)
+            }
+
+            val bytes = runCatching { target.readBytes() }.getOrElse { err ->
+                return EditorFileLoadResult.Error(err.message ?: "Unable to read $relativePath")
+            }
+
+            val sampleLen = bytes.size.coerceAtMost(BINARY_SAMPLE_BYTES)
+            var suspiciousControlCount = 0
+            for (i in 0 until sampleLen) {
+                val b = bytes[i].toInt() and 0xFF
+                if (b == 0x00) {
+                    return EditorFileLoadResult.BinaryOrInvalidUtf8(
+                        relativePath = relativePath,
+                        reason = "Binary file detected (contains NUL bytes)."
+                    )
+                }
+                if (b < 0x09 || (b in 0x0E..0x1F)) {
+                    suspiciousControlCount++
+                }
+            }
+            if (sampleLen > 0 && suspiciousControlCount * 10 > sampleLen) {
+                return EditorFileLoadResult.BinaryOrInvalidUtf8(
+                    relativePath = relativePath,
+                    reason = "Binary or non-text control bytes detected."
+                )
+            }
+
+            val decoder = Charsets.UTF_8.newDecoder()
+                .onMalformedInput(CodingErrorAction.REPORT)
+                .onUnmappableCharacter(CodingErrorAction.REPORT)
+
+            val decoded = try {
+                decoder.decode(ByteBuffer.wrap(bytes)).toString()
+            } catch (_: CharacterCodingException) {
+                return EditorFileLoadResult.BinaryOrInvalidUtf8(
+                    relativePath = relativePath,
+                    reason = "File is not valid UTF-8 text."
+                )
+            }
+
+            return EditorFileLoadResult.Success(text = decoded, sizeBytes = sizeBytes)
+        }
+
+        fun formatByteSize(bytes: Long): String {
+            if (bytes < 1024L) return "$bytes B"
+            val kb = bytes / 1024.0
+            if (kb < 1024.0) return String.format(Locale.US, "%.1f KB", kb)
+            val mb = kb / 1024.0
+            return String.format(Locale.US, "%.2f MB", mb)
+        }
     }
 }

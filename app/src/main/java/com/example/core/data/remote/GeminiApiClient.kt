@@ -34,9 +34,15 @@ data class GeminiGenerateRequest(
 )
 
 @Serializable
+data class GeminiThinkingConfig(
+    val includeThoughts: Boolean = true
+)
+
+@Serializable
 data class GeminiGenerationConfig(
     val temperature: Double = 0.25,
-    val maxOutputTokens: Int = 8192
+    val maxOutputTokens: Int = 8192,
+    val thinkingConfig: GeminiThinkingConfig? = null
 )
 
 @Serializable
@@ -46,8 +52,18 @@ data class GeminiContent(
 )
 
 @Serializable
+data class GeminiInlineData(
+    @SerialName("mime_type")
+    val mimeType: String,
+    val data: String
+)
+
+@Serializable
 data class GeminiPart(
     val text: String? = null,
+    val thought: Boolean? = null,
+    @SerialName("inline_data")
+    val inlineData: GeminiInlineData? = null,
     val functionCall: GeminiFunctionCall? = null,
     val functionResponse: GeminiFunctionResponse? = null
 )
@@ -133,7 +149,8 @@ data class GeminiModelDescriptor(
 )
 
 sealed interface GeminiStreamEvent {
-    data class TextDelta(val text: String) : GeminiStreamEvent
+    data class ThoughtChunk(val text: String) : GeminiStreamEvent
+    data class TextChunk(val text: String) : GeminiStreamEvent
     data class FunctionCallReceived(val call: GeminiFunctionCall) : GeminiStreamEvent
     data class UsageUpdated(
         val promptTokens: Int,
@@ -209,13 +226,18 @@ class GeminiApiClient(
     }
 
     /**
-     * Streams content and tool calls from:
+     * Streams content, real reasoning thoughts, and tool calls from:
      * `POST https://generativelanguage.googleapis.com/v1beta/models/{modelId}:streamGenerateContent?alt=sse`
+     *
+     * When [enableThinking] is true, attaches `thinkingConfig: { includeThoughts: true }` inside
+     * `generationConfig`. If the selected model rejects `thinkingConfig` with HTTP 400 before
+     * streaming begins, retries once transparently with `thinkingConfig` omitted.
      * Cancelling the returned Flow cancels the active OkHttp EventSource immediately.
      */
     fun streamGenerateContent(
         modelId: String,
-        requestPayload: GeminiGenerateRequest
+        requestPayload: GeminiGenerateRequest,
+        enableThinking: Boolean = true
     ): Flow<GeminiStreamEvent> = callbackFlow {
         val apiKey = secretVault.getSecret(SecretVault.KEY_GEMINI_API_KEY)?.trim().orEmpty()
         if (apiKey.isEmpty()) {
@@ -225,61 +247,44 @@ class GeminiApiClient(
 
         val normalizedModel = normalizeModelId(modelId)
         val url = "$BASE_URL/models/$normalizedModel:streamGenerateContent?alt=sse"
-        val bodyString = json.encodeToString(requestPayload)
-
-        val request = Request.Builder()
-            .url(url)
-            .header("x-goog-api-key", apiKey)
-            .header("Accept", "text/event-stream")
-            .header("Content-Type", "application/json")
-            .post(bodyString.toRequestBody(JSON_MEDIA_TYPE))
-            .build()
-
-        var lastFinishReason: String? = null
         val factory = EventSources.createFactory(okHttpClient)
 
-        val eventSource: EventSource = factory.newEventSource(
-            request,
-            object : EventSourceListener() {
+        val lock = Any()
+        var currentEventSource: EventSource? = null
+        var isClosedByDownstream = false
+
+        fun launchAttempt(includeThinkingConfig: Boolean) {
+            val effectivePayload = buildEffectiveRequest(
+                requestPayload = requestPayload,
+                enableThinking = includeThinkingConfig
+            )
+            val bodyString = json.encodeToString(effectivePayload)
+            val request = Request.Builder()
+                .url(url)
+                .header("x-goog-api-key", apiKey)
+                .header("Accept", "text/event-stream")
+                .header("Content-Type", "application/json")
+                .post(bodyString.toRequestBody(JSON_MEDIA_TYPE))
+                .build()
+
+            var lastFinishReason: String? = null
+            var receivedAnyEvent = false
+
+            val listener = object : EventSourceListener() {
                 override fun onEvent(
                     eventSource: EventSource,
                     id: String?,
                     type: String?,
                     data: String
                 ) {
-                    val payload = data.trim()
-                    if (payload.isEmpty() || payload == "[DONE]") return
-
-                    val chunk = runCatching {
-                        json.decodeFromString<GeminiStreamChunk>(payload)
-                    }.getOrNull() ?: return
-
-                    chunk.usageMetadata?.let { usage ->
-                        val total = if (usage.totalTokenCount > 0) {
-                            usage.totalTokenCount
+                    val events = parseSsePayload(data)
+                    if (events.isEmpty()) return
+                    receivedAnyEvent = true
+                    events.forEach { event ->
+                        if (event is GeminiStreamEvent.Completed && !event.finishReason.isNullOrBlank()) {
+                            lastFinishReason = event.finishReason
                         } else {
-                            usage.promptTokenCount + usage.candidatesTokenCount
-                        }
-                        trySend(
-                            GeminiStreamEvent.UsageUpdated(
-                                promptTokens = usage.promptTokenCount,
-                                candidatesTokens = usage.candidatesTokenCount,
-                                totalTokens = total
-                            )
-                        )
-                    }
-
-                    chunk.candidates.forEach { candidate ->
-                        if (!candidate.finishReason.isNullOrBlank()) {
-                            lastFinishReason = candidate.finishReason
-                        }
-                        candidate.content?.parts?.forEach { part ->
-                            if (!part.text.isNullOrEmpty()) {
-                                trySend(GeminiStreamEvent.TextDelta(part.text))
-                            }
-                            if (part.functionCall != null) {
-                                trySend(GeminiStreamEvent.FunctionCallReceived(part.functionCall))
-                            }
+                            trySend(event)
                         }
                     }
                 }
@@ -298,6 +303,19 @@ class GeminiApiClient(
                         val code = response.code
                         val rawError = runCatching { response.body?.string().orEmpty() }.getOrDefault("")
                         response.close()
+
+                        // Graceful fallback: if model rejects thinkingConfig with HTTP 400 before
+                        // emitting content, retry once without thinkingConfig rather than failing.
+                        if (code == 400 && includeThinkingConfig && !receivedAnyEvent) {
+                            val shouldRetry = synchronized(lock) { !isClosedByDownstream }
+                            if (shouldRetry) {
+                                logNonFatalWarning(
+                                    "Model $normalizedModel rejected thinkingConfig (HTTP 400); retrying without thinkingConfig."
+                                )
+                                launchAttempt(includeThinkingConfig = false)
+                                return
+                            }
+                        }
                         close(mapHttpError(code, rawError))
                     } else if (t is IOException) {
                         close(
@@ -317,12 +335,43 @@ class GeminiApiClient(
                     }
                 }
             }
-        )
+
+            val nextSource = factory.newEventSource(request, listener)
+            val cancelledDuringLaunch = synchronized(lock) {
+                if (isClosedByDownstream) {
+                    true
+                } else {
+                    currentEventSource = nextSource
+                    false
+                }
+            }
+            if (cancelledDuringLaunch) {
+                nextSource.cancel()
+            }
+        }
+
+        launchAttempt(includeThinkingConfig = enableThinking)
 
         awaitClose {
-            eventSource.cancel()
+            val toCancel = synchronized(lock) {
+                isClosedByDownstream = true
+                currentEventSource.also { currentEventSource = null }
+            }
+            toCancel?.cancel()
         }
     }.flowOn(Dispatchers.IO)
+
+    internal fun buildEffectiveRequest(
+        requestPayload: GeminiGenerateRequest,
+        enableThinking: Boolean
+    ): GeminiGenerateRequest = Companion.buildEffectiveRequest(requestPayload, enableThinking)
+
+    internal fun parseSsePayload(data: String): List<GeminiStreamEvent> =
+        Companion.parseSsePayload(data)
+
+    private fun logNonFatalWarning(message: String) {
+        runCatching { android.util.Log.w(TAG, message) }
+    }
 
     /**
      * Fetches available Gemini models supporting `generateContent` via `GET /v1beta/models`.
@@ -429,9 +478,79 @@ class GeminiApiClient(
     }
 
     companion object {
+        private const val TAG = "GeminiApiClient"
         private const val BASE_URL = "https://generativelanguage.googleapis.com/v1beta"
         private const val DEFAULT_MODEL_ID = "gemini-2.5-flash"
         private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
+
+        private val sharedJson = Json {
+            ignoreUnknownKeys = true
+            encodeDefaults = true
+            explicitNulls = false
+        }
+
+        internal fun buildEffectiveRequest(
+            requestPayload: GeminiGenerateRequest,
+            enableThinking: Boolean
+        ): GeminiGenerateRequest {
+            val baseConfig = requestPayload.generationConfig ?: GeminiGenerationConfig()
+            val updatedConfig = if (enableThinking) {
+                baseConfig.copy(thinkingConfig = GeminiThinkingConfig(includeThoughts = true))
+            } else {
+                baseConfig.copy(thinkingConfig = null)
+            }
+            return requestPayload.copy(generationConfig = updatedConfig)
+        }
+
+        internal fun encodeEffectiveRequestJson(
+            requestPayload: GeminiGenerateRequest,
+            enableThinking: Boolean
+        ): String = sharedJson.encodeToString(buildEffectiveRequest(requestPayload, enableThinking))
+
+        internal fun parseSsePayload(data: String): List<GeminiStreamEvent> {
+            val payload = data.trim()
+            if (payload.isEmpty() || payload == "[DONE]") return emptyList()
+
+            val chunk = runCatching {
+                sharedJson.decodeFromString<GeminiStreamChunk>(payload)
+            }.getOrNull() ?: return emptyList()
+
+            val events = mutableListOf<GeminiStreamEvent>()
+
+            chunk.usageMetadata?.let { usage ->
+                val total = if (usage.totalTokenCount > 0) {
+                    usage.totalTokenCount
+                } else {
+                    usage.promptTokenCount + usage.candidatesTokenCount
+                }
+                events += GeminiStreamEvent.UsageUpdated(
+                    promptTokens = usage.promptTokenCount,
+                    candidatesTokens = usage.candidatesTokenCount,
+                    totalTokens = total
+                )
+            }
+
+            chunk.candidates.forEach { candidate ->
+                candidate.content?.parts?.forEach { part ->
+                    val text = part.text
+                    if (!text.isNullOrEmpty()) {
+                        if (part.thought == true) {
+                            events += GeminiStreamEvent.ThoughtChunk(text)
+                        } else {
+                            events += GeminiStreamEvent.TextChunk(text)
+                        }
+                    }
+                    if (part.functionCall != null) {
+                        events += GeminiStreamEvent.FunctionCallReceived(part.functionCall)
+                    }
+                }
+                if (!candidate.finishReason.isNullOrBlank()) {
+                    events += GeminiStreamEvent.Completed(candidate.finishReason)
+                }
+            }
+
+            return events
+        }
 
         fun defaultOkHttpClient(): OkHttpClient = OkHttpClient.Builder()
             .connectTimeout(20, TimeUnit.SECONDS)

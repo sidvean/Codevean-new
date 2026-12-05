@@ -11,9 +11,11 @@ import android.os.Build
 import androidx.core.content.ContextCompat
 import com.example.core.data.remote.GitHubApiClient
 import com.example.core.data.remote.GitHubApiException
+import com.example.core.data.remote.GitHubCodespaceDto
 import com.example.core.data.security.SecretVault
 import com.example.core.data.workspace.WorkspaceFileManager
 import com.example.feature.projects.WorkspaceProject
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -22,9 +24,21 @@ import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
 import java.util.UUID
 
+enum class ExecutionRuntime(
+    val runnerLabel: String,
+    val secondTabLabel: String
+) {
+    C_RUNNER("C Runner", "Runtime Info"),
+    PYTHON_RUNNER("Python Runner", "Runtime Info"),
+    WEB_PREVIEW("Live Web Preview", "Live Preview"),
+    ANDROID_APK("Android APK Build", "APK Ready")
+}
+
 data class WebPreviewHandle(
     val htmlContent: String,
-    val baseUrl: String
+    val baseUrl: String,
+    val entryPath: String = "index.html",
+    val serverUrl: String? = null
 )
 
 data class CodespaceSession(
@@ -32,7 +46,28 @@ data class CodespaceSession(
     val state: String,
     val webUrl: String,
     val repoSlug: String
+) {
+    val isAvailable: Boolean
+        get() = state.equals("Available", ignoreCase = true)
+}
+
+data class CodespaceStartupUpdate(
+    val phaseLabel: String,
+    val session: CodespaceSession? = null
 )
+
+sealed interface CodespaceStartOutcome {
+    data class Ready(val session: CodespaceSession) : CodespaceStartOutcome
+    data class TimedOut(
+        val session: CodespaceSession?,
+        val lastState: String,
+        val message: String
+    ) : CodespaceStartOutcome
+    data class Failed(
+        val message: String,
+        val session: CodespaceSession? = null
+    ) : CodespaceStartOutcome
+}
 
 sealed interface AndroidBuildOutcome {
     data class ApkReady(
@@ -87,26 +122,87 @@ class ExecutionRuntimeManager(
 ) {
 
     private val appContext = context.applicationContext
+    private val localWebPreviewServer = LocalWebPreviewServer()
 
     val apkCacheDir: File
         get() = File(appContext.cacheDir, "apks").apply { mkdirs() }
 
     // -------------------------------------------------------------------------
+    // 0. Dynamic Runtime Resolution (Active File -> Disk Scan -> Project Template)
+    // -------------------------------------------------------------------------
+
+    fun resolveRuntime(
+        activeFilePath: String?,
+        workspaceDir: File,
+        projectTemplate: String
+    ): ExecutionRuntime = Companion.resolveRuntime(
+        activeFilePath = activeFilePath,
+        workspaceDir = workspaceDir,
+        projectTemplate = projectTemplate
+    )
+
+    // -------------------------------------------------------------------------
     // 1. Web Projects -> Local WebView Entry
     // -------------------------------------------------------------------------
 
-    suspend fun resolveWebPreview(project: WorkspaceProject): WebPreviewHandle? {
+    suspend fun resolveWebPreview(
+        project: WorkspaceProject,
+        activeFilePath: String? = null
+    ): WebPreviewHandle? {
         val tree = runCatching {
             workspaceFileManager.listWorkspaceTree(project.workspacePath)
         }.getOrDefault(emptyList())
-        val indexFile = tree.firstOrNull { !it.isDirectory && it.name.equals("index.html", ignoreCase = true) }
-            ?: return null
+
+        val normalizedActive = activeFilePath?.trim()?.takeIf { it.isNotEmpty() }
+        val activeIsHtml = normalizedActive != null && (
+            normalizedActive.endsWith(".html", ignoreCase = true) ||
+                normalizedActive.endsWith(".htm", ignoreCase = true)
+            )
+
+        val targetFile = when {
+            activeIsHtml -> {
+                tree.firstOrNull {
+                    !it.isDirectory && it.relativePath.equals(normalizedActive, ignoreCase = true)
+                } ?: tree.firstOrNull {
+                    !it.isDirectory && it.name.equals("index.html", ignoreCase = true)
+                }
+            }
+            else -> {
+                tree.firstOrNull { !it.isDirectory && it.name.equals("index.html", ignoreCase = true) }
+                    ?: tree.firstOrNull {
+                        !it.isDirectory && (
+                            it.name.endsWith(".html", ignoreCase = true) ||
+                                it.name.endsWith(".htm", ignoreCase = true)
+                            )
+                    }
+            }
+        } ?: return null
+
         val html = runCatching {
-            workspaceFileManager.readFileText(project.workspacePath, indexFile.relativePath)
+            workspaceFileManager.readFileText(project.workspacePath, targetFile.relativePath)
         }.getOrNull() ?: return null
-        val baseUrl = File(project.workspacePath).toURI().toString()
-        return WebPreviewHandle(htmlContent = html, baseUrl = baseUrl)
+        val workspaceDir = File(project.workspacePath)
+        val serverUrl = withContext(Dispatchers.IO) {
+            runCatching {
+                val port = localWebPreviewServer.ensureStarted(workspaceDir)
+                LocalWebPreviewServer.buildUrl(port, targetFile.relativePath)
+            }.getOrNull()
+        }
+        val targetParentDir = File(project.workspacePath, targetFile.relativePath).parentFile
+            ?: workspaceDir
+        val baseUrl = serverUrl ?: targetParentDir.toURI().toString()
+        return WebPreviewHandle(
+            htmlContent = html,
+            baseUrl = baseUrl,
+            entryPath = targetFile.relativePath,
+            serverUrl = serverUrl
+        )
     }
+
+    /**
+     * Bumps the loopback web preview server's live-reload revision counter whenever a file is saved in Weave.
+     */
+    fun notifyWebPreviewContentSaved(): Long = localWebPreviewServer.notifyContentChanged()
 
     // -------------------------------------------------------------------------
     // 2. Android Kotlin Projects -> GitHub Actions CI + APK Artifact Download
@@ -287,42 +383,31 @@ class ExecutionRuntimeManager(
     suspend fun openOrStartCodespace(
         owner: String,
         repo: String,
-        branch: String
-    ): Result<CodespaceSession> = withContext(Dispatchers.IO) {
-        runCatching {
-            val targetSlug = "$owner/$repo"
-            val existingList = gitHubApiClient.listCodespaces().getOrThrow()
-            val matching = existingList.firstOrNull {
-                it.repository?.fullName.equals(targetSlug, ignoreCase = true)
-            }
-
-            val resolved = when {
-                matching == null -> {
-                    gitHubApiClient.createCodespace(owner, repo, branch).getOrThrow()
-                }
-                matching.state.equals("Available", ignoreCase = true) -> {
-                    matching
-                }
-                else -> {
-                    gitHubApiClient.startCodespace(matching.name).getOrThrow()
-                }
-            }
-
-            val url = resolved.webUrl.trim()
-            if (!GitHubApiClient.isTrustedCodespaceUrl(url)) {
-                throw GitHubApiException.HttpFailure(
-                    502,
-                    "Codespace returned an unexpected or empty web URL."
-                )
-            }
-
-            CodespaceSession(
-                name = resolved.name,
-                state = resolved.state,
-                webUrl = url,
-                repoSlug = targetSlug
-            )
-        }
+        branch: String,
+        onPhaseUpdate: (CodespaceStartupUpdate) -> Unit = {}
+    ): CodespaceStartOutcome = withContext(Dispatchers.IO) {
+        val requestedBranch = branch.trim().takeIf { it.isNotEmpty() }
+        runCodespaceStartupStateMachine(
+            owner = owner,
+            repo = repo,
+            listCodespaces = { gitHubApiClient.listCodespaces().getOrThrow() },
+            getCodespace = { name -> gitHubApiClient.getCodespace(name).getOrThrow() },
+            createCodespace = {
+                gitHubApiClient.createCodespace(owner, repo, requestedBranch)
+                    .recoverCatching { firstErr ->
+                        if (requestedBranch != null &&
+                            (firstErr is GitHubApiException.NotFound || firstErr is GitHubApiException.Conflict)
+                        ) {
+                            gitHubApiClient.createCodespace(owner, repo, ref = null).getOrThrow()
+                        } else {
+                            throw firstErr
+                        }
+                    }
+                    .getOrThrow()
+            },
+            startCodespace = { name -> gitHubApiClient.startCodespace(name).getOrThrow() },
+            onPhaseUpdate = onPhaseUpdate
+        )
     }
 
     suspend fun stopCodespace(name: String): Result<Unit> =
@@ -484,8 +569,299 @@ class ExecutionRuntimeManager(
         private const val EXTRA_EXIT_CODE = "exitCode"
         private const val EXTRA_ERRMSG = "errmsg"
 
+        const val CODESPACE_STARTUP_TIMEOUT_MS = 45_000L
+        const val CODESPACE_POLL_INTERVAL_MS = 2_000L
+        const val PHASE_CHECKING_CONTAINERS = "Checking containers..."
+        const val PHASE_CONTAINER_READY = "Container ready"
+        const val PHASE_TIMED_OUT = "Timed out"
+
         private const val MAX_ACTIONS_POLL_ATTEMPTS = 28
         private const val TERMUX_TIMEOUT_MS = 25_000L
         private const val MAX_TERMUX_OUTPUT_CHARS = 12_000
+        private val ACTIVE_OR_STARTING_CODESPACE_STATES = setOf(
+            "available",
+            "starting",
+            "queued",
+            "provisioning",
+            "rebuilding",
+            "updating",
+            "awaiting"
+        )
+        private val TERMINAL_ERROR_CODESPACE_STATES = setOf(
+            "failed",
+            "deleted"
+        )
+
+        /**
+         * Pure, testable Codespaces startup state machine:
+         * 1. Checks `GET /user/codespaces` to reuse an existing container for [owner]/[repo].
+         * 2. Handles `ShuttingDown` by polling until `Shutdown`, then invokes `POST .../start`.
+         * 3. Polls `GET /user/codespaces/{name}` with real phase labels until `state == "Available"`.
+         * 4. Enforces a 45-second startup watchdog timeout so the UI never spins indefinitely.
+         */
+        suspend fun runCodespaceStartupStateMachine(
+            owner: String,
+            repo: String,
+            listCodespaces: suspend () -> List<GitHubCodespaceDto>,
+            getCodespace: suspend (String) -> GitHubCodespaceDto,
+            createCodespace: suspend () -> GitHubCodespaceDto,
+            startCodespace: suspend (String) -> GitHubCodespaceDto,
+            timeoutMs: Long = CODESPACE_STARTUP_TIMEOUT_MS,
+            pollIntervalMs: Long = CODESPACE_POLL_INTERVAL_MS,
+            nowMs: () -> Long = { System.currentTimeMillis() },
+            delayFn: suspend (Long) -> Unit = { ms -> delay(ms) },
+            onPhaseUpdate: (CodespaceStartupUpdate) -> Unit = {}
+        ): CodespaceStartOutcome {
+            val targetSlug = "$owner/$repo"
+            val deadlineMs = nowMs() + timeoutMs
+            var lastKnownSession: CodespaceSession? = null
+
+            fun dtoToSession(dto: GitHubCodespaceDto): CodespaceSession {
+                val resolvedUrl = dto.webUrl.trim().ifEmpty {
+                    if (dto.name.isNotBlank()) {
+                        "https://github.com/codespaces/${dto.name}"
+                    } else {
+                        ""
+                    }
+                }
+                return CodespaceSession(
+                    name = dto.name,
+                    state = dto.state,
+                    webUrl = resolvedUrl,
+                    repoSlug = targetSlug
+                )
+            }
+
+            fun timedOutOutcome(dto: GitHubCodespaceDto?): CodespaceStartOutcome.TimedOut {
+                val session = dto?.let(::dtoToSession) ?: lastKnownSession
+                val stateLabel = dto?.state?.takeIf { it.isNotBlank() } ?: session?.state ?: "Starting"
+                onPhaseUpdate(CodespaceStartupUpdate(PHASE_TIMED_OUT, session))
+                return CodespaceStartOutcome.TimedOut(
+                    session = session,
+                    lastState = stateLabel,
+                    message = "Container did not become Available within ${timeoutMs / 1000}s (last state: $stateLabel)."
+                )
+            }
+
+            try {
+                onPhaseUpdate(CodespaceStartupUpdate(PHASE_CHECKING_CONTAINERS, null))
+                val existingList = listCodespaces()
+                val matching = existingList
+                    .filter {
+                        it.repository?.fullName.equals(targetSlug, ignoreCase = true) &&
+                            it.state.lowercase() !in TERMINAL_ERROR_CODESPACE_STATES
+                    }
+                    .minByOrNull { dto ->
+                        when (dto.state.lowercase()) {
+                            "available" -> 0
+                            in ACTIVE_OR_STARTING_CODESPACE_STATES -> 1
+                            "shutdown", "stopped" -> 2
+                            "shuttingdown" -> 3
+                            else -> 4
+                        }
+                    }
+
+                var current: GitHubCodespaceDto = if (matching == null) {
+                    onPhaseUpdate(CodespaceStartupUpdate("Waking container (Creating)...", null))
+                    createCodespace()
+                } else {
+                    lastKnownSession = dtoToSession(matching)
+                    when {
+                        matching.state.equals("Available", ignoreCase = true) -> matching
+                        matching.state.equals("ShuttingDown", ignoreCase = true) -> {
+                            var shutting: GitHubCodespaceDto = matching
+                            while (shutting.state.equals("ShuttingDown", ignoreCase = true)) {
+                                lastKnownSession = dtoToSession(shutting)
+                                onPhaseUpdate(
+                                    CodespaceStartupUpdate(
+                                        phaseLabel = "Waking container (${shutting.state})...",
+                                        session = lastKnownSession
+                                    )
+                                )
+                                val remaining = deadlineMs - nowMs()
+                                if (remaining <= 0L) return timedOutOutcome(shutting)
+                                delayFn(minOf(pollIntervalMs, remaining))
+                                if (nowMs() >= deadlineMs) return timedOutOutcome(shutting)
+                                shutting = getCodespace(shutting.name)
+                            }
+                            lastKnownSession = dtoToSession(shutting)
+                            when {
+                                shutting.state.equals("Available", ignoreCase = true) -> shutting
+                                shutting.state.lowercase() in ACTIVE_OR_STARTING_CODESPACE_STATES -> shutting
+                                shutting.state.lowercase() in TERMINAL_ERROR_CODESPACE_STATES -> {
+                                    return CodespaceStartOutcome.Failed(
+                                        message = "Codespace entered ${shutting.state} state.",
+                                        session = lastKnownSession
+                                    )
+                                }
+                                else -> {
+                                    onPhaseUpdate(
+                                        CodespaceStartupUpdate(
+                                            phaseLabel = "Waking container (${shutting.state})...",
+                                            session = lastKnownSession
+                                        )
+                                    )
+                                    startCodespace(shutting.name)
+                                }
+                            }
+                        }
+                        matching.state.lowercase() in ACTIVE_OR_STARTING_CODESPACE_STATES -> matching
+                        else -> {
+                            onPhaseUpdate(
+                                CodespaceStartupUpdate(
+                                    phaseLabel = "Waking container (${matching.state})...",
+                                    session = lastKnownSession
+                                )
+                            )
+                            startCodespace(matching.name)
+                        }
+                    }
+                }
+
+                lastKnownSession = dtoToSession(current)
+                var restartedAfterShutdown = false
+
+                while (!current.state.equals("Available", ignoreCase = true)) {
+                    val lowerState = current.state.lowercase()
+                    if (lowerState in TERMINAL_ERROR_CODESPACE_STATES) {
+                        return CodespaceStartOutcome.Failed(
+                            message = "Codespace entered ${current.state} state.",
+                            session = lastKnownSession
+                        )
+                    }
+                    if ((lowerState == "shutdown" || lowerState == "stopped") && !restartedAfterShutdown) {
+                        restartedAfterShutdown = true
+                        onPhaseUpdate(
+                            CodespaceStartupUpdate(
+                                phaseLabel = "Waking container (${current.state})...",
+                                session = lastKnownSession
+                            )
+                        )
+                        current = startCodespace(current.name)
+                        lastKnownSession = dtoToSession(current)
+                        if (current.state.equals("Available", ignoreCase = true)) break
+                    }
+
+                    val displayState = current.state.ifBlank { "Starting" }
+                    onPhaseUpdate(
+                        CodespaceStartupUpdate(
+                            phaseLabel = "Waking container ($displayState)...",
+                            session = lastKnownSession
+                        )
+                    )
+
+                    val remaining = deadlineMs - nowMs()
+                    if (remaining <= 0L) return timedOutOutcome(current)
+                    delayFn(minOf(pollIntervalMs, remaining))
+                    if (nowMs() >= deadlineMs) return timedOutOutcome(current)
+
+                    current = getCodespace(current.name)
+                    lastKnownSession = dtoToSession(current)
+                }
+
+                val readySession = dtoToSession(current)
+                if (!GitHubApiClient.isTrustedCodespaceUrl(readySession.webUrl)) {
+                    return CodespaceStartOutcome.Failed(
+                        message = "Codespace returned an unexpected or empty web URL.",
+                        session = readySession
+                    )
+                }
+
+                onPhaseUpdate(CodespaceStartupUpdate(PHASE_CONTAINER_READY, readySession))
+                return CodespaceStartOutcome.Ready(readySession)
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (err: Throwable) {
+                val msg = (err as? GitHubApiException)?.userMessage
+                    ?: err.message
+                    ?: "Could not start GitHub Codespace."
+                return CodespaceStartOutcome.Failed(
+                    message = msg,
+                    session = lastKnownSession
+                )
+            }
+        }
+
+        private val IGNORED_SCAN_DIRS = setOf(".git", ".gradle", "build", "node_modules", ".idea")
+
+        /**
+         * Resolves execution runtime using 3-tier priority:
+         * 1. Active open file extension (.c, .py, .html/.htm, .kt/.java/.kts)
+         * 2. Disk scan of [workspaceDir] (index.html, *.c, *.py, build.gradle.kts)
+         * 3. Fallback to [projectTemplate]
+         */
+        fun resolveRuntime(
+            activeFilePath: String?,
+            workspaceDir: File,
+            projectTemplate: String
+        ): ExecutionRuntime {
+            val activeExt = activeFilePath
+                ?.trim()
+                ?.replace('\\', '/')
+                ?.substringAfterLast('/')
+                ?.takeIf { '.' in it }
+                ?.substringAfterLast('.')
+                ?.lowercase()
+
+            when (activeExt) {
+                "c" -> return ExecutionRuntime.C_RUNNER
+                "py" -> return ExecutionRuntime.PYTHON_RUNNER
+                "html", "htm" -> return ExecutionRuntime.WEB_PREVIEW
+                "kt", "java", "kts" -> return ExecutionRuntime.ANDROID_APK
+            }
+
+            if (workspaceDir.exists() && workspaceDir.isDirectory) {
+                var hasIndexHtml = false
+                var hasCFile = false
+                var hasPyFile = false
+                var hasGradleKts = false
+                var scanned = 0
+
+                workspaceDir.walkTopDown()
+                    .onEnter { dir -> dir == workspaceDir || dir.name !in IGNORED_SCAN_DIRS }
+                    .forEach { file ->
+                        if (scanned >= 400) return@forEach
+                        if (!file.isFile) return@forEach
+                        scanned++
+                        val name = file.name.lowercase()
+                        when {
+                            name == "index.html" -> hasIndexHtml = true
+                            name.endsWith(".c") -> hasCFile = true
+                            name.endsWith(".py") -> hasPyFile = true
+                            name == "build.gradle.kts" -> hasGradleKts = true
+                        }
+                    }
+
+                when {
+                    hasIndexHtml -> return ExecutionRuntime.WEB_PREVIEW
+                    hasCFile -> return ExecutionRuntime.C_RUNNER
+                    hasPyFile -> return ExecutionRuntime.PYTHON_RUNNER
+                    hasGradleKts -> return ExecutionRuntime.ANDROID_APK
+                }
+            }
+
+            return when (projectTemplate.trim().lowercase()) {
+                "c" -> ExecutionRuntime.C_RUNNER
+                "python", "py" -> ExecutionRuntime.PYTHON_RUNNER
+                "web", "html" -> ExecutionRuntime.WEB_PREVIEW
+                else -> ExecutionRuntime.ANDROID_APK
+            }
+        }
+
+        fun buildTermuxCRunCommand(relativeFilePath: String): String {
+            val escaped = escapeForDoubleQuotes(relativeFilePath)
+            return """if ! command -v clang >/dev/null 2>&1; then echo "clang is not installed in Termux. Run: pkg install clang" >&2; exit 127; fi; OUT="${'$'}{TMPDIR:-/tmp}/a.out"; clang "$escaped" -o "${'$'}OUT" && "${'$'}OUT""""
+        }
+
+        fun buildTermuxPythonRunCommand(relativeFilePath: String): String {
+            val escaped = escapeForDoubleQuotes(relativeFilePath)
+            return """if ! command -v python3 >/dev/null 2>&1; then echo "python3 is not installed in Termux. Run: pkg install python" >&2; exit 127; fi; python3 "$escaped""""
+        }
+
+        private fun escapeForDoubleQuotes(raw: String): String =
+            raw.replace("\\", "\\\\")
+                .replace("\"", "\\\"")
+                .replace("$", "\\$")
+                .replace("`", "\\`")
     }
 }

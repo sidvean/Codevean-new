@@ -89,7 +89,15 @@ data class ChatMessageEntity(
     @ColumnInfo(name = "created_at")
     val createdAt: Long,
     @ColumnInfo(name = "token_count")
-    val tokenCount: Int = 0
+    val tokenCount: Int = 0,
+    @ColumnInfo(name = "thought_text")
+    val thoughtText: String? = null,
+    @ColumnInfo(name = "thinking_duration_ms")
+    val thinkingDurationMs: Long = 0L,
+    @ColumnInfo(name = "trace_steps_json")
+    val traceStepsJson: String? = null,
+    @ColumnInfo(name = "attachments_json")
+    val attachmentsJson: String? = null
 )
 
 @Entity(
@@ -124,4 +132,57 @@ data class IssueEntity(
     val createdAt: Long,
     @ColumnInfo(name = "updated_at")
     val updatedAt: Long
+)
+
+@Entity(
+    tableName = "terminal_commands",
+    indices = [
+        Index(value = ["project_id"]),
+        Index(value = ["is_preset"]),
+        Index(value = ["executed_at"])
+    ]
+)
+data class TerminalCommandEntity(
+    @PrimaryKey
+    val id: String,
+    @ColumnInfo(name = "project_id")
+    val projectId: String,
+    val command: String,
+    val label: String? = null,
+    @ColumnInfo(name = "is_preset")
+    val isPreset: Boolean = false,
+    @ColumnInfo(name = "executed_at")
+    val executedAt: Long
+) {
+    val isPinned: Boolean
+        get() = isPreset
+}
+
+@Entity(
+    tableName = "workspace_checkpoints",
+    foreignKeys = [
+        ForeignKey(
+            entity = ProjectEntity::class,
+            parentColumns = ["id"],
+            childColumns = ["project_id"],
+            onDelete = ForeignKey.CASCADE
+        )
+    ],
+    indices = [
+        Index(value = ["project_id"]),
+        Index(value = ["created_at"])
+    ]
+)
+data class WorkspaceCheckpointEntity(
+    @PrimaryKey
+    val id: String,
+    @ColumnInfo(name = "project_id")
+    val projectId: String,
+    val label: String,
+    @ColumnInfo(name = "touched_files_json")
+    val touchedFilesJson: String,
+    @ColumnInfo(name = "snapshot_path")
+    val snapshotPath: String,
+    @ColumnInfo(name = "created_at")
+    val createdAt: Long
 )

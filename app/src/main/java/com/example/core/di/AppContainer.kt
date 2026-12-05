@@ -9,6 +9,7 @@ import com.example.core.data.remote.GitHubApiClient
 import com.example.core.data.remote.MultiProviderAiClient
 import com.example.core.data.runtime.ExecutionRuntimeManager
 import com.example.core.data.security.SecretVault
+import com.example.core.data.workspace.WorkspaceCheckpointManager
 import com.example.core.data.workspace.WorkspaceFileManager
 import com.example.feature.core.AgentEngine
 import com.example.feature.core.CoreViewModel
@@ -44,6 +45,14 @@ class AppContainer(context: Context) {
 
     val workspaceFileManager: WorkspaceFileManager by lazy {
         WorkspaceFileManager(appContext)
+    }
+
+    val workspaceCheckpointManager: WorkspaceCheckpointManager by lazy {
+        WorkspaceCheckpointManager(
+            context = appContext,
+            checkpointDao = database.workspaceCheckpointDao(),
+            workspaceFileManager = workspaceFileManager
+        )
     }
 
     val settingsRepository: SettingsRepository by lazy {
@@ -116,22 +125,27 @@ class AppContainer(context: Context) {
 
     fun provideWeaveViewModelFactory(): WeaveViewModel.Factory =
         WeaveViewModel.Factory(
+            appContext = appContext,
             projectsRepository = projectsRepository,
             workspaceFileManager = workspaceFileManager,
             settingsRepository = settingsRepository,
             workspaceFileChanges = workspaceFileChanges,
-            executionRuntimeManager = executionRuntimeManager
+            executionRuntimeManager = executionRuntimeManager,
+            terminalCommandDao = database.terminalCommandDao()
         )
 
     fun provideCoreViewModelFactory(): CoreViewModel.Factory =
         CoreViewModel.Factory(
+            appContext = appContext,
             projectsRepository = projectsRepository,
             chatSessionDao = database.chatSessionDao(),
             chatMessageDao = database.chatMessageDao(),
             workspaceFileManager = workspaceFileManager,
+            workspaceCheckpointManager = workspaceCheckpointManager,
             settingsRepository = settingsRepository,
             secretVault = secretVault,
             multiProviderAiClient = multiProviderAiClient,
+            gitHubApiClient = gitHubApiClient,
             agentEngine = agentEngine,
             workspaceFileChanges = workspaceFileChanges
         )
@@ -147,6 +161,8 @@ class AppContainer(context: Context) {
             authRepository = authRepository,
             executionRuntimeManager = executionRuntimeManager,
             issueDao = database.issueDao(),
-            workspaceFileManager = workspaceFileManager
+            workspaceFileManager = workspaceFileManager,
+            workspaceCheckpointManager = workspaceCheckpointManager,
+            workspaceFileChanges = workspaceFileChanges
         )
 }

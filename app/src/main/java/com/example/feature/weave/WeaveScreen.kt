@@ -12,10 +12,12 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -43,17 +45,24 @@ import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Save
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.UnfoldMore
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -122,6 +131,32 @@ fun WeaveScreen(
     onCommandsQueryChanged: (String) -> Unit,
     onCommandsFilterSelected: (CommandFilter) -> Unit,
     onQuickAccessItemSelected: (QuickAccessItem) -> Unit,
+    isGitHubConnected: Boolean = false,
+    gitHubUserLogin: String? = null,
+    linkedRepoSlug: String? = null,
+    isTermuxReady: Boolean = false,
+    isStartingCodespace: Boolean = false,
+    onOpenCloudShell: () -> Unit = {},
+    onScrollPositionChanged: (String, Int, Int) -> Unit = { _, _, _ -> },
+    onConfirmUnsavedSave: () -> Unit = {},
+    onConfirmUnsavedDiscard: () -> Unit = {},
+    onDismissUnsavedPrompt: () -> Unit = {},
+    onKeepLocalBufferForExternalChange: (String) -> Unit = {},
+    onReloadTabFromDisk: (String) -> Unit = {},
+    onFormatActiveFile: () -> Unit = {},
+    onOpenWorkspaceSearch: () -> Unit = {},
+    onDismissWorkspaceSearch: () -> Unit = {},
+    onWorkspaceSearchQueryChanged: (String) -> Unit = {},
+    onWorkspaceReplaceTextChanged: (String) -> Unit = {},
+    onToggleWorkspaceSearchCase: () -> Unit = {},
+    onToggleWorkspaceSearchRegex: () -> Unit = {},
+    onToggleWorkspaceSearchReplace: () -> Unit = {},
+    onReplaceAllInWorkspace: () -> Unit = {},
+    onRunQuickTerminalCommand: (String) -> Unit = {},
+    onSaveTerminalPreset: () -> Unit = {},
+    onFixProblemWithCore: (CodeDiagnostic) -> Unit = {},
+    onAskCoreWithSelection: (String) -> Unit = {},
+    onAskCoreToFixBuild: (String) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val project = uiState.activeProject
@@ -185,13 +220,19 @@ fun WeaveScreen(
                     onCloseTab = onCloseTab,
                     onEditorTextChanged = onEditorTextChanged,
                     onCursorPositionChanged = onCursorPositionChanged,
+                    onScrollPositionChanged = onScrollPositionChanged,
                     onConsumePendingJump = onConsumePendingJump,
                     onSaveFile = onSaveFile,
                     onToggleFindReplace = onToggleFindReplace,
                     onFindQueryChanged = onFindQueryChanged,
                     onReplaceTextChanged = onReplaceTextChanged,
                     onToggleFindCaseSensitive = onToggleFindCaseSensitive,
-                    onToggleFindShowReplace = onToggleFindShowReplace
+                    onToggleFindShowReplace = onToggleFindShowReplace,
+                    onKeepLocalBufferForExternalChange = onKeepLocalBufferForExternalChange,
+                    onReloadTabFromDisk = onReloadTabFromDisk,
+                    onFormatActiveFile = onFormatActiveFile,
+                    onOpenWorkspaceSearch = onOpenWorkspaceSearch,
+                    onAskCoreWithSelection = onAskCoreWithSelection
                 )
             }
         }
@@ -209,6 +250,25 @@ fun WeaveScreen(
                 onDismiss = onDismissCommands
             )
         }
+
+        // Full-screen Search & Replace in Project overlay
+        if (uiState.workspaceSearch.visible) {
+            WorkspaceSearchOverlay(
+                projectName = project.name,
+                state = uiState.workspaceSearch,
+                onQueryChanged = onWorkspaceSearchQueryChanged,
+                onReplaceTextChanged = onWorkspaceReplaceTextChanged,
+                onToggleCaseSensitive = onToggleWorkspaceSearchCase,
+                onToggleUseRegex = onToggleWorkspaceSearchRegex,
+                onToggleShowReplace = onToggleWorkspaceSearchReplace,
+                onReplaceAllInWorkspace = onReplaceAllInWorkspace,
+                onMatchSelected = { filePath, line, _ ->
+                    onDismissWorkspaceSearch()
+                    onOpenFile(filePath, line)
+                },
+                onDismiss = onDismissWorkspaceSearch
+            )
+        }
     }
 
     // Screen 04 — Terminal & logs modal bottom sheet
@@ -219,10 +279,24 @@ fun WeaveScreen(
             shellHistory = uiState.shellHistory,
             buildLogs = uiState.runBuild.logs,
             diagnostics = uiState.diagnostics,
+            isGitHubConnected = isGitHubConnected,
+            gitHubUserLogin = gitHubUserLogin,
+            linkedRepoSlug = linkedRepoSlug,
+            isTermuxReady = isTermuxReady,
+            isStartingCodespace = isStartingCodespace,
+            recentCommands = uiState.recentTerminalCommands,
+            presetCommands = uiState.terminalPresets,
             onDismiss = onDismissTerminal,
             onSelectTab = onSelectTerminalTab,
             onShellInputChanged = onShellInputChanged,
             onSubmitShellCommand = onSubmitShellCommand,
+            onRunQuickCommand = onRunQuickTerminalCommand,
+            onSaveCurrentAsPreset = onSaveTerminalPreset,
+            onFixProblemWithCore = { diag ->
+                onDismissTerminal()
+                onFixProblemWithCore(diag)
+            },
+            onOpenCloudShell = onOpenCloudShell,
             onRunCheckClick = onStartRunAndBuild,
             onJumpToFileLine = { filePath, line ->
                 onOpenFile(filePath, line)
@@ -244,7 +318,21 @@ fun WeaveScreen(
             onJumpToFileLine = { filePath, line ->
                 onDismissRunBuild()
                 onOpenFile(filePath, line)
-            }
+            },
+            onAskCoreToFixBuild = { errorLogSummary ->
+                onDismissRunBuild()
+                onAskCoreToFixBuild(errorLogSummary)
+            },
+            activeFilePath = uiState.activeTab?.relativePath
+        )
+    }
+
+    if (uiState.unsavedChangesPrompt != UnsavedChangesPrompt.None) {
+        WeaveUnsavedChangesDialog(
+            prompt = uiState.unsavedChangesPrompt,
+            onSave = onConfirmUnsavedSave,
+            onDiscard = onConfirmUnsavedDiscard,
+            onCancel = onDismissUnsavedPrompt
         )
     }
 }
@@ -261,18 +349,27 @@ private fun WeaveEditorContent(
     onCloseTab: (String) -> Unit,
     onEditorTextChanged: (String) -> Unit,
     onCursorPositionChanged: (Int, Int) -> Unit,
+    onScrollPositionChanged: (String, Int, Int) -> Unit,
     onConsumePendingJump: () -> Unit,
     onSaveFile: () -> Unit,
     onToggleFindReplace: (Boolean?) -> Unit,
     onFindQueryChanged: (String) -> Unit,
     onReplaceTextChanged: (String) -> Unit,
     onToggleFindCaseSensitive: () -> Unit,
-    onToggleFindShowReplace: () -> Unit
+    onToggleFindShowReplace: () -> Unit,
+    onKeepLocalBufferForExternalChange: (String) -> Unit,
+    onReloadTabFromDisk: (String) -> Unit,
+    onFormatActiveFile: () -> Unit,
+    onOpenWorkspaceSearch: () -> Unit,
+    onAskCoreWithSelection: (String) -> Unit
 ) {
     val colors = LocalCodeveanColors.current
+    val density = LocalDensity.current
+    val isImeVisible = WindowInsets.ime.getBottom(density) > 0
     val activeTab = uiState.activeTab
     val activeDiagnostics = uiState.activeFileDiagnostics
     val (cursorLine, cursorCol) = uiState.cursorLineAndColumn
+    var selectedEditorText by remember(activeTab?.relativePath) { mutableStateOf("") }
 
     Box(
         modifier = Modifier
@@ -468,7 +565,7 @@ private fun WeaveEditorContent(
                         .background(colors.canvas)
                         .border(1.dp, colors.hairline, RoundedCornerShape(12.dp))
                 ) {
-                    // Breadcrumb + Find/Replace toggle bar inside editor frame
+                    // Breadcrumb + Git diff badge + Format + Search-in-project + Find/Replace toggle bar
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -494,10 +591,60 @@ private fun WeaveEditorContent(
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f)
                         )
+                        val gitDiff = uiState.activeFileGitDiff
+                        if (gitDiff.totalChangedLines > 0) {
+                            Box(
+                                modifier = Modifier
+                                    .padding(end = 6.dp)
+                                    .clip(CircleShape)
+                                    .background(colors.canvas)
+                                    .border(1.dp, colors.hairline, CircleShape)
+                                    .padding(horizontal = 8.dp, vertical = 3.dp)
+                                    .testTag("weave_git_diff_badge")
+                            ) {
+                                Text(
+                                    text = "+${gitDiff.addedLines.size} ~${gitDiff.modifiedLines.size}",
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontFamily = RobotoMonoFontFamily,
+                                        fontSize = 10.5.sp
+                                    ),
+                                    color = colors.success
+                                )
+                            }
+                        }
+                        Box(
+                            modifier = Modifier
+                                .padding(end = 4.dp)
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(colors.canvas)
+                                .border(1.dp, colors.hairline, RoundedCornerShape(6.dp))
+                                .clickable(role = Role.Button, onClick = onFormatActiveFile)
+                                .padding(horizontal = 8.dp, vertical = 4.dp)
+                                .testTag("weave_format_file_button")
+                        ) {
+                            Text(
+                                text = "Format",
+                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+                                color = colors.textSecondary
+                            )
+                        }
+                        IconButton(
+                            onClick = onOpenWorkspaceSearch,
+                            modifier = Modifier
+                                .size(38.dp)
+                                .testTag("weave_search_in_project_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Search,
+                                contentDescription = stringResource(R.string.weave_search_project_cd),
+                                tint = colors.textMuted,
+                                modifier = Modifier.size(17.dp)
+                            )
+                        }
                         IconButton(
                             onClick = { onToggleFindReplace(null) },
                             modifier = Modifier
-                                .size(48.dp)
+                                .size(38.dp)
                                 .testTag("weave_find_replace_toggle")
                         ) {
                             Icon(
@@ -506,6 +653,63 @@ private fun WeaveEditorContent(
                                 tint = if (uiState.findReplace.visible) colors.textPrimary else colors.textMuted,
                                 modifier = Modifier.size(18.dp)
                             )
+                        }
+                    }
+
+                    // Dirty-tab external change banner (Phase 1.3)
+                    if (activeTab.relativePath in uiState.pendingExternalReloadPaths) {
+                        HairlineDivider()
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .background(colors.surfaceElevated)
+                                .padding(horizontal = 12.dp, vertical = 8.dp)
+                                .testTag("weave_external_change_banner"),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            RedDotIndicator(size = 6.dp)
+                            Text(
+                                text = "${activeTab.fileName} changed on disk",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.textPrimary,
+                                modifier = Modifier.weight(1f),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .clip(CircleShape)
+                                    .background(colors.surface)
+                                    .border(1.dp, colors.hairline, CircleShape)
+                                    .clickable(role = Role.Button) {
+                                        onKeepLocalBufferForExternalChange(activeTab.relativePath)
+                                    }
+                                    .padding(horizontal = 10.dp, vertical = 4.dp)
+                                    .testTag("weave_external_keep_local")
+                            ) {
+                                Text(
+                                    text = "Keep local",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = colors.textSecondary
+                                )
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .clip(CircleShape)
+                                    .background(colors.textPrimary)
+                                    .clickable(role = Role.Button) {
+                                        onReloadTabFromDisk(activeTab.relativePath)
+                                    }
+                                    .padding(horizontal = 10.dp, vertical = 4.dp)
+                                    .testTag("weave_external_reload_disk")
+                            ) {
+                                Text(
+                                    text = "Reload",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                    color = colors.canvas
+                                )
+                            }
                         }
                     }
 
@@ -523,11 +727,66 @@ private fun WeaveEditorContent(
                         onJumpConsumed = onConsumePendingJump,
                         onContentChanged = onEditorTextChanged,
                         onCursorChanged = onCursorPositionChanged,
+                        initialCursorLine = activeTab.cursorLine,
+                        initialCursorColumn = activeTab.cursorColumn,
+                        initialScrollX = activeTab.scrollX,
+                        initialScrollY = activeTab.scrollY,
+                        onScrollChanged = onScrollPositionChanged,
+                        onSelectedTextChanged = { selectedEditorText = it },
                         modifier = Modifier
                             .weight(1f)
                             .fillMaxWidth()
                             .testTag("weave_sora_editor")
                     )
+
+                    // Floating Selection-to-Core action bar when text is highlighted
+                    if (selectedEditorText.isNotBlank()) {
+                        HairlineDivider()
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .background(colors.surface)
+                                .padding(horizontal = 12.dp, vertical = 7.dp)
+                                .testTag("weave_selection_core_strip"),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(
+                                imageVector = CodeveanIcons.CoreSparkle,
+                                contentDescription = null,
+                                tint = colors.redDot,
+                                modifier = Modifier.size(14.dp)
+                            )
+                            Text(
+                                text = "Selection:",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = colors.textMuted
+                            )
+                            listOf(
+                                "Explain" to "Explain this selected code in ${activeTab.relativePath}:\n```\n${selectedEditorText.take(1200)}\n```",
+                                "Refactor" to "Refactor and improve this code in ${activeTab.relativePath}:\n```\n${selectedEditorText.take(1200)}\n```",
+                                "Fix" to "Find and fix any issues in this code from ${activeTab.relativePath}:\n```\n${selectedEditorText.take(1200)}\n```"
+                            ).forEach { (actionLabel, prompt) ->
+                                Box(
+                                    modifier = Modifier
+                                        .clip(CircleShape)
+                                        .background(colors.canvas)
+                                        .border(1.dp, colors.hairline, CircleShape)
+                                        .clickable(role = Role.Button) {
+                                            onAskCoreWithSelection(prompt)
+                                        }
+                                        .padding(horizontal = 10.dp, vertical = 4.dp)
+                                        .testTag("weave_selection_core_$actionLabel")
+                                ) {
+                                    Text(
+                                        text = actionLabel,
+                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                                        color = colors.textPrimary
+                                    )
+                                }
+                            }
+                        }
+                    }
 
                     // Inline diagnostic banner matching Screen 02
                     val firstDiag = activeDiagnostics.firstOrNull()
@@ -561,12 +820,16 @@ private fun WeaveEditorContent(
                 }
             }
 
-            // Upgraded KeyboardAccessoryBar wired directly to SoraEditorController & DataStore toggles
+            // Upgraded KeyboardAccessoryBar wired directly to SoraEditorController, language snippets & DataStore toggles
             if (activeTab != null) {
                 KeyboardAccessoryBar(
                     settings = uiState.settings,
+                    language = activeTab.language,
                     onInsertToken = { token ->
                         editorController.insertAccessoryToken(token, uiState.settings.tabWidth)
+                    },
+                    onInsertSnippet = { snippetBody ->
+                        editorController.insertSnippet(snippetBody, uiState.settings.tabWidth)
                     },
                     onMoveLeft = { editorController.moveCursorLeft() },
                     onMoveRight = { editorController.moveCursorRight() },
@@ -599,77 +862,174 @@ private fun WeaveEditorContent(
                 )
             }
 
-            // Bottom action pills: >_ Terminal & logs | ● Problems (N)
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp)
-                    .padding(top = 2.dp, bottom = 10.dp),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
+            // Bottom action pills: >_ Terminal & logs | ● Problems (N) — hide while IME is open so keyboard never covers editor/accessory bar
+            if (!isImeVisible) {
                 Row(
                     modifier = Modifier
-                        .defaultMinSize(minHeight = 48.dp)
-                        .clip(CircleShape)
-                        .background(colors.surface)
-                        .border(1.dp, colors.hairline, CircleShape)
-                        .clickable(role = Role.Button) {
-                            onOpenTerminal(WeaveTerminalTab.LOCAL_SHELL)
-                        }
-                        .padding(horizontal = 16.dp, vertical = 10.dp)
-                        .testTag("weave_terminal_pill"),
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp)
+                        .padding(top = 2.dp, bottom = 10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Icon(
-                        imageVector = Icons.Outlined.Terminal,
-                        contentDescription = null,
-                        tint = colors.textPrimary,
-                        modifier = Modifier.size(16.dp)
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text(
-                        text = stringResource(R.string.weave_terminal_title),
-                        style = MaterialTheme.typography.labelLarge.copy(fontSize = 13.sp),
-                        color = colors.textPrimary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-
-                Row(
-                    modifier = Modifier
-                        .defaultMinSize(minHeight = 48.dp)
-                        .clip(CircleShape)
-                        .background(colors.surface)
-                        .border(1.dp, colors.hairline, CircleShape)
-                        .clickable(role = Role.Button) {
-                            onOpenTerminal(WeaveTerminalTab.PROBLEMS)
-                        }
-                        .padding(horizontal = 16.dp, vertical = 10.dp)
-                        .testTag("weave_problems_pill"),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Box(
+                    Row(
                         modifier = Modifier
-                            .size(7.dp)
+                            .defaultMinSize(minHeight = 48.dp)
                             .clip(CircleShape)
-                            .background(
-                                if (uiState.diagnostics.isNotEmpty()) colors.redDot else colors.success
-                            )
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text(
-                        text = "Problems (${uiState.diagnostics.size})",
-                        style = MaterialTheme.typography.labelLarge.copy(fontSize = 13.sp),
-                        color = colors.textPrimary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                            .background(colors.surface)
+                            .border(1.dp, colors.hairline, CircleShape)
+                            .clickable(role = Role.Button) {
+                                onOpenTerminal(WeaveTerminalTab.LOCAL_SHELL)
+                            }
+                            .padding(horizontal = 16.dp, vertical = 10.dp)
+                            .testTag("weave_terminal_pill"),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.Terminal,
+                            contentDescription = null,
+                            tint = colors.textPrimary,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = stringResource(R.string.weave_terminal_title),
+                            style = MaterialTheme.typography.labelLarge.copy(fontSize = 13.sp),
+                            color = colors.textPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+
+                    Row(
+                        modifier = Modifier
+                            .defaultMinSize(minHeight = 48.dp)
+                            .clip(CircleShape)
+                            .background(colors.surface)
+                            .border(1.dp, colors.hairline, CircleShape)
+                            .clickable(role = Role.Button) {
+                                onOpenTerminal(WeaveTerminalTab.PROBLEMS)
+                            }
+                            .padding(horizontal = 16.dp, vertical = 10.dp)
+                            .testTag("weave_problems_pill"),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(7.dp)
+                                .clip(CircleShape)
+                                .background(
+                                    if (uiState.diagnostics.isNotEmpty()) colors.redDot else colors.success
+                                )
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = "Problems (${uiState.diagnostics.size})",
+                            style = MaterialTheme.typography.labelLarge.copy(fontSize = 13.sp),
+                            color = colors.textPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
                 }
             }
         }
     }
+}
+
+@Composable
+private fun WeaveUnsavedChangesDialog(
+    prompt: UnsavedChangesPrompt,
+    onSave: () -> Unit,
+    onDiscard: () -> Unit,
+    onCancel: () -> Unit
+) {
+    val colors = LocalCodeveanColors.current
+    val (title, body, saveLabel, discardLabel) = when (prompt) {
+        UnsavedChangesPrompt.None -> return
+        is UnsavedChangesPrompt.CloseTab -> arrayOf(
+            "Unsaved changes",
+            "Save changes to ${prompt.fileName} before closing this tab?",
+            "Save & Close",
+            "Discard"
+        )
+        is UnsavedChangesPrompt.RunBuild -> {
+            val fileList = prompt.unsavedFileNames.joinToString(", ")
+            arrayOf(
+                "Save before running?",
+                "You have unsaved edits in $fileList. Save them to disk so Run executes your latest code?",
+                "Save & Run",
+                "Run Saved Copy"
+            )
+        }
+        is UnsavedChangesPrompt.SwitchWorkspace -> {
+            val fileList = prompt.unsavedFileNames.joinToString(", ")
+            arrayOf(
+                "Unsaved workspace edits",
+                "Save edits in ${prompt.previousProject.name} ($fileList) before opening ${prompt.targetProject.name}?",
+                "Save & Switch",
+                "Discard"
+            )
+        }
+    }
+
+    AlertDialog(
+        onDismissRequest = onCancel,
+        containerColor = colors.surface,
+        titleContentColor = colors.textPrimary,
+        textContentColor = colors.textSecondary,
+        modifier = Modifier.testTag("weave_unsaved_changes_dialog"),
+        title = {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                RedDotIndicator(size = 7.dp)
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.titleLarge,
+                    color = colors.textPrimary
+                )
+            }
+        },
+        text = {
+            Text(
+                text = body,
+                style = MaterialTheme.typography.bodyMedium,
+                color = colors.textSecondary
+            )
+        },
+        confirmButton = {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                TextButton(
+                    onClick = onDiscard,
+                    modifier = Modifier.testTag("unsaved_dialog_discard_button")
+                ) {
+                    Text(
+                        text = discardLabel,
+                        style = MaterialTheme.typography.labelLarge,
+                        color = colors.textMuted
+                    )
+                }
+                PrimaryPillButton(
+                    text = saveLabel,
+                    onClick = onSave,
+                    minHeight = 40.dp,
+                    testTag = "unsaved_dialog_save_button"
+                )
+            }
+        },
+        dismissButton = {
+            TextButton(
+                onClick = onCancel,
+                modifier = Modifier.testTag("unsaved_dialog_cancel_button")
+            ) {
+                Text(
+                    text = "Cancel",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = colors.textSecondary
+                )
+            }
+        }
+    )
 }
 
 @Composable
@@ -901,7 +1261,9 @@ private fun FindActionChip(
 @Composable
 private fun KeyboardAccessoryBar(
     settings: CodeveanSettings,
+    language: EditorLanguage,
     onInsertToken: (String) -> Unit,
+    onInsertSnippet: (String) -> Unit,
     onMoveLeft: () -> Unit,
     onMoveRight: () -> Unit,
     onUndo: () -> Unit,
@@ -909,6 +1271,7 @@ private fun KeyboardAccessoryBar(
     onSaveFile: () -> Unit
 ) {
     val colors = LocalCodeveanColors.current
+    val languageSnippets = remember(language) { SnippetCatalog.snippetsFor(language) }
     val visibleTokens = buildList {
         if (settings.accessoryTabKey) add("TAB")
         if (settings.accessoryPairedSymbols) {
@@ -986,6 +1349,29 @@ private fun KeyboardAccessoryBar(
                         fontSize = 12.sp
                     ),
                     color = colors.textPrimary
+                )
+            }
+        }
+
+        languageSnippets.forEach { snippet ->
+            Box(
+                modifier = Modifier
+                    .defaultMinSize(minHeight = 34.dp)
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(colors.surface)
+                    .border(1.dp, colors.hairline, RoundedCornerShape(6.dp))
+                    .clickable(role = Role.Button) { onInsertSnippet(snippet.body) }
+                    .padding(horizontal = 10.dp, vertical = 6.dp)
+                    .testTag("accessory_snippet_${snippet.label}"),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = snippet.label,
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontFamily = RobotoMonoFontFamily,
+                        fontSize = 11.5.sp
+                    ),
+                    color = colors.codeBlue
                 )
             }
         }

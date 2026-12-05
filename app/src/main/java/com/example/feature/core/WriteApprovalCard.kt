@@ -184,6 +184,24 @@ fun WriteApprovalCard(
                                     )
                                 }
                             }
+                            WriteGateStatus.CONFLICT -> {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(6.dp)
+                                            .clip(CircleShape)
+                                            .background(colors.redDot)
+                                    )
+                                    Text(
+                                        text = stringResource(R.string.core_gate_conflict),
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = colors.error
+                                    )
+                                }
+                            }
                             WriteGateStatus.PENDING -> {
                                 Text(
                                     text = stringResource(R.string.core_diff_unified),
@@ -243,6 +261,35 @@ fun WriteApprovalCard(
                                 lineHeight = 18.sp,
                                 color = lineColor
                             )
+                        )
+                    }
+                }
+
+                if (data.status == WriteGateStatus.CONFLICT && !data.conflictMessage.isNullOrBlank()) {
+                    Spacer(modifier = Modifier.height(12.dp))
+                    val conflictShape = RoundedCornerShape(8.dp)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(conflictShape)
+                            .background(colors.canvas)
+                            .border(1.dp, colors.error.copy(alpha = 0.45f), conflictShape)
+                            .padding(horizontal = 10.dp, vertical = 8.dp)
+                            .testTag("write_gate_conflict_notice_${data.id}"),
+                        verticalAlignment = Alignment.Top,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .padding(top = 5.dp)
+                                .size(6.dp)
+                                .clip(CircleShape)
+                                .background(colors.redDot)
+                        )
+                        Text(
+                            text = data.conflictMessage,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.textPrimary
                         )
                     }
                 }

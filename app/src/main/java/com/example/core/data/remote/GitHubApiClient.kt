@@ -52,6 +52,21 @@ data class GitHubBranchDto(
 )
 
 @Serializable
+private data class GitHubContentEntryDto(
+    val name: String = "",
+    val path: String = "",
+    val type: String = "file",
+    val size: Long = 0L
+)
+
+@Serializable
+private data class GitHubReadmeDto(
+    val name: String = "README.md",
+    val content: String? = null,
+    val encoding: String? = null
+)
+
+@Serializable
 data class GitHubWorkflowDto(
     val id: Long,
     val name: String,
@@ -213,7 +228,16 @@ private data class WorkflowDispatchRequest(
 
 @Serializable
 private data class CreateCodespaceRequest(
-    val ref: String
+    val ref: String? = null
+)
+
+@Serializable
+private data class CreateRepositoryRequest(
+    val name: String,
+    val description: String = "",
+    val private: Boolean = true,
+    @SerialName("auto_init")
+    val autoInit: Boolean = true
 )
 
 @Serializable
@@ -242,8 +266,15 @@ sealed class GitHubApiException(
         isAuthIssue = true
     )
 
-    data class Unauthorized(val httpCode: Int) : GitHubApiException(
-        userMessage = "GitHub token rejected (HTTP $httpCode). Check PAT scopes (Contents, Actions, Codespaces).",
+    data class Unauthorized(
+        val httpCode: Int,
+        val detail: String? = null
+    ) : GitHubApiException(
+        userMessage = if (!detail.isNullOrBlank()) {
+            "GitHub authorization error ($httpCode): $detail"
+        } else {
+            "GitHub token rejected (HTTP $httpCode). Check GitHub login or PAT scopes (Contents, Actions, Codespaces)."
+        },
         isAuthIssue = true
     )
 
@@ -305,6 +336,33 @@ class GitHubApiClient(
         }
     }
 
+    suspend fun createRepository(
+        name: String,
+        description: String = "",
+        isPrivate: Boolean = true
+    ): Result<GitHubRepoDto> = withContext(Dispatchers.IO) {
+        runCatching {
+            val cleanName = name.trim()
+            require(cleanName.isNotEmpty()) { "Repository name cannot be empty." }
+            val token = requireToken()
+            val payload = json.encodeToString(
+                CreateRepositoryRequest(
+                    name = cleanName,
+                    description = description.trim(),
+                    private = isPrivate,
+                    autoInit = true
+                )
+            )
+            val body = executeJsonRequest(
+                method = "POST",
+                path = "/user/repos",
+                token = token,
+                jsonBody = payload
+            )
+            json.decodeFromString<GitHubRepoDto>(body)
+        }
+    }
+
     suspend fun listBranches(owner: String, repo: String): Result<List<GitHubBranchDto>> =
         withContext(Dispatchers.IO) {
             runCatching {
@@ -320,6 +378,73 @@ class GitHubApiClient(
                 json.decodeFromString<List<GitHubBranchDto>>(body)
             }
         }
+
+    /**
+     * Fetches a concise structured snapshot (top-level file tree + decoded README excerpt)
+     * of a GitHub repository so Core can reason about it as attached chat context.
+     */
+    suspend fun fetchRepoContextSummary(
+        owner: String,
+        repo: String,
+        branch: String,
+        description: String? = null,
+        language: String? = null
+    ): Result<String> = withContext(Dispatchers.IO) {
+        runCatching {
+            val safeOwner = encodeSegment(owner)
+            val safeRepo = encodeSegment(repo)
+            val safeRef = encodeSegment(branch.ifBlank { "main" })
+            val token = secretVault.getSecret(SecretVault.KEY_GITHUB_OAUTH_TOKEN)?.trim()
+                ?.takeIf { it.isNotEmpty() }
+
+            val entries = runCatching {
+                val body = executeJsonRequest(
+                    method = "GET",
+                    path = "/repos/$safeOwner/$safeRepo/contents?ref=$safeRef",
+                    token = token
+                )
+                json.decodeFromString<List<GitHubContentEntryDto>>(body)
+            }.getOrDefault(emptyList())
+
+            val readmeText = runCatching {
+                val body = executeJsonRequest(
+                    method = "GET",
+                    path = "/repos/$safeOwner/$safeRepo/readme?ref=$safeRef",
+                    token = token
+                )
+                val dto = json.decodeFromString<GitHubReadmeDto>(body)
+                val encoded = dto.content?.replace("\n", "")?.replace("\r", "").orEmpty()
+                if (encoded.isNotBlank() && dto.encoding.equals("base64", ignoreCase = true)) {
+                    String(Base64.decode(encoded, Base64.DEFAULT), Charsets.UTF_8)
+                } else {
+                    ""
+                }
+            }.getOrDefault("")
+
+            buildString {
+                appendLine("Repository: $owner/$repo")
+                appendLine("Branch: ${branch.ifBlank { "main" }}")
+                if (!language.isNullOrBlank()) appendLine("Primary language: $language")
+                if (!description.isNullOrBlank()) appendLine("Description: ${description.trim()}")
+                if (entries.isNotEmpty()) {
+                    appendLine()
+                    appendLine("Top-level files:")
+                    entries
+                        .sortedWith(compareByDescending<GitHubContentEntryDto> { it.type == "dir" }.thenBy { it.name.lowercase() })
+                        .take(45)
+                        .forEach { entry ->
+                            val suffix = if (entry.type == "dir") "/" else " (${entry.size} B)"
+                            appendLine("- ${entry.path.ifBlank { entry.name }}$suffix")
+                        }
+                }
+                if (readmeText.isNotBlank()) {
+                    appendLine()
+                    appendLine("README excerpt:")
+                    appendLine(readmeText.trim().take(6_000))
+                }
+            }.trim()
+        }
+    }
 
     /**
      * Downloads a GitHub repository ZIP archive (`GET /repos/{owner}/{repo}/zipball/{branch}`)
@@ -751,14 +876,31 @@ class GitHubApiClient(
         }
     }
 
+    suspend fun getCodespace(name: String): Result<GitHubCodespaceDto> = withContext(Dispatchers.IO) {
+        runCatching {
+            val token = requireToken()
+            val body = executeJsonRequest(
+                method = "GET",
+                path = "/user/codespaces/${encodeSegment(name)}",
+                token = token
+            )
+            json.decodeFromString<GitHubCodespaceDto>(body)
+        }
+    }
+
     suspend fun createCodespace(
         owner: String,
         repo: String,
-        ref: String
+        ref: String? = null
     ): Result<GitHubCodespaceDto> = withContext(Dispatchers.IO) {
         runCatching {
             val token = requireToken()
-            val payload = json.encodeToString(CreateCodespaceRequest(ref = ref.ifBlank { "main" }))
+            val cleanRef = ref?.trim()?.takeIf { it.isNotEmpty() }
+            val payload = if (cleanRef != null) {
+                json.encodeToString(CreateCodespaceRequest(ref = cleanRef))
+            } else {
+                "{}"
+            }
             val body = executeJsonRequest(
                 method = "POST",
                 path = "/repos/${encodeSegment(owner)}/${encodeSegment(repo)}/codespaces",
@@ -854,7 +996,7 @@ class GitHubApiClient(
         }.getOrNull()?.takeIf { it.isNotBlank() }
 
         return when (code) {
-            401, 403 -> GitHubApiException.Unauthorized(code)
+            401, 403 -> GitHubApiException.Unauthorized(code, parsedMsg)
             404 -> GitHubApiException.NotFound(
                 parsedMsg ?: "Repository, branch, or resource not found (check repo slug or PAT access)."
             )
@@ -890,6 +1032,26 @@ class GitHubApiClient(
                 host.endsWith(".github.com") ||
                 host.endsWith(".github.dev") ||
                 host.endsWith(".app.github.dev")
+        }
+
+        fun isAllowedCodespaceWebViewUrl(rawUrl: String): Boolean {
+            if (isTrustedCodespaceUrl(rawUrl)) return true
+            val uri = runCatching { URI(rawUrl.trim()) }.getOrNull() ?: return false
+            if (!uri.scheme.equals("https", ignoreCase = true)) return false
+            val host = uri.host?.lowercase().orEmpty()
+            return host == "github.com" ||
+                host.endsWith(".github.com") ||
+                host.endsWith(".github.dev") ||
+                host.endsWith(".app.github.dev") ||
+                host.endsWith(".githubusercontent.com") ||
+                host.endsWith(".githubassets.com") ||
+                host.endsWith(".visualstudio.com") ||
+                host.endsWith(".vscode-cdn.net") ||
+                host == "login.microsoftonline.com" ||
+                host.endsWith(".msauth.net") ||
+                host.endsWith(".msftauth.net") ||
+                host == "login.live.com" ||
+                host.endsWith(".live.com")
         }
 
         private fun defaultOkHttpClient(): OkHttpClient = OkHttpClient.Builder()

@@ -27,7 +27,9 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.outlined.Archive
+import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.Person
 import androidx.compose.material.icons.rounded.Add
@@ -103,9 +105,14 @@ fun ProjectsScreen(
     onCloneRepoInputChanged: (String) -> Unit,
     onCloneBranchSelected: (String) -> Unit,
     onSubmitCloneRepo: () -> Unit,
+    onImportWorkspaceZipClick: () -> Unit = {},
+    onRenameWorkspace: (WorkspaceProject, String) -> Unit = { _, _ -> },
+    onDuplicateWorkspace: (WorkspaceProject) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val colors = LocalCodeveanColors.current
+    var renameCandidate by remember { mutableStateOf<WorkspaceProject?>(null) }
+    var renameInput by remember { mutableStateOf("") }
 
     Box(
         modifier = modifier
@@ -226,6 +233,11 @@ fun ProjectsScreen(
                                     WorkspaceListRow(
                                         project = project,
                                         onClick = { onWorkspaceClick(project) },
+                                        onRename = {
+                                            renameCandidate = project
+                                            renameInput = project.name
+                                        },
+                                        onDuplicate = { onDuplicateWorkspace(project) },
                                         onExportZip = { onExportWorkspaceZip(project) },
                                         onDelete = { onRequestDeleteWorkspace(project) }
                                     )
@@ -242,7 +254,7 @@ fun ProjectsScreen(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 16.dp, vertical = 12.dp),
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 PrimaryPillButton(
@@ -261,8 +273,88 @@ fun ProjectsScreen(
                     modifier = Modifier.weight(1f),
                     testTag = "projects_clone_button"
                 )
+                SecondaryPillButton(
+                    text = "Import .zip",
+                    onClick = onImportWorkspaceZipClick,
+                    leadingIcon = Icons.Outlined.Archive,
+                    minHeight = 46.dp,
+                    testTag = "projects_import_zip_button"
+                )
             }
         }
+    }
+
+    val currentRenameCandidate = renameCandidate
+    if (currentRenameCandidate != null) {
+        AlertDialog(
+            onDismissRequest = { renameCandidate = null },
+            containerColor = colors.surface,
+            titleContentColor = colors.textPrimary,
+            textContentColor = colors.textMuted,
+            shape = RoundedCornerShape(14.dp),
+            title = {
+                Text(
+                    text = "Rename project",
+                    style = MaterialTheme.typography.titleLarge
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "Enter a new display name for ${currentRenameCandidate.name}:",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.textMuted
+                    )
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(42.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(colors.canvas)
+                            .border(1.dp, colors.hairline, RoundedCornerShape(10.dp))
+                            .padding(horizontal = 12.dp),
+                        contentAlignment = Alignment.CenterStart
+                    ) {
+                        BasicTextField(
+                            value = renameInput,
+                            onValueChange = { renameInput = it },
+                            singleLine = true,
+                            textStyle = MaterialTheme.typography.bodyMedium.copy(color = colors.textPrimary),
+                            cursorBrush = SolidColor(colors.redDot),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("rename_workspace_input")
+                        )
+                    }
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { renameCandidate = null },
+                    modifier = Modifier.testTag("rename_workspace_cancel_button")
+                ) {
+                    Text("Cancel", color = colors.textSecondary)
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        val trimmed = renameInput.trim()
+                        if (trimmed.isNotEmpty()) {
+                            onRenameWorkspace(currentRenameCandidate, trimmed)
+                            renameCandidate = null
+                        }
+                    },
+                    modifier = Modifier.testTag("rename_workspace_confirm_button")
+                ) {
+                    Text(
+                        text = "Save",
+                        color = colors.textPrimary,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+            }
+        )
     }
 
     // Delete workspace confirmation dialog
@@ -568,6 +660,8 @@ private fun RecentWorkspaceRow(
 private fun WorkspaceListRow(
     project: WorkspaceProject,
     onClick: () -> Unit,
+    onRename: () -> Unit,
+    onDuplicate: () -> Unit,
     onExportZip: () -> Unit,
     onDelete: () -> Unit
 ) {
@@ -647,6 +741,50 @@ private fun WorkspaceListRow(
                 onDismissRequest = { menuExpanded = false },
                 modifier = Modifier.background(colors.surfaceElevated)
             ) {
+                DropdownMenuItem(
+                    leadingIcon = {
+                        Icon(
+                            imageVector = Icons.Outlined.Edit,
+                            contentDescription = null,
+                            tint = colors.textPrimary,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    },
+                    text = {
+                        Text(
+                            text = "Rename workspace",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = colors.textPrimary
+                        )
+                    },
+                    onClick = {
+                        menuExpanded = false
+                        onRename()
+                    },
+                    modifier = Modifier.testTag("workspace_rename_${project.id}")
+                )
+                DropdownMenuItem(
+                    leadingIcon = {
+                        Icon(
+                            imageVector = Icons.Outlined.ContentCopy,
+                            contentDescription = null,
+                            tint = colors.textPrimary,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    },
+                    text = {
+                        Text(
+                            text = "Duplicate workspace",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = colors.textPrimary
+                        )
+                    },
+                    onClick = {
+                        menuExpanded = false
+                        onDuplicate()
+                    },
+                    modifier = Modifier.testTag("workspace_duplicate_${project.id}")
+                )
                 DropdownMenuItem(
                     leadingIcon = {
                         Icon(

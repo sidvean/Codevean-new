@@ -1,5 +1,14 @@
 package com.example.feature.core
 
+import androidx.compose.animation.animateColor
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -7,10 +16,12 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -20,7 +31,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -29,10 +40,16 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Sort
 import androidx.compose.material.icons.outlined.Check
+import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.ContentCopy
+import androidx.compose.material.icons.outlined.History
+import androidx.compose.material.icons.outlined.Quiz
 import androidx.compose.material.icons.outlined.Splitscreen
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.ArrowUpward
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DrawerValue
@@ -44,14 +61,25 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -60,14 +88,19 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
 import com.example.core.data.preferences.CorePermissionMode
+import android.net.Uri
 import com.example.core.data.remote.AiProvider
+import com.example.core.data.remote.GitHubRepoDto
 import com.example.core.designsystem.CodeveanIcons
 import com.example.core.designsystem.HairlineDivider
+import com.example.core.designsystem.InterFontFamily
 import com.example.core.designsystem.LocalCodeveanColors
 import com.example.core.designsystem.PrimaryPillButton
 import com.example.core.designsystem.RedDotIndicator
 import com.example.core.designsystem.RobotoMonoFontFamily
 import com.example.core.designsystem.SecondaryPillButton
+import com.example.core.designsystem.codeveanQuickSpring
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 /**
@@ -94,6 +127,7 @@ fun CoreScreen(
     onSelectModel: (CoreModelOption) -> Unit,
     onRefreshModels: () -> Unit,
     onSelectPermissionMode: (CorePermissionMode) -> Unit,
+    onToggleShowThinking: (Boolean) -> Unit = {},
     onSaveLocalApiKey: (String) -> Unit,
     onClearLocalApiKey: () -> Unit,
     onToggleWriteInlineExpand: (String) -> Unit,
@@ -106,6 +140,19 @@ fun CoreScreen(
     onRunOnceExecuteGate: (String) -> Unit,
     onRetryAfterError: () -> Unit,
     onDismissInlineError: () -> Unit,
+    onDismissAttachmentSheet: () -> Unit = {},
+    onAttachCameraPhoto: (Uri) -> Unit = {},
+    onAttachGalleryPhoto: (Uri) -> Unit = {},
+    onAttachDocumentFile: (Uri) -> Unit = {},
+    onLoadGitHubRepos: () -> Unit = {},
+    onSelectGitHubRepo: (GitHubRepoDto) -> Unit = {},
+    onConnectGitHub: () -> Unit = {},
+    onRemoveAttachment: (String) -> Unit = {},
+    onAttachmentStatus: (String) -> Unit = {},
+    onOpenCheckpointsSheet: () -> Unit = {},
+    onDismissCheckpointsSheet: () -> Unit = {},
+    onRestoreCheckpoint: (String) -> Unit = {},
+    onDeleteCheckpoint: (String) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val colors = LocalCodeveanColors.current
@@ -136,8 +183,10 @@ fun CoreScreen(
         ) {
             CoreTopBar(
                 modelPillLabel = uiState.modelPillLabel,
+                checkpointCount = uiState.checkpoints.size,
                 onOpenDrawer = { scope.launch { drawerState.open() } },
                 onOpenModelSheet = onOpenModelSheet,
+                onOpenCheckpointsSheet = onOpenCheckpointsSheet,
                 onOpenSplitView = onOpenSplitView,
                 onNewChatClick = onNewChatClick
             )
@@ -162,6 +211,8 @@ fun CoreScreen(
                     is CoreScreenState.Content -> CoreConversationFeed(
                         messages = uiState.activeMessages,
                         isStreaming = uiState.isStreaming,
+                        showThinking = uiState.showThinking,
+                        onQuickPromptClick = onQuickPromptClick,
                         onToggleWriteInlineExpand = onToggleWriteInlineExpand,
                         onOpenFullReviewEdit = onOpenFullReviewEdit,
                         onAcceptWriteGate = onAcceptWriteGate,
@@ -184,10 +235,20 @@ fun CoreScreen(
                 )
             }
 
+            if (uiState.pendingAttachments.isNotEmpty() || uiState.isAttachingItem) {
+                PendingAttachmentsStrip(
+                    attachments = uiState.pendingAttachments,
+                    isAttaching = uiState.isAttachingItem,
+                    onRemoveAttachment = onRemoveAttachment,
+                    modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 6.dp)
+                )
+            }
+
             CoreComposerBar(
                 input = uiState.composerInput,
                 selectedChips = uiState.selectedContextChips,
                 showExtraChips = uiState.showAttachmentChips,
+                hasAttachments = uiState.pendingAttachments.isNotEmpty(),
                 isStreaming = uiState.isStreaming,
                 onInputChanged = onComposerInputChanged,
                 onToggleExtraChips = onToggleAttachmentChips,
@@ -199,6 +260,24 @@ fun CoreScreen(
         }
     }
 
+    CoreAttachmentSheetHost(
+        isVisible = uiState.isAttachmentSheetVisible,
+        isGitHubConnected = uiState.isGitHubConnected,
+        isLoadingGitHubRepos = uiState.isLoadingGitHubRepos,
+        gitHubRepos = uiState.gitHubRepos,
+        gitHubReposError = uiState.gitHubReposError,
+        selectedContextChips = uiState.selectedContextChips,
+        onDismiss = onDismissAttachmentSheet,
+        onAttachCameraPhoto = onAttachCameraPhoto,
+        onAttachGalleryPhoto = onAttachGalleryPhoto,
+        onAttachDocumentFile = onAttachDocumentFile,
+        onLoadGitHubRepos = onLoadGitHubRepos,
+        onSelectGitHubRepo = onSelectGitHubRepo,
+        onConnectGitHub = onConnectGitHub,
+        onToggleContextChip = onToggleContextChip,
+        onAttachmentStatus = onAttachmentStatus
+    )
+
     if (uiState.isModelSheetVisible) {
         ModelPermissionsSheet(
             uiState = uiState,
@@ -208,8 +287,18 @@ fun CoreScreen(
             onSelectModel = onSelectModel,
             onRefreshModels = onRefreshModels,
             onSelectPermissionMode = onSelectPermissionMode,
+            onToggleShowThinking = onToggleShowThinking,
             onSaveLocalApiKey = onSaveLocalApiKey,
             onClearLocalApiKey = onClearLocalApiKey
+        )
+    }
+
+    if (uiState.isCheckpointsSheetVisible) {
+        CheckpointsBottomSheet(
+            checkpoints = uiState.checkpoints,
+            onRestoreCheckpoint = onRestoreCheckpoint,
+            onDeleteCheckpoint = onDeleteCheckpoint,
+            onDismiss = onDismissCheckpointsSheet
         )
     }
 }
@@ -294,8 +383,10 @@ private fun CoreInlineErrorBar(
 @Composable
 private fun CoreTopBar(
     modelPillLabel: String,
+    checkpointCount: Int,
     onOpenDrawer: () -> Unit,
     onOpenModelSheet: () -> Unit,
+    onOpenCheckpointsSheet: () -> Unit,
     onOpenSplitView: () -> Unit,
     onNewChatClick: () -> Unit
 ) {
@@ -352,6 +443,31 @@ private fun CoreTopBar(
         }
 
         Spacer(modifier = Modifier.weight(1f))
+
+        IconButton(
+            onClick = onOpenCheckpointsSheet,
+            modifier = Modifier
+                .size(48.dp)
+                .testTag("core_checkpoints_button")
+        ) {
+            Box(contentAlignment = Alignment.Center) {
+                Icon(
+                    imageVector = Icons.Outlined.History,
+                    contentDescription = stringResource(R.string.core_checkpoints_cd),
+                    tint = if (checkpointCount > 0) colors.textPrimary else colors.textMuted,
+                    modifier = Modifier.size(20.dp)
+                )
+                if (checkpointCount > 0) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .size(5.dp)
+                            .clip(CircleShape)
+                            .background(colors.redDot)
+                    )
+                }
+            }
+        }
 
         IconButton(
             onClick = onOpenSplitView,
@@ -591,6 +707,8 @@ private fun CoreErrorRecoveryState(
 private fun CoreConversationFeed(
     messages: List<CoreMessage>,
     isStreaming: Boolean,
+    showThinking: Boolean,
+    onQuickPromptClick: (String) -> Unit,
     onToggleWriteInlineExpand: (String) -> Unit,
     onOpenFullReviewEdit: (String) -> Unit,
     onAcceptWriteGate: (String) -> Unit,
@@ -601,7 +719,13 @@ private fun CoreConversationFeed(
     onRunOnceExecuteGate: (String) -> Unit
 ) {
     val listState = rememberLazyListState()
-    LaunchedEffect(messages.size, messages.lastOrNull()?.text?.length) {
+    val lastMsg = messages.lastOrNull()
+    LaunchedEffect(
+        messages.size,
+        lastMsg?.text?.length,
+        lastMsg?.thoughtText?.length,
+        lastMsg?.traceSteps?.size
+    ) {
         if (messages.isNotEmpty()) {
             listState.animateScrollToItem(messages.lastIndex)
         }
@@ -612,23 +736,37 @@ private fun CoreConversationFeed(
         modifier = Modifier
             .fillMaxSize()
             .testTag("core_chat_list"),
-        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
-        verticalArrangement = Arrangement.spacedBy(18.dp)
+        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 16.dp),
+        verticalArrangement = Arrangement.spacedBy(20.dp)
     ) {
-        items(messages, key = { it.id }) { message ->
+        itemsIndexed(messages, key = { _, it -> it.id }) { index, message ->
             when (message.role) {
                 CoreMessageRole.USER -> UserMessageBubble(message = message)
-                CoreMessageRole.ASSISTANT -> AssistantMessageBlock(
-                    message = message,
-                    onToggleWriteInlineExpand = onToggleWriteInlineExpand,
-                    onOpenFullReviewEdit = onOpenFullReviewEdit,
-                    onAcceptWriteGate = onAcceptWriteGate,
-                    onRejectWriteGate = onRejectWriteGate,
-                    onExplainInLearnMode = onExplainInLearnMode,
-                    onDenyExecuteGate = onDenyExecuteGate,
-                    onAllowSessionExecuteGate = onAllowSessionExecuteGate,
-                    onRunOnceExecuteGate = onRunOnceExecuteGate
-                )
+                CoreMessageRole.ASSISTANT -> {
+                    val previousUserPrompt = remember(messages, index) {
+                        messages.take(index).lastOrNull { it.role == CoreMessageRole.USER }?.text
+                    }
+                    AssistantMessageBlock(
+                        message = message,
+                        showThinking = showThinking,
+                        canTriggerFollowUp = !isStreaming,
+                        previousUserPrompt = previousUserPrompt,
+                        onRegenerate = { prompt -> onQuickPromptClick(prompt) },
+                        onQuizMe = {
+                            onQuickPromptClick(
+                                "Give me a 1-question interactive ```quiz``` check on the topic above."
+                            )
+                        },
+                        onToggleWriteInlineExpand = onToggleWriteInlineExpand,
+                        onOpenFullReviewEdit = onOpenFullReviewEdit,
+                        onAcceptWriteGate = onAcceptWriteGate,
+                        onRejectWriteGate = onRejectWriteGate,
+                        onExplainInLearnMode = onExplainInLearnMode,
+                        onDenyExecuteGate = onDenyExecuteGate,
+                        onAllowSessionExecuteGate = onAllowSessionExecuteGate,
+                        onRunOnceExecuteGate = onRunOnceExecuteGate
+                    )
+                }
             }
         }
         if (isStreaming) {
@@ -657,7 +795,9 @@ private fun UserMessageBubble(message: CoreMessage) {
             if (message.attachedContexts.isNotEmpty()) {
                 Row(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    modifier = Modifier.padding(bottom = 6.dp)
+                    modifier = Modifier
+                        .horizontalScroll(rememberScrollState())
+                        .padding(bottom = 8.dp)
                 ) {
                     message.attachedContexts.forEach { tag ->
                         Text(
@@ -666,7 +806,13 @@ private fun UserMessageBubble(message: CoreMessage) {
                                 fontFamily = RobotoMonoFontFamily,
                                 fontSize = 11.sp,
                                 color = colors.codeBlue
-                            )
+                            ),
+                            maxLines = 1,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(colors.canvas)
+                                .border(1.dp, colors.hairline, RoundedCornerShape(6.dp))
+                                .padding(horizontal = 7.dp, vertical = 3.dp)
                         )
                     }
                 }
@@ -683,6 +829,11 @@ private fun UserMessageBubble(message: CoreMessage) {
 @Composable
 private fun AssistantMessageBlock(
     message: CoreMessage,
+    showThinking: Boolean,
+    canTriggerFollowUp: Boolean,
+    previousUserPrompt: String?,
+    onRegenerate: (String) -> Unit,
+    onQuizMe: () -> Unit,
     onToggleWriteInlineExpand: (String) -> Unit,
     onOpenFullReviewEdit: (String) -> Unit,
     onAcceptWriteGate: (String) -> Unit,
@@ -693,6 +844,9 @@ private fun AssistantMessageBlock(
     onRunOnceExecuteGate: (String) -> Unit
 ) {
     val colors = LocalCodeveanColors.current
+    val hasVisibleThought = showThinking && message.thoughtText.isNotBlank()
+    val hasTraceSteps = message.traceSteps.isNotEmpty()
+
     Column(
         modifier = Modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(12.dp)
@@ -712,6 +866,17 @@ private fun AssistantMessageBlock(
                 text = stringResource(R.string.nav_core),
                 style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
                 color = colors.textPrimary
+            )
+        }
+
+        // Live Thinking & Agent Activity Trace directly above Core's reply (never faked)
+        if (hasVisibleThought || hasTraceSteps) {
+            AgentTraceCard(
+                messageId = message.id,
+                thoughtText = if (hasVisibleThought) message.thoughtText else "",
+                thinkingDurationMs = message.thinkingDurationMs,
+                isThinking = hasVisibleThought && message.isThinking,
+                traceSteps = message.traceSteps
             )
         }
 
@@ -745,6 +910,412 @@ private fun AssistantMessageBlock(
                 onRunOnce = { onRunOnceExecuteGate(execData.id) }
             )
         }
+
+        // Low-profile Message Action Row below every completed Core reply
+        if (!message.isStreaming && message.text.isNotBlank()) {
+            CoreMessageActionRow(
+                messageId = message.id,
+                rawMarkdown = message.text,
+                previousUserPrompt = previousUserPrompt,
+                canTriggerFollowUp = canTriggerFollowUp,
+                onRegenerate = onRegenerate,
+                onQuizMe = onQuizMe
+            )
+        }
+    }
+}
+
+private val ReasoningMutedText = Color(0xFF9CA3AF)
+private val ReasoningRailColor = Color(0xFF27272A)
+
+internal fun formatThinkingSeconds(durationMs: Long): String {
+    val secs = ((durationMs.coerceAtLeast(0L) + 500L) / 1000L).coerceAtLeast(1L)
+    return "${secs}s"
+}
+
+/**
+ * Claude Code / Codex-style live Thinking & chronological Tool Trace card.
+ * - While thinking: pulsing #FF2A3C/#A8C9FF dot + "Thinking… Xs" + faded 2-line live thought preview.
+ * - When finished: auto-collapses smoothly into tappable "Thought for Xs ⌄" header; tapping reveals
+ *   the full reasoning text in muted #9CA3AF 13.sp with a 2.dp #27272A left vertical rail.
+ * - Tool steps: compact 13.sp Roboto Mono rows (Read, Listed, Edited, Ran) with crisp green/red ticks.
+ */
+@Composable
+private fun AgentTraceCard(
+    messageId: String,
+    thoughtText: String,
+    thinkingDurationMs: Long,
+    isThinking: Boolean,
+    traceSteps: List<AgentTraceStep>
+) {
+    val colors = LocalCodeveanColors.current
+    val shape = RoundedCornerShape(10.dp)
+    val hasThought = thoughtText.isNotBlank()
+    var isExpanded by rememberSaveable(messageId) { mutableStateOf(false) }
+
+    // Auto-collapse smoothly once reasoning finishes
+    LaunchedEffect(isThinking) {
+        if (!isThinking) {
+            isExpanded = false
+        }
+    }
+
+    val chevronRotation by animateFloatAsState(
+        targetValue = if (isExpanded) 180f else 0f,
+        animationSpec = tween(durationMillis = 180, easing = FastOutSlowInEasing),
+        label = "trace_chevron_rotation"
+    )
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(shape)
+            .background(colors.surface)
+            .border(1.dp, colors.hairline, shape)
+            .animateContentSize(animationSpec = codeveanQuickSpring())
+            .testTag("agent_trace_card_$messageId")
+    ) {
+        if (hasThought) {
+            val formattedDuration = formatThinkingSeconds(thinkingDurationMs)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .defaultMinSize(minHeight = 48.dp)
+                    .clickable(
+                        enabled = !isThinking,
+                        role = Role.Button,
+                        onClick = { isExpanded = !isExpanded }
+                    )
+                    .padding(horizontal = 12.dp, vertical = 10.dp)
+                    .testTag("agent_trace_thought_header_$messageId"),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                if (isThinking) {
+                    val pulseTransition = rememberInfiniteTransition(label = "thinking_dot_pulse")
+                    val pulseAlpha by pulseTransition.animateFloat(
+                        initialValue = 0.35f,
+                        targetValue = 1f,
+                        animationSpec = infiniteRepeatable(
+                            animation = tween(durationMillis = 700, easing = FastOutSlowInEasing),
+                            repeatMode = RepeatMode.Reverse
+                        ),
+                        label = "thinking_dot_alpha"
+                    )
+                    val pulseColor by pulseTransition.animateColor(
+                        initialValue = colors.redDot,
+                        targetValue = colors.codeBlue,
+                        animationSpec = infiniteRepeatable(
+                            animation = tween(durationMillis = 1100, easing = FastOutSlowInEasing),
+                            repeatMode = RepeatMode.Reverse
+                        ),
+                        label = "thinking_dot_color"
+                    )
+                    Box(
+                        modifier = Modifier
+                            .size(7.dp)
+                            .alpha(pulseAlpha)
+                            .clip(CircleShape)
+                            .background(pulseColor)
+                    )
+                } else {
+                    Box(
+                        modifier = Modifier
+                            .size(6.dp)
+                            .clip(CircleShape)
+                            .background(colors.textMuted)
+                    )
+                }
+
+                Text(
+                    text = if (isThinking) {
+                        stringResource(R.string.core_thinking_live_label, formattedDuration)
+                    } else {
+                        stringResource(R.string.core_thought_for_label, formattedDuration)
+                    },
+                    style = TextStyle(
+                        fontFamily = InterFontFamily,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Medium
+                    ),
+                    color = if (isThinking) colors.textPrimary else colors.textSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+
+                if (!isThinking) {
+                    Icon(
+                        imageVector = Icons.Rounded.KeyboardArrowDown,
+                        contentDescription = stringResource(R.string.core_trace_expand_cd),
+                        tint = colors.textMuted,
+                        modifier = Modifier
+                            .size(18.dp)
+                            .rotate(chevronRotation)
+                    )
+                }
+            }
+
+            if (isThinking) {
+                // Faded 2-line live preview of current reasoning tail
+                val livePreview = remember(thoughtText) {
+                    thoughtText
+                        .trim()
+                        .lines()
+                        .filter { it.isNotBlank() }
+                        .takeLast(2)
+                        .joinToString("\n")
+                }
+                if (livePreview.isNotBlank()) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(IntrinsicSize.Min)
+                            .padding(start = 14.dp, end = 12.dp, bottom = 12.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .width(2.dp)
+                                .fillMaxHeight()
+                                .clip(CircleShape)
+                                .background(ReasoningRailColor)
+                        )
+                        Spacer(modifier = Modifier.width(10.dp))
+                        Text(
+                            text = livePreview,
+                            style = TextStyle(
+                                fontFamily = InterFontFamily,
+                                fontSize = 13.sp,
+                                lineHeight = 19.sp
+                            ),
+                            color = ReasoningMutedText.copy(alpha = 0.72f),
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
+            } else if (isExpanded) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(IntrinsicSize.Min)
+                        .padding(start = 14.dp, end = 12.dp, bottom = 12.dp)
+                        .testTag("agent_trace_thought_body_$messageId")
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .width(2.dp)
+                            .fillMaxHeight()
+                            .clip(CircleShape)
+                            .background(ReasoningRailColor)
+                    )
+                    Spacer(modifier = Modifier.width(10.dp))
+                    Text(
+                        text = thoughtText.trim(),
+                        style = TextStyle(
+                            fontFamily = InterFontFamily,
+                            fontSize = 13.sp,
+                            lineHeight = 19.sp
+                        ),
+                        color = ReasoningMutedText,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+            }
+        }
+
+        if (traceSteps.isNotEmpty()) {
+            if (hasThought) {
+                HairlineDivider()
+            }
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 10.dp)
+                    .testTag("agent_trace_steps_$messageId"),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                traceSteps.forEach { step ->
+                    AgentTraceStepRow(step = step)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AgentTraceStepRow(step: AgentTraceStep) {
+    val colors = LocalCodeveanColors.current
+    val verb: String
+    val detail: String
+    val succeeded: Boolean
+
+    when (step) {
+        is AgentTraceStep.ReadFile -> {
+            verb = "Read"
+            detail = "${step.path} (${step.lineCount}L)"
+            succeeded = true
+        }
+        is AgentTraceStep.ListFiles -> {
+            verb = "Listed"
+            detail = "${step.path} (${step.count})"
+            succeeded = true
+        }
+        is AgentTraceStep.ProposedEdit -> {
+            verb = "Edited"
+            detail = "${step.path} (+${step.added} / -${step.removed})"
+            succeeded = step.applied
+        }
+        is AgentTraceStep.ExecutedCommand -> {
+            verb = "Ran"
+            detail = step.cmd
+            succeeded = step.success
+        }
+        is AgentTraceStep.SearchedFiles -> {
+            verb = "Searched"
+            detail = "\"${step.query}\" (${step.matchCount} matches)"
+            succeeded = true
+        }
+        is AgentTraceStep.FileOperation -> {
+            verb = step.actionLabel
+            detail = step.path
+            succeeded = step.success
+        }
+    }
+
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Icon(
+            imageVector = if (succeeded) Icons.Rounded.Check else Icons.Outlined.Close,
+            contentDescription = null,
+            tint = if (succeeded) colors.success else colors.error,
+            modifier = Modifier.size(14.dp)
+        )
+        Text(
+            text = verb,
+            style = TextStyle(
+                fontFamily = RobotoMonoFontFamily,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.Medium
+            ),
+            color = colors.textPrimary,
+            maxLines = 1
+        )
+        Text(
+            text = detail,
+            style = TextStyle(
+                fontFamily = RobotoMonoFontFamily,
+                fontSize = 13.sp
+            ),
+            color = colors.textMuted,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f)
+        )
+    }
+}
+
+@Composable
+private fun CoreMessageActionRow(
+    messageId: String,
+    rawMarkdown: String,
+    previousUserPrompt: String?,
+    canTriggerFollowUp: Boolean,
+    onRegenerate: (String) -> Unit,
+    onQuizMe: () -> Unit
+) {
+    val colors = LocalCodeveanColors.current
+    val clipboard = LocalClipboardManager.current
+    var copied by remember(messageId) { mutableStateOf(false) }
+
+    LaunchedEffect(copied) {
+        if (copied) {
+            delay(1800)
+            copied = false
+        }
+    }
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState())
+            .testTag("core_msg_action_row_$messageId"),
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        MessageActionChip(
+            icon = if (copied) Icons.Rounded.Check else Icons.Outlined.ContentCopy,
+            label = if (copied) "Copied" else "Copy",
+            tint = if (copied) colors.success else colors.textMuted,
+            enabled = true,
+            onClick = {
+                clipboard.setText(AnnotatedString(stripColorTokens(rawMarkdown)))
+                copied = true
+            },
+            testTag = "core_msg_copy_$messageId"
+        )
+
+        if (!previousUserPrompt.isNullOrBlank()) {
+            MessageActionChip(
+                icon = Icons.Rounded.Refresh,
+                label = "Regenerate",
+                tint = if (canTriggerFollowUp) colors.textMuted else colors.textMuted.copy(alpha = 0.45f),
+                enabled = canTriggerFollowUp,
+                onClick = { onRegenerate(previousUserPrompt) },
+                testTag = "core_msg_regenerate_$messageId"
+            )
+        }
+
+        MessageActionChip(
+            icon = Icons.Outlined.Quiz,
+            label = "Quiz me",
+            tint = if (canTriggerFollowUp) colors.textMuted else colors.textMuted.copy(alpha = 0.45f),
+            enabled = canTriggerFollowUp,
+            onClick = onQuizMe,
+            testTag = "core_msg_quiz_$messageId"
+        )
+    }
+}
+
+@Composable
+private fun MessageActionChip(
+    icon: ImageVector,
+    label: String,
+    tint: Color,
+    enabled: Boolean,
+    onClick: () -> Unit,
+    testTag: String
+) {
+    Row(
+        modifier = Modifier
+            .defaultMinSize(minHeight = 48.dp)
+            .clip(RoundedCornerShape(8.dp))
+            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+            .padding(horizontal = 8.dp, vertical = 6.dp)
+            .testTag(testTag),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(5.dp)
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = label,
+            tint = tint,
+            modifier = Modifier.size(14.dp)
+        )
+        Text(
+            text = label,
+            style = TextStyle(
+                fontFamily = InterFontFamily,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Medium
+            ),
+            color = tint,
+            maxLines = 1
+        )
     }
 }
 
@@ -831,7 +1402,8 @@ fun CoreComposerBar(
     onSend: () -> Unit,
     onStop: () -> Unit,
     modifier: Modifier = Modifier,
-    compact: Boolean = false
+    compact: Boolean = false,
+    hasAttachments: Boolean = false
 ) {
     val colors = LocalCodeveanColors.current
     val shape = RoundedCornerShape(29.dp)
@@ -851,18 +1423,28 @@ fun CoreComposerBar(
             .padding(start = 6.dp, end = 8.dp, top = 6.dp, bottom = 6.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        IconButton(
-            onClick = onToggleExtraChips,
-            modifier = Modifier
-                .size(44.dp)
-                .testTag("core_composer_attach_button")
-        ) {
-            Icon(
-                imageVector = Icons.Rounded.Add,
-                contentDescription = stringResource(R.string.core_attach_context_cd),
-                tint = if (showExtraChips) colors.codeBlue else colors.textPrimary,
-                modifier = Modifier.size(21.dp)
-            )
+        Box(contentAlignment = Alignment.Center) {
+            IconButton(
+                onClick = onToggleExtraChips,
+                modifier = Modifier
+                    .size(44.dp)
+                    .testTag("core_composer_attach_button")
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Add,
+                    contentDescription = stringResource(R.string.core_attach_context_cd),
+                    tint = colors.textPrimary,
+                    modifier = Modifier.size(21.dp)
+                )
+            }
+            if (hasAttachments) {
+                RedDotIndicator(
+                    size = 6.dp,
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(top = 8.dp, end = 8.dp)
+                )
+            }
         }
 
         Column(
@@ -940,7 +1522,7 @@ fun CoreComposerBar(
                 )
             }
         } else {
-            val canSend = input.isNotBlank()
+            val canSend = input.isNotBlank() || hasAttachments
             Box(
                 modifier = Modifier
                     .size(44.dp)

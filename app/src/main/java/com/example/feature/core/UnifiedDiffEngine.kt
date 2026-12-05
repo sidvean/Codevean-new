@@ -69,6 +69,11 @@ object UnifiedDiffEngine {
         return sb.toString()
     }
 
+    fun sha256Hex(file: File): String {
+        val bytes = if (file.exists() && file.isFile) file.readBytes() else ByteArray(0)
+        return sha256Hex(bytes)
+    }
+
     /**
      * Generates real unified diff hunks and aligned before/proposed lines from [beforeContent]
      * and [proposedContent] with [contextLines] surrounding each changed span.
@@ -126,26 +131,62 @@ object UnifiedDiffEngine {
     }
 
     /**
-     * Verifies the target [file] on disk still matches [expectedOriginalHash] (SHA-256 of UTF-8 bytes),
-     * then writes [proposedContent] atomically via temp file + rename on [Dispatchers.IO].
-     * Returns [PatchApplyResult.Conflict] without modifying disk if the file changed since proposal.
+     * Checks that [file] still matches the expected disk existence and SHA-256 hash before writing.
+     * Returns null when safe to patch, or a [PatchApplyResult.Conflict]/[PatchApplyResult.Failure] otherwise.
+     */
+    fun verifyFileStateForPatch(
+        file: File,
+        expectedOriginalHash: String,
+        expectedExisted: Boolean? = null
+    ): PatchApplyResult? {
+        if (expectedOriginalHash.isBlank()) {
+            return PatchApplyResult.Failure(
+                "Patch verification failed: missing baseline SHA-256 hash for ${file.name}."
+            )
+        }
+        val exists = file.exists()
+        if (exists && !file.isFile) {
+            return PatchApplyResult.Conflict(
+                "Patch conflict: ${file.name} is a directory on disk. Re-ask Core to inspect the workspace."
+            )
+        }
+        if (expectedExisted == true && !exists) {
+            return PatchApplyResult.Conflict(
+                "Patch conflict: ${file.name} was deleted externally since this edit was proposed. Re-ask Core for a fresh diff."
+            )
+        }
+        if (expectedExisted == false && exists) {
+            return PatchApplyResult.Conflict(
+                "Patch conflict: ${file.name} was created externally since this edit was proposed. Re-ask Core for a fresh diff."
+            )
+        }
+        val currentHash = sha256Hex(file)
+        if (currentHash != expectedOriginalHash) {
+            return PatchApplyResult.Conflict(
+                "Patch conflict: ${file.name} changed externally on disk (expected ${expectedOriginalHash.take(8)}, found ${currentHash.take(8)}). Re-ask Core to generate a fresh diff."
+            )
+        }
+        return null
+    }
+
+    /**
+     * Verifies the target [file] on disk still matches [expectedOriginalHash] (SHA-256 of exact bytes)
+     * and optional [expectedExisted] state, then writes [proposedContent] atomically via temp file + rename
+     * on [Dispatchers.IO]. Returns [PatchApplyResult.Conflict] without modifying disk on any mismatch.
      */
     suspend fun applyPatchSafely(
         file: File,
         expectedOriginalHash: String,
-        proposedContent: String
+        proposedContent: String,
+        expectedExisted: Boolean? = null
     ): PatchApplyResult = withContext(Dispatchers.IO) {
         try {
-            val currentBytes = if (file.exists() && file.isFile) {
-                file.readBytes()
-            } else {
-                ByteArray(0)
-            }
-            val currentHash = sha256Hex(currentBytes)
-            if (currentHash != expectedOriginalHash) {
-                return@withContext PatchApplyResult.Conflict(
-                    "Patch conflict: ${file.name} was modified on disk since this edit was proposed. Re-ask Core to generate a fresh diff."
-                )
+            verifyFileStateForPatch(
+                file = file,
+                expectedOriginalHash = expectedOriginalHash,
+                expectedExisted = expectedExisted
+            )?.let { failureOrConflict ->
+                return@withContext failureOrConflict
             }
 
             val parent = file.parentFile

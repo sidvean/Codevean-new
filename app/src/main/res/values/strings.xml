@@ -138,6 +138,7 @@
     <string name="weave_build_logs_empty">No check logs yet. Tap Run to analyze the workspace.</string>
     <string name="weave_problems_empty">0 problems across workspace files.</string>
     <string name="weave_offline_local_label">Offline local</string>
+    <string name="weave_terminal_cloud_shell_cta">Cloud Shell</string>
     <string name="weave_terminal_run_check">Run check</string>
 
     <!-- Weave Run & Build -->
@@ -209,6 +210,7 @@
     <string name="core_action_preview">Preview</string>
     <string name="core_gate_applied">Applied</string>
     <string name="core_gate_rejected">Rejected</string>
+    <string name="core_gate_conflict">Conflict</string>
     <string name="core_explain_this_change">Explain this change</string>
     <string name="core_explain_in_learn_mode">Explain in Learn mode</string>
 
@@ -283,6 +285,11 @@
     <string name="core_perm_auto_edit_subtitle">Apply edits automatically; ask before commands</string>
     <string name="core_perm_read_only_title">Plan / Read-Only</string>
     <string name="core_perm_read_only_subtitle">Inspect and plan without edits or execution</string>
+    <string name="core_show_thinking_title">Show reasoning &amp; thinking</string>
+    <string name="core_show_thinking_subtitle">Stream live model thoughts and collapsible reasoning trace</string>
+    <string name="core_thinking_live_label">Thinking… %1$s</string>
+    <string name="core_thought_for_label">Thought for %1$s</string>
+    <string name="core_trace_expand_cd">Toggle reasoning details</string>
     <string name="core_done_cta">Done</string>
 
     <!-- Batch 4: Tools Hub -->
@@ -401,7 +408,20 @@
     <string name="cloud_shell_sheet_title">GitHub Codespaces</string>
     <string name="cloud_shell_reload_cd">Reload Cloud Shell</string>
     <string name="cloud_shell_stop_codespace">Stop Codespace</string>
+    <string name="cloud_shell_stop_container">Stop container</string>
+    <string name="cloud_shell_stopping_container">Stopping…</string>
+    <string name="cloud_shell_stop_short">Stop</string>
+    <string name="cloud_shell_stopping_short">Stopping…</string>
+    <string name="cloud_shell_open_in_browser">Open in Browser</string>
+    <string name="cloud_shell_open_in_chrome">Open in Chrome</string>
+    <string name="cloud_shell_retry">Retry</string>
+    <string name="cloud_shell_error_title">Codespace unavailable</string>
+    <string name="cloud_shell_waiting_for_available">Waiting for container state to reach Available before loading Cloud Shell…</string>
+    <string name="cloud_shell_timeout_detail">Container startup exceeded 45 seconds. Retry or stop the container to free Codespaces hours.</string>
+    <string name="cloud_shell_slow_load_banner">Taking longer than usual — open in Chrome Tab for faster session cookies</string>
     <string name="cloud_shell_untrusted_url">Blocked non-HTTPS or untrusted Codespace URL.</string>
+    <string name="tools_runtime_select_repo_cloud_shell">Select Repo &amp; Open Cloud Shell</string>
+    <string name="tools_runtime_connect_github_cloud_shell">Connect GitHub for Cloud Shell</string>
 
     <!-- Batch 4: App Settings & Keyboard Accessory -->
     <string name="settings_section_editor">EDITOR</string>
@@ -453,4 +473,22 @@
     <string name="run_sheet_install_apk_cta">Install Debug APK</string>
     <string name="run_sheet_share_apk_cta">Share APK</string>
     <string name="run_sheet_view_logs_cta">View Build Logs</string>
+
+    <!-- Phase 1–4 Upgrades: Checkpoints, Search in Project, Format, GitHub Sync, ZIP Portability -->
+    <string name="core_checkpoints_cd">Workspace checkpoints</string>
+    <string name="core_checkpoints_title">Workspace Checkpoints</string>
+    <string name="core_checkpoints_subtitle">Auto-captured before Core edits or GitHub pulls (retains last 10 per project).</string>
+    <string name="core_checkpoints_empty">No checkpoints yet. Checkpoints are created automatically before AI edits.</string>
+    <string name="core_checkpoints_restore">Restore</string>
+    <string name="core_checkpoints_delete_cd">Delete checkpoint</string>
+    <string name="weave_search_project_cd">Search in project</string>
+    <string name="weave_format_file_cd">Format file</string>
+    <string name="weave_fix_with_core">Fix with Core</string>
+    <string name="projects_action_import_zip">Import .zip</string>
+    <string name="workspace_action_rename">Rename</string>
+    <string name="workspace_action_duplicate">Duplicate</string>
+    <string name="workspace_rename_dialog_title">Rename workspace</string>
+    <string name="workspace_rename_confirm">Save</string>
+    <string name="tools_github_create_repo">Create Repo</string>
+    <string name="tools_github_pull_preview">Pull &amp; Preview</string>
 </resources>

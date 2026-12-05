@@ -5,6 +5,11 @@
         name="apk_cache"
         path="apks/" />
 
+    <!-- Temporary camera photo captures attached to Core messages -->
+    <cache-path
+        name="camera_captures"
+        path="camera/" />
+
     <!-- App-scoped external workspace exports and ZIP archives -->
     <external-files-path
         name="external_workspaces"

@@ -40,6 +40,7 @@ data class CodeveanSettings(
     val selectedAiProvider: AiProvider = AiProvider.GEMINI,
     val customProviderBaseUrl: String = AiProvider.CUSTOM_OPENAI.defaultBaseUrl,
     val selectedModelId: String = DEFAULT_MODEL_ID,
+    val showThinking: Boolean = DEFAULT_SHOW_THINKING,
     val activeWorkspaceId: String? = null,
     val accessoryPairedSymbols: Boolean = true,
     val accessoryQuickOperators: Boolean = true,
@@ -53,6 +54,7 @@ data class CodeveanSettings(
         const val DEFAULT_TAB_WIDTH = 2
         const val DEFAULT_WORD_WRAP = true
         const val DEFAULT_AUTO_SAVE = true
+        const val DEFAULT_SHOW_THINKING = true
         const val DEFAULT_MODEL_ID = "gemini-2.5-flash"
     }
 }
@@ -75,6 +77,7 @@ class SettingsRepository(context: Context) {
         val SELECTED_AI_PROVIDER = stringPreferencesKey("selected_ai_provider")
         val CUSTOM_PROVIDER_BASE_URL = stringPreferencesKey("custom_provider_base_url")
         val SELECTED_MODEL_ID = stringPreferencesKey("selected_model_id")
+        val SHOW_THINKING = booleanPreferencesKey("show_thinking")
         val ACTIVE_WORKSPACE_ID = stringPreferencesKey("active_workspace_id")
         val ACCESSORY_PAIRED_SYMBOLS = booleanPreferencesKey("accessory_paired_symbols")
         val ACCESSORY_QUICK_OPERATORS = booleanPreferencesKey("accessory_quick_operators")
@@ -115,6 +118,7 @@ class SettingsRepository(context: Context) {
                 selectedModelId = prefs[Keys.SELECTED_MODEL_ID]
                     ?.takeIf { it.isNotBlank() }
                     ?: provider.defaultModelId,
+                showThinking = prefs[Keys.SHOW_THINKING] ?: CodeveanSettings.DEFAULT_SHOW_THINKING,
                 activeWorkspaceId = prefs[Keys.ACTIVE_WORKSPACE_ID],
                 accessoryPairedSymbols = prefs[Keys.ACCESSORY_PAIRED_SYMBOLS] ?: true,
                 accessoryQuickOperators = prefs[Keys.ACCESSORY_QUICK_OPERATORS] ?: true,
@@ -174,6 +178,10 @@ class SettingsRepository(context: Context) {
         if (cleaned.isNotEmpty()) {
             dataStore.edit { it[Keys.SELECTED_MODEL_ID] = cleaned }
         }
+    }
+
+    suspend fun setShowThinking(enabled: Boolean) {
+        dataStore.edit { it[Keys.SHOW_THINKING] = enabled }
     }
 
     suspend fun setActiveWorkspaceId(workspaceId: String?) {

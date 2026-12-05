@@ -3,15 +3,19 @@ package com.example.feature.projects
 import com.example.core.data.local.ProjectDao
 import com.example.core.data.local.ProjectEntity
 import com.example.core.data.workspace.WorkspaceFileManager
+import com.example.core.data.workspace.ZipArchiveManager
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.withContext
 import java.io.File
+import java.io.InputStream
 import java.io.OutputStream
 import java.util.UUID
 import java.util.concurrent.TimeUnit
 
 /**
- * Abstraction for project persistence, local workspace file creation, deletion, and ZIP export.
+ * Abstraction for project persistence, local workspace file creation, deletion, and ZIP export/import.
  */
 interface ProjectsRepository {
     fun observeAllProjects(): Flow<List<WorkspaceProject>>
@@ -31,6 +35,9 @@ interface ProjectsRepository {
     suspend fun markProjectOpened(projectId: String)
     suspend fun deleteProject(project: WorkspaceProject)
     suspend fun exportProjectToZip(project: WorkspaceProject, outputStream: OutputStream): Int
+    suspend fun renameProject(projectId: String, newName: String)
+    suspend fun duplicateProject(project: WorkspaceProject): WorkspaceProject
+    suspend fun importProjectFromZip(displayName: String, zipInputStream: InputStream): WorkspaceProject
 }
 
 /**
@@ -138,10 +145,102 @@ class LocalProjectsRepository(
         project: WorkspaceProject,
         outputStream: OutputStream
     ): Int {
-        return workspaceFileManager.exportWorkspaceToZip(
-            projectDir = File(project.workspacePath),
+        return ZipArchiveManager.exportWorkspaceToStream(
+            workspaceDir = File(project.workspacePath),
             outputStream = outputStream
+        ).getOrThrow()
+    }
+
+    override suspend fun renameProject(projectId: String, newName: String) {
+        val trimmed = newName.trim()
+        require(trimmed.isNotEmpty()) { "Project name cannot be empty." }
+        projectDao.updateName(
+            id = projectId,
+            name = trimmed
         )
+    }
+
+    override suspend fun duplicateProject(project: WorkspaceProject): WorkspaceProject =
+        withContext(Dispatchers.IO) {
+            val copyName = "${project.name} (Copy)"
+            val destDir = workspaceFileManager.allocateWorkspaceDirectory(copyName)
+            val srcDir = File(project.workspacePath)
+            if (srcDir.exists() && srcDir.isDirectory) {
+                srcDir.copyRecursively(destDir, overwrite = true)
+            }
+            val now = System.currentTimeMillis()
+            val entity = ProjectEntity(
+                id = UUID.randomUUID().toString(),
+                name = copyName,
+                templateId = project.template.name,
+                source = ProjectSource.LOCAL.name,
+                branch = project.branch.ifBlank { "main" },
+                remoteSlug = null,
+                workspacePath = destDir.absolutePath,
+                createdAt = now,
+                lastOpenedAt = now,
+                isOfflineReady = true,
+                gitStatusSymbol = null
+            )
+            projectDao.insert(entity)
+            entity.toDomain()
+        }
+
+    override suspend fun importProjectFromZip(
+        displayName: String,
+        zipInputStream: InputStream
+    ): WorkspaceProject = withContext(Dispatchers.IO) {
+        val cleanName = displayName.trim().removeSuffix(".zip").ifBlank { "Imported Workspace" }
+        val destDir = workspaceFileManager.allocateWorkspaceDirectory(cleanName)
+        try {
+            ZipArchiveManager.importZipFromStream(
+                inputStream = zipInputStream,
+                targetWorkspaceDir = destDir
+            ).getOrThrow()
+
+            val detectedTemplate = detectTemplateFromDirectory(destDir)
+            val now = System.currentTimeMillis()
+            val entity = ProjectEntity(
+                id = UUID.randomUUID().toString(),
+                name = cleanName,
+                templateId = detectedTemplate.name,
+                source = ProjectSource.LOCAL.name,
+                branch = "main",
+                remoteSlug = null,
+                workspacePath = destDir.absolutePath,
+                createdAt = now,
+                lastOpenedAt = now,
+                isOfflineReady = true,
+                gitStatusSymbol = null
+            )
+            projectDao.insert(entity)
+            entity.toDomain()
+        } catch (t: Throwable) {
+            runCatching { destDir.deleteRecursively() }
+            throw t
+        }
+    }
+
+    private fun detectTemplateFromDirectory(dir: File): LanguageTemplate {
+        var hasKt = false
+        var hasHtml = false
+        var hasPy = false
+        var hasC = false
+        dir.walkTopDown().filter { it.isFile }.forEach { file ->
+            when (file.extension.lowercase()) {
+                "kt", "kts" -> hasKt = true
+                "html", "htm" -> hasHtml = true
+                "py" -> hasPy = true
+                "c", "h" -> hasC = true
+            }
+        }
+        return when {
+            hasKt -> LanguageTemplate.KOTLIN_ANDROID
+            hasHtml -> LanguageTemplate.WEB
+            hasPy -> LanguageTemplate.PYTHON
+            hasC -> LanguageTemplate.C
+            else -> LanguageTemplate.KOTLIN_ANDROID
+        }
     }
 
     private fun ProjectEntity.toDomain(): WorkspaceProject = WorkspaceProject(

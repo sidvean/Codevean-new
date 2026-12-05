@@ -37,6 +37,9 @@ interface ProjectDao {
     @Query("UPDATE projects SET last_opened_at = :timestamp WHERE id = :id")
     suspend fun updateLastOpened(id: String, timestamp: Long)
 
+    @Query("UPDATE projects SET name = :name WHERE id = :id")
+    suspend fun updateName(id: String, name: String)
+
     @Query("UPDATE projects SET branch = :branch WHERE id = :id")
     suspend fun updateBranch(id: String, branch: String)
 
@@ -105,4 +108,57 @@ interface IssueDao {
 
     @Query("DELETE FROM issues WHERE id = :issueId")
     suspend fun deleteById(issueId: String)
+}
+
+@Dao
+interface TerminalCommandDao {
+
+    @Query("SELECT * FROM terminal_commands WHERE project_id = :projectId ORDER BY executed_at DESC LIMIT 40")
+    fun observeByProject(projectId: String): Flow<List<TerminalCommandEntity>>
+
+    @Query("SELECT * FROM terminal_commands WHERE project_id = :projectId AND is_preset = 0 ORDER BY executed_at DESC LIMIT 20")
+    fun observeRecentByProject(projectId: String): Flow<List<TerminalCommandEntity>>
+
+    @Query("SELECT * FROM terminal_commands WHERE (project_id = :projectId OR project_id = '*') AND is_preset = 1 ORDER BY executed_at ASC")
+    fun observePresetsForProject(projectId: String): Flow<List<TerminalCommandEntity>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insert(command: TerminalCommandEntity)
+
+    @Query(
+        """
+        DELETE FROM terminal_commands
+        WHERE project_id = :projectId
+          AND is_preset = 0
+          AND id NOT IN (
+              SELECT id FROM terminal_commands
+              WHERE project_id = :projectId AND is_preset = 0
+              ORDER BY executed_at DESC
+              LIMIT 20
+          )
+        """
+    )
+    suspend fun pruneOldNonPinned(projectId: String)
+
+    @Query("DELETE FROM terminal_commands WHERE id = :id")
+    suspend fun deleteById(id: String)
+}
+
+@Dao
+interface WorkspaceCheckpointDao {
+
+    @Query("SELECT * FROM workspace_checkpoints WHERE project_id = :projectId ORDER BY created_at DESC")
+    fun observeByProject(projectId: String): Flow<List<WorkspaceCheckpointEntity>>
+
+    @Query("SELECT * FROM workspace_checkpoints WHERE project_id = :projectId ORDER BY created_at DESC")
+    suspend fun getByProjectOnce(projectId: String): List<WorkspaceCheckpointEntity>
+
+    @Query("SELECT * FROM workspace_checkpoints WHERE id = :id LIMIT 1")
+    suspend fun getById(id: String): WorkspaceCheckpointEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insert(checkpoint: WorkspaceCheckpointEntity)
+
+    @Query("DELETE FROM workspace_checkpoints WHERE id = :id")
+    suspend fun deleteById(id: String)
 }

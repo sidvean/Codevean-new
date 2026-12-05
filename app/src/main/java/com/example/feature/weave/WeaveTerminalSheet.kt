@@ -3,6 +3,7 @@ package com.example.feature.weave
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -20,6 +21,8 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
@@ -27,6 +30,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.rounded.Send
+import androidx.compose.material.icons.outlined.CloudQueue
 import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -49,11 +53,13 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
 import com.example.core.designsystem.HairlineDivider
 import com.example.core.designsystem.LocalCodeveanColors
+import com.example.core.designsystem.PrimaryPillButton
 import com.example.core.designsystem.RedDotIndicator
 import com.example.core.designsystem.RobotoMonoFontFamily
 import com.example.core.designsystem.SecondaryPillButton
@@ -71,10 +77,21 @@ fun WeaveTerminalSheet(
     shellHistory: List<TerminalLine>,
     buildLogs: List<TerminalLine>,
     diagnostics: List<CodeDiagnostic>,
+    isGitHubConnected: Boolean = false,
+    gitHubUserLogin: String? = null,
+    linkedRepoSlug: String? = null,
+    isTermuxReady: Boolean = false,
+    isStartingCodespace: Boolean = false,
+    recentCommands: List<String> = emptyList(),
+    presetCommands: List<String> = emptyList(),
     onDismiss: () -> Unit,
     onSelectTab: (WeaveTerminalTab) -> Unit,
     onShellInputChanged: (String) -> Unit,
     onSubmitShellCommand: () -> Unit,
+    onRunQuickCommand: (String) -> Unit = {},
+    onSaveCurrentAsPreset: () -> Unit = {},
+    onFixProblemWithCore: (CodeDiagnostic) -> Unit = {},
+    onOpenCloudShell: () -> Unit = {},
     onRunCheckClick: () -> Unit,
     onJumpToFileLine: (String, Int) -> Unit
 ) {
@@ -164,7 +181,8 @@ fun WeaveTerminalSheet(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(min = 210.dp, max = 300.dp)
+                    .weight(1f, fill = false)
+                    .heightIn(min = 120.dp, max = 300.dp)
                     .clip(RoundedCornerShape(10.dp))
                     .background(colors.canvas)
                     .border(1.dp, colors.hairline, RoundedCornerShape(10.dp))
@@ -192,7 +210,59 @@ fun WeaveTerminalSheet(
 
                         Spacer(modifier = Modifier.height(8.dp))
                         HairlineDivider()
-                        Spacer(modifier = Modifier.height(8.dp))
+                        Spacer(modifier = Modifier.height(6.dp))
+
+                        // Quick command presets & recent history chips
+                        val combinedChips = (presetCommands + recentCommands).distinct().take(10)
+                        if (combinedChips.isNotEmpty() || shellInput.isNotBlank()) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState())
+                                    .padding(bottom = 6.dp),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                combinedChips.forEach { cmd ->
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(CircleShape)
+                                            .background(colors.surface)
+                                            .border(1.dp, colors.hairline, CircleShape)
+                                            .clickable(role = Role.Button) { onRunQuickCommand(cmd) }
+                                            .padding(horizontal = 10.dp, vertical = 4.dp)
+                                            .testTag("terminal_quick_chip_$cmd")
+                                    ) {
+                                        Text(
+                                            text = cmd,
+                                            style = MaterialTheme.typography.labelSmall.copy(
+                                                fontFamily = RobotoMonoFontFamily,
+                                                fontSize = 11.sp
+                                            ),
+                                            color = colors.textSecondary,
+                                            maxLines = 1
+                                        )
+                                    }
+                                }
+                                if (shellInput.isNotBlank()) {
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(CircleShape)
+                                            .background(colors.surfaceElevated)
+                                            .border(1.dp, colors.hairline, CircleShape)
+                                            .clickable(role = Role.Button, onClick = onSaveCurrentAsPreset)
+                                            .padding(horizontal = 10.dp, vertical = 4.dp)
+                                            .testTag("terminal_save_preset_chip")
+                                    ) {
+                                        Text(
+                                            text = "+ Preset",
+                                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+                                            color = colors.textPrimary
+                                        )
+                                    }
+                                }
+                            }
+                        }
 
                         // Interactive local shell prompt
                         Row(
@@ -226,7 +296,7 @@ fun WeaveTerminalSheet(
                                     Box {
                                         if (shellInput.isEmpty()) {
                                             Text(
-                                                text = "ls, cat MainScreen.kt, check, help",
+                                                text = "ls, check, cloud, help",
                                                 style = MaterialTheme.typography.bodySmall.copy(
                                                     fontFamily = RobotoMonoFontFamily
                                                 ),
@@ -351,6 +421,34 @@ fun WeaveTerminalSheet(
                                                 textDecoration = TextDecoration.Underline
                                             )
                                         }
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Box(
+                                            modifier = Modifier
+                                                .clip(CircleShape)
+                                                .background(colors.surface)
+                                                .border(1.dp, colors.hairline, CircleShape)
+                                                .clickable(role = Role.Button) {
+                                                    onFixProblemWithCore(diag)
+                                                }
+                                                .padding(horizontal = 10.dp, vertical = 5.dp)
+                                                .testTag("problem_fix_with_core_${diag.line}")
+                                        ) {
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                            ) {
+                                                RedDotIndicator(size = 5.dp)
+                                                Text(
+                                                    text = "Fix",
+                                                    style = MaterialTheme.typography.labelSmall.copy(
+                                                        fontWeight = FontWeight.SemiBold,
+                                                        fontSize = 11.sp
+                                                    ),
+                                                    color = colors.textPrimary
+                                                )
+                                            }
+                                        }
+                                        Spacer(modifier = Modifier.width(4.dp))
                                         Icon(
                                             imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
                                             contentDescription = null,
@@ -367,19 +465,70 @@ fun WeaveTerminalSheet(
 
             Spacer(modifier = Modifier.height(14.dp))
 
-            // Footer row: ● Offline local | Run check button
+            // Live runtime status + quick actions (Cloud Shell + Run check)
+            val runtimeStatusLabel = when {
+                isGitHubConnected && !linkedRepoSlug.isNullOrBlank() ->
+                    "Cloud Shell ready · $linkedRepoSlug"
+                isGitHubConnected && !gitHubUserLogin.isNullOrBlank() ->
+                    "GitHub @$gitHubUserLogin · Select repo for Cloud Shell"
+                isGitHubConnected ->
+                    "GitHub connected · Select repo for Cloud Shell"
+                isTermuxReady ->
+                    "Termux bridge ready · Local shell"
+                else ->
+                    stringResource(R.string.weave_offline_local_label)
+            }
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    RedDotIndicator(size = 6.dp)
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text(
-                        text = stringResource(R.string.weave_offline_local_label),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = colors.textMuted
+                RedDotIndicator(size = 6.dp)
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    text = runtimeStatusLabel,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (isGitHubConnected) colors.textPrimary else colors.textMuted,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+            }
+
+            Spacer(modifier = Modifier.height(10.dp))
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                if (isGitHubConnected) {
+                    PrimaryPillButton(
+                        text = if (isStartingCodespace) {
+                            stringResource(R.string.tools_github_starting_cloud_shell)
+                        } else {
+                            stringResource(R.string.weave_terminal_cloud_shell_cta)
+                        },
+                        onClick = {
+                            onDismiss()
+                            onOpenCloudShell()
+                        },
+                        enabled = !isStartingCodespace,
+                        leadingIcon = Icons.Outlined.CloudQueue,
+                        minHeight = 42.dp,
+                        modifier = Modifier.weight(1f),
+                        testTag = "terminal_cloud_shell_button"
+                    )
+                } else {
+                    SecondaryPillButton(
+                        text = stringResource(R.string.weave_terminal_cloud_shell_cta),
+                        onClick = {
+                            onDismiss()
+                            onOpenCloudShell()
+                        },
+                        leadingIcon = Icons.Outlined.CloudQueue,
+                        minHeight = 42.dp,
+                        modifier = Modifier.weight(1f),
+                        testTag = "terminal_cloud_shell_button"
                     )
                 }
                 SecondaryPillButton(
@@ -389,6 +538,7 @@ fun WeaveTerminalSheet(
                         onRunCheckClick()
                     },
                     minHeight = 42.dp,
+                    modifier = Modifier.weight(1f),
                     testTag = "terminal_run_check_button"
                 )
             }

@@ -213,21 +213,30 @@ fun ToolsScreen(
                     "${uiState.selectedAiProvider.shortLabel} · Add API key"
                 }
                 val issuesSubtitle = "${uiState.openIssuesCount} open · linked to files"
+                val githubLogin = uiState.github.gitHubUserLogin
                 val githubSubtitle = when {
                     uiState.github.isLinkedToGitHub && uiState.github.hasGitHubToken ->
-                        "${uiState.github.currentBranch} · ${uiState.github.latestBuild.statusLabel.lowercase()}"
+                        "${uiState.github.repoSlug} · ${uiState.github.currentBranch}"
+                    uiState.github.hasGitHubToken && !githubLogin.isNullOrBlank() ->
+                        "@$githubLogin connected · link a repository"
                     uiState.github.hasGitHubToken ->
-                        "PAT saved · link workspace to GitHub"
+                        "GitHub connected · link workspace to a repo"
                     else ->
-                        "${uiState.github.currentBranch} · connect GitHub PAT"
+                        "${uiState.github.currentBranch} · connect GitHub"
                 }
                 val runtimeSubtitle = when {
+                    uiState.github.hasGitHubToken && uiState.github.isLinkedToGitHub ->
+                        "Cloud Shell ready · ${uiState.github.repoSlug}"
+                    uiState.github.hasGitHubToken && !githubLogin.isNullOrBlank() ->
+                        "GitHub @$githubLogin · Select repo for Cloud Shell"
+                    uiState.github.hasGitHubToken ->
+                        "GitHub connected · Select repo for Cloud Shell"
                     uiState.isTermuxInstalled && uiState.hasTermuxPermission ->
-                        "Termux ready · GitHub Codespaces Cloud Shell"
+                        "Termux ready · Local workspace"
                     uiState.isTermuxInstalled ->
-                        "Termux installed (grant RUN_COMMAND) · Codespaces"
+                        "Termux installed (grant RUN_COMMAND) · Local"
                     else ->
-                        "Offline local · GitHub Codespaces Cloud Shell"
+                        "Offline local · Connect GitHub for Cloud Shell"
                 }
 
                 LazyColumn(
@@ -393,18 +402,17 @@ fun ToolsScreen(
             hasTermuxPermission = uiState.hasTermuxPermission,
             isLinkedToGitHub = uiState.github.isLinkedToGitHub,
             hasGitHubToken = uiState.github.hasGitHubToken,
+            gitHubUserLogin = uiState.github.gitHubUserLogin,
+            linkedRepoSlug = uiState.github.repoSlug.takeIf { uiState.github.isLinkedToGitHub },
             isStartingCodespace = uiState.github.isStartingCodespace,
+            codespacePhaseLabel = uiState.github.codespacePhaseLabel,
+            activeCodespaceName = uiState.github.codespaceSession?.name,
+            isStoppingCodespace = uiState.github.isStoppingCodespace,
+            errorBanner = uiState.github.errorBanner,
             onOpenCloudShell = onOpenCloudShell,
+            onStopCodespace = onStopCodespace,
+            onOpenGitHubBuilds = onOpenGitHubBuilds,
             onDismiss = onDismissExecutionRuntime
-        )
-    }
-
-    val activeSession = uiState.github.codespaceSession
-    if (uiState.github.isCloudShellSheetVisible && activeSession != null) {
-        CloudShellWebViewSheet(
-            session = activeSession,
-            onDismiss = onDismissCloudShell,
-            onStopCodespace = onStopCodespace
         )
     }
 }
@@ -586,8 +594,16 @@ private fun ExecutionRuntimeInfoSheet(
     hasTermuxPermission: Boolean,
     isLinkedToGitHub: Boolean,
     hasGitHubToken: Boolean,
+    gitHubUserLogin: String?,
+    linkedRepoSlug: String?,
     isStartingCodespace: Boolean,
+    codespacePhaseLabel: String?,
+    activeCodespaceName: String?,
+    isStoppingCodespace: Boolean,
+    errorBanner: String?,
     onOpenCloudShell: () -> Unit,
+    onStopCodespace: (String) -> Unit,
+    onOpenGitHubBuilds: () -> Unit,
     onDismiss: () -> Unit
 ) {
     val colors = LocalCodeveanColors.current
@@ -604,6 +620,28 @@ private fun ExecutionRuntimeInfoSheet(
             ExecutionRuntimeManager.TERMUX_SETUP_TIP
         else ->
             "Optional: install Termux from F-Droid/GitHub to run native C, Python, and shell commands on device."
+    }
+    val cloudBadge = when {
+        !activeCodespaceName.isNullOrBlank() -> "RUNNING"
+        hasGitHubToken && isLinkedToGitHub -> "READY"
+        hasGitHubToken -> "SELECT REPO"
+        else -> "SIGN IN"
+    }
+    val cloudDesc = when {
+        hasGitHubToken && !linkedRepoSlug.isNullOrBlank() ->
+            "Connected to $linkedRepoSlug. Tap Open Cloud Shell to start or resume a GitHub Codespaces terminal."
+        hasGitHubToken -> {
+            val handle = gitHubUserLogin?.let { "@$it" } ?: "GitHub"
+            "Signed in as $handle. Select a GitHub repository below to start an interactive Codespaces Cloud Shell."
+        }
+        else ->
+            stringResource(R.string.tools_runtime_cloud_desc)
+    }
+    val cloudButtonLabel = when {
+        isStartingCodespace -> codespacePhaseLabel ?: stringResource(R.string.tools_github_starting_cloud_shell)
+        hasGitHubToken && isLinkedToGitHub -> stringResource(R.string.tools_github_open_cloud_shell)
+        hasGitHubToken -> stringResource(R.string.tools_runtime_select_repo_cloud_shell)
+        else -> stringResource(R.string.tools_runtime_connect_github_cloud_shell)
     }
 
     ModalBottomSheet(
@@ -648,18 +686,36 @@ private fun ExecutionRuntimeInfoSheet(
             )
             Spacer(modifier = Modifier.height(16.dp))
 
+            if (!errorBanner.isNullOrBlank()) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(colors.canvas)
+                        .border(1.dp, colors.error.copy(alpha = 0.6f), RoundedCornerShape(10.dp))
+                        .padding(12.dp)
+                ) {
+                    Text(
+                        text = errorBanner,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.error
+                    )
+                }
+                Spacer(modifier = Modifier.height(10.dp))
+            }
+
             RuntimeModeInfoCard(
-                title = stringResource(R.string.tools_runtime_local_title),
-                badge = "ACTIVE",
-                isActive = true,
-                description = stringResource(R.string.tools_runtime_local_desc)
+                title = stringResource(R.string.tools_runtime_cloud_title),
+                badge = cloudBadge,
+                isActive = hasGitHubToken,
+                description = cloudDesc
             )
             Spacer(modifier = Modifier.height(10.dp))
             RuntimeModeInfoCard(
-                title = stringResource(R.string.tools_runtime_cloud_title),
-                badge = if (isLinkedToGitHub && hasGitHubToken) "READY" else "LINK REPO",
-                isActive = isLinkedToGitHub && hasGitHubToken,
-                description = stringResource(R.string.tools_runtime_cloud_desc)
+                title = stringResource(R.string.tools_runtime_local_title),
+                badge = if (hasGitHubToken && isLinkedToGitHub) "AVAILABLE" else "ACTIVE",
+                isActive = !(hasGitHubToken && isLinkedToGitHub),
+                description = stringResource(R.string.tools_runtime_local_desc)
             )
             Spacer(modifier = Modifier.height(10.dp))
             RuntimeModeInfoCard(
@@ -670,16 +726,33 @@ private fun ExecutionRuntimeInfoSheet(
             )
             Spacer(modifier = Modifier.height(18.dp))
             PrimaryPillButton(
-                text = if (isStartingCodespace) {
-                    stringResource(R.string.tools_github_starting_cloud_shell)
-                } else {
-                    stringResource(R.string.tools_github_open_cloud_shell)
+                text = cloudButtonLabel,
+                onClick = {
+                    if (hasGitHubToken) {
+                        onOpenCloudShell()
+                    } else {
+                        onDismiss()
+                        onOpenGitHubBuilds()
+                    }
                 },
-                onClick = onOpenCloudShell,
                 enabled = !isStartingCodespace,
                 modifier = Modifier.fillMaxWidth(),
                 testTag = "tools_runtime_open_cloud_shell"
             )
+            if (!activeCodespaceName.isNullOrBlank()) {
+                Spacer(modifier = Modifier.height(10.dp))
+                SecondaryPillButton(
+                    text = if (isStoppingCodespace) {
+                        stringResource(R.string.cloud_shell_stopping_container)
+                    } else {
+                        stringResource(R.string.cloud_shell_stop_container)
+                    },
+                    onClick = { onStopCodespace(activeCodespaceName) },
+                    enabled = !isStoppingCodespace,
+                    modifier = Modifier.fillMaxWidth(),
+                    testTag = "tools_runtime_stop_codespace"
+                )
+            }
             Spacer(modifier = Modifier.height(10.dp))
             SecondaryPillButton(
                 text = stringResource(R.string.core_done_cta),

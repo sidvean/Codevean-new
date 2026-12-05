@@ -13,10 +13,13 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -26,15 +29,13 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.ContentCopy
-import androidx.compose.material.icons.outlined.ErrorOutline
-import androidx.compose.material.icons.outlined.Info
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -62,6 +63,7 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
@@ -70,10 +72,26 @@ import androidx.compose.ui.viewinterop.AndroidView
 import com.example.R
 import com.example.core.designsystem.CodeveanColors
 import com.example.core.designsystem.HairlineDivider
+import com.example.core.designsystem.InterFontFamily
 import com.example.core.designsystem.LocalCodeveanColors
-import com.example.core.designsystem.RedDotIndicator
 import com.example.core.designsystem.RobotoMonoFontFamily
+import kotlinx.coroutines.delay
 import org.json.JSONObject
+
+// Carbon + Red Dot rich typography & semantic highlight palette
+private val BodyParagraphColor = Color(0xFFE4E4E7)
+private val BulletDescriptionColor = Color(0xFFD4D4D8)
+private val InlineCodeBgColor = Color(0xFF1C1C1F)
+private val CodeCardBodyBgColor = Color(0xFF111113)
+private val CodeCommentColor = Color(0xFF71717A)
+
+private val SemanticBlue = Color(0xFF7DD3FC)
+private val SemanticGreen = Color(0xFF4ADE80)
+private val SemanticAmber = Color(0xFFFBBF24)
+private val SemanticRed = Color(0xFFFF4D5E)
+private val SemanticPurple = Color(0xFFC084FC)
+private val HighlightTextColor = Color(0xFFFDE68A)
+private val HighlightBgColor = Color(0xFF292211)
 
 enum class CalloutTone {
     INFO,
@@ -114,15 +132,119 @@ sealed interface CoreBlock {
         val title: String?,
         val body: String
     ) : CoreBlock
-    data class MermaidBlock(val diagramCode: String) : CoreBlock
+    data class SvgBlock(
+        val svgCode: String,
+        val isPending: Boolean = false
+    ) : CoreBlock
+    data class MathBlock(val expression: String) : CoreBlock
+    data class MermaidBlock(
+        val diagramCode: String,
+        val isPending: Boolean = false
+    ) : CoreBlock
     data class ChartBlock(val spec: ChartSpec) : CoreBlock
     data class QuizBlock(val spec: QuizSpec) : CoreBlock
 }
 
 /**
+ * Strips semantic color tokens (`{blue:...}`, `{green:...}`, `{amber:...}`, `{red:...}`, `{purple:...}`)
+ * and `==...==` highlights into clean plain Markdown for clipboard copying, while keeping fenced code,
+ * display math (`$$...$$`), and inline code untouched.
+ */
+fun stripColorTokens(raw: String): String {
+    if (raw.isEmpty()) return raw
+    val out = StringBuilder(raw.length)
+    var i = 0
+    val len = raw.length
+    var inFencedCode = false
+    var inDisplayMath = false
+
+    while (i < len) {
+        // Toggle fenced code blocks at line start
+        val atLineStart = i == 0 || raw[i - 1] == '\n'
+        if (atLineStart && !inDisplayMath && raw.startsWith("```", i)) {
+            inFencedCode = !inFencedCode
+            val lineEnd = raw.indexOf('\n', i).let { if (it == -1) len else it + 1 }
+            out.append(raw, i, lineEnd)
+            i = lineEnd
+            continue
+        }
+        if (inFencedCode) {
+            out.append(raw[i])
+            i++
+            continue
+        }
+
+        // Preserve $$...$$ display math blocks verbatim
+        if (raw.startsWith("$$", i)) {
+            inDisplayMath = !inDisplayMath
+            out.append("$$")
+            i += 2
+            continue
+        }
+        if (inDisplayMath) {
+            out.append(raw[i])
+            i++
+            continue
+        }
+
+        // Preserve inline code `...` verbatim
+        if (raw[i] == '`') {
+            val end = raw.indexOf('`', i + 1)
+            if (end > i) {
+                out.append(raw, i, end + 1)
+                i = end + 1
+                continue
+            }
+        }
+
+        // Strip {color:...}
+        if (raw[i] == '{') {
+            val matchedTag = matchSemanticColorTag(raw, i)
+            if (matchedTag != null) {
+                val contentStart = i + matchedTag.prefixLength
+                val closing = findClosingBrace(raw, contentStart)
+                if (closing != -1) {
+                    out.append(stripColorTokensInline(raw.substring(contentStart, closing)))
+                    i = closing + 1
+                } else {
+                    out.append(stripColorTokensInline(raw.substring(contentStart)))
+                    i = len
+                }
+                continue
+            }
+            if (isIncompleteSemanticTagPrefix(raw, i)) {
+                break
+            }
+        }
+
+        // Strip ==...== highlights
+        if (raw.startsWith("==", i)) {
+            val closing = raw.indexOf("==", i + 2)
+            if (closing != -1) {
+                out.append(stripColorTokensInline(raw.substring(i + 2, closing)))
+                i = closing + 2
+            } else {
+                out.append(stripColorTokensInline(raw.substring(i + 2)))
+                i = len
+            }
+            continue
+        }
+
+        out.append(raw[i])
+        i++
+    }
+    return out.toString()
+}
+
+private fun stripColorTokensInline(text: String): String {
+    if (!text.contains('{') && !text.contains("==")) return text
+    return stripColorTokens(text)
+}
+
+/**
  * Parses an AI reply string into typed [CoreBlock] segments supporting rich Markdown,
- * tables, fenced code blocks, semantic callouts, Mermaid diagrams, Canvas charts, and MCQs.
- * Resilient to partial/streaming fenced blocks.
+ * tables, fenced code blocks, SVG diagrams, display math (`$$...$$`), styled callouts,
+ * Mermaid diagrams, Canvas charts, and MCQs. Fully resilient to partial/streaming SSE chunks.
  */
 fun parseCoreBlocks(rawText: String): List<CoreBlock> {
     if (rawText.isBlank()) return emptyList()
@@ -143,7 +265,7 @@ fun parseCoreBlocks(rawText: String): List<CoreBlock> {
         val line = lines[index]
         val trimmed = line.trim()
 
-        // Fenced blocks: ```mermaid, ```chart, ```quiz, or regular code fences
+        // 1. Fenced blocks: ```svg, ```mermaid, ```chart, ```quiz, or regular code fences
         if (trimmed.startsWith("```")) {
             val lang = trimmed.removePrefix("```").trim().lowercase()
             val fenceStart = index
@@ -162,10 +284,25 @@ fun parseCoreBlocks(rawText: String): List<CoreBlock> {
             val blockBody = contentLines.joinToString("\n").trim()
 
             when (lang) {
+                "svg" -> {
+                    flushMarkdown()
+                    if (closed && blockBody.contains("<svg", ignoreCase = true)) {
+                        blocks += CoreBlock.SvgBlock(svgCode = blockBody, isPending = false)
+                    } else if (!closed) {
+                        blocks += CoreBlock.SvgBlock(svgCode = "", isPending = true)
+                    } else if (blockBody.isNotEmpty()) {
+                        // Malformed closed svg fence without <svg> root — fall back to code card safely
+                        markdownBuffer.appendLine(lines[fenceStart])
+                        contentLines.forEach { markdownBuffer.appendLine(it) }
+                        markdownBuffer.appendLine("```")
+                    }
+                }
                 "mermaid" -> {
                     flushMarkdown()
-                    if (blockBody.isNotEmpty()) {
-                        blocks += CoreBlock.MermaidBlock(blockBody)
+                    if (closed && blockBody.isNotEmpty()) {
+                        blocks += CoreBlock.MermaidBlock(diagramCode = blockBody, isPending = false)
+                    } else if (!closed) {
+                        blocks += CoreBlock.MermaidBlock(diagramCode = blockBody, isPending = true)
                     }
                 }
                 "chart" -> {
@@ -173,7 +310,7 @@ fun parseCoreBlocks(rawText: String): List<CoreBlock> {
                     if (parsed != null) {
                         flushMarkdown()
                         blocks += CoreBlock.ChartBlock(parsed)
-                    } else {
+                    } else if (closed) {
                         for (i in fenceStart until index) {
                             markdownBuffer.appendLine(lines[i])
                         }
@@ -184,7 +321,7 @@ fun parseCoreBlocks(rawText: String): List<CoreBlock> {
                     if (parsed != null) {
                         flushMarkdown()
                         blocks += CoreBlock.QuizBlock(parsed)
-                    } else {
+                    } else if (closed) {
                         for (i in fenceStart until index) {
                             markdownBuffer.appendLine(lines[i])
                         }
@@ -200,30 +337,80 @@ fun parseCoreBlocks(rawText: String): List<CoreBlock> {
             continue
         }
 
-        // Semantic callout blocks: > [!INFO] / > [!PASS] / > [!ERROR] / > [!ALERT]
-        val calloutMatch = CALLOUT_PREFIX_REGEX.matchEntire(trimmed)
-        if (calloutMatch != null) {
-            flushMarkdown()
-            val tone = when (calloutMatch.groupValues[1].uppercase()) {
-                "PASS", "SUCCESS" -> CalloutTone.PASS
-                "ERROR", "DANGER" -> CalloutTone.ERROR
-                "ALERT", "WARNING" -> CalloutTone.ALERT
-                else -> CalloutTone.INFO
+        // 2. Display math blocks: $$ ... $$ (single-line or multi-line, streaming-safe)
+        if (trimmed.startsWith("$$")) {
+            val afterOpen = trimmed.removePrefix("$$")
+            val sameLineCloseIdx = afterOpen.indexOf("$$")
+            if (sameLineCloseIdx != -1) {
+                val expr = afterOpen.substring(0, sameLineCloseIdx).trim()
+                if (expr.isNotEmpty()) {
+                    flushMarkdown()
+                    blocks += CoreBlock.MathBlock(expr)
+                }
+                val trailing = afterOpen.substring(sameLineCloseIdx + 2).trim()
+                if (trailing.isNotEmpty()) {
+                    markdownBuffer.appendLine(trailing)
+                }
+                index++
+                continue
             }
+
+            flushMarkdown()
+            val mathLines = mutableListOf<String>()
+            if (afterOpen.trim().isNotEmpty()) {
+                mathLines += afterOpen.trim()
+            }
+            index++
+            while (index < lines.size) {
+                val curr = lines[index]
+                val currTrim = curr.trim()
+                val closeIdx = currTrim.indexOf("$$")
+                if (closeIdx != -1) {
+                    val beforeClose = currTrim.substring(0, closeIdx).trim()
+                    if (beforeClose.isNotEmpty()) mathLines += beforeClose
+                    val afterClose = currTrim.substring(closeIdx + 2).trim()
+                    if (afterClose.isNotEmpty()) markdownBuffer.appendLine(afterClose)
+                    index++
+                    break
+                }
+                mathLines += currTrim
+                index++
+            }
+            val expr = mathLines.joinToString("\n").trim()
+            if (expr.isNotEmpty()) {
+                blocks += CoreBlock.MathBlock(expr)
+            }
+            continue
+        }
+
+        // 3. Blockquotes & semantic callout cards (> [!INFO] / > [!WARNING] / > ...)
+        if (trimmed.startsWith(">")) {
+            flushMarkdown()
+            val calloutMatch = CALLOUT_PREFIX_REGEX.matchEntire(trimmed)
+            val explicitTag = calloutMatch?.groupValues?.getOrNull(1)?.uppercase()
             val bodyLines = mutableListOf<String>()
-            val firstLineRest = calloutMatch.groupValues[2].trim()
-            if (firstLineRest.isNotEmpty()) bodyLines += firstLineRest
+            if (calloutMatch != null) {
+                val firstLineRest = calloutMatch.groupValues[2].trim()
+                if (firstLineRest.isNotEmpty()) bodyLines += firstLineRest
+            } else {
+                val first = trimmed.removePrefix(">").trim()
+                if (first.isNotEmpty()) bodyLines += first
+            }
             index++
             while (index < lines.size && lines[index].trim().startsWith(">")) {
                 val continuation = lines[index].trim().removePrefix(">").trim()
-                if (continuation.isNotEmpty()) bodyLines += continuation
+                bodyLines += continuation
                 index++
             }
-            blocks += CoreBlock.CalloutBlock(
-                tone = tone,
-                title = null,
-                body = bodyLines.joinToString(" ")
-            )
+            val bodyText = bodyLines.joinToString("\n").trim()
+            if (bodyText.isNotEmpty() || explicitTag != null) {
+                val (tone, title) = resolveCalloutToneAndTitle(explicitTag, bodyText)
+                blocks += CoreBlock.CalloutBlock(
+                    tone = tone,
+                    title = title,
+                    body = bodyText
+                )
+            }
             continue
         }
 
@@ -236,6 +423,34 @@ fun parseCoreBlocks(rawText: String): List<CoreBlock> {
 }
 
 private val CALLOUT_PREFIX_REGEX = Regex("^>\\s*\\[!([A-Za-z]+)]\\s*(.*)$")
+
+private fun resolveCalloutToneAndTitle(
+    explicitTag: String?,
+    bodyText: String
+): Pair<CalloutTone, String?> {
+    if (explicitTag != null) {
+        return when (explicitTag) {
+            "PASS", "SUCCESS", "TIP", "EXAMPLE" -> CalloutTone.PASS to explicitTag
+            "ERROR", "DANGER" -> CalloutTone.ERROR to explicitTag
+            "ALERT", "WARNING", "NOTE", "CAUTION" -> CalloutTone.ALERT to explicitTag
+            else -> CalloutTone.INFO to explicitTag
+        }
+    }
+    val plainPrefix = stripColorTokens(bodyText).replace("*", "").trim().lowercase()
+    return when {
+        plainPrefix.startsWith("warning") ||
+            plainPrefix.startsWith("note") ||
+            plainPrefix.startsWith("caution") ||
+            plainPrefix.startsWith("important") ||
+            plainPrefix.startsWith("pitfall") -> CalloutTone.ALERT to null
+        plainPrefix.startsWith("example") ||
+            plainPrefix.startsWith("tip") ||
+            plainPrefix.startsWith("pro tip") ||
+            plainPrefix.startsWith("takeaway") -> CalloutTone.PASS to null
+        plainPrefix.startsWith("error") -> CalloutTone.ERROR to null
+        else -> CalloutTone.INFO to null
+    }
+}
 
 private fun parseChartSpec(rawJson: String): ChartSpec? = runCatching {
     val obj = JSONObject(rawJson)
@@ -287,14 +502,30 @@ fun CoreBlockList(
     val blocks = remember(rawMarkdown) { parseCoreBlocks(rawMarkdown) }
     Column(
         modifier = modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(10.dp)
+        verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         blocks.forEachIndexed { index, block ->
             when (block) {
-                is CoreBlock.MarkdownBlock -> MarkdownBlockView(block.markdown)
-                is CoreBlock.CalloutBlock -> CalloutBlockCard(block)
+                is CoreBlock.MarkdownBlock -> MarkdownBlockView(
+                    markdown = block.markdown,
+                    isFirstBlock = index == 0
+                )
+                is CoreBlock.CalloutBlock -> CalloutBlockCard(
+                    block = block,
+                    modifier = Modifier.testTag("core_callout_block_$index")
+                )
+                is CoreBlock.SvgBlock -> SvgBlockCard(
+                    svgCode = block.svgCode,
+                    isPending = block.isPending,
+                    modifier = Modifier.testTag("core_svg_block_$index")
+                )
+                is CoreBlock.MathBlock -> MathBlockCard(
+                    expression = block.expression,
+                    modifier = Modifier.testTag("core_math_block_$index")
+                )
                 is CoreBlock.MermaidBlock -> MermaidBlockCard(
                     code = block.diagramCode,
+                    isPending = block.isPending,
                     modifier = Modifier.testTag("core_mermaid_block_$index")
                 )
                 is CoreBlock.ChartBlock -> ChartBlockCard(
@@ -316,6 +547,7 @@ private sealed interface MarkdownElement {
     data class BulletItem(val marker: String, val text: String) : MarkdownElement
     data class CodeFence(val language: String, val code: String) : MarkdownElement
     data class Table(val headers: List<String>, val rows: List<List<String>>) : MarkdownElement
+    data object HorizontalRule : MarkdownElement
 }
 
 private fun splitMarkdownElements(markdown: String): List<MarkdownElement> {
@@ -344,6 +576,13 @@ private fun splitMarkdownElements(markdown: String): List<MarkdownElement> {
             continue
         }
 
+        // Horizontal rule (--- / ***)
+        if (HORIZONTAL_RULE_REGEX.matches(trimmed)) {
+            out += MarkdownElement.HorizontalRule
+            i++
+            continue
+        }
+
         // Pipe table (header + separator line)
         if (trimmed.startsWith("|") && i + 1 < lines.size && isTableSeparator(lines[i + 1])) {
             val headers = splitTableRow(trimmed)
@@ -357,18 +596,21 @@ private fun splitMarkdownElements(markdown: String): List<MarkdownElement> {
             continue
         }
 
-        // Heading
+        // Heading (# / ## / ###)
         if (trimmed.startsWith("#")) {
-            val level = trimmed.takeWhile { it == '#' }.length.coerceIn(1, 3)
-            val title = trimmed.drop(level).trim()
-            if (title.isNotEmpty()) out += MarkdownElement.Heading(level, title)
-            i++
-            continue
+            val hashes = trimmed.takeWhile { it == '#' }.length
+            if (hashes in 1..6 && (trimmed.length == hashes || trimmed[hashes] == ' ')) {
+                val level = hashes.coerceIn(1, 3)
+                val title = trimmed.drop(hashes).trim()
+                if (title.isNotEmpty()) out += MarkdownElement.Heading(level, title)
+                i++
+                continue
+            }
         }
 
         // Bullet or numbered list item
         val numberedMatch = NUMBERED_ITEM_REGEX.matchEntire(trimmed)
-        if (trimmed.startsWith("- ") || trimmed.startsWith("* ")) {
+        if (trimmed.startsWith("- ") || trimmed.startsWith("* ") || trimmed.startsWith("• ")) {
             out += MarkdownElement.BulletItem("•", trimmed.drop(2).trim())
             i++
             continue
@@ -384,8 +626,9 @@ private fun splitMarkdownElements(markdown: String): List<MarkdownElement> {
         while (i < lines.size) {
             val next = lines[i].trim()
             if (next.isEmpty() || next.startsWith("```") || next.startsWith("#") ||
-                next.startsWith("- ") || next.startsWith("* ") ||
-                next.startsWith("|") || NUMBERED_ITEM_REGEX.matches(next)
+                next.startsWith("- ") || next.startsWith("* ") || next.startsWith("• ") ||
+                next.startsWith("|") || HORIZONTAL_RULE_REGEX.matches(next) ||
+                NUMBERED_ITEM_REGEX.matches(next)
             ) {
                 break
             }
@@ -398,6 +641,7 @@ private fun splitMarkdownElements(markdown: String): List<MarkdownElement> {
 }
 
 private val NUMBERED_ITEM_REGEX = Regex("^(\\d+)\\.\\s+(.*)$")
+private val HORIZONTAL_RULE_REGEX = Regex("^([-*_])\\s*\\1\\s*\\1+$")
 
 private fun isTableSeparator(line: String): Boolean {
     val t = line.trim()
@@ -408,77 +652,230 @@ private fun splitTableRow(line: String): List<String> =
     line.trim().trim('|').split("|").map { it.trim() }
 
 @Composable
-private fun MarkdownBlockView(markdown: String) {
+private fun MarkdownBlockView(
+    markdown: String,
+    isFirstBlock: Boolean = false
+) {
     val colors = LocalCodeveanColors.current
     val elements = remember(markdown) { splitMarkdownElements(markdown) }
 
-    Column(
-        modifier = Modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(8.dp)
-    ) {
-        elements.forEach { element ->
+    Column(modifier = Modifier.fillMaxWidth()) {
+        elements.forEachIndexed { idx, element ->
+            val isVeryFirst = isFirstBlock && idx == 0
+            val prev = elements.getOrNull(idx - 1)
             when (element) {
                 is MarkdownElement.Heading -> {
-                    val style = when (element.level) {
-                        1 -> MaterialTheme.typography.titleLarge
-                        2 -> MaterialTheme.typography.titleMedium
-                        else -> MaterialTheme.typography.titleSmall
+                    when (element.level) {
+                        1 -> {
+                            if (!isVeryFirst) Spacer(modifier = Modifier.height(20.dp))
+                            Text(
+                                text = formatInlineRichText(element.text, colors, defaultColor = colors.textPrimary, defaultBold = true),
+                                style = TextStyle(
+                                    fontFamily = InterFontFamily,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 19.sp,
+                                    lineHeight = 25.sp,
+                                    letterSpacing = (-0.3).sp
+                                ),
+                                color = colors.textPrimary
+                            )
+                            Spacer(modifier = Modifier.height(8.dp))
+                        }
+                        2 -> {
+                            if (!isVeryFirst) {
+                                Spacer(modifier = Modifier.height(20.dp))
+                                HairlineDivider()
+                                Spacer(modifier = Modifier.height(14.dp))
+                            }
+                            Text(
+                                text = formatInlineRichText(element.text, colors, defaultColor = colors.textPrimary, defaultBold = true),
+                                style = TextStyle(
+                                    fontFamily = InterFontFamily,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 17.sp,
+                                    lineHeight = 23.sp,
+                                    letterSpacing = (-0.2).sp
+                                ),
+                                color = colors.textPrimary
+                            )
+                            Spacer(modifier = Modifier.height(8.dp))
+                        }
+                        else -> {
+                            if (!isVeryFirst) Spacer(modifier = Modifier.height(14.dp))
+                            Text(
+                                text = formatInlineRichText(element.text, colors, defaultColor = colors.textPrimary, defaultBold = true),
+                                style = TextStyle(
+                                    fontFamily = InterFontFamily,
+                                    fontWeight = FontWeight.SemiBold,
+                                    fontSize = 15.5.sp,
+                                    lineHeight = 21.sp
+                                ),
+                                color = colors.textPrimary
+                            )
+                            Spacer(modifier = Modifier.height(6.dp))
+                        }
+                    }
+                }
+
+                is MarkdownElement.Paragraph -> {
+                    if (prev != null && prev !is MarkdownElement.Heading) {
+                        Spacer(modifier = Modifier.height(10.dp))
                     }
                     Text(
-                        text = formatInlineRichText(element.text, colors),
-                        style = style,
-                        color = colors.textPrimary
+                        text = formatInlineRichText(element.text, colors, defaultColor = BodyParagraphColor),
+                        style = TextStyle(
+                            fontFamily = InterFontFamily,
+                            fontWeight = FontWeight.Normal,
+                            fontSize = 15.sp,
+                            lineHeight = 23.sp
+                        ),
+                        color = BodyParagraphColor
                     )
                 }
-                is MarkdownElement.Paragraph -> {
-                    Text(
-                        text = formatInlineRichText(element.text, colors),
-                        style = MaterialTheme.typography.bodyLarge.copy(lineHeight = 22.sp),
-                        color = colors.textPrimary
-                    )
-                }
+
                 is MarkdownElement.BulletItem -> {
+                    if (prev != null && prev !is MarkdownElement.Heading) {
+                        Spacer(modifier = Modifier.height(if (prev is MarkdownElement.BulletItem) 6.dp else 10.dp))
+                    }
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.Top
                     ) {
                         Text(
                             text = element.marker,
-                            style = MaterialTheme.typography.bodyMedium,
+                            style = TextStyle(
+                                fontFamily = InterFontFamily,
+                                fontWeight = FontWeight.Medium,
+                                fontSize = 15.sp,
+                                lineHeight = 23.sp
+                            ),
                             color = colors.textMuted,
-                            modifier = Modifier.width(20.dp)
+                            modifier = Modifier.width(22.dp)
                         )
                         Text(
-                            text = formatInlineRichText(element.text, colors),
-                            style = MaterialTheme.typography.bodyLarge.copy(lineHeight = 22.sp),
-                            color = colors.textPrimary,
+                            text = formatInlineRichText(element.text, colors, defaultColor = BulletDescriptionColor),
+                            style = TextStyle(
+                                fontFamily = InterFontFamily,
+                                fontWeight = FontWeight.Normal,
+                                fontSize = 15.sp,
+                                lineHeight = 23.sp
+                            ),
+                            color = BulletDescriptionColor,
                             modifier = Modifier.weight(1f)
                         )
                     }
                 }
+
                 is MarkdownElement.CodeFence -> {
+                    if (prev != null && prev !is MarkdownElement.Heading) {
+                        Spacer(modifier = Modifier.height(12.dp))
+                    }
                     FencedCodeCard(language = element.language, code = element.code)
                 }
+
                 is MarkdownElement.Table -> {
+                    if (prev != null && prev !is MarkdownElement.Heading) {
+                        Spacer(modifier = Modifier.height(12.dp))
+                    }
                     CarbonMarkdownTable(headers = element.headers, rows = element.rows)
+                }
+
+                MarkdownElement.HorizontalRule -> {
+                    Spacer(modifier = Modifier.height(14.dp))
+                    HairlineDivider()
+                    Spacer(modifier = Modifier.height(14.dp))
                 }
             }
         }
     }
 }
 
+private data class SemanticColorTag(
+    val color: Color,
+    val fontWeight: FontWeight,
+    val prefixLength: Int
+)
+
+private val SEMANTIC_TAG_PREFIXES = listOf(
+    "{blue:" to (SemanticBlue to FontWeight.Medium),
+    "{green:" to (SemanticGreen to FontWeight.Medium),
+    "{amber:" to (SemanticAmber to FontWeight.Medium),
+    "{red:" to (SemanticRed to FontWeight.SemiBold),
+    "{purple:" to (SemanticPurple to FontWeight.Medium)
+)
+
+private fun matchSemanticColorTag(text: String, startIndex: Int): SemanticColorTag? {
+    for ((prefix, stylePair) in SEMANTIC_TAG_PREFIXES) {
+        if (text.regionMatches(startIndex, prefix, 0, prefix.length, ignoreCase = true)) {
+            return SemanticColorTag(
+                color = stylePair.first,
+                fontWeight = stylePair.second,
+                prefixLength = prefix.length
+            )
+        }
+    }
+    return null
+}
+
+private fun isIncompleteSemanticTagPrefix(text: String, startIndex: Int): Boolean {
+    val tail = text.substring(startIndex)
+    if (tail.length >= 9) return false
+    return SEMANTIC_TAG_PREFIXES.any { (prefix, _) ->
+        prefix.startsWith(tail, ignoreCase = true)
+    }
+}
+
+private fun findClosingBrace(text: String, fromIndex: Int): Int {
+    var depth = 0
+    for (idx in fromIndex until text.length) {
+        when (text[idx]) {
+            '{' -> depth++
+            '}' -> {
+                if (depth == 0) return idx
+                depth--
+            }
+        }
+    }
+    return -1
+}
+
 /**
- * Formats **bold**, *italic*, `code`, and semantic [PASS]/[ERROR]/[INFO]/[ALERT] badges
- * strictly using Carbon + Red Dot colors.
+ * Streaming-safe inline rich text parser supporting:
+ * - Semantic colors `{blue:...}`, `{green:...}`, `{amber:...}`, `{red:...}`, `{purple:...}`
+ * - Highlights `==...==`
+ * - Nested **bold** (`**{blue:Hypotenuse}**` and `{blue:**Hypotenuse**}`)
+ * - *italic* and compact inline `code` pills
+ * - Semantic status chips `[PASS]`, `[ERROR]`, `[INFO]`, `[ALERT]`
  */
-private fun formatInlineRichText(text: String, colors: CodeveanColors): AnnotatedString =
-    buildAnnotatedString {
-        var i = 0
-        while (i < text.length) {
-            // Semantic status tokens
-            val remaining = text.substring(i)
+internal fun formatInlineRichText(
+    text: String,
+    colors: CodeveanColors,
+    defaultColor: Color = BodyParagraphColor,
+    defaultBold: Boolean = false
+): AnnotatedString = buildAnnotatedString {
+    appendInlineRichText(
+        text = text,
+        colors = colors,
+        inheritedColor = null,
+        isBold = defaultBold,
+        defaultColor = defaultColor
+    )
+}
+
+private fun AnnotatedString.Builder.appendInlineRichText(
+    text: String,
+    colors: CodeveanColors,
+    inheritedColor: Color?,
+    isBold: Boolean,
+    defaultColor: Color
+) {
+    var i = 0
+    val len = text.length
+    while (i < len) {
+        // 1. Semantic status badges
+        if (text[i] == '[') {
             when {
-                remaining.startsWith("[PASS]") -> {
+                text.startsWith("[PASS]", i) -> {
                     withStyle(
                         SpanStyle(
                             color = colors.success,
@@ -490,7 +887,7 @@ private fun formatInlineRichText(text: String, colors: CodeveanColors): Annotate
                     i += 6
                     continue
                 }
-                remaining.startsWith("[ERROR]") -> {
+                text.startsWith("[ERROR]", i) -> {
                     withStyle(
                         SpanStyle(
                             color = colors.error,
@@ -502,7 +899,7 @@ private fun formatInlineRichText(text: String, colors: CodeveanColors): Annotate
                     i += 7
                     continue
                 }
-                remaining.startsWith("[INFO]") -> {
+                text.startsWith("[INFO]", i) -> {
                     withStyle(
                         SpanStyle(
                             color = colors.codeBlue,
@@ -514,7 +911,7 @@ private fun formatInlineRichText(text: String, colors: CodeveanColors): Annotate
                     i += 6
                     continue
                 }
-                remaining.startsWith("[ALERT]") -> {
+                text.startsWith("[ALERT]", i) -> {
                     withStyle(
                         SpanStyle(
                             color = colors.redDot,
@@ -527,54 +924,618 @@ private fun formatInlineRichText(text: String, colors: CodeveanColors): Annotate
                     continue
                 }
             }
+        }
 
-            // Inline code `...`
-            if (text[i] == '`') {
-                val end = text.indexOf('`', i + 1)
-                if (end > i + 1) {
-                    withStyle(
-                        SpanStyle(
-                            color = colors.codeBlue,
-                            background = colors.surface,
-                            fontFamily = RobotoMonoFontFamily,
-                            fontSize = 13.sp
-                        )
-                    ) {
-                        append(" ${text.substring(i + 1, end)} ")
-                    }
-                    i = end + 1
-                    continue
+        // 2. Semantic color tags: {blue:...}, {green:...}, {amber:...}, {red:...}, {purple:...}
+        if (text[i] == '{') {
+            val tag = matchSemanticColorTag(text, i)
+            if (tag != null) {
+                val contentStart = i + tag.prefixLength
+                val closing = findClosingBrace(text, contentStart)
+                val inner = if (closing != -1) {
+                    text.substring(contentStart, closing)
+                } else {
+                    // Streaming safety: style partial text cleanly without leaking raw `{blue:`
+                    text.substring(contentStart)
                 }
-            }
-
-            // Bold **...**
-            if (text.startsWith("**", i)) {
-                val end = text.indexOf("**", i + 2)
-                if (end > i + 2) {
-                    withStyle(SpanStyle(fontWeight = FontWeight.SemiBold, color = colors.textPrimary)) {
-                        append(text.substring(i + 2, end))
-                    }
-                    i = end + 2
-                    continue
+                val resolvedWeight = if (isBold) FontWeight.Bold else tag.fontWeight
+                withStyle(SpanStyle(color = tag.color, fontWeight = resolvedWeight)) {
+                    appendInlineRichText(
+                        text = inner,
+                        colors = colors,
+                        inheritedColor = tag.color,
+                        isBold = isBold,
+                        defaultColor = defaultColor
+                    )
                 }
+                i = if (closing != -1) closing + 1 else len
+                continue
             }
+            if (isIncompleteSemanticTagPrefix(text, i)) {
+                // Streaming safety: hold back trailing incomplete `{bl` until next SSE token arrives
+                break
+            }
+        }
 
-            // Italic *...*
-            if (text[i] == '*' && !text.startsWith("**", i)) {
-                val end = text.indexOf('*', i + 1)
-                if (end > i + 1) {
-                    withStyle(SpanStyle(fontStyle = FontStyle.Italic, color = colors.textSecondary)) {
-                        append(text.substring(i + 1, end))
-                    }
-                    i = end + 1
-                    continue
+        // 3. Highlight spans: ==...==
+        if (text.startsWith("==", i)) {
+            val closing = text.indexOf("==", i + 2)
+            val inner = if (closing != -1) {
+                text.substring(i + 2, closing)
+            } else {
+                // Streaming safety: render partial highlight without leaking `==`
+                text.substring(i + 2)
+            }
+            val resolvedWeight = if (isBold) FontWeight.Bold else FontWeight.Medium
+            withStyle(
+                SpanStyle(
+                    color = HighlightTextColor,
+                    background = HighlightBgColor,
+                    fontWeight = resolvedWeight
+                )
+            ) {
+                appendInlineRichText(
+                    text = inner,
+                    colors = colors,
+                    inheritedColor = HighlightTextColor,
+                    isBold = isBold,
+                    defaultColor = defaultColor
+                )
+            }
+            i = if (closing != -1) closing + 2 else len
+            continue
+        }
+
+        // 4. Inline code `...` — compact #1C1C1F pill with #A8C9FF Roboto Mono (no wide extra spaces)
+        if (text[i] == '`') {
+            val end = text.indexOf('`', i + 1)
+            if (end > i + 1) {
+                val codeText = text.substring(i + 1, end)
+                withStyle(
+                    SpanStyle(
+                        color = colors.codeBlue,
+                        background = InlineCodeBgColor,
+                        fontFamily = RobotoMonoFontFamily,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Normal
+                    )
+                ) {
+                    append("\u200A")
+                    append(codeText)
+                    append("\u200A")
                 }
+                i = end + 1
+                continue
+            } else if (end == -1 && i == len - 1) {
+                // Streaming safety: avoid flashing dangling trailing backtick
+                break
             }
+        }
 
-            append(text[i])
-            i++
+        // 5. Bold **...** (supports nesting with {color:...} and ==...==)
+        if (text.startsWith("**", i)) {
+            val end = text.indexOf("**", i + 2)
+            val inner = if (end > i + 2) {
+                text.substring(i + 2, end)
+            } else if (end == -1) {
+                // Streaming safety: render incomplete bold span without leaking `**`
+                text.substring(i + 2)
+            } else {
+                i += 2
+                continue
+            }
+            val boldColor = inheritedColor ?: colors.textPrimary
+            withStyle(SpanStyle(fontWeight = FontWeight.Bold, color = boldColor)) {
+                appendInlineRichText(
+                    text = inner,
+                    colors = colors,
+                    inheritedColor = inheritedColor,
+                    isBold = true,
+                    defaultColor = defaultColor
+                )
+            }
+            i = if (end > i + 2) end + 2 else len
+            continue
+        }
+
+        // 6. Italic *...*
+        if (text[i] == '*' && !text.startsWith("**", i)) {
+            val end = text.indexOf('*', i + 1)
+            if (end > i + 1) {
+                val inner = text.substring(i + 1, end)
+                withStyle(
+                    SpanStyle(
+                        fontStyle = FontStyle.Italic,
+                        color = inheritedColor ?: defaultColor
+                    )
+                ) {
+                    appendInlineRichText(
+                        text = inner,
+                        colors = colors,
+                        inheritedColor = inheritedColor,
+                        isBold = isBold,
+                        defaultColor = defaultColor
+                    )
+                }
+                i = end + 1
+                continue
+            }
+        }
+
+        append(text[i])
+        i++
+    }
+}
+
+// -----------------------------------------------------------------------------
+// New: SVG Diagram Block (```svg)
+// -----------------------------------------------------------------------------
+
+@Composable
+fun SvgBlockCard(
+    svgCode: String,
+    isPending: Boolean = false,
+    modifier: Modifier = Modifier
+) {
+    val colors = LocalCodeveanColors.current
+    val clipboard = LocalClipboardManager.current
+    var copied by remember(svgCode) { mutableStateOf(false) }
+    val shape = RoundedCornerShape(12.dp)
+
+    LaunchedEffect(copied) {
+        if (copied) {
+            delay(1_800L)
+            copied = false
         }
     }
+
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(shape)
+            .background(colors.surface)
+            .border(1.dp, colors.hairline, shape)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Text(
+                text = "DIAGRAM",
+                style = MaterialTheme.typography.labelSmall.copy(
+                    fontFamily = RobotoMonoFontFamily,
+                    letterSpacing = 0.8.sp
+                ),
+                color = colors.textMuted
+            )
+            if (!isPending && svgCode.isNotBlank()) {
+                Row(
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .clickable(role = Role.Button) {
+                            clipboard.setText(AnnotatedString(svgCode))
+                            copied = true
+                        }
+                        .padding(horizontal = 8.dp, vertical = 4.dp)
+                        .testTag("core_svg_copy_button"),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                ) {
+                    Icon(
+                        imageVector = if (copied) Icons.Rounded.Check else Icons.Outlined.ContentCopy,
+                        contentDescription = "Copy SVG",
+                        tint = if (copied) colors.success else colors.textMuted,
+                        modifier = Modifier.size(14.dp)
+                    )
+                    Text(
+                        text = if (copied) "Copied" else "Copy SVG",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (copied) colors.success else colors.textMuted
+                    )
+                }
+            }
+        }
+        HairlineDivider()
+
+        if (isPending || svgCode.isBlank()) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(140.dp)
+                    .padding(16.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = "Rendering diagram…",
+                    style = MaterialTheme.typography.bodySmall.copy(fontFamily = RobotoMonoFontFamily),
+                    color = colors.textMuted
+                )
+            }
+        } else {
+            val sanitizedSvg = remember(svgCode) { sanitizeSvgMarkup(svgCode) }
+            val aspectRatio = remember(sanitizedSvg) { extractSvgAspectRatio(sanitizedSvg) }
+            val html = remember(sanitizedSvg) { buildDarkSvgHtml(sanitizedSvg) }
+
+            BoxWithConstraints(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(16.dp)
+            ) {
+                val computedHeight = (maxWidth / aspectRatio).coerceIn(130.dp, 340.dp)
+                AndroidView(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(computedHeight),
+                    factory = { context ->
+                        WebView(context).apply {
+                            setBackgroundColor(AndroidColor.TRANSPARENT)
+                            isVerticalScrollBarEnabled = false
+                            isHorizontalScrollBarEnabled = false
+                            overScrollMode = WebView.OVER_SCROLL_NEVER
+                            settings.apply {
+                                javaScriptEnabled = false
+                                domStorageEnabled = false
+                                allowFileAccess = false
+                                allowContentAccess = false
+                                builtInZoomControls = false
+                                displayZoomControls = false
+                            }
+                            webViewClient = object : WebViewClient() {
+                                override fun shouldOverrideUrlLoading(
+                                    view: WebView?,
+                                    request: WebResourceRequest?
+                                ): Boolean = true
+                            }
+                            tag = html
+                            loadDataWithBaseURL(
+                                "https://codevean.local/",
+                                html,
+                                "text/html",
+                                "UTF-8",
+                                null
+                            )
+                        }
+                    },
+                    update = { webView ->
+                        if (webView.tag != html) {
+                            webView.tag = html
+                            webView.loadDataWithBaseURL(
+                                "https://codevean.local/",
+                                html,
+                                "text/html",
+                                "UTF-8",
+                                null
+                            )
+                        }
+                    }
+                )
+            }
+        }
+    }
+}
+
+private val SVG_SCRIPT_REGEX = Regex("<script\\b[^>]*>.*?</script>", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
+private val SVG_EVENT_HANDLER_REGEX = Regex("\\son[a-z]+\\s*=\\s*(\"[^\"]*\"|'[^']*'|[^\\s>]+)", RegexOption.IGNORE_CASE)
+private val SVG_VIEWBOX_REGEX = Regex("viewBox\\s*=\\s*[\"']\\s*[-\\d.]+\\s+[-\\d.]+\\s+([\\d.]+)\\s+([\\d.]+)\\s*[\"']", RegexOption.IGNORE_CASE)
+
+private fun sanitizeSvgMarkup(rawSvg: String): String =
+    rawSvg
+        .replace(SVG_SCRIPT_REGEX, "")
+        .replace(SVG_EVENT_HANDLER_REGEX, "")
+        .trim()
+
+private fun extractSvgAspectRatio(svg: String): Float {
+    val match = SVG_VIEWBOX_REGEX.find(svg) ?: return 360f / 220f
+    val w = match.groupValues.getOrNull(1)?.toFloatOrNull() ?: return 360f / 220f
+    val h = match.groupValues.getOrNull(2)?.toFloatOrNull() ?: return 360f / 220f
+    if (w <= 0f || h <= 0f) return 360f / 220f
+    return (w / h).coerceIn(0.6f, 2.8f)
+}
+
+private fun buildDarkSvgHtml(sanitizedSvg: String): String = """
+    <!DOCTYPE html>
+    <html>
+    <head>
+      <meta charset="UTF-8" />
+      <meta name="color-scheme" content="dark" />
+      <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0" />
+      <style>
+        * { box-sizing: border-box; margin: 0; padding: 0; }
+        html, body {
+          background: transparent;
+          color: #FFFFFF;
+          width: 100%;
+          height: 100%;
+          overflow: hidden;
+          display: flex;
+          align-items: center;
+          justify-content: center;
+        }
+        svg {
+          display: block;
+          width: 100%;
+          height: auto;
+          max-width: 100%;
+          max-height: 100%;
+        }
+      </style>
+    </head>
+    <body>$sanitizedSvg</body>
+    </html>
+""".trimIndent()
+
+// -----------------------------------------------------------------------------
+// New: Display Math Formula Card ($$...$$)
+// -----------------------------------------------------------------------------
+
+@Composable
+fun MathBlockCard(
+    expression: String,
+    modifier: Modifier = Modifier
+) {
+    val colors = LocalCodeveanColors.current
+    val shape = RoundedCornerShape(10.dp)
+    val formattedLines = remember(expression) {
+        formatLatexToUnicodeMath(expression)
+            .split("\n")
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+    }
+
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(shape)
+            .background(colors.surface)
+            .border(1.dp, colors.hairline, shape)
+            .horizontalScroll(rememberScrollState())
+            .padding(horizontal = 16.dp, vertical = 14.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            formattedLines.forEach { mathLine ->
+                Text(
+                    text = mathLine,
+                    style = TextStyle(
+                        fontFamily = RobotoMonoFontFamily,
+                        fontSize = 16.sp,
+                        lineHeight = 24.sp,
+                        fontWeight = FontWeight.Medium
+                    ),
+                    color = colors.textPrimary,
+                    textAlign = TextAlign.Center
+                )
+            }
+        }
+    }
+}
+
+private val SUPERSCRIPT_MAP = mapOf(
+    '0' to '⁰', '1' to '¹', '2' to '²', '3' to '³', '4' to '⁴',
+    '5' to '⁵', '6' to '⁶', '7' to '⁷', '8' to '⁸', '9' to '⁹',
+    '+' to '⁺', '-' to '⁻', '=' to '⁼', '(' to '⁽', ')' to '⁾',
+    'n' to 'ⁿ', 'i' to 'ⁱ'
+)
+
+private val SUBSCRIPT_MAP = mapOf(
+    '0' to '₀', '1' to '₁', '2' to '₂', '3' to '₃', '4' to '₄',
+    '5' to '₅', '6' to '₆', '7' to '₇', '8' to '₈', '9' to '₉',
+    '+' to '₊', '-' to '₋', '=' to '₌', '(' to '₍', ')' to '₎'
+)
+
+/**
+ * Converts common LaTeX display math tokens into crisp, multi-line Unicode math
+ * for instant offline rendering with zero WebView flicker. Streaming-safe on partial tokens.
+ */
+fun formatLatexToUnicodeMath(raw: String): String {
+    var text = raw
+        .replace("\r\n", "\n")
+        .replace(Regex("\\\\begin\\{[^}]*\\}"), "")
+        .replace(Regex("\\\\end\\{[^}]*\\}"), "")
+        .replace("\\\\", "\n")
+        .replace("&=", "=")
+        .replace("& =", "=")
+        .replace("&", " ")
+        .replace(Regex("\\\\left(?![A-Za-z])"), "")
+        .replace(Regex("\\\\right(?![A-Za-z])"), "")
+        .replace(Regex("\\\\qquad(?![A-Za-z])"), "  ")
+        .replace(Regex("\\\\quad(?![A-Za-z])"), "  ")
+        .replace("\\,", " ")
+        .replace("\\;", " ")
+        .replace("\\:", " ")
+        .replace("\\!", "")
+
+    // Strip \text{...}, \mathrm{...}, \mathbf{...}, \operatorname{...}
+    text = replaceUnaryCommand(text, "\\text") { it }
+    text = replaceUnaryCommand(text, "\\mathrm") { it }
+    text = replaceUnaryCommand(text, "\\mathbf") { it }
+    text = replaceUnaryCommand(text, "\\operatorname") { it }
+
+    // Convert \frac{a}{b} (handles nested braces cleanly)
+    text = replaceFracCommands(text)
+
+    // Convert \sqrt{...}
+    text = replaceUnaryCommand(text, "\\sqrt") { inner ->
+        val clean = inner.trim()
+        if (clean.length <= 2 && clean.all { it.isLetterOrDigit() }) "√$clean" else "√($clean)"
+    }
+
+    // Named LaTeX symbols (longest commands first)
+    val replacements = listOf(
+        "\\leftrightarrow" to "↔",
+        "\\Leftrightarrow" to "⇔",
+        "\\rightarrow" to "→",
+        "\\Rightarrow" to "⇒",
+        "\\leftarrow" to "←",
+        "\\Leftarrow" to "⇐",
+        "\\approx" to "≈",
+        "\\times" to "×",
+        "\\cdot" to "·",
+        "\\infty" to "∞",
+        "\\theta" to "θ",
+        "\\alpha" to "α",
+        "\\beta" to "β",
+        "\\gamma" to "γ",
+        "\\delta" to "δ",
+        "\\Delta" to "Δ",
+        "\\sigma" to "σ",
+        "\\omega" to "ω",
+        "\\lambda" to "λ",
+        "\\degree" to "°",
+        "\\circ" to "°",
+        "\\neq" to "≠",
+        "\\leq" to "≤",
+        "\\geq" to "≥",
+        "\\div" to "÷",
+        "\\sum" to "∑",
+        "\\prod" to "∏",
+        "\\int" to "∫",
+        "\\pm" to "±",
+        "\\pi" to "π",
+        "\\ne" to "≠",
+        "\\le" to "≤",
+        "\\ge" to "≥",
+        "\\to" to "→"
+    )
+    for ((latex, unicode) in replacements) {
+        text = text.replace(Regex(Regex.escape(latex) + "(?![A-Za-z])"), unicode)
+    }
+
+    // Convert ^{...} and ^x superscripts, plus _{...} and _x subscripts
+    text = convertScripts(text, '^', SUPERSCRIPT_MAP)
+    text = convertScripts(text, '_', SUBSCRIPT_MAP)
+
+    // Clean any dangling incomplete LaTeX command at the tail during SSE streaming (e.g. `\sq`)
+    text = text.replace(Regex("\\\\[A-Za-z]*$"), "")
+    // Remove leftover empty braces
+    text = text.replace("{", "").replace("}", "")
+
+    return text
+        .split("\n")
+        .joinToString("\n") { line ->
+            line.replace(Regex("[ \\t]{2,}"), " ").trim()
+        }
+        .trim()
+}
+
+private fun replaceFracCommands(input: String): String {
+    var current = input
+    var guard = 0
+    while (guard < 24) {
+        val idx = current.indexOf("\\frac")
+        if (idx == -1) break
+        guard++
+        val firstStart = current.indexOf('{', idx + 5)
+        if (firstStart == -1) {
+            current = current.substring(0, idx)
+            break
+        }
+        val firstEnd = findClosingBrace(current, firstStart + 1)
+        if (firstEnd == -1) {
+            val partialNum = current.substring(firstStart + 1).trim()
+            current = current.substring(0, idx) + partialNum
+            break
+        }
+        val secondStart = current.indexOf('{', firstEnd + 1)
+        if (secondStart == -1) {
+            val num = current.substring(firstStart + 1, firstEnd).trim()
+            current = current.substring(0, idx) + num
+            break
+        }
+        val secondEnd = findClosingBrace(current, secondStart + 1)
+        val num = current.substring(firstStart + 1, firstEnd).trim()
+        val formattedNum = if (needsParens(num)) "($num)" else num
+        if (secondEnd == -1) {
+            val partialDen = current.substring(secondStart + 1).trim()
+            val suffix = if (partialDen.isNotEmpty()) {
+                val formattedDen = if (needsParens(partialDen)) "($partialDen)" else partialDen
+                "$formattedNum / $formattedDen"
+            } else {
+                "$formattedNum /"
+            }
+            current = current.substring(0, idx) + suffix
+            break
+        }
+        val den = current.substring(secondStart + 1, secondEnd).trim()
+        val formattedDen = if (needsParens(den)) "($den)" else den
+        current = current.substring(0, idx) + "$formattedNum / $formattedDen" + current.substring(secondEnd + 1)
+    }
+    return current
+}
+
+private fun needsParens(expr: String): Boolean =
+    expr.contains('+') || expr.contains('-') || expr.contains(' ')
+
+private fun replaceUnaryCommand(
+    input: String,
+    command: String,
+    transform: (String) -> String
+): String {
+    var current = input
+    var guard = 0
+    while (guard < 24) {
+        val idx = current.indexOf(command)
+        if (idx == -1) break
+        guard++
+        val openBrace = current.indexOf('{', idx + command.length)
+        if (openBrace == -1 || current.substring(idx + command.length, openBrace).isNotBlank()) break
+        val closeBrace = findClosingBrace(current, openBrace + 1)
+        if (closeBrace == -1) {
+            // Streaming safety: incomplete \sqrt{a+b without closing brace
+            val partial = current.substring(openBrace + 1)
+            current = current.substring(0, idx) + transform(partial)
+            break
+        }
+        val inner = current.substring(openBrace + 1, closeBrace)
+        current = current.substring(0, idx) + transform(inner) + current.substring(closeBrace + 1)
+    }
+    return current
+}
+
+private fun convertScripts(
+    input: String,
+    marker: Char,
+    mapping: Map<Char, Char>
+): String {
+    val out = StringBuilder(input.length)
+    var i = 0
+    while (i < input.length) {
+        if (input[i] == marker && i + 1 < input.length) {
+            if (input[i + 1] == '{') {
+                val close = findClosingBrace(input, i + 2)
+                if (close != -1) {
+                    val content = input.substring(i + 2, close)
+                    if (content.isNotEmpty() && content.all { it in mapping }) {
+                        content.forEach { out.append(mapping[it]!!) }
+                        i = close + 1
+                        continue
+                    }
+                }
+            } else {
+                val mapped = mapping[input[i + 1]]
+                if (mapped != null) {
+                    out.append(mapped)
+                    i += 2
+                    continue
+                }
+            }
+        }
+        out.append(input[i])
+        i++
+    }
+    return out.toString()
+}
+
+// -----------------------------------------------------------------------------
+// Upgraded: Fenced Code Card (#111113 body, Copy tick feedback, syntax colors)
+// -----------------------------------------------------------------------------
 
 @Composable
 private fun FencedCodeCard(
@@ -584,50 +1545,61 @@ private fun FencedCodeCard(
     val colors = LocalCodeveanColors.current
     val clipboard = LocalClipboardManager.current
     var copied by remember(code) { mutableStateOf(false) }
-    val shape = RoundedCornerShape(10.dp)
+    val shape = RoundedCornerShape(12.dp)
+
+    LaunchedEffect(copied) {
+        if (copied) {
+            delay(1_800L)
+            copied = false
+        }
+    }
 
     Column(
         modifier = Modifier
             .fillMaxWidth()
             .clip(shape)
-            .background(colors.surface)
+            .background(CodeCardBodyBgColor)
             .border(1.dp, colors.hairline, shape)
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+                .background(colors.surface)
+                .padding(horizontal = 14.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
             Text(
                 text = language.uppercase(),
-                style = MaterialTheme.typography.labelSmall,
+                style = MaterialTheme.typography.labelSmall.copy(
+                    fontFamily = RobotoMonoFontFamily,
+                    letterSpacing = 0.8.sp
+                ),
                 color = colors.textMuted
             )
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                if (copied) {
-                    Text(
-                        text = stringResource(R.string.core_copied_label),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = colors.success,
-                        modifier = Modifier.padding(end = 4.dp)
-                    )
-                }
-                IconButton(
-                    onClick = {
+            Row(
+                modifier = Modifier
+                    .clip(CircleShape)
+                    .clickable(role = Role.Button) {
                         clipboard.setText(AnnotatedString(code))
                         copied = true
-                    },
-                    modifier = Modifier.size(36.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Outlined.ContentCopy,
-                        contentDescription = stringResource(R.string.core_copy_code_cd),
-                        tint = colors.textMuted,
-                        modifier = Modifier.size(16.dp)
-                    )
-                }
+                    }
+                    .padding(horizontal = 8.dp, vertical = 4.dp)
+                    .testTag("core_code_copy_button"),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp)
+            ) {
+                Icon(
+                    imageVector = if (copied) Icons.Rounded.Check else Icons.Outlined.ContentCopy,
+                    contentDescription = stringResource(R.string.core_copy_code_cd),
+                    tint = if (copied) colors.success else colors.textMuted,
+                    modifier = Modifier.size(14.dp)
+                )
+                Text(
+                    text = if (copied) "Copied" else "Copy",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (copied) colors.success else colors.textMuted
+                )
             }
         }
         HairlineDivider()
@@ -635,7 +1607,7 @@ private fun FencedCodeCard(
             modifier = Modifier
                 .fillMaxWidth()
                 .horizontalScroll(rememberScrollState())
-                .padding(horizontal = 12.dp, vertical = 10.dp)
+                .padding(horizontal = 14.dp, vertical = 12.dp)
         ) {
             Text(
                 text = highlightCodeSnippet(code, colors),
@@ -651,8 +1623,12 @@ private fun FencedCodeCard(
 
 private val CODE_KEYWORDS = setOf(
     "package", "import", "class", "interface", "sealed", "data", "object", "fun",
-    "val", "var", "return", "if", "else", "when", "for", "while", "private",
-    "public", "override", "suspend", "true", "false", "null", "const"
+    "val", "var", "return", "if", "else", "when", "for", "while", "do", "private",
+    "public", "internal", "protected", "override", "suspend", "true", "false", "null",
+    "const", "enum", "companion", "try", "catch", "finally", "throw", "in", "is", "as",
+    "def", "elif", "from", "lambda", "with", "yield", "async", "await", "None", "True",
+    "False", "int", "float", "double", "char", "void", "struct", "typedef", "include",
+    "define", "static", "final", "new", "function", "let", "export", "default"
 )
 
 private fun highlightCodeSnippet(code: String, colors: CodeveanColors): AnnotatedString =
@@ -660,15 +1636,30 @@ private fun highlightCodeSnippet(code: String, colors: CodeveanColors): Annotate
         code.split("\n").forEachIndexed { lineIdx, line ->
             if (lineIdx > 0) append("\n")
             val trimmed = line.trimStart()
-            if (trimmed.startsWith("//") || trimmed.startsWith("#")) {
-                withStyle(SpanStyle(color = colors.textDim)) { append(line) }
+            if (trimmed.startsWith("//") || trimmed.startsWith("#") || trimmed.startsWith("/*") || trimmed.startsWith("*")) {
+                withStyle(SpanStyle(color = CodeCommentColor)) { append(line) }
                 return@forEachIndexed
             }
             var i = 0
             while (i < line.length) {
                 val ch = line[i]
-                if (ch == '"') {
-                    val end = line.indexOf('"', i + 1).let { if (it == -1) line.length else it + 1 }
+                if (ch == '/' && i + 1 < line.length && line[i + 1] == '/') {
+                    withStyle(SpanStyle(color = CodeCommentColor)) { append(line.substring(i)) }
+                    break
+                }
+                if (ch == '"' || ch == '\'') {
+                    var end = i + 1
+                    while (end < line.length) {
+                        if (line[end] == '\\' && end + 1 < line.length) {
+                            end += 2
+                            continue
+                        }
+                        if (line[end] == ch) {
+                            end++
+                            break
+                        }
+                        end++
+                    }
                     withStyle(SpanStyle(color = colors.success)) { append(line.substring(i, end)) }
                     i = end
                     continue
@@ -689,7 +1680,7 @@ private fun highlightCodeSnippet(code: String, colors: CodeveanColors): Annotate
                     i = end
                     continue
                 }
-                withStyle(SpanStyle(color = colors.textSecondary)) { append(ch) }
+                withStyle(SpanStyle(color = BodyParagraphColor)) { append(ch) }
                 i++
             }
         }
@@ -701,7 +1692,7 @@ private fun CarbonMarkdownTable(
     rows: List<List<String>>
 ) {
     val colors = LocalCodeveanColors.current
-    val shape = RoundedCornerShape(10.dp)
+    val shape = RoundedCornerShape(12.dp)
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -738,9 +1729,9 @@ private fun CarbonMarkdownTable(
             ) {
                 headers.indices.forEach { col ->
                     Text(
-                        text = formatInlineRichText(row.getOrElse(col) { "" }, colors),
+                        text = formatInlineRichText(row.getOrElse(col) { "" }, colors, defaultColor = BodyParagraphColor),
                         style = MaterialTheme.typography.bodySmall,
-                        color = colors.textPrimary,
+                        color = BodyParagraphColor,
                         modifier = Modifier.weight(1f)
                     )
                 }
@@ -749,86 +1740,81 @@ private fun CarbonMarkdownTable(
     }
 }
 
+// -----------------------------------------------------------------------------
+// Upgraded: Styled Callout Card (> ... blockquotes with 3dp vertical accent bar)
+// -----------------------------------------------------------------------------
+
 @Composable
 fun CalloutBlockCard(
     block: CoreBlock.CalloutBlock,
     modifier: Modifier = Modifier
 ) {
     val colors = LocalCodeveanColors.current
-    val shape = RoundedCornerShape(10.dp)
+    val shape = RoundedCornerShape(12.dp)
     val accentColor = when (block.tone) {
-        CalloutTone.INFO -> colors.codeBlue
+        CalloutTone.ALERT, CalloutTone.ERROR -> colors.redDot
         CalloutTone.PASS -> colors.success
-        CalloutTone.ERROR -> colors.error
-        CalloutTone.ALERT -> colors.redDot
-    }
-    val label = block.title ?: when (block.tone) {
-        CalloutTone.INFO -> "INFO"
-        CalloutTone.PASS -> "PASS"
-        CalloutTone.ERROR -> "ERROR"
-        CalloutTone.ALERT -> "ALERT"
+        CalloutTone.INFO -> colors.codeBlue
     }
 
     Row(
         modifier = modifier
             .fillMaxWidth()
+            .height(IntrinsicSize.Min)
             .clip(shape)
             .background(colors.surface)
             .border(1.dp, colors.hairline, shape)
-            .padding(12.dp),
-        verticalAlignment = Alignment.Top,
-        horizontalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         Box(
-            modifier = Modifier.padding(top = 3.dp),
-            contentAlignment = Alignment.Center
+            modifier = Modifier
+                .width(3.dp)
+                .fillMaxHeight()
+                .background(accentColor)
+        )
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp)
         ) {
-            when (block.tone) {
-                CalloutTone.ALERT -> RedDotIndicator(size = 8.dp)
-                CalloutTone.PASS -> Icon(
-                    imageVector = Icons.Outlined.CheckCircle,
-                    contentDescription = null,
-                    tint = accentColor,
-                    modifier = Modifier.size(16.dp)
-                )
-                CalloutTone.ERROR -> Icon(
-                    imageVector = Icons.Outlined.ErrorOutline,
-                    contentDescription = null,
-                    tint = accentColor,
-                    modifier = Modifier.size(16.dp)
-                )
-                CalloutTone.INFO -> Icon(
-                    imageVector = Icons.Outlined.Info,
-                    contentDescription = null,
-                    tint = accentColor,
-                    modifier = Modifier.size(16.dp)
+            if (!block.title.isNullOrBlank()) {
+                Text(
+                    text = block.title,
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontFamily = RobotoMonoFontFamily,
+                        fontWeight = FontWeight.SemiBold,
+                        letterSpacing = 0.6.sp
+                    ),
+                    color = accentColor
                 )
             }
-        }
-        Column(modifier = Modifier.weight(1f)) {
             Text(
-                text = label,
-                style = MaterialTheme.typography.labelSmall,
-                color = accentColor
-            )
-            Spacer(modifier = Modifier.height(3.dp))
-            Text(
-                text = formatInlineRichText(block.body, colors),
-                style = MaterialTheme.typography.bodyMedium,
-                color = colors.textPrimary
+                text = formatInlineRichText(block.body, colors, defaultColor = BodyParagraphColor),
+                style = TextStyle(
+                    fontFamily = InterFontFamily,
+                    fontWeight = FontWeight.Normal,
+                    fontSize = 14.5.sp,
+                    lineHeight = 22.sp
+                ),
+                color = BodyParagraphColor
             )
         }
     }
 }
 
+// -----------------------------------------------------------------------------
+// Unified Rich Cards: Mermaid, Chart, Quiz (12dp #141414 hairline cards)
+// -----------------------------------------------------------------------------
+
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
 fun MermaidBlockCard(
     code: String,
+    isPending: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     val colors = LocalCodeveanColors.current
-    val shape = RoundedCornerShape(10.dp)
+    val shape = RoundedCornerShape(12.dp)
     var showSource by rememberSaveable(code) { mutableStateOf(false) }
     var webViewFailed by remember(code) { mutableStateOf(false) }
 
@@ -842,32 +1828,51 @@ fun MermaidBlockCard(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 8.dp),
+                .padding(horizontal = 14.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
             Text(
                 text = stringResource(R.string.core_mermaid_label),
-                style = MaterialTheme.typography.labelSmall,
+                style = MaterialTheme.typography.labelSmall.copy(
+                    fontFamily = RobotoMonoFontFamily,
+                    letterSpacing = 0.8.sp
+                ),
                 color = colors.codeBlue
             )
-            Text(
-                text = if (showSource) {
-                    stringResource(R.string.core_mermaid_show_diagram)
-                } else {
-                    stringResource(R.string.core_mermaid_show_source)
-                },
-                style = MaterialTheme.typography.labelMedium,
-                color = colors.textMuted,
-                modifier = Modifier
-                    .clip(CircleShape)
-                    .clickable(role = Role.Button) { showSource = !showSource }
-                    .padding(horizontal = 8.dp, vertical = 4.dp)
-            )
+            if (!isPending) {
+                Text(
+                    text = if (showSource) {
+                        stringResource(R.string.core_mermaid_show_diagram)
+                    } else {
+                        stringResource(R.string.core_mermaid_show_source)
+                    },
+                    style = MaterialTheme.typography.labelMedium,
+                    color = colors.textMuted,
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .clickable(role = Role.Button) { showSource = !showSource }
+                        .padding(horizontal = 8.dp, vertical = 4.dp)
+                )
+            }
         }
         HairlineDivider()
 
-        if (showSource || webViewFailed) {
+        if (isPending) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(120.dp)
+                    .padding(16.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = "Rendering diagram…",
+                    style = MaterialTheme.typography.bodySmall.copy(fontFamily = RobotoMonoFontFamily),
+                    color = colors.textMuted
+                )
+            }
+        } else if (showSource || webViewFailed) {
             if (webViewFailed && !showSource) {
                 MermaidOfflineFallbackDiagram(code = code)
             } else {
@@ -875,7 +1880,7 @@ fun MermaidBlockCard(
                     modifier = Modifier
                         .fillMaxWidth()
                         .horizontalScroll(rememberScrollState())
-                        .padding(12.dp)
+                        .padding(14.dp)
                 ) {
                     Text(
                         text = code,
@@ -941,6 +1946,7 @@ private fun buildMermaidDarkHtml(mermaidCode: String): String {
         <!DOCTYPE html>
         <html>
         <head>
+          <meta name="color-scheme" content="dark" />
           <meta name="viewport" content="width=device-width, initial-scale=1.0" />
           <style>
             * { box-sizing: border-box; margin: 0; padding: 0; }
@@ -1024,7 +2030,7 @@ private fun MermaidOfflineFallbackDiagram(code: String) {
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(12.dp),
+            .padding(14.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         Text(
@@ -1089,7 +2095,7 @@ fun ChartBlockCard(
     modifier: Modifier = Modifier
 ) {
     val colors = LocalCodeveanColors.current
-    val shape = RoundedCornerShape(10.dp)
+    val shape = RoundedCornerShape(12.dp)
     val maxVal = remember(spec) { (spec.points.maxOfOrNull { it.value } ?: 1f).coerceAtLeast(1f) }
 
     Column(
@@ -1098,7 +2104,7 @@ fun ChartBlockCard(
             .clip(shape)
             .background(colors.surface)
             .border(1.dp, colors.hairline, shape)
-            .padding(14.dp)
+            .padding(16.dp)
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -1112,7 +2118,7 @@ fun ChartBlockCard(
             )
             Text(
                 text = if (spec.kind == ChartKind.BAR) "BAR" else "LINE",
-                style = MaterialTheme.typography.labelSmall,
+                style = MaterialTheme.typography.labelSmall.copy(fontFamily = RobotoMonoFontFamily),
                 color = colors.textMuted
             )
         }
@@ -1128,7 +2134,6 @@ fun ChartBlockCard(
             val bottomPad = 6.dp.toPx()
             val usableHeight = (size.height - topPad - bottomPad).coerceAtLeast(1f)
 
-            // 3 subtle horizontal hairlines
             for (step in 0..2) {
                 val y = topPad + usableHeight * (step / 2f)
                 drawLine(
@@ -1240,7 +2245,7 @@ fun QuizBlockCard(
     modifier: Modifier = Modifier
 ) {
     val colors = LocalCodeveanColors.current
-    val shape = RoundedCornerShape(10.dp)
+    val shape = RoundedCornerShape(12.dp)
     var selectedIndex by rememberSaveable(spec.question) { mutableIntStateOf(-1) }
     val answered = selectedIndex >= 0
     val isCorrect = selectedIndex == spec.correctIndex
@@ -1251,7 +2256,7 @@ fun QuizBlockCard(
             .clip(shape)
             .background(colors.surface)
             .border(1.dp, colors.hairline, shape)
-            .padding(14.dp),
+            .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         Row(
@@ -1261,7 +2266,10 @@ fun QuizBlockCard(
         ) {
             Text(
                 text = stringResource(R.string.core_quiz_label),
-                style = MaterialTheme.typography.labelSmall,
+                style = MaterialTheme.typography.labelSmall.copy(
+                    fontFamily = RobotoMonoFontFamily,
+                    letterSpacing = 0.8.sp
+                ),
                 color = colors.textMuted
             )
             if (answered) {
@@ -1278,7 +2286,7 @@ fun QuizBlockCard(
         }
 
         Text(
-            text = spec.question,
+            text = formatInlineRichText(spec.question, colors, defaultColor = colors.textPrimary, defaultBold = true),
             style = MaterialTheme.typography.titleSmall,
             color = colors.textPrimary
         )
@@ -1327,7 +2335,7 @@ fun QuizBlockCard(
                         )
                     )
                     Text(
-                        text = optionText,
+                        text = formatInlineRichText(optionText, colors, defaultColor = colors.textPrimary),
                         style = MaterialTheme.typography.bodyMedium,
                         color = colors.textPrimary,
                         modifier = Modifier.weight(1f)
@@ -1339,7 +2347,7 @@ fun QuizBlockCard(
         if (answered && spec.explanation.isNotBlank()) {
             HairlineDivider()
             Text(
-                text = spec.explanation,
+                text = formatInlineRichText(spec.explanation, colors, defaultColor = colors.textSecondary),
                 style = MaterialTheme.typography.bodySmall,
                 color = colors.textSecondary
             )

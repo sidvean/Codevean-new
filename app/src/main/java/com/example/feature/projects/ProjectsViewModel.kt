@@ -19,6 +19,7 @@ import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import java.io.InputStream
 import java.io.OutputStream
 
 class ProjectsViewModel(
@@ -587,6 +588,75 @@ class ProjectsViewModel(
                 _uiState.update {
                     it.copy(
                         snackbarMessage = error.message ?: "Failed to export workspace ZIP."
+                    )
+                }
+            }
+        }
+    }
+
+    fun renameWorkspace(project: WorkspaceProject, newName: String) {
+        val trimmed = newName.trim()
+        if (trimmed.isEmpty()) {
+            _uiState.update { it.copy(snackbarMessage = "Project name cannot be empty.") }
+            return
+        }
+        viewModelScope.launch {
+            runCatching {
+                projectsRepository.renameProject(project.id, trimmed)
+            }.onSuccess {
+                _uiState.update {
+                    it.copy(snackbarMessage = "Renamed to $trimmed")
+                }
+            }.onFailure { error ->
+                _uiState.update {
+                    it.copy(snackbarMessage = error.message ?: "Failed to rename workspace.")
+                }
+            }
+        }
+    }
+
+    fun duplicateWorkspace(project: WorkspaceProject) {
+        viewModelScope.launch {
+            runCatching {
+                val copy = projectsRepository.duplicateProject(project)
+                settingsRepository.setActiveWorkspaceId(copy.id)
+                copy
+            }.onSuccess { copy ->
+                _uiState.update {
+                    it.copy(
+                        activeWorkspaceId = copy.id,
+                        snackbarMessage = "Duplicated as ${copy.name}"
+                    )
+                }
+            }.onFailure { error ->
+                _uiState.update {
+                    it.copy(snackbarMessage = error.message ?: "Failed to duplicate workspace.")
+                }
+            }
+        }
+    }
+
+    fun importWorkspaceFromZipStream(
+        displayName: String,
+        inputStream: InputStream
+    ) {
+        viewModelScope.launch {
+            runCatching {
+                inputStream.use { stream ->
+                    projectsRepository.importProjectFromZip(displayName, stream)
+                }
+            }.onSuccess { imported ->
+                settingsRepository.setActiveWorkspaceId(imported.id)
+                _uiState.update {
+                    it.copy(
+                        activeWorkspaceId = imported.id,
+                        snackbarMessage = "Imported ${imported.name} from ZIP archive"
+                    )
+                }
+            }.onFailure { error ->
+                _uiState.update {
+                    it.copy(
+                        snackbarMessage = error.message ?: "Failed to import workspace ZIP."
                     )
                 }
             }

@@ -1,6 +1,8 @@
 package com.example.feature.weave
 
 import com.example.core.data.preferences.CodeveanSettings
+import com.example.core.data.runtime.ExecutionRuntime
+import com.example.core.data.workspace.GitLineDiffSummary
 import com.example.core.data.workspace.WorkspaceFileNode
 import com.example.feature.projects.WorkspaceProject
 
@@ -64,9 +66,12 @@ data class OpenEditorTab(
     val content: String,
     val isDirty: Boolean = false,
     val cursorLine: Int = 1,
-    val cursorColumn: Int = 1
+    val cursorColumn: Int = 1,
+    val scrollX: Int = 0,
+    val scrollY: Int = 0
 ) {
     val language: EditorLanguage get() = EditorLanguage.fromPath(relativePath)
+    val hasUnsavedChanges: Boolean get() = isDirty
 }
 
 enum class WeaveSurfaceMode {
@@ -105,18 +110,22 @@ data class RunBuildState(
     val visible: Boolean = false,
     val activeTab: RunBuildTab = RunBuildTab.CONSOLE_OUTPUT,
     val status: RunBuildStatus = RunBuildStatus.IDLE,
+    val resolvedRuntime: ExecutionRuntime? = null,
+    val targetFilePath: String? = null,
     val elapsedSeconds: Int = 0,
     val progressFraction: Float = 0f,
     val logs: List<TerminalLine> = emptyList(),
     val webPreviewHtml: String? = null,
     val webPreviewBaseUrl: String? = null,
+    val webPreviewUrl: String? = null,
     val filesCheckedCount: Int = 0,
     val downloadedApkPath: String? = null,
     val apkPackageName: String? = null,
     val apkVersionLabel: String? = null,
     val apkFileSizeLabel: String? = null,
     val cloudRunNumber: Int? = null,
-    val runtimeNotice: String? = null
+    val runtimeNotice: String? = null,
+    val previewRevision: Long = 0L
 )
 
 enum class CommandFilter(val label: String) {
@@ -157,6 +166,8 @@ sealed interface QuickAccessItem {
 enum class WeaveCommandAction {
     SAVE_FILE,
     FIND_IN_FILE,
+    SEARCH_IN_PROJECT,
+    FORMAT_FILE,
     OPEN_FILES,
     OPEN_TERMINAL,
     RUN_WORKSPACE_CHECK,
@@ -170,6 +181,24 @@ sealed interface FilesDialogState {
     data class NewFolder(val input: String = "", val error: String? = null) : FilesDialogState
     data class RenameEntry(val relativePath: String, val input: String, val error: String? = null) : FilesDialogState
     data class ConfirmDelete(val relativePath: String, val displayName: String) : FilesDialogState
+}
+
+sealed interface UnsavedChangesPrompt {
+    data object None : UnsavedChangesPrompt
+    data class CloseTab(
+        val relativePath: String,
+        val fileName: String
+    ) : UnsavedChangesPrompt
+
+    data class RunBuild(
+        val unsavedFileNames: List<String>
+    ) : UnsavedChangesPrompt
+
+    data class SwitchWorkspace(
+        val previousProject: WorkspaceProject,
+        val targetProject: WorkspaceProject,
+        val unsavedFileNames: List<String>
+    ) : UnsavedChangesPrompt
 }
 
 /**
@@ -198,10 +227,28 @@ data class WeaveUiState(
     val commandsQuery: String = "",
     val commandsFilter: CommandFilter = CommandFilter.ALL,
     val filesDialog: FilesDialogState = FilesDialogState.None,
+    val unsavedChangesPrompt: UnsavedChangesPrompt = UnsavedChangesPrompt.None,
+    val pendingExternalReloadPaths: Set<String> = emptySet(),
+    val workspaceSearch: WorkspaceSearchUiState = WorkspaceSearchUiState(),
+    val recentTerminalCommands: List<String> = emptyList(),
+    val terminalPresets: List<String> = listOf(
+        "ls",
+        "check",
+        "clang main.c -o /tmp/a.out && /tmp/a.out",
+        "python3 main.py"
+    ),
+    val activeFileGitDiff: GitLineDiffSummary = GitLineDiffSummary(),
+    val pendingOpenCloudShell: Boolean = false,
     val statusMessage: String? = null
 ) {
     val activeTab: OpenEditorTab?
         get() = openTabs.firstOrNull { it.relativePath == activeTabPath } ?: openTabs.firstOrNull()
+
+    val hasUnsavedChanges: Boolean
+        get() = openTabs.any { it.hasUnsavedChanges }
+
+    val unsavedTabCount: Int
+        get() = openTabs.count { it.hasUnsavedChanges }
 
     val activeFileDiagnostics: List<CodeDiagnostic>
         get() {
