@@ -53,7 +53,13 @@ jobs:
           fi
 
           KEYSTORE_FILE="${RUNNER_TEMP}/codevean-release.jks"
-          printf '%s' "$KEYSTORE_B64" | tr -d '\r\n' | base64 --decode > "$KEYSTORE_FILE"
+          KEYSTORE_FILE="$KEYSTORE_FILE" python3 - <<'PY'
+          import base64, os
+          raw = "".join(os.environ["KEYSTORE_B64"].split())
+          pad = (-len(raw)) % 4
+          with open(os.environ["KEYSTORE_FILE"], "wb") as f:
+              f.write(base64.b64decode(raw + ("=" * pad)))
+          PY
           echo "RELEASE_KEYSTORE_FILE=$KEYSTORE_FILE" >> "$GITHUB_ENV"
 
           # app/build.gradle.kts release signingConfig expects keyAlias = "upload".
@@ -74,35 +80,44 @@ jobs:
             exit 1
           fi
 
-          # Resolve app/google-services.json from secret (base64 or raw JSON) or committed file
-          RAW_GS_SECRET="${GOOGLE_SERVICES_JSON_BASE64:-${GOOGLE_SERVICES_JSON:-}}"
-          if [ -n "$RAW_GS_SECRET" ]; then
-            TRIMMED_FIRST_CHAR=$(printf '%s' "$RAW_GS_SECRET" | sed 's/^[[:space:]]*//' | cut -c1)
-            if [ "$TRIMMED_FIRST_CHAR" = "{" ]; then
-              printf '%s' "$RAW_GS_SECRET" > app/google-services.json
-            else
-              printf '%s' "$RAW_GS_SECRET" | tr -d '\r\n' | base64 --decode > app/google-services.json
-            fi
-            echo "DECODED_GOOGLE_SERVICES=true" >> "$GITHUB_ENV"
-          elif [ ! -f app/google-services.json ]; then
-            echo "::error::Missing Firebase config. Add GOOGLE_SERVICES_JSON (or GOOGLE_SERVICES_JSON_BASE64) secret in GitHub repository settings so Google and GitHub Sign-In work in the release APK."
-            exit 1
-          fi
-
-          # Extract release keystore SHA-1/SHA-256 and validate app/google-services.json for com.aistudio.codevean.xkmrzt
+          # Extract release keystore SHA-1/SHA-256
           KEYSTORE_INFO=$(keytool -list -v -keystore "$KEYSTORE_FILE" -storepass "$STORE_PASS" -alias upload)
           RELEASE_SHA1=$(printf '%s\n' "$KEYSTORE_INFO" | awk -F'SHA1: ' '/SHA1:/{print $2; exit}' | tr -d '[:space:]')
           RELEASE_SHA256=$(printf '%s\n' "$KEYSTORE_INFO" | awk -F'SHA256: ' '/SHA256:/{print $2; exit}' | tr -d '[:space:]')
           echo "Release signing certificate SHA-1:   $RELEASE_SHA1"
           echo "Release signing certificate SHA-256: $RELEASE_SHA256"
 
+          # Decode (raw JSON or base64) and validate app/google-services.json for com.aistudio.codevean.xkmrzt
           RELEASE_SHA1="$RELEASE_SHA1" RELEASE_SHA256="$RELEASE_SHA256" python3 - <<'PY'
-          import json, os, sys
+          import base64, json, os, sys
 
           path = "app/google-services.json"
           expected_pkg = "com.aistudio.codevean.xkmrzt"
-          with open(path, "r", encoding="utf-8") as f:
-              data = json.load(f)
+          raw = (os.environ.get("GOOGLE_SERVICES_JSON_BASE64") or os.environ.get("GOOGLE_SERVICES_JSON") or "").lstrip("\ufeff").strip()
+
+          if raw:
+              try:
+                  if raw.startswith("{"):
+                      text = raw
+                  else:
+                      compact = "".join(raw.split())
+                      pad = (-len(compact)) % 4
+                      text = base64.b64decode(compact + ("=" * pad)).decode("utf-8").lstrip("\ufeff").strip()
+                  data = json.loads(text)
+              except Exception as exc:
+                  print(f"::error::Failed to parse GOOGLE_SERVICES_JSON / GOOGLE_SERVICES_JSON_BASE64 secret: {exc}")
+                  sys.exit(1)
+
+              with open(path, "w", encoding="utf-8") as f:
+                  f.write(text)
+              with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as env_f:
+                  env_f.write("DECODED_GOOGLE_SERVICES=true\n")
+          elif os.path.isfile(path):
+              with open(path, "r", encoding="utf-8") as f:
+                  data = json.load(f)
+          else:
+              print("::error::Missing Firebase config. Add GOOGLE_SERVICES_JSON (or GOOGLE_SERVICES_JSON_BASE64) secret in GitHub repository settings so Google and GitHub Sign-In work in the release APK.")
+              sys.exit(1)
 
           project_id = data.get("project_info", {}).get("project_id", "")
           if not project_id:
@@ -115,7 +130,8 @@ jobs:
               None,
           )
           if not matched:
-              print(f"::error::app/google-services.json does not contain an Android client for {expected_pkg}.")
+              found = [c.get("client_info", {}).get("android_client_info", {}).get("package_name") for c in clients]
+              print(f"::error::app/google-services.json does not contain an Android client for {expected_pkg}. Found: {found}")
               sys.exit(1)
 
           oauth_clients = matched.get("oauth_client", [])

@@ -38,7 +38,12 @@ jobs:
 
           # Ensure debug.keystore exists for app/build.gradle.kts debugConfig
           if [ -n "$DEBUG_KEYSTORE_BASE64" ]; then
-            printf '%s' "$DEBUG_KEYSTORE_BASE64" | tr -d '\r\n' | base64 --decode > debug.keystore
+            python3 - <<'PY'
+          import base64, os
+          raw = "".join(os.environ["DEBUG_KEYSTORE_BASE64"].split())
+          with open("debug.keystore", "wb") as f:
+              f.write(base64.b64decode(raw))
+          PY
             echo "CREATED_DEBUG_KEYSTORE=true" >> "$GITHUB_ENV"
           elif [ ! -f debug.keystore ]; then
             keytool -genkeypair -v \
@@ -54,40 +59,53 @@ jobs:
             echo "::notice::Generated ephemeral debug.keystore (set DEBUG_KEYSTORE_BASE64 secret to reuse a Firebase-registered debug SHA-1)."
           fi
 
-          # Decode app/google-services.json from secret (base64 or raw JSON) if provided
-          RAW_GS_SECRET="${GOOGLE_SERVICES_JSON_BASE64:-${GOOGLE_SERVICES_JSON:-}}"
-          if [ -n "$RAW_GS_SECRET" ]; then
-            TRIMMED_FIRST_CHAR=$(printf '%s' "$RAW_GS_SECRET" | sed 's/^[[:space:]]*//' | cut -c1)
-            if [ "$TRIMMED_FIRST_CHAR" = "{" ]; then
-              printf '%s' "$RAW_GS_SECRET" > app/google-services.json
-            else
-              printf '%s' "$RAW_GS_SECRET" | tr -d '\r\n' | base64 --decode > app/google-services.json
-            fi
-            echo "DECODED_GOOGLE_SERVICES=true" >> "$GITHUB_ENV"
-          fi
+          # Decode (raw JSON or base64) and validate app/google-services.json
+          python3 - <<'PY'
+          import base64, json, os, sys
 
-          if [ -f app/google-services.json ]; then
-            python3 - <<'PY'
-          import json, sys
+          path = "app/google-services.json"
           expected_pkg = "com.aistudio.codevean.xkmrzt"
-          with open("app/google-services.json", "r", encoding="utf-8") as f:
-              data = json.load(f)
+          raw = (os.environ.get("GOOGLE_SERVICES_JSON_BASE64") or os.environ.get("GOOGLE_SERVICES_JSON") or "").lstrip("\ufeff").strip()
+
+          if raw:
+              try:
+                  if raw.startswith("{"):
+                      text = raw
+                  else:
+                      compact = "".join(raw.split())
+                      pad = (-len(compact)) % 4
+                      text = base64.b64decode(compact + ("=" * pad)).decode("utf-8").lstrip("\ufeff").strip()
+                  data = json.loads(text)
+              except Exception as exc:
+                  print(f"::error::Failed to parse GOOGLE_SERVICES_JSON / GOOGLE_SERVICES_JSON_BASE64 secret: {exc}")
+                  sys.exit(1)
+
+              with open(path, "w", encoding="utf-8") as f:
+                  f.write(text)
+              with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as env_f:
+                  env_f.write("DECODED_GOOGLE_SERVICES=true\n")
+          elif os.path.isfile(path):
+              with open(path, "r", encoding="utf-8") as f:
+                  data = json.load(f)
+          else:
+              print("::warning::app/google-services.json not found. Set GOOGLE_SERVICES_JSON (or GOOGLE_SERVICES_JSON_BASE64) secret to enable Google & GitHub Sign-In in CI debug builds.")
+              sys.exit(0)
+
           matched = next(
               (c for c in data.get("client", []) if c.get("client_info", {}).get("android_client_info", {}).get("package_name") == expected_pkg),
               None,
           )
           if not matched:
-              print(f"::error::app/google-services.json does not contain package_name {expected_pkg}.")
+              found = [c.get("client_info", {}).get("android_client_info", {}).get("package_name") for c in data.get("client", [])]
+              print(f"::error::app/google-services.json does not contain package_name {expected_pkg}. Found: {found}")
               sys.exit(1)
+
           web_clients = [c for c in matched.get("oauth_client", []) if c.get("client_type") == 3]
           if not web_clients:
               print("::warning::app/google-services.json is missing a Web OAuth client (client_type 3); Google Sign-In may fail.")
           else:
               print(f"Verified app/google-services.json for {expected_pkg} (Web OAuth clients: {len(web_clients)}).")
           PY
-          else
-            echo "::warning::app/google-services.json not found. Set GOOGLE_SERVICES_JSON_BASE64 (or GOOGLE_SERVICES_JSON) secret to enable Google & GitHub Sign-In in CI debug builds."
-          fi
 
       - name: Run authentication unit tests
         run: |
