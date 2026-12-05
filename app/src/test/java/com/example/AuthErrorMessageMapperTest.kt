@@ -1,7 +1,6 @@
 package com.example
 
 import com.example.core.data.auth.AuthErrorMessageMapper
-import com.google.firebase.auth.FirebaseAuthException
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -22,14 +21,16 @@ class AuthErrorMessageMapperTest {
 
     @Test
     fun `firebase error codes are shown without rendering server detail`() {
-        val error = FirebaseAuthException(
+        val message = AuthErrorMessageMapper.mapFirebaseAuthCode(
             "ERROR_INVALID_CREDENTIAL",
-            "id_token=private-token"
+            "Google"
         )
 
-        val message = AuthErrorMessageMapper.map(error, "Google")
-
         assertTrue(message.contains("ERROR_INVALID_CREDENTIAL"))
-        assertFalse(message.contains("private-token"))
+        val unsafeCodeMessage = AuthErrorMessageMapper.mapFirebaseAuthCode(
+            "private-token",
+            "Google"
+        )
+        assertFalse(unsafeCodeMessage.contains("private-token"))
     }
 }

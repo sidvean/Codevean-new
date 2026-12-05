@@ -491,25 +491,28 @@ internal object AuthErrorMessageMapper {
             return "An account already exists with a different sign-in provider. Sign in with your original provider or paste a GitHub Personal Access Token."
         }
         if (error is FirebaseAuthException) {
-            return when (error.errorCode) {
-                "ERROR_OPERATION_NOT_ALLOWED" ->
-                    "$providerLabel sign-in is not enabled yet in Firebase Console. You can continue offline or paste a GitHub Personal Access Token."
-                "ERROR_WEB_CONTEXT_CANCELED" ->
-                    "$providerLabel sign-in was cancelled."
-                "ERROR_ACCOUNT_EXISTS_WITH_DIFFERENT_CREDENTIAL" ->
-                    "This email is already registered under another sign-in provider. Sign in with that provider or paste a GitHub Personal Access Token."
-                else -> {
-                    val code = error.errorCode.takeIf { it.matches(firebaseErrorCode) }
-                    if (code != null) {
-                        "$providerLabel sign-in failed ($code). Check the Firebase provider configuration and try again."
-                    } else {
-                        "$providerLabel sign-in failed. Check the Firebase provider configuration and try again."
-                    }
-                }
-            }
+            return mapFirebaseAuthCode(error.errorCode, providerLabel)
         }
         return "$providerLabel sign-in failed (${error::class.java.simpleName}). Check your connection and Firebase setup, or continue offline."
     }
+
+    fun mapFirebaseAuthCode(errorCode: String, providerLabel: String): String =
+        when (errorCode) {
+            "ERROR_OPERATION_NOT_ALLOWED" ->
+                "$providerLabel sign-in is not enabled yet in Firebase Console. You can continue offline or paste a GitHub Personal Access Token."
+            "ERROR_WEB_CONTEXT_CANCELED" ->
+                "$providerLabel sign-in was cancelled."
+            "ERROR_ACCOUNT_EXISTS_WITH_DIFFERENT_CREDENTIAL" ->
+                "This email is already registered under another sign-in provider. Sign in with that provider or paste a GitHub Personal Access Token."
+            else -> {
+                val code = errorCode.takeIf { it.matches(firebaseErrorCode) }
+                if (code != null) {
+                    "$providerLabel sign-in failed ($code). Check the Firebase provider configuration and try again."
+                } else {
+                    "$providerLabel sign-in failed. Check the Firebase provider configuration and try again."
+                }
+            }
+        }
 }
 
 private suspend fun <T> Task<T>.awaitResult(): T = suspendCancellableCoroutine { cont ->
