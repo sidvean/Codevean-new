@@ -60,6 +60,26 @@ jobs:
               print("::error::Missing keystore password secrets. Set KEYSTORE_PASSWORD and KEY_PASSWORD.")
               sys.exit(1)
 
+          def resolve_private_key_alias(ks_path: str, ks_pass: str, hint: str) -> str:
+              out = subprocess.check_output(
+                  ["keytool", "-list", "-keystore", ks_path, "-storepass", ks_pass],
+                  text=True,
+              )
+              aliases = [
+                  line.split(",")[0].strip()
+                  for line in out.splitlines()
+                  if "PrivateKeyEntry" in line and "," in line
+              ]
+              if not aliases:
+                  return ""
+              if hint in aliases:
+                  return hint
+              for candidate in aliases:
+                  if candidate.lower() == hint.lower():
+                      return candidate
+              print("::notice::KEY_ALIAS secret did not match keystore alias; automatically selected the keystore's PrivateKeyEntry.")
+              return aliases[0]
+
           runner_temp = os.environ["RUNNER_TEMP"]
           dest_ks = os.path.join(runner_temp, "codevean-release.jks")
 
@@ -72,33 +92,31 @@ jobs:
               with open(src_ks, "wb") as f:
                   f.write(raw_ks_bytes)
 
-              alias = source_alias
+              alias = resolve_private_key_alias(src_ks, store_pass, source_alias)
               if not alias:
-                  list_out = subprocess.check_output(
-                      ["keytool", "-list", "-keystore", src_ks, "-storepass", store_pass],
-                      text=True,
-                  )
-                  alias = next(
-                      (line.split(",")[0].strip() for line in list_out.splitlines() if "PrivateKeyEntry" in line),
-                      "",
-                  )
-              if not alias:
-                  print("::error::Could not locate a PrivateKeyEntry alias in KEYSTORE_BASE64.")
+                  print("::error::Could not locate any PrivateKeyEntry in KEYSTORE_BASE64 (check KEYSTORE_PASSWORD).")
                   sys.exit(1)
 
               if os.path.exists(dest_ks):
                   os.remove(dest_ks)
-              subprocess.run(
-                  [
-                      "keytool", "-importkeystore",
-                      "-srckeystore", src_ks, "-srcstorepass", store_pass,
-                      "-srcalias", alias, "-srckeypass", key_pass,
-                      "-destkeystore", dest_ks, "-deststoretype", "PKCS12",
-                      "-deststorepass", store_pass, "-destalias", "upload",
-                      "-destkeypass", key_pass, "-noprompt",
-                  ],
-                  check=True,
-              )
+              cmd = [
+                  "keytool", "-importkeystore",
+                  "-srckeystore", src_ks, "-srcstorepass", store_pass,
+                  "-srcalias", alias, "-srckeypass", key_pass,
+                  "-destkeystore", dest_ks, "-deststoretype", "PKCS12",
+                  "-deststorepass", store_pass, "-destalias", "upload",
+                  "-destkeypass", key_pass, "-noprompt",
+              ]
+              res = subprocess.run(cmd, capture_output=True, text=True)
+              if res.returncode != 0 and key_pass != store_pass:
+                  if os.path.exists(dest_ks):
+                      os.remove(dest_ks)
+                  cmd[cmd.index("-srckeypass") + 1] = store_pass
+                  res = subprocess.run(cmd, capture_output=True, text=True)
+              if res.returncode != 0:
+                  print(res.stdout)
+                  print(res.stderr)
+                  sys.exit(res.returncode)
 
           with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as env_f:
               env_f.write(f"RELEASE_KEYSTORE_FILE={dest_ks}\n")

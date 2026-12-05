@@ -57,6 +57,26 @@ jobs:
               with open(out_path, "wb") as f:
                   f.write(base64.b64decode(compact + ("=" * pad)))
 
+          def resolve_private_key_alias(ks_path: str, ks_pass: str, hint: str) -> str:
+              out = subprocess.check_output(
+                  ["keytool", "-list", "-keystore", ks_path, "-storepass", ks_pass],
+                  text=True,
+              )
+              aliases = [
+                  line.split(",")[0].strip()
+                  for line in out.splitlines()
+                  if "PrivateKeyEntry" in line and "," in line
+              ]
+              if not aliases:
+                  return ""
+              if hint in aliases:
+                  return hint
+              for candidate in aliases:
+                  if candidate.lower() == hint.lower():
+                      return candidate
+              print("::notice::KEY_ALIAS secret did not match keystore alias; automatically selected the keystore's PrivateKeyEntry.")
+              return aliases[0]
+
           if debug_b64:
               decode_b64_to_file(debug_b64, "debug.keystore")
               with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as env_f:
@@ -66,32 +86,30 @@ jobs:
               with tempfile.TemporaryDirectory() as tmp:
                   src = os.path.join(tmp, "src.jks")
                   decode_b64_to_file(rel_b64, src)
-                  alias = source_alias
+                  alias = resolve_private_key_alias(src, store_pass, source_alias)
                   if not alias:
-                      out = subprocess.check_output(
-                          ["keytool", "-list", "-keystore", src, "-storepass", store_pass],
-                          text=True,
-                      )
-                      alias = next(
-                          (line.split(",")[0].strip() for line in out.splitlines() if "PrivateKeyEntry" in line),
-                          "",
-                      )
-                  if not alias:
-                      print("::error::Could not locate a PrivateKeyEntry alias in KEYSTORE_BASE64.")
+                      print("::error::Could not locate any PrivateKeyEntry in KEYSTORE_BASE64 (check KEYSTORE_PASSWORD).")
                       sys.exit(1)
                   if os.path.exists("debug.keystore"):
                       os.remove("debug.keystore")
-                  subprocess.run(
-                      [
-                          "keytool", "-importkeystore",
-                          "-srckeystore", src, "-srcstorepass", store_pass,
-                          "-srcalias", alias, "-srckeypass", key_pass,
-                          "-destkeystore", "debug.keystore", "-deststoretype", "PKCS12",
-                          "-deststorepass", "android", "-destalias", "androiddebugkey",
-                          "-destkeypass", "android", "-noprompt",
-                      ],
-                      check=True,
-                  )
+                  cmd = [
+                      "keytool", "-importkeystore",
+                      "-srckeystore", src, "-srcstorepass", store_pass,
+                      "-srcalias", alias, "-srckeypass", key_pass,
+                      "-destkeystore", "debug.keystore", "-deststoretype", "PKCS12",
+                      "-deststorepass", "android", "-destalias", "androiddebugkey",
+                      "-destkeypass", "android", "-noprompt",
+                  ]
+                  res = subprocess.run(cmd, capture_output=True, text=True)
+                  if res.returncode != 0 and key_pass != store_pass:
+                      if os.path.exists("debug.keystore"):
+                          os.remove("debug.keystore")
+                      cmd[cmd.index("-srckeypass") + 1] = store_pass
+                      res = subprocess.run(cmd, capture_output=True, text=True)
+                  if res.returncode != 0:
+                      print(res.stdout)
+                      print(res.stderr)
+                      sys.exit(res.returncode)
               with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as env_f:
                   env_f.write("CREATED_DEBUG_KEYSTORE=true\n")
               print("Mapped Firebase-registered KEYSTORE_BASE64 certificate into debug.keystore (preserves exact SHA-1/SHA-256).")
