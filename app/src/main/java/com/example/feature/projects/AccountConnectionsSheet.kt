@@ -1,5 +1,6 @@
 package com.example.feature.projects
 
+import android.util.Log
 import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
@@ -43,12 +44,14 @@ import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -60,6 +63,8 @@ import androidx.compose.ui.unit.sp
 import com.example.R
 import com.example.core.data.auth.AuthMode
 import com.example.core.data.auth.AuthProvider
+import com.example.core.data.security.PackageCertificateDiagnosticException
+import com.example.core.data.security.PackageCertificateDiagnostics
 import com.example.core.designsystem.CodeveanIcons
 import com.example.core.designsystem.CodeveanSectionLabel
 import com.example.core.designsystem.HairlineDivider
@@ -90,6 +95,23 @@ fun AccountConnectionsSheet(
     onOpenAppSettings: () -> Unit
 ) {
     val colors = LocalCodeveanColors.current
+    val context = LocalContext.current
+    val certificateDiagnostic = remember(context.packageName) {
+        try {
+            Result.success(
+                PackageCertificateDiagnostics.read(
+                    packageManager = context.packageManager,
+                    packageName = context.packageName
+                )
+            )
+        } catch (error: PackageCertificateDiagnosticException) {
+            Log.e(
+                "CodeveanSigning",
+                "Package certificate diagnostics failed: ${error::class.java.simpleName}"
+            )
+            Result.failure(error)
+        }
+    }
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val signedInMode = accountState.authMode as? AuthMode.SignedIn
 
@@ -201,6 +223,34 @@ fun AccountConnectionsSheet(
                 signedInMode = signedInMode,
                 onLinkGitHubAccount = onLinkGitHubAccount,
                 onOpenGitHubPatFallback = onOpenGitHubPatFallback
+            )
+
+            Spacer(modifier = Modifier.height(16.dp))
+            HairlineDivider()
+            Spacer(modifier = Modifier.height(16.dp))
+            CodeveanSectionLabel(text = "APP SIGNING CERTIFICATES")
+            Spacer(modifier = Modifier.height(8.dp))
+            certificateDiagnostic.fold(
+                onSuccess = { fingerprints ->
+                    fingerprints.forEachIndexed { index, fingerprint ->
+                        Text(
+                            text = "Certificate ${index + 1} · SHA-1\n${fingerprint.sha1}\nSHA-256\n${fingerprint.sha256}",
+                            style = MaterialTheme.typography.bodySmall.copy(
+                                fontFamily = RobotoMonoFontFamily
+                            ),
+                            color = colors.textMuted
+                        )
+                        Spacer(modifier = Modifier.height(8.dp))
+                    }
+                },
+                onFailure = { error ->
+                    Text(
+                        text = error.message
+                            ?: "Android could not read this app's signing certificates.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.textMuted
+                    )
+                }
             )
 
             Spacer(modifier = Modifier.height(12.dp))
@@ -515,23 +565,25 @@ private fun GitHubConnectionPanel(
             }
         }
 
-        // Signed in with Google (not yet linked to GitHub): prominent Link GitHub CTA + subtle PAT fallback
-        if (signedInMode?.primaryProvider == AuthProvider.GOOGLE && !accountState.isGitHubConnected) {
+        // Signed in without a GitHub API token: allow linking where supported or adding a PAT.
+        if (signedInMode != null && !accountState.isGitHubConnected) {
             Spacer(modifier = Modifier.height(10.dp))
-            PrimaryPillButton(
-                text = if (accountState.isAuthBusy) {
-                    stringResource(R.string.account_connecting)
-                } else {
-                    stringResource(R.string.account_connect_github_account)
-                },
-                onClick = onLinkGitHubAccount,
-                leadingIcon = CodeveanIcons.GitBranch,
-                enabled = !accountState.isAuthBusy,
-                minHeight = 44.dp,
-                modifier = Modifier.fillMaxWidth(),
-                testTag = "account_link_github_button"
-            )
-            Spacer(modifier = Modifier.height(6.dp))
+            if (signedInMode.primaryProvider == AuthProvider.GOOGLE) {
+                PrimaryPillButton(
+                    text = if (accountState.isAuthBusy) {
+                        stringResource(R.string.account_connecting)
+                    } else {
+                        stringResource(R.string.account_connect_github_account)
+                    },
+                    onClick = onLinkGitHubAccount,
+                    leadingIcon = CodeveanIcons.GitBranch,
+                    enabled = !accountState.isAuthBusy,
+                    minHeight = 44.dp,
+                    modifier = Modifier.fillMaxWidth(),
+                    testTag = "account_link_github_button"
+                )
+                Spacer(modifier = Modifier.height(6.dp))
+            }
             Box(
                 modifier = Modifier
                     .fillMaxWidth()

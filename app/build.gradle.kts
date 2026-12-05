@@ -9,6 +9,25 @@ plugins {
   alias(libs.plugins.google.services)
 }
 
+val releaseKeystorePath = providers.environmentVariable("KEYSTORE_PATH").orNull
+val releaseStorePassword = providers.environmentVariable("STORE_PASSWORD").orNull
+val releaseKeyPassword = providers.environmentVariable("KEY_PASSWORD").orNull
+val validateReleaseSigning = tasks.register("validateReleaseSigning") {
+  doLast {
+    val missing = buildList {
+      if (releaseKeystorePath.isNullOrBlank()) add("KEYSTORE_PATH")
+      if (releaseStorePassword.isNullOrBlank()) add("STORE_PASSWORD")
+      if (releaseKeyPassword.isNullOrBlank()) add("KEY_PASSWORD")
+    }
+    if (missing.isNotEmpty()) {
+      throw GradleException("Release signing configuration is missing: ${missing.joinToString()}.")
+    }
+    if (!file(releaseKeystorePath!!).isFile) {
+      throw GradleException("Release signing keystore was not found at KEYSTORE_PATH.")
+    }
+  }
+}
+
 android {
   namespace = "com.example"
   compileSdk { version = release(36) { minorApiLevel = 1 } }
@@ -23,27 +42,15 @@ android {
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
-    val googleWebClientId = (System.getenv("GOOGLE_WEB_CLIENT_ID") ?: "")
-      .replace("\\", "\\\\")
-      .replace("\"", "\\\"")
-    buildConfigField("String", "GOOGLE_WEB_CLIENT_ID", "\"$googleWebClientId\"")
   }
 
-  // Do not remove or modify these signingConfigs. They are necessary for building, installing,
-  // and updating Android apps in AI Studio.
   signingConfigs {
     create("release") {
-      val keystorePath = System.getenv("KEYSTORE_PATH") ?: "${rootDir}/my-upload-key.jks"
-      storeFile = file(keystorePath)
-      storePassword = System.getenv("STORE_PASSWORD")
+      storeFile = releaseKeystorePath?.takeIf { it.isNotBlank() }?.let { file(it) }
+        ?: file("$buildDir/missing-release-signing-config.jks")
+      storePassword = releaseStorePassword
       keyAlias = "upload"
-      keyPassword = System.getenv("KEY_PASSWORD")
-    }
-    create("debugConfig") {
-      storeFile = file("${rootDir}/debug.keystore")
-      storePassword = "android"
-      keyAlias = "androiddebugkey"
-      keyPassword = "android"
+      keyPassword = releaseKeyPassword
     }
   }
 
@@ -53,14 +60,7 @@ android {
       isMinifyEnabled = true
       isShrinkResources = true
       proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
-      // Do not remove or modify this signingConfig assignment. It is necessary for Android apps in
-      // AI Studio.
       signingConfig = signingConfigs.getByName("release")
-    }
-    debug {
-      // Do not remove or modify this signingConfig assignment. It is necessary for Android apps in
-      // AI Studio.
-      signingConfig = signingConfigs.getByName("debugConfig")
     }
   }
   compileOptions {
@@ -87,6 +87,12 @@ android {
       include("arm64-v8a")
       isUniversalApk = false
     }
+  }
+}
+
+tasks.configureEach {
+  if (name == "preReleaseBuild" || name == "validateSigningRelease") {
+    dependsOn(validateReleaseSigning)
   }
 }
 

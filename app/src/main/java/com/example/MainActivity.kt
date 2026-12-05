@@ -6,13 +6,23 @@ import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.lifecycle.lifecycleScope
 import androidx.compose.runtime.getValue
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.core.data.preferences.CodeveanSettings
 import com.example.core.designsystem.CodeveanTheme
 import com.example.core.navigation.CodeveanAppShell
+import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
+
+    override fun onResume() {
+        super.onResume()
+        val authRepository = (application as CodeveanApplication).appContainer.authRepository
+        lifecycleScope.launch {
+            authRepository.resumePendingGitHubAuthResult()
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
