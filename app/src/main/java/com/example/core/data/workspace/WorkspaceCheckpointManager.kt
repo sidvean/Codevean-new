@@ -3,6 +3,7 @@ package com.example.core.data.workspace
 import android.content.Context
 import com.example.core.data.local.WorkspaceCheckpointDao
 import com.example.core.data.local.WorkspaceCheckpointEntity
+import com.example.core.util.suspendRunCatching
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
@@ -10,8 +11,13 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import java.io.BufferedInputStream
+import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.FileInputStream
+import java.io.FileOutputStream
 import java.nio.charset.StandardCharsets
+import java.util.Base64
 import java.util.UUID
 
 data class WorkspaceCheckpointItem(
@@ -23,15 +29,16 @@ data class WorkspaceCheckpointItem(
 )
 
 @Serializable
-private data class CheckpointSnapshotPayload(
+internal data class CheckpointSnapshotPayload(
     val entries: List<CheckpointFileEntry>
 )
 
 @Serializable
-private data class CheckpointFileEntry(
+internal data class CheckpointFileEntry(
     val relativePath: String,
     val existedBefore: Boolean,
-    val previousContent: String? = null
+    val previousContent: String? = null,
+    val previousBytesBase64: String? = null
 )
 
 /**
@@ -45,12 +52,40 @@ class WorkspaceCheckpointManager(
     private val workspaceFileManager: WorkspaceFileManager
 ) {
     private val snapshotsRoot = File(context.applicationContext.filesDir, "codevean_checkpoints")
-    private val json = Json { ignoreUnknownKeys = true }
+    private val json = Json {
+        ignoreUnknownKeys = true
+        encodeDefaults = true
+    }
 
     fun observeCheckpoints(projectId: String): Flow<List<WorkspaceCheckpointItem>> =
         checkpointDao.observeByProject(projectId).map { list ->
             list.map { entity -> entity.toDomain() }
         }
+
+    internal fun sanitizeProjectId(rawProjectId: String): String {
+        val cleaned = rawProjectId.trim().replace(Regex("[^A-Za-z0-9_-]"), "_")
+        require(cleaned.isNotEmpty() && cleaned != "." && cleaned != "..") {
+            "Invalid projectId for checkpoint."
+        }
+        return cleaned.take(120)
+    }
+
+    private fun resolveConfinedProjectSnapshotDir(projectId: String): File {
+        val safeProjectId = sanitizeProjectId(projectId)
+        val canonicalRoot = snapshotsRoot.canonicalFile
+        if (!canonicalRoot.exists() && !canonicalRoot.mkdirs() && !canonicalRoot.isDirectory) {
+            error("Unable to create checkpoints root directory.")
+        }
+        val projectDir = File(canonicalRoot, safeProjectId).canonicalFile
+        val rootPrefix = canonicalRoot.path.trimEnd(File.separatorChar) + File.separator
+        require(projectDir.path.startsWith(rootPrefix)) {
+            "Checkpoint directory escapes confinement root."
+        }
+        if (!projectDir.exists() && !projectDir.mkdirs() && !projectDir.isDirectory) {
+            error("Unable to create project checkpoint directory.")
+        }
+        return projectDir
+    }
 
     /**
      * Captures prior state for [relativePaths] right before Core writes, renames, or deletes files,
@@ -63,7 +98,8 @@ class WorkspaceCheckpointManager(
         relativePaths: List<String> = emptyList(),
         targetPaths: List<String> = relativePaths
     ): Result<WorkspaceCheckpointItem> = withContext(Dispatchers.IO) {
-        runCatching {
+        suspendRunCatching {
+            require(projectId.isNotBlank()) { "Project ID is required for a checkpoint." }
             val sourcePaths = if (targetPaths.isNotEmpty()) targetPaths else relativePaths
             val cleanPaths = sourcePaths
                 .map { it.trim().replace('\\', '/').trimStart('/') }
@@ -71,26 +107,39 @@ class WorkspaceCheckpointManager(
                 .distinct()
             require(cleanPaths.isNotEmpty()) { "At least one path is required for a checkpoint." }
 
+            var totalCapturedBytes = 0L
             val entries = cleanPaths.map { relPath ->
                 val target = workspaceFileManager.resolveConfinedFile(workspacePath, relPath)
                 if (target.exists() && target.isFile) {
+                    val bytes = readBoundedBytes(target, MAX_CHECKPOINT_FILE_BYTES)
+                    totalCapturedBytes += bytes.size
+                    require(totalCapturedBytes <= MAX_CHECKPOINT_TOTAL_BYTES) {
+                        "Checkpoint exceeds ${MAX_CHECKPOINT_TOTAL_BYTES / (1024 * 1024)} MB safety limit."
+                    }
                     CheckpointFileEntry(
                         relativePath = relPath,
                         existedBefore = true,
-                        previousContent = target.readText(StandardCharsets.UTF_8)
+                        previousContent = null,
+                        previousBytesBase64 = Base64.getEncoder().encodeToString(bytes)
                     )
                 } else {
                     CheckpointFileEntry(
                         relativePath = relPath,
                         existedBefore = false,
-                        previousContent = null
+                        previousContent = null,
+                        previousBytesBase64 = null
                     )
                 }
             }
 
-            val checkpointId = "chk_${UUID.randomUUID().toString().take(10)}"
-            val projectDir = File(snapshotsRoot, projectId).apply { mkdirs() }
-            val snapshotFile = File(projectDir, "$checkpointId.json")
+            val checkpointId = "chk_${UUID.randomUUID().toString().replace("-", "").take(12)}"
+            val projectDir = resolveConfinedProjectSnapshotDir(projectId)
+            val snapshotFile = File(projectDir, "$checkpointId.json").canonicalFile
+            val projectPrefix = projectDir.path.trimEnd(File.separatorChar) + File.separator
+            require(snapshotFile.path.startsWith(projectPrefix)) {
+                "Snapshot file escapes project checkpoint directory."
+            }
+
             snapshotFile.writeText(
                 json.encodeToString(CheckpointSnapshotPayload(entries = entries)),
                 StandardCharsets.UTF_8
@@ -105,7 +154,12 @@ class WorkspaceCheckpointManager(
                 snapshotPath = snapshotFile.absolutePath,
                 createdAt = now
             )
-            checkpointDao.insert(entity)
+            try {
+                checkpointDao.insert(entity)
+            } catch (t: Throwable) {
+                snapshotFile.delete()
+                throw t
+            }
             pruneOverflowCheckpoints(projectId)
             entity.toDomain()
         }
@@ -117,13 +171,25 @@ class WorkspaceCheckpointManager(
      */
     suspend fun restoreCheckpoint(
         checkpointId: String,
-        workspacePath: String
+        workspacePath: String,
+        projectId: String? = null
     ): Result<List<String>> = withContext(Dispatchers.IO) {
-        runCatching {
+        suspendRunCatching {
             val entity = checkpointDao.getById(checkpointId)
                 ?: error("Checkpoint no longer exists.")
-            val snapshotFile = File(entity.snapshotPath)
-            if (!snapshotFile.exists()) {
+            if (!projectId.isNullOrBlank()) {
+                require(entity.projectId == projectId) {
+                    "Checkpoint belongs to a different project."
+                }
+            }
+
+            val canonicalRoot = snapshotsRoot.canonicalFile
+            val snapshotFile = File(entity.snapshotPath).canonicalFile
+            val rootPrefix = canonicalRoot.path.trimEnd(File.separatorChar) + File.separator
+            require(snapshotFile.path.startsWith(rootPrefix)) {
+                "Checkpoint snapshot path escapes confinement root."
+            }
+            if (!snapshotFile.exists() || !snapshotFile.isFile) {
                 error("Checkpoint snapshot file is missing on disk.")
             }
 
@@ -135,10 +201,24 @@ class WorkspaceCheckpointManager(
             payload.entries.forEach { entry ->
                 val target = workspaceFileManager.resolveConfinedFile(workspacePath, entry.relativePath)
                 if (entry.existedBefore) {
-                    target.parentFile?.mkdirs()
-                    target.writeText(entry.previousContent.orEmpty(), StandardCharsets.UTF_8)
+                    val parent = target.parentFile
+                    if (parent != null && !parent.exists() && !parent.mkdirs() && !parent.isDirectory) {
+                        error("Unable to create parent folder for '${entry.relativePath}'.")
+                    }
+                    val restoredBytes = when {
+                        entry.previousBytesBase64 != null ->
+                            Base64.getDecoder().decode(entry.previousBytesBase64)
+                        entry.previousContent != null ->
+                            entry.previousContent.toByteArray(StandardCharsets.UTF_8)
+                        else -> ByteArray(0)
+                    }
+                    FileOutputStream(target).use { fos ->
+                        fos.write(restoredBytes)
+                    }
                 } else if (target.exists()) {
-                    target.delete()
+                    if (!target.delete() && target.exists()) {
+                        error("Unable to remove newly created file '${entry.relativePath}' during rollback.")
+                    }
                 }
                 affectedPaths += entry.relativePath
             }
@@ -147,9 +227,14 @@ class WorkspaceCheckpointManager(
     }
 
     suspend fun deleteCheckpoint(checkpointId: String) = withContext(Dispatchers.IO) {
-        runCatching {
+        suspendRunCatching {
             val entity = checkpointDao.getById(checkpointId)
-            entity?.snapshotPath?.let { File(it).delete() }
+            entity?.snapshotPath?.let { path ->
+                val file = File(path)
+                if (file.exists()) {
+                    file.delete()
+                }
+            }
             checkpointDao.deleteById(checkpointId)
         }
     }
@@ -158,8 +243,31 @@ class WorkspaceCheckpointManager(
         val all = checkpointDao.getByProjectOnce(projectId)
         if (all.size <= MAX_CHECKPOINTS_PER_PROJECT) return
         all.drop(MAX_CHECKPOINTS_PER_PROJECT).forEach { stale ->
-            runCatching { File(stale.snapshotPath).delete() }
+            runCatching {
+                val file = File(stale.snapshotPath)
+                if (file.exists()) {
+                    file.delete()
+                }
+            }
             checkpointDao.deleteById(stale.id)
+        }
+    }
+
+    private fun readBoundedBytes(file: File, maxBytes: Long): ByteArray {
+        BufferedInputStream(FileInputStream(file)).use { input ->
+            val out = ByteArrayOutputStream()
+            val buffer = ByteArray(8 * 1024)
+            var total = 0L
+            while (true) {
+                val read = input.read(buffer)
+                if (read < 0) break
+                total += read
+                require(total <= maxBytes) {
+                    "File '${file.name}' exceeds ${maxBytes / (1024 * 1024)} MB checkpoint limit."
+                }
+                out.write(buffer, 0, read)
+            }
+            return out.toByteArray()
         }
     }
 
@@ -178,5 +286,7 @@ class WorkspaceCheckpointManager(
 
     companion object {
         const val MAX_CHECKPOINTS_PER_PROJECT = 10
+        const val MAX_CHECKPOINT_FILE_BYTES = 2L * 1024L * 1024L // 2 MB per file
+        const val MAX_CHECKPOINT_TOTAL_BYTES = 8L * 1024L * 1024L // 8 MB per checkpoint
     }
 }

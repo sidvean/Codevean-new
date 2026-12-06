@@ -41,9 +41,12 @@ class SoraEditorController {
     private var activeTabKey: String? = null
     private var activeLanguage: EditorLanguage? = null
     private var isSwappingBuffer: Boolean = false
+    internal var lastAppliedFontSizeSp: Int = -1
 
     private val savedScrollByTab = mutableMapOf<String, Pair<Int, Int>>()
     private val savedCursorByTab = mutableMapOf<String, Pair<Int, Int>>()
+    private val recentEmittedTexts = ArrayDeque<String>()
+    private var lastSyncedContent: String? = null
     private var pendingSearchQuery: String = ""
     private var pendingSearchCaseSensitive: Boolean = false
     private var pendingSearchUseRegex: Boolean = false
@@ -55,6 +58,26 @@ class SoraEditorController {
     internal fun isIgnoringContentEvents(): Boolean = isSwappingBuffer
 
     internal fun currentTabKey(): String? = activeTabKey
+
+    internal fun recordUserEmittedText(emitted: String) {
+        lastSyncedContent = emitted
+        if (recentEmittedTexts.lastOrNull() != emitted) {
+            if (recentEmittedTexts.size >= 24) {
+                recentEmittedTexts.removeFirst()
+            }
+            recentEmittedTexts.addLast(emitted)
+        }
+    }
+
+    fun pruneClosedTabState(removedTabKey: String) {
+        savedScrollByTab.remove(removedTabKey)
+        savedCursorByTab.remove(removedTabKey)
+    }
+
+    fun pruneToOpenTabs(openTabKeys: Set<String>) {
+        savedScrollByTab.keys.retainAll(openTabKeys)
+        savedCursorByTab.keys.retainAll(openTabKeys)
+    }
 
     internal fun snapshotCurrentViewport(): Pair<Pair<Int, Int>, Pair<Int, Int>>? {
         val ed = editor ?: return null
@@ -68,6 +91,9 @@ class SoraEditorController {
         editor = null
         activeTabKey = null
         activeLanguage = null
+        lastAppliedFontSizeSp = -1
+        recentEmittedTexts.clear()
+        lastSyncedContent = null
         runCatching { current?.searcher?.stopSearch() }
         runCatching { current?.release() }
     }
@@ -90,6 +116,16 @@ class SoraEditorController {
         if (previousKey != null && previousKey != tabKey) {
             savedScrollByTab[previousKey] = ed.offsetX to ed.offsetY
             savedCursorByTab[previousKey] = ed.cursor.leftLine to ed.cursor.leftColumn
+            recentEmittedTexts.clear()
+            lastSyncedContent = null
+        }
+
+        if (savedScrollByTab.size > MAX_CACHED_TAB_STATES) {
+            val oldestKey = savedScrollByTab.keys.firstOrNull { it != tabKey && it != previousKey }
+            if (oldestKey != null) {
+                savedScrollByTab.remove(oldestKey)
+                savedCursorByTab.remove(oldestKey)
+            }
         }
 
         if (tabKey !in savedCursorByTab && (initialCursorLine > 1 || initialCursorColumn > 1)) {
@@ -105,7 +141,11 @@ class SoraEditorController {
             ed.setEditorLanguage(createSoraLanguage(language))
         }
 
-        val needsTextReplace = previousKey != tabKey || ed.text.toString() != content
+        val currentEditorText = ed.text.toString()
+        val isStaleEchoFromFastTyping = previousKey == tabKey &&
+            (content == lastSyncedContent || content in recentEmittedTexts)
+        val needsTextReplace = previousKey != tabKey ||
+            (currentEditorText != content && !isStaleEchoFromFastTyping)
         if (needsTextReplace) {
             if (previousKey == tabKey) {
                 savedScrollByTab[tabKey] = ed.offsetX to ed.offsetY
@@ -114,6 +154,9 @@ class SoraEditorController {
             isSwappingBuffer = true
             try {
                 ed.setText(content)
+                recentEmittedTexts.clear()
+                recentEmittedTexts.addLast(content)
+                lastSyncedContent = content
                 val savedCursor = savedCursorByTab[tabKey]
                 if (savedCursor != null) {
                     val lineCount = ed.text.lineCount.coerceAtLeast(1)
@@ -145,7 +188,7 @@ class SoraEditorController {
     }
 
     /**
-     * Applies static diagnostics as native Sora red error squiggles (#FF2A3C).
+     * Applies static diagnostics as native Sora error/warning/info squiggles.
      */
     fun applyDiagnostics(diagnostics: List<CodeDiagnostic>) {
         val ed = editor ?: return
@@ -163,11 +206,16 @@ class SoraEditorController {
                 endIndex = (startIndex + 1).coerceAtMost(text.length)
             }
             if (endIndex > startIndex) {
+                val soraSeverity = when (diag.severity) {
+                    DiagnosticSeverity.ERROR -> DiagnosticRegion.SEVERITY_ERROR
+                    DiagnosticSeverity.WARNING -> DiagnosticRegion.SEVERITY_WARNING
+                    DiagnosticSeverity.INFO -> DiagnosticRegion.SEVERITY_TYPO
+                }
                 container.addDiagnostic(
                     DiagnosticRegion(
                         startIndex,
                         endIndex,
-                        DiagnosticRegion.SEVERITY_ERROR
+                        soraSeverity
                     )
                 )
             }
@@ -286,6 +334,10 @@ class SoraEditorController {
             runCatching { ed.searcher.replaceAll(replacement) }
         }
     }
+
+    companion object {
+        private const val MAX_CACHED_TAB_STATES = 32
+    }
 }
 
 @Composable
@@ -342,6 +394,7 @@ fun SoraEditorHost(
                 typefaceText = monoTypeface
                 typefaceLineNumber = monoTypeface
                 setTextSize(settings.editorFontSizeSp.toFloat())
+                controller.lastAppliedFontSizeSp = settings.editorFontSizeSp
                 tabWidth = settings.tabWidth
                 isWordwrap = settings.wordWrap
                 isLineNumberEnabled = true
@@ -353,7 +406,9 @@ fun SoraEditorHost(
 
                 subscribeEvent(ContentChangeEvent::class.java) { _, _ ->
                     if (!controller.isIgnoringContentEvents()) {
-                        latestOnContentChanged.value(text.toString())
+                        val updatedText = text.toString()
+                        controller.recordUserEmittedText(updatedText)
+                        latestOnContentChanged.value(updatedText)
                     }
                 }
                 subscribeEvent(SelectionChangeEvent::class.java) { event, _ ->
@@ -393,7 +448,10 @@ fun SoraEditorHost(
             }
         },
         update = { editor ->
-            editor.setTextSize(settings.editorFontSizeSp.toFloat())
+            if (controller.lastAppliedFontSizeSp != settings.editorFontSizeSp) {
+                editor.setTextSize(settings.editorFontSizeSp.toFloat())
+                controller.lastAppliedFontSizeSp = settings.editorFontSizeSp
+            }
             if (editor.tabWidth != settings.tabWidth) {
                 editor.tabWidth = settings.tabWidth
             }
@@ -415,7 +473,7 @@ fun SoraEditorHost(
 
     LaunchedEffect(pendingJump?.requestId, tabKey) {
         val jump = pendingJump ?: return@LaunchedEffect
-        if (jump.filePath == tabKey) {
+        if (jump.filePath == tabKey && controller.currentTabKey() == tabKey) {
             controller.jumpToLine(jump.line, jump.column)
             onJumpConsumed()
         }
@@ -476,7 +534,14 @@ private class CodeveanSimpleAnalyzeManager(
         for (lineIdx in lines.indices) {
             if (delegate.isCancelled) break
             val line = lines[lineIdx]
-            if (line.isEmpty() || line.length > MAX_HIGHLIGHT_LINE_LENGTH) {
+            if (line.isEmpty()) {
+                spansBuilder.addNormalIfNull()
+                continue
+            }
+            if (line.length > MAX_HIGHLIGHT_LINE_LENGTH) {
+                if (language != EditorLanguage.PYTHON && language != EditorLanguage.HTML) {
+                    inBlockComment = advanceBlockCommentOnLongLine(line, inBlockComment, language != EditorLanguage.CSS)
+                }
                 spansBuilder.addNormalIfNull()
                 continue
             }
@@ -508,7 +573,7 @@ private class CodeveanSimpleAnalyzeManager(
 
             // Line comments & block comments override earlier tokens
             if (language == EditorLanguage.PYTHON) {
-                val hashIdx = findUnquotedCommentStart(line, "#")
+                val hashIdx = findUnquotedCommentStart(line, "#", 0)
                 if (hashIdx >= 0) {
                     fillRange(colStyles, hashIdx until line.length, commentStyle)
                 }
@@ -517,6 +582,7 @@ private class CodeveanSimpleAnalyzeManager(
                     fillRange(colStyles, m.range, commentStyle)
                 }
             } else {
+                val supportsLineSlash = language != EditorLanguage.CSS
                 var pos = 0
                 if (inBlockComment) {
                     val endIdx = line.indexOf("*/")
@@ -530,13 +596,14 @@ private class CodeveanSimpleAnalyzeManager(
                     }
                 }
                 while (pos < line.length) {
-                    val slashSlash = line.indexOf("//", pos)
-                    val slashStar = line.indexOf("/*", pos)
+                    val slashSlash = if (supportsLineSlash) {
+                        findUnquotedCommentStart(line, "//", pos)
+                    } else {
+                        -1
+                    }
+                    val slashStar = findUnquotedCommentStart(line, "/*", pos)
                     if (slashSlash >= 0 && (slashStar < 0 || slashSlash < slashStar)) {
-                        val safeSlash = findUnquotedCommentStart(line, "//")
-                        if (safeSlash >= pos) {
-                            fillRange(colStyles, safeSlash until line.length, commentStyle)
-                        }
+                        fillRange(colStyles, slashSlash until line.length, commentStyle)
                         break
                     } else if (slashStar >= 0) {
                         val endStar = line.indexOf("*/", slashStar + 2)
@@ -580,11 +647,48 @@ private class CodeveanSimpleAnalyzeManager(
         }
     }
 
-    private fun findUnquotedCommentStart(line: String, marker: String): Int {
+    private fun advanceBlockCommentOnLongLine(
+        line: String,
+        initialInBlockComment: Boolean,
+        supportsLineSlash: Boolean
+    ): Boolean {
+        var inBlock = initialInBlockComment
+        var pos = 0
+        while (pos < line.length) {
+            if (inBlock) {
+                val endIdx = line.indexOf("*/", pos)
+                if (endIdx >= 0) {
+                    inBlock = false
+                    pos = endIdx + 2
+                } else {
+                    break
+                }
+            } else {
+                val slashSlash = if (supportsLineSlash) findUnquotedCommentStart(line, "//", pos) else -1
+                val slashStar = findUnquotedCommentStart(line, "/*", pos)
+                if (slashSlash >= 0 && (slashStar < 0 || slashSlash < slashStar)) {
+                    break
+                } else if (slashStar >= 0) {
+                    inBlock = true
+                    pos = slashStar + 2
+                } else {
+                    break
+                }
+            }
+        }
+        return inBlock
+    }
+
+    private fun findUnquotedCommentStart(line: String, marker: String, startFrom: Int = 0): Int {
         var inDouble = false
         var inSingle = false
         var escaped = false
         for (i in line.indices) {
+            if (i < startFrom) {
+                // Only advance quote state before startFrom if startFrom wasn't inside a block comment;
+                // since callers pass startFrom = 0 or the index immediately following "*/", quotes reset at startFrom.
+                continue
+            }
             val ch = line[i]
             if (escaped) {
                 escaped = false

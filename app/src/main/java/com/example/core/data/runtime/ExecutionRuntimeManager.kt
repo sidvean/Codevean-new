@@ -14,6 +14,7 @@ import com.example.core.data.remote.GitHubApiException
 import com.example.core.data.remote.GitHubCodespaceDto
 import com.example.core.data.security.SecretVault
 import com.example.core.data.workspace.WorkspaceFileManager
+import com.example.core.util.suspendRunCatching
 import com.example.feature.projects.WorkspaceProject
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
@@ -22,6 +23,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
+import java.time.Instant
 import java.util.UUID
 
 enum class ExecutionRuntime(
@@ -149,44 +151,66 @@ class ExecutionRuntimeManager(
         project: WorkspaceProject,
         activeFilePath: String? = null
     ): WebPreviewHandle? {
-        val tree = runCatching {
+        val tree = suspendRunCatching {
             workspaceFileManager.listWorkspaceTree(project.workspacePath)
         }.getOrDefault(emptyList())
 
-        val normalizedActive = activeFilePath?.trim()?.takeIf { it.isNotEmpty() }
+        val normalizedActive = normalizePreviewRelativePath(activeFilePath)
         val activeIsHtml = normalizedActive != null && (
             normalizedActive.endsWith(".html", ignoreCase = true) ||
                 normalizedActive.endsWith(".htm", ignoreCase = true)
             )
 
+        val filesOnly = tree.filterNot { it.isDirectory }
+        val preferredIndexHtml = filesOnly
+            .filter { it.name.equals("index.html", ignoreCase = true) }
+            .sortedWith(
+                compareBy<com.example.core.data.workspace.WorkspaceFileNode> {
+                    val norm = normalizePreviewRelativePath(it.relativePath).orEmpty()
+                    when {
+                        norm.equals("index.html", ignoreCase = true) -> 0
+                        isDeprioritizedWebAssetPath(norm) -> 2
+                        else -> 1
+                    }
+                }.thenBy { it.depth }.thenBy { it.relativePath.length }
+            )
+            .firstOrNull()
+
         val targetFile = when {
             activeIsHtml -> {
-                tree.firstOrNull {
-                    !it.isDirectory && it.relativePath.equals(normalizedActive, ignoreCase = true)
-                } ?: tree.firstOrNull {
-                    !it.isDirectory && it.name.equals("index.html", ignoreCase = true)
-                }
+                filesOnly.firstOrNull {
+                    normalizePreviewRelativePath(it.relativePath)
+                        .equals(normalizedActive, ignoreCase = true)
+                } ?: preferredIndexHtml
             }
             else -> {
-                tree.firstOrNull { !it.isDirectory && it.name.equals("index.html", ignoreCase = true) }
-                    ?: tree.firstOrNull {
-                        !it.isDirectory && (
-                            it.name.endsWith(".html", ignoreCase = true) ||
-                                it.name.endsWith(".htm", ignoreCase = true)
-                            )
+                preferredIndexHtml ?: filesOnly
+                    .filter {
+                        it.name.endsWith(".html", ignoreCase = true) ||
+                            it.name.endsWith(".htm", ignoreCase = true)
                     }
+                    .sortedWith(
+                        compareBy<com.example.core.data.workspace.WorkspaceFileNode> {
+                            if (isDeprioritizedWebAssetPath(it.relativePath)) 1 else 0
+                        }.thenBy { it.depth }.thenBy { it.relativePath.length }
+                    )
+                    .firstOrNull()
             }
         } ?: return null
 
-        val html = runCatching {
+        val html = suspendRunCatching {
             workspaceFileManager.readFileText(project.workspacePath, targetFile.relativePath)
         }.getOrNull() ?: return null
         val workspaceDir = File(project.workspacePath)
         val serverUrl = withContext(Dispatchers.IO) {
-            runCatching {
+            try {
                 val port = localWebPreviewServer.ensureStarted(workspaceDir)
                 LocalWebPreviewServer.buildUrl(port, targetFile.relativePath)
-            }.getOrNull()
+            } catch (c: CancellationException) {
+                throw c
+            } catch (_: Throwable) {
+                null
+            }
         }
         val targetParentDir = File(project.workspacePath, targetFile.relativePath).parentFile
             ?: workspaceDir
@@ -245,42 +269,79 @@ class ExecutionRuntimeManager(
                     it.name.contains("build", ignoreCase = true))
         } ?: workflows.firstOrNull { it.state.equals("active", ignoreCase = true) }
 
-        if (activeWorkflow != null) {
-            onLog("> Triggering workflow '${activeWorkflow.name}' on $branch...", false, false)
-            gitHubApiClient.triggerWorkflowDispatch(
-                owner = owner,
-                repo = repo,
-                workflowId = activeWorkflow.id.toString(),
-                ref = branch
-            ).onSuccess {
-                onLog("✓ Workflow dispatch accepted by GitHub Actions.", false, true)
-            }.onFailure { err ->
-                val detail = (err as? GitHubApiException)?.userMessage ?: err.message.orEmpty()
-                onLog("> Dispatch note: $detail — inspecting latest workflow run instead.", false, false)
-            }
-        } else {
-            onLog("> No active workflow_dispatch definition found; checking latest Actions runs...", false, false)
+        if (activeWorkflow == null) {
+            onLog("✗ No active GitHub Actions workflow found for $owner/$repo.", true, false)
+            return AndroidBuildOutcome.NeedsSetup(
+                "No active GitHub Actions workflow found for $owner/$repo. Push an Android workflow under .github/workflows/ with workflow_dispatch enabled."
+            )
+        }
+
+        val previousMaxRunId = gitHubApiClient.listWorkflowRuns(owner, repo, perPage = 5)
+            .getOrNull()
+            ?.maxOfOrNull { it.id }
+            ?: 0L
+        val dispatchStartedEpochSec = (System.currentTimeMillis() / 1000L) - 5L
+
+        onLog("> Triggering workflow '${activeWorkflow.name}' on $branch...", false, false)
+        gitHubApiClient.triggerWorkflowDispatch(
+            owner = owner,
+            repo = repo,
+            workflowId = activeWorkflow.id.toString(),
+            ref = branch
+        ).onSuccess {
+            onLog("✓ Workflow dispatch accepted by GitHub Actions.", false, true)
+        }.onFailure { err ->
+            val detail = (err as? GitHubApiException)?.userMessage
+                ?: err.message
+                ?: "Failed to dispatch GitHub Actions workflow."
+            onLog("✗ Workflow dispatch failed: $detail", true, false)
+            return AndroidBuildOutcome.BuildFailed(detail)
         }
 
         onProgress(0.45f)
         delay(1_800L)
 
-        var latestRunId: Long? = null
+        var latchedRunId: Long? = null
         var latestRunNumber = 0
         val seenSteps = mutableSetOf<String>()
 
-        // Poll up to ~2 minutes for workflow completion
+        // Poll with backoff up to ~2 minutes for the newly dispatched workflow run to appear and complete
         for (attempt in 0 until MAX_ACTIONS_POLL_ATTEMPTS) {
-            val runs = gitHubApiClient.listWorkflowRuns(owner, repo, perPage = 5).getOrElse { err ->
+            val runs = gitHubApiClient.listWorkflowRuns(owner, repo, perPage = 10).getOrElse { err ->
                 val msg = (err as? GitHubApiException)?.userMessage ?: err.message ?: "Failed polling workflow runs."
-                return AndroidBuildOutcome.BuildFailed(msg, latestRunId)
+                return AndroidBuildOutcome.BuildFailed(msg, latchedRunId)
             }
-            val run = runs.firstOrNull { it.headBranch == branch } ?: runs.firstOrNull()
-                ?: return AndroidBuildOutcome.NeedsSetup(
-                    "No GitHub Actions runs found for $owner/$repo yet. Push a workflow under .github/workflows/ first."
-                )
 
-            latestRunId = run.id
+            val run = if (latchedRunId != null) {
+                runs.firstOrNull { it.id == latchedRunId }
+            } else {
+                runs.firstOrNull { candidate ->
+                    val branchMatches = candidate.headBranch == branch
+                    val workflowMatches = candidate.workflowId == 0L || candidate.workflowId == activeWorkflow.id
+                    val eventMatches = candidate.event.isBlank() ||
+                        candidate.event.equals("workflow_dispatch", ignoreCase = true)
+                    val createdEpoch = parseIsoInstantEpochSec(candidate.createdAt)
+                    val isNewRun = if (previousMaxRunId > 0L) {
+                        candidate.id > previousMaxRunId
+                    } else {
+                        createdEpoch == null || createdEpoch >= dispatchStartedEpochSec
+                    }
+                    branchMatches && workflowMatches && eventMatches && isNewRun
+                }
+            }
+
+            if (run == null) {
+                onLog(
+                    "> Waiting for new workflow_dispatch run on '$branch' (poll ${attempt + 1}/$MAX_ACTIONS_POLL_ATTEMPTS)...",
+                    false,
+                    false
+                )
+                val backoffMs = (2_000L + attempt * 1_000L).coerceAtMost(4_000L)
+                delay(backoffMs)
+                continue
+            }
+
+            latchedRunId = run.id
             latestRunNumber = run.runNumber
 
             val jobs = gitHubApiClient.listRunJobs(owner, repo, run.id).getOrDefault(emptyList())
@@ -322,9 +383,15 @@ class ExecutionRuntimeManager(
             delay(4_000L)
         }
 
+        if (latchedRunId == null) {
+            return AndroidBuildOutcome.BuildFailed(
+                message = "Dispatched workflow '${activeWorkflow.name}' on '$branch', but no matching workflow_dispatch run appeared within the polling window."
+            )
+        }
+
         return AndroidBuildOutcome.BuildFailed(
             message = "Build is still running on GitHub Actions (Run #$latestRunNumber). Check Tools -> GitHub & builds to download the APK once finished.",
-            runId = latestRunId
+            runId = latchedRunId
         )
     }
 
@@ -339,9 +406,16 @@ class ExecutionRuntimeManager(
             val msg = (err as? GitHubApiException)?.userMessage ?: err.message ?: "Unable to list run artifacts."
             return AndroidBuildOutcome.BuildFailed(msg, runId)
         }
-        val apkArtifact = artifacts.firstOrNull {
-            !it.expired && (it.name.contains("apk", ignoreCase = true) || it.name.contains("debug", ignoreCase = true))
-        } ?: artifacts.firstOrNull { !it.expired }
+        val nonExpired = artifacts.filter { !it.expired }
+        val nonTestArtifacts = nonExpired.filterNot {
+            it.name.contains("androidTest", ignoreCase = true)
+        }
+        val candidatePool = nonTestArtifacts.ifEmpty { nonExpired }
+        val apkArtifact = candidatePool.firstOrNull {
+            it.name.contains("debug", ignoreCase = true) ||
+                it.name.contains("release", ignoreCase = true) ||
+                it.name.contains("apk", ignoreCase = true)
+        } ?: candidatePool.firstOrNull()
             ?: return AndroidBuildOutcome.BuildFailed(
                 message = "Run #$runNumber completed, but no non-expired APK artifact was uploaded by the workflow.",
                 runId = runId
@@ -375,6 +449,9 @@ class ExecutionRuntimeManager(
             }
         )
     }
+
+    fun extractApkFromZip(zipFile: File, outputDir: File): File =
+        gitHubApiClient.extractApkFromZip(zipFile, outputDir)
 
     // -------------------------------------------------------------------------
     // 3. Cloud Shell (GitHub Codespaces)
@@ -504,9 +581,8 @@ class ExecutionRuntimeManager(
 
         try {
             val resultIntent = Intent(callbackAction).setPackage(appContext.packageName)
-            val pendingFlags = PendingIntent.FLAG_ONE_SHOT or
-                PendingIntent.FLAG_UPDATE_CURRENT or
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) PendingIntent.FLAG_MUTABLE else 0
+            val pendingFlags = PendingIntent.FLAG_UPDATE_CURRENT or
+                (if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) PendingIntent.FLAG_MUTABLE else 0)
             val pendingIntent = PendingIntent.getBroadcast(
                 appContext,
                 requestNonce.hashCode(),
@@ -591,6 +667,41 @@ class ExecutionRuntimeManager(
             "failed",
             "deleted"
         )
+
+        internal fun computeTermuxPendingIntentFlags(sdkInt: Int = Build.VERSION.SDK_INT): Int =
+            PendingIntent.FLAG_UPDATE_CURRENT or
+                (if (sdkInt >= Build.VERSION_CODES.S) PendingIntent.FLAG_MUTABLE else 0)
+
+        internal fun normalizePreviewRelativePath(raw: String?): String? {
+            if (raw == null) return null
+            var cleaned = raw.trim().replace('\\', '/')
+            while (cleaned.startsWith("./") || cleaned.startsWith("/")) {
+                cleaned = when {
+                    cleaned.startsWith("./") -> cleaned.removePrefix("./")
+                    cleaned.startsWith("/") -> cleaned.removePrefix("/")
+                    else -> cleaned
+                }
+            }
+            return cleaned.takeIf { it.isNotEmpty() }
+        }
+
+        private fun isDeprioritizedWebAssetPath(relativePath: String): Boolean {
+            val segments = relativePath.replace('\\', '/').trim('/').split('/')
+            if (segments.size <= 1) return false
+            val parentSegments = segments.dropLast(1)
+            return parentSegments.any { seg ->
+                seg.equals("dist", ignoreCase = true) ||
+                    seg.equals("node_modules", ignoreCase = true) ||
+                    seg.equals("build", ignoreCase = true) ||
+                    seg.equals(".git", ignoreCase = true)
+            }
+        }
+
+        private fun parseIsoInstantEpochSec(iso: String?): Long? {
+            val trimmed = iso?.trim().orEmpty()
+            if (trimmed.isEmpty()) return null
+            return runCatching { Instant.parse(trimmed).epochSecond }.getOrNull()
+        }
 
         /**
          * Pure, testable Codespaces startup state machine:
@@ -850,7 +961,7 @@ class ExecutionRuntimeManager(
 
         fun buildTermuxCRunCommand(relativeFilePath: String): String {
             val escaped = escapeForDoubleQuotes(relativeFilePath)
-            return """if ! command -v clang >/dev/null 2>&1; then echo "clang is not installed in Termux. Run: pkg install clang" >&2; exit 127; fi; OUT="${'$'}{TMPDIR:-/tmp}/a.out"; clang "$escaped" -o "${'$'}OUT" && "${'$'}OUT""""
+            return """if ! command -v clang >/dev/null 2>&1; then echo "clang is not installed in Termux. Run: pkg install clang" >&2; exit 127; fi; OUT="${'$'}(mktemp "${'$'}{TMPDIR:-/tmp}/codevean_c_XXXXXX")" || exit 1; trap 'rm -f "${'$'}OUT"' EXIT; clang "$escaped" -o "${'$'}OUT" && "${'$'}OUT""""
         }
 
         fun buildTermuxPythonRunCommand(relativeFilePath: String): String {

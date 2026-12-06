@@ -16,6 +16,7 @@ import androidx.credentials.exceptions.NoCredentialException
 import com.example.BuildConfig
 import com.example.core.data.remote.GitHubApiClient
 import com.example.core.data.security.SecretVault
+import com.example.core.util.suspendRunCatching
 import com.google.android.gms.tasks.Task
 import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
@@ -108,11 +109,26 @@ class AuthRepository(
     private var pendingGitHubLinkCredential: AuthCredential? = null
 
     private val _authState = MutableStateFlow(
-        AuthUiState(
-            mode = firebaseAuth?.currentUser?.toAuthMode() ?: AuthMode.Offline,
-            isGitHubConnected = secretVault.hasGitHubToken(),
-            isFirebaseAvailable = firebaseAuth != null
-        )
+        run {
+            val hasToken = secretVault.hasGitHubToken()
+            val initialMode = firebaseAuth?.currentUser?.toAuthMode()
+                ?: if (hasToken) {
+                    AuthMode.SignedIn(
+                        uid = GITHUB_SESSION_UID,
+                        displayName = "GitHub",
+                        email = null,
+                        avatarUrl = null,
+                        primaryProvider = AuthProvider.GITHUB
+                    )
+                } else {
+                    AuthMode.Offline
+                }
+            AuthUiState(
+                mode = initialMode,
+                isGitHubConnected = hasToken,
+                isFirebaseAvailable = firebaseAuth != null
+            )
+        }
     )
     val authState: StateFlow<AuthUiState> = _authState.asStateFlow()
 
@@ -128,7 +144,17 @@ class AuthRepository(
                     ?.takeIf { it.uid == user.uid }
                     ?.primaryProvider
             ) ?: existingSignedIn?.takeIf { it.uid == GITHUB_SESSION_UID && (hasToken || keepInFlightGitHub) }
-                ?: AuthMode.Offline
+                ?: if (hasToken) {
+                    AuthMode.SignedIn(
+                        uid = GITHUB_SESSION_UID,
+                        displayName = state.gitHubUsername ?: "GitHub",
+                        email = null,
+                        avatarUrl = null,
+                        primaryProvider = AuthProvider.GITHUB
+                    )
+                } else {
+                    AuthMode.Offline
+                }
 
             state.copy(
                 mode = resolvedMode,
@@ -154,7 +180,7 @@ class AuthRepository(
     suspend fun consumePendingAuthResult() {
         val auth = firebaseAuth ?: return
         if (isGitHubOAuthInFlight) return
-        val pending = auth.pendingAuthResult ?: return
+        if (auth.pendingAuthResult == null) return
 
         oAuthMutex.withLock {
             if (isGitHubOAuthInFlight) return
@@ -289,96 +315,110 @@ class AuthRepository(
             return Result.failure(IllegalStateException(msg))
         }
 
-        _authState.update { it.copy(isBusy = true, errorMessage = null) }
-        return try {
-            val signInOption = GetSignInWithGoogleOption.Builder(serverClientId = webClientId)
-                .build()
-            val request = GetCredentialRequest.Builder()
-                .addCredentialOption(signInOption)
-                .build()
+        return oAuthMutex.withLock {
+            _authState.update { it.copy(isBusy = true, errorMessage = null) }
+            try {
+                val signInOption = GetSignInWithGoogleOption.Builder(serverClientId = webClientId)
+                    .build()
+                val request = GetCredentialRequest.Builder()
+                    .addCredentialOption(signInOption)
+                    .build()
 
-            val activityCredentialManager = CredentialManager.create(activity)
-            val credentialResponse = activityCredentialManager.getCredential(
-                context = activity,
-                request = request
-            )
-            val credential = credentialResponse.credential
-            if (credential is CustomCredential && credential.type == TYPE_GOOGLE_ID_TOKEN_CREDENTIAL) {
-                val googleCredential = GoogleIdTokenCredential.createFrom(credential.data)
-                val idToken = googleCredential.idToken.trim()
-                if (idToken.isEmpty()) {
-                    val msg = "Google did not return a valid ID token. Please try again."
-                    _authState.update { it.copy(isBusy = false, errorMessage = msg) }
-                    return Result.failure(IllegalStateException(msg))
-                }
-
-                val firebaseCredential = GoogleAuthProvider.getCredential(idToken, null)
-                val authResult = auth.signInWithCredential(firebaseCredential).awaitResult()
-                var user = authResult.user ?: auth.currentUser
-
-                // If a GitHub OAuth credential was previously captured from a same-email collision,
-                // link it automatically to this Google Firebase user now.
-                val pendingToLink = pendingGitHubLinkCredential
-                val initialUser = user
-                if (initialUser != null && pendingToLink != null) {
-                    pendingGitHubLinkCredential = null
-                    runCatching {
-                        val linked = initialUser.linkWithCredential(pendingToLink).awaitResult()
-                        user = linked.user ?: initialUser
-                        val linkedToken = (linked.credential as? OAuthCredential)?.accessToken?.trim()
-                        if (!linkedToken.isNullOrBlank()) {
-                            secretVault.saveGitHubToken(linkedToken)
-                        }
-                    }.onFailure { err ->
-                        Log.w(TAG, "Best-effort pending GitHub credential link skipped: ${err.message}")
-                    }
-                }
-
-                val baseSignedIn = user?.toAuthMode(preferredProvider = AuthProvider.GOOGLE)
-                    ?: throw IllegalStateException("Google authentication succeeded without a Firebase user.")
-
-                val signedIn = baseSignedIn.copy(
-                    displayName = baseSignedIn.displayName ?: googleCredential.displayName?.takeIf { it.isNotBlank() },
-                    email = baseSignedIn.email ?: googleCredential.id.takeIf { it.contains("@") },
-                    avatarUrl = baseSignedIn.avatarUrl ?: googleCredential.profilePictureUri?.toString()
+                val activityCredentialManager = CredentialManager.create(activity)
+                val credentialResponse = activityCredentialManager.getCredential(
+                    context = activity,
+                    request = request
                 )
+                val credential = credentialResponse.credential
+                if (credential is CustomCredential && credential.type == TYPE_GOOGLE_ID_TOKEN_CREDENTIAL) {
+                    val googleCredential = GoogleIdTokenCredential.createFrom(credential.data)
+                    val idToken = googleCredential.idToken.trim()
+                    if (idToken.isEmpty()) {
+                        val msg = "Google did not return a valid ID token. Please try again."
+                        _authState.update { it.copy(isBusy = false, errorMessage = msg) }
+                        return@withLock Result.failure(IllegalStateException(msg))
+                    }
 
-                val hasGitHubToken = secretVault.hasGitHubToken()
-                val resolvedGitHubUser = if (hasGitHubToken && _authState.value.gitHubUsername.isNullOrBlank()) {
-                    gitHubApiClient.getAuthenticatedUser().getOrNull()?.login
+                    val firebaseCredential = GoogleAuthProvider.getCredential(idToken, null)
+                    val preExistingUser = auth.currentUser
+                    val authResult = if (preExistingUser != null &&
+                        preExistingUser.providerData.any { it.providerId == GITHUB_PROVIDER_ID } &&
+                        preExistingUser.providerData.none { it.providerId == GOOGLE_PROVIDER_ID }
+                    ) {
+                        try {
+                            preExistingUser.linkWithCredential(firebaseCredential).awaitResult()
+                        } catch (collision: FirebaseAuthUserCollisionException) {
+                            auth.signInWithCredential(firebaseCredential).awaitResult()
+                        }
+                    } else {
+                        auth.signInWithCredential(firebaseCredential).awaitResult()
+                    }
+                    var user = authResult.user ?: auth.currentUser
+
+                    // If a GitHub OAuth credential was previously captured from a same-email collision,
+                    // link it automatically to this Google Firebase user now.
+                    val pendingToLink = pendingGitHubLinkCredential
+                    val initialUser = user
+                    if (initialUser != null && pendingToLink != null) {
+                        pendingGitHubLinkCredential = null
+                        suspendRunCatching {
+                            val linked = initialUser.linkWithCredential(pendingToLink).awaitResult()
+                            user = linked.user ?: initialUser
+                            val linkedToken = (linked.credential as? OAuthCredential)?.accessToken?.trim()
+                            if (!linkedToken.isNullOrBlank()) {
+                                secretVault.saveGitHubToken(linkedToken)
+                            }
+                        }.onFailure { err ->
+                            Log.w(TAG, "Best-effort pending GitHub credential link skipped: ${err.message}")
+                        }
+                    }
+
+                    val baseSignedIn = user?.toAuthMode(preferredProvider = AuthProvider.GOOGLE)
+                        ?: throw IllegalStateException("Google authentication succeeded without a Firebase user.")
+
+                    val signedIn = baseSignedIn.copy(
+                        displayName = baseSignedIn.displayName ?: googleCredential.displayName?.takeIf { it.isNotBlank() },
+                        email = baseSignedIn.email ?: googleCredential.id.takeIf { it.contains("@") },
+                        avatarUrl = baseSignedIn.avatarUrl ?: googleCredential.profilePictureUri?.toString()
+                    )
+
+                    val hasGitHubToken = secretVault.hasGitHubToken()
+                    val resolvedGitHubUser = if (hasGitHubToken && _authState.value.gitHubUsername.isNullOrBlank()) {
+                        gitHubApiClient.getAuthenticatedUser().getOrNull()?.login
+                    } else {
+                        _authState.value.gitHubUsername
+                    }
+
+                    _authState.update { state ->
+                        state.copy(
+                            mode = signedIn,
+                            isGitHubConnected = hasGitHubToken,
+                            gitHubUsername = resolvedGitHubUser,
+                            isFirebaseAvailable = true,
+                            isBusy = false,
+                            errorMessage = null
+                        )
+                    }
+                    Result.success(signedIn)
                 } else {
-                    _authState.value.gitHubUsername
+                    val msg = "Unexpected Google credential type returned."
+                    _authState.update { it.copy(isBusy = false, errorMessage = msg) }
+                    Result.failure(IllegalStateException(msg))
                 }
-
-                _authState.update { state ->
-                    state.copy(
-                        mode = signedIn,
-                        isGitHubConnected = hasGitHubToken,
-                        gitHubUsername = resolvedGitHubUser,
-                        isFirebaseAvailable = true,
+            } catch (e: CancellationException) {
+                _authState.update { it.copy(isBusy = false, errorMessage = null) }
+                throw e
+            } catch (e: Exception) {
+                val decision = mapGoogleCredentialError(e)
+                Log.w(TAG, "Google sign-in did not complete: ${e::class.java.simpleName}")
+                _authState.update {
+                    it.copy(
                         isBusy = false,
-                        errorMessage = null
+                        errorMessage = if (decision.isCancellation) null else decision.userMessage
                     )
                 }
-                Result.success(signedIn)
-            } else {
-                val msg = "Unexpected Google credential type returned."
-                _authState.update { it.copy(isBusy = false, errorMessage = msg) }
-                Result.failure(IllegalStateException(msg))
+                Result.failure(e)
             }
-        } catch (e: CancellationException) {
-            _authState.update { it.copy(isBusy = false, errorMessage = null) }
-            throw e
-        } catch (e: Exception) {
-            val decision = mapGoogleCredentialError(e)
-            Log.w(TAG, "Google sign-in did not complete: ${e::class.java.simpleName}")
-            _authState.update {
-                it.copy(
-                    isBusy = false,
-                    errorMessage = if (decision.isCancellation) null else decision.userMessage
-                )
-            }
-            Result.failure(e)
         }
     }
 
@@ -448,6 +488,7 @@ class AuthRepository(
     /**
      * Recovers the GitHub OAuth accessToken from [FirebaseAuthUserCollisionException.getUpdatedCredential]
      * when the user uses the same email address across Google and GitHub in Firebase.
+     * Never falls back to a stale pre-existing token in [SecretVault].
      */
     private suspend fun recoverFromGitHubCollision(
         auth: FirebaseAuth,
@@ -462,7 +503,7 @@ class AuthRepository(
         // If the collision is ERROR_CREDENTIAL_ALREADY_IN_USE and no user is signed in,
         // try signing in directly with the updated credential.
         if (updatedCredential != null && fallbackUser == null && collision.errorCode == "ERROR_CREDENTIAL_ALREADY_IN_USE") {
-            val directResult = runCatching {
+            val directResult = suspendRunCatching {
                 auth.signInWithCredential(updatedCredential).awaitResult()
             }.getOrNull()
             if (directResult != null) {
@@ -476,14 +517,14 @@ class AuthRepository(
             }
         }
 
-        val accessToken = (updatedCredential as? OAuthCredential)?.accessToken?.trim()
-        if (!accessToken.isNullOrBlank()) {
-            secretVault.saveGitHubToken(accessToken)
-        }
-
-        if (!secretVault.hasGitHubToken()) {
+        // Only authenticate against a freshly obtained token from updatedCredential.accessToken,
+        // never a stale pre-existing token in SecretVault.
+        val freshAccessToken = (updatedCredential as? OAuthCredential)?.accessToken?.trim()
+        if (freshAccessToken.isNullOrBlank()) {
             return null
         }
+
+        secretVault.saveGitHubToken(freshAccessToken)
 
         val ghUser = gitHubApiClient.getAuthenticatedUser().getOrNull()
         val resolvedHandle = ghUser?.login ?: _authState.value.gitHubUsername
@@ -562,33 +603,38 @@ class AuthRepository(
      * from [SecretVault]. Local workspaces, Room records, and BYOK API keys remain untouched.
      */
     suspend fun signOut() {
-        _authState.update { it.copy(isBusy = true, errorMessage = null) }
-        withContext(NonCancellable) {
-            runCatching {
-                appCredentialManager.clearCredentialState(ClearCredentialStateRequest())
-            }.onFailure { err ->
-                Log.w(TAG, "Could not clear Credential Manager state: ${err.message}")
-            }
+        oAuthMutex.withLock {
+            _authState.update { it.copy(isBusy = true, errorMessage = null) }
+            withContext(NonCancellable) {
+                pendingGitHubLinkCredential = null
+                isGitHubOAuthInFlight = false
 
-            runCatching {
-                firebaseAuth?.signOut()
-            }.onFailure { err ->
-                Log.w(TAG, "Firebase signOut warning: ${err.message}")
-            }
+                suspendRunCatching {
+                    appCredentialManager.clearCredentialState(ClearCredentialStateRequest())
+                }.onFailure { err ->
+                    Log.w(TAG, "Could not clear Credential Manager state: ${err.message}")
+                }
 
-            runCatching {
-                secretVault.clearGitHubToken()
-            }
+                suspendRunCatching {
+                    firebaseAuth?.signOut()
+                }.onFailure { err ->
+                    Log.w(TAG, "Firebase signOut warning: ${err.message}")
+                }
 
-            _authState.update {
-                AuthUiState(
-                    mode = AuthMode.Offline,
-                    isGitHubConnected = false,
-                    gitHubUsername = null,
-                    isFirebaseAvailable = firebaseAuth != null,
-                    isBusy = false,
-                    errorMessage = null
-                )
+                suspendRunCatching {
+                    secretVault.clearGitHubToken()
+                }
+
+                _authState.update {
+                    AuthUiState(
+                        mode = AuthMode.Offline,
+                        isGitHubConnected = false,
+                        gitHubUsername = null,
+                        isFirebaseAvailable = firebaseAuth != null,
+                        isBusy = false,
+                        errorMessage = null
+                    )
+                }
             }
         }
     }
@@ -599,14 +645,39 @@ class AuthRepository(
      */
     suspend fun syncGitHubConnectionState(usernameHint: String? = null) {
         val hasToken = secretVault.hasGitHubToken()
+        val fetchedUser = if (hasToken && usernameHint.isNullOrBlank()) {
+            gitHubApiClient.getAuthenticatedUser().getOrNull()
+        } else {
+            null
+        }
         val username = when {
             !hasToken -> null
             !usernameHint.isNullOrBlank() -> usernameHint
-            !_authState.value.gitHubUsername.isNullOrBlank() -> _authState.value.gitHubUsername
-            else -> gitHubApiClient.getAuthenticatedUser().getOrNull()?.login
+            fetchedUser != null -> fetchedUser.login
+            else -> _authState.value.gitHubUsername
         }
         _authState.update { state ->
+            val currentSignedIn = state.mode as? AuthMode.SignedIn
+            val updatedMode = when {
+                !hasToken && currentSignedIn?.uid == GITHUB_SESSION_UID -> AuthMode.Offline
+                hasToken && currentSignedIn?.uid == GITHUB_SESSION_UID -> currentSignedIn.copy(
+                    displayName = fetchedUser?.name?.takeIf { it.isNotBlank() }
+                        ?: username
+                        ?: currentSignedIn.displayName
+                )
+                hasToken && state.mode is AuthMode.Offline && firebaseAuth?.currentUser == null -> {
+                    AuthMode.SignedIn(
+                        uid = GITHUB_SESSION_UID,
+                        displayName = fetchedUser?.name?.takeIf { it.isNotBlank() } ?: username ?: "GitHub",
+                        email = null,
+                        avatarUrl = fetchedUser?.avatarUrl?.takeIf { it.isNotBlank() },
+                        primaryProvider = AuthProvider.GITHUB
+                    )
+                }
+                else -> state.mode
+            }
             state.copy(
+                mode = updatedMode,
                 isGitHubConnected = hasToken,
                 gitHubUsername = username
             )
@@ -678,7 +749,7 @@ class AuthRepository(
         private const val TAG = "CodeveanAuth"
         private const val GITHUB_PROVIDER_ID = "github.com"
         private const val GOOGLE_PROVIDER_ID = "google.com"
-        private const val GITHUB_SESSION_UID = "github_session"
+        internal const val GITHUB_SESSION_UID = "github_session"
         private const val GOOGLE_CLIENT_ID_SUFFIX = ".apps.googleusercontent.com"
 
         /**
@@ -848,15 +919,26 @@ class AuthRepository(
     }
 }
 
-private suspend fun <T> Task<T>.awaitResult(): T = suspendCancellableCoroutine { cont ->
-    addOnSuccessListener { result ->
-        if (cont.isActive) cont.resume(result)
+internal suspend fun <T> Task<T>.awaitResult(): T {
+    if (isComplete) {
+        val e = exception
+        return if (e == null) {
+            if (isCanceled) throw CancellationException("Task $this was cancelled.")
+            result
+        } else {
+            throw e
+        }
     }
-    addOnFailureListener { exception ->
-        if (cont.isActive) cont.resumeWithException(exception)
-    }
-    addOnCanceledListener {
-        cont.cancel()
+    return suspendCancellableCoroutine { cont ->
+        addOnSuccessListener { result ->
+            if (cont.isActive) cont.resume(result)
+        }
+        addOnFailureListener { exception ->
+            if (cont.isActive) cont.resumeWithException(exception)
+        }
+        addOnCanceledListener {
+            if (cont.isActive) cont.cancel()
+        }
     }
 }
 

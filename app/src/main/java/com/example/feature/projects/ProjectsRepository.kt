@@ -64,7 +64,7 @@ class LocalProjectsRepository(
     override suspend fun createLocalProject(
         name: String,
         template: LanguageTemplate
-    ): WorkspaceProject {
+    ): WorkspaceProject = withContext(Dispatchers.IO) {
         val trimmedName = name.trim()
         require(trimmedName.isNotEmpty()) { "Project name cannot be empty" }
 
@@ -72,22 +72,27 @@ class LocalProjectsRepository(
             name = trimmedName,
             template = template
         )
-        val now = System.currentTimeMillis()
-        val entity = ProjectEntity(
-            id = UUID.randomUUID().toString(),
-            name = trimmedName,
-            templateId = template.name,
-            source = ProjectSource.LOCAL.name,
-            branch = template.defaultBranch,
-            remoteSlug = null,
-            workspacePath = projectDir.absolutePath,
-            createdAt = now,
-            lastOpenedAt = now,
-            isOfflineReady = true,
-            gitStatusSymbol = null
-        )
-        projectDao.insert(entity)
-        return entity.toDomain()
+        try {
+            val now = System.currentTimeMillis()
+            val entity = ProjectEntity(
+                id = UUID.randomUUID().toString(),
+                name = trimmedName,
+                templateId = template.name,
+                source = ProjectSource.LOCAL.name,
+                branch = template.defaultBranch,
+                remoteSlug = null,
+                workspacePath = projectDir.absolutePath,
+                createdAt = now,
+                lastOpenedAt = now,
+                isOfflineReady = true,
+                gitStatusSymbol = null
+            )
+            projectDao.insert(entity)
+            entity.toDomain()
+        } catch (t: Throwable) {
+            runCatching { projectDir.deleteRecursively() }
+            throw t
+        }
     }
 
     override suspend fun registerClonedGitHubProject(
@@ -97,7 +102,7 @@ class LocalProjectsRepository(
         branch: String,
         template: LanguageTemplate,
         workspaceDir: File
-    ): WorkspaceProject {
+    ): WorkspaceProject = withContext(Dispatchers.IO) {
         val now = System.currentTimeMillis()
         val entity = ProjectEntity(
             id = UUID.randomUUID().toString(),
@@ -113,7 +118,7 @@ class LocalProjectsRepository(
             gitStatusSymbol = null
         )
         projectDao.insert(entity)
-        return entity.toDomain()
+        entity.toDomain()
     }
 
     override suspend fun updateProjectBranch(projectId: String, branch: String) {
@@ -136,16 +141,17 @@ class LocalProjectsRepository(
         )
     }
 
-    override suspend fun deleteProject(project: WorkspaceProject) {
-        workspaceFileManager.deleteProjectFiles(project.workspacePath)
+    override suspend fun deleteProject(project: WorkspaceProject): Unit = withContext(Dispatchers.IO) {
         projectDao.deleteById(project.id)
+        workspaceFileManager.deleteProjectFiles(project.workspacePath)
+        Unit
     }
 
     override suspend fun exportProjectToZip(
         project: WorkspaceProject,
         outputStream: OutputStream
-    ): Int {
-        return ZipArchiveManager.exportWorkspaceToStream(
+    ): Int = withContext(Dispatchers.IO) {
+        ZipArchiveManager.exportWorkspaceToStream(
             workspaceDir = File(project.workspacePath),
             outputStream = outputStream
         ).getOrThrow()
@@ -164,33 +170,42 @@ class LocalProjectsRepository(
         withContext(Dispatchers.IO) {
             val copyName = "${project.name} (Copy)"
             val destDir = workspaceFileManager.allocateWorkspaceDirectory(copyName)
-            val srcDir = File(project.workspacePath)
-            if (srcDir.exists() && srcDir.isDirectory) {
-                srcDir.copyRecursively(destDir, overwrite = true)
+            try {
+                val srcDir = File(project.workspacePath)
+                if (srcDir.exists() && srcDir.isDirectory) {
+                    val copied = srcDir.copyRecursively(destDir, overwrite = true)
+                    check(copied) { "Failed to copy workspace files." }
+                }
+                val now = System.currentTimeMillis()
+                val entity = ProjectEntity(
+                    id = UUID.randomUUID().toString(),
+                    name = copyName,
+                    templateId = project.template.name,
+                    source = ProjectSource.LOCAL.name,
+                    branch = project.branch.ifBlank { "main" },
+                    remoteSlug = null,
+                    workspacePath = destDir.absolutePath,
+                    createdAt = now,
+                    lastOpenedAt = now,
+                    isOfflineReady = true,
+                    gitStatusSymbol = null
+                )
+                projectDao.insert(entity)
+                entity.toDomain()
+            } catch (t: Throwable) {
+                runCatching { destDir.deleteRecursively() }
+                throw t
             }
-            val now = System.currentTimeMillis()
-            val entity = ProjectEntity(
-                id = UUID.randomUUID().toString(),
-                name = copyName,
-                templateId = project.template.name,
-                source = ProjectSource.LOCAL.name,
-                branch = project.branch.ifBlank { "main" },
-                remoteSlug = null,
-                workspacePath = destDir.absolutePath,
-                createdAt = now,
-                lastOpenedAt = now,
-                isOfflineReady = true,
-                gitStatusSymbol = null
-            )
-            projectDao.insert(entity)
-            entity.toDomain()
         }
 
     override suspend fun importProjectFromZip(
         displayName: String,
         zipInputStream: InputStream
     ): WorkspaceProject = withContext(Dispatchers.IO) {
-        val cleanName = displayName.trim().removeSuffix(".zip").ifBlank { "Imported Workspace" }
+        val cleanName = displayName.trim()
+            .replace(Regex("(?i)\\.zip$"), "")
+            .trim()
+            .ifBlank { "Imported Workspace" }
         val destDir = workspaceFileManager.allocateWorkspaceDirectory(cleanName)
         try {
             ZipArchiveManager.importZipFromStream(
@@ -226,14 +241,20 @@ class LocalProjectsRepository(
         var hasHtml = false
         var hasPy = false
         var hasC = false
-        dir.walkTopDown().filter { it.isFile }.forEach { file ->
-            when (file.extension.lowercase()) {
-                "kt", "kts" -> hasKt = true
-                "html", "htm" -> hasHtml = true
-                "py" -> hasPy = true
-                "c", "h" -> hasC = true
+        dir.walkTopDown()
+            .onEnter { sub ->
+                val n = sub.name
+                n != ".git" && n != "node_modules" && n != "build" && n != ".gradle"
             }
-        }
+            .filter { it.isFile }
+            .forEach { file ->
+                when (file.extension.lowercase()) {
+                    "kt", "kts" -> hasKt = true
+                    "html", "htm" -> hasHtml = true
+                    "py" -> hasPy = true
+                    "c", "h" -> hasC = true
+                }
+            }
         return when {
             hasKt -> LanguageTemplate.KOTLIN_ANDROID
             hasHtml -> LanguageTemplate.WEB

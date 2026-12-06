@@ -1,13 +1,17 @@
 package com.example.core.data.workspace
 
 import android.content.Context
+import com.example.core.util.suspendRunCatching
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import java.io.File
 import java.nio.charset.StandardCharsets
+import java.util.concurrent.ConcurrentHashMap
 
 enum class LineGitDiffKind {
     ADDED,
@@ -26,62 +30,193 @@ data class GitLineDiffSummary(
 }
 
 @Serializable
-private data class BaselineSnapshotDto(
+internal data class BaselineSnapshotDto(
+    val headSha: String? = null,
     val files: Map<String, String> = emptyMap()
 )
 
 /**
  * Local Git sync baseline store for Codevean workspaces.
- * Stores the last-synced (clone / pull / push) text snapshot per project under `filesDir/codevean_git_baselines/`
- * so Weave can compute line-level added/modified gutter markers offline and Tools can preview Pull diffs.
+ * Stores the last-synced (clone / pull / push) text snapshot and remote HEAD SHA per project under
+ * `filesDir/codevean_git_baselines/` so Weave can compute line-level added/modified gutter markers
+ * offline and Tools can preview Pull diffs or push cleanly after repo initialization.
  */
 object GitSyncBaselineStore {
 
-    private val json = Json { ignoreUnknownKeys = true }
+    private const val BASELINES_DIR_NAME = "codevean_git_baselines"
+    private const val UNSET_SENTINEL = "\u0000__UNSET_BASELINE_CURRENT__\u0000"
+    private const val MAX_LCS_CELLS = 250_000L
+
+    private val json = Json {
+        ignoreUnknownKeys = true
+        encodeDefaults = true
+    }
+
+    private val projectLocks = ConcurrentHashMap<String, Mutex>()
+
+    private fun mutexForProject(safeProjectId: String): Mutex =
+        projectLocks.computeIfAbsent(safeProjectId) { Mutex() }
+
+    internal fun sanitizeProjectId(rawProjectId: String): String {
+        val cleaned = rawProjectId.trim().replace(Regex("[^A-Za-z0-9_-]"), "_")
+        require(cleaned.isNotEmpty() && cleaned != "." && cleaned != "..") {
+            "Invalid projectId for GitSyncBaselineStore"
+        }
+        return cleaned.take(120)
+    }
+
+    private fun resolveConfinedBaselineFile(filesDir: File, projectId: String): Pair<String, File> {
+        val safeId = sanitizeProjectId(projectId)
+        val baseDir = File(filesDir, BASELINES_DIR_NAME).canonicalFile
+        if (!baseDir.exists() && !baseDir.mkdirs() && !baseDir.isDirectory) {
+            error("Unable to create baseline directory: ${baseDir.path}")
+        }
+        val target = File(baseDir, "$safeId.json").canonicalFile
+        val basePrefix = baseDir.path.trimEnd(File.separatorChar) + File.separator
+        require(target.path.startsWith(basePrefix)) {
+            "Baseline file path escapes confinement directory"
+        }
+        return safeId to target
+    }
+
+    private fun writeAtomically(targetFile: File, content: String) {
+        val parent = targetFile.parentFile ?: error("Missing baseline parent directory")
+        if (!parent.exists() && !parent.mkdirs() && !parent.isDirectory) {
+            error("Unable to create baseline parent directory")
+        }
+        val tempFile = File(parent, "${targetFile.name}.tmp_${System.nanoTime()}")
+        try {
+            tempFile.writeText(content, StandardCharsets.UTF_8)
+            if (!tempFile.renameTo(targetFile)) {
+                targetFile.writeText(content, StandardCharsets.UTF_8)
+                tempFile.delete()
+            }
+        } catch (t: Throwable) {
+            tempFile.delete()
+            throw t
+        }
+    }
 
     suspend fun recordWorkspaceBaseline(
         context: Context,
         projectId: String,
         workspaceFileManager: WorkspaceFileManager,
-        workspacePath: String
+        workspacePath: String,
+        headSha: String? = null
     ) = recordWorkspaceBaseline(
         filesDir = context.applicationContext.filesDir,
         projectId = projectId,
         workspacePath = workspacePath,
-        workspaceFileManager = workspaceFileManager
+        workspaceFileManager = workspaceFileManager,
+        headSha = headSha
     )
 
     suspend fun recordWorkspaceBaseline(
         filesDir: File,
         projectId: String,
         workspacePath: String,
-        workspaceFileManager: WorkspaceFileManager
+        workspaceFileManager: WorkspaceFileManager,
+        headSha: String? = null
     ) = withContext(Dispatchers.IO) {
-        runCatching {
+        suspendRunCatching {
             val tree = workspaceFileManager.listWorkspaceTree(workspacePath)
             val map = mutableMapOf<String, String>()
             tree.filterNot { it.isDirectory }.take(400).forEach { node ->
-                val load = workspaceFileManager.readEditorFileSafe(workspacePath, node.relativePath)
+                val normalizedKey = node.relativePath.replace('\\', '/').trimStart('/')
+                val load = workspaceFileManager.readEditorFileSafe(workspacePath, normalizedKey)
                 if (load is EditorFileLoadResult.Success && load.text.length <= 250_000) {
-                    map[node.relativePath] = load.text
+                    map[normalizedKey] = load.text
                 }
             }
-            saveBaselineMap(filesDir, projectId, map)
+            val effectiveSha = headSha ?: loadHeadSha(filesDir, projectId)
+            saveBaselineMap(filesDir, projectId, map, effectiveSha).getOrThrow()
         }
+    }
+
+    suspend fun saveHeadSha(
+        context: Context,
+        projectId: String,
+        headSha: String
+    ) = saveHeadSha(
+        filesDir = context.applicationContext.filesDir,
+        projectId = projectId,
+        headSha = headSha
+    )
+
+    suspend fun saveHeadSha(
+        filesDir: File,
+        projectId: String,
+        headSha: String
+    ) = withContext(Dispatchers.IO) {
+        suspendRunCatching {
+            val (safeId, file) = resolveConfinedBaselineFile(filesDir, projectId)
+            mutexForProject(safeId).withLock {
+                val existing = if (file.exists()) {
+                    runCatching {
+                        json.decodeFromString<BaselineSnapshotDto>(file.readText(StandardCharsets.UTF_8))
+                    }.getOrDefault(BaselineSnapshotDto())
+                } else {
+                    BaselineSnapshotDto()
+                }
+                writeAtomically(
+                    targetFile = file,
+                    content = json.encodeToString(existing.copy(headSha = headSha))
+                )
+            }
+        }
+    }
+
+    suspend fun loadHeadSha(
+        context: Context,
+        projectId: String
+    ): String? = loadHeadSha(
+        filesDir = context.applicationContext.filesDir,
+        projectId = projectId
+    )
+
+    suspend fun loadHeadSha(
+        filesDir: File,
+        projectId: String
+    ): String? = withContext(Dispatchers.IO) {
+        suspendRunCatching {
+            val (safeId, file) = resolveConfinedBaselineFile(filesDir, projectId)
+            mutexForProject(safeId).withLock {
+                if (!file.exists()) return@withLock null
+                val dto = json.decodeFromString<BaselineSnapshotDto>(file.readText(StandardCharsets.UTF_8))
+                dto.headSha
+            }
+        }.getOrNull()
     }
 
     suspend fun saveBaselineMap(
         filesDir: File,
         projectId: String,
-        files: Map<String, String>
+        files: Map<String, String>,
+        headSha: String? = null
     ) = withContext(Dispatchers.IO) {
-        runCatching {
-            val dir = File(filesDir, "codevean_git_baselines").apply { mkdirs() }
-            val file = File(dir, "$projectId.json")
-            file.writeText(
-                json.encodeToString(BaselineSnapshotDto(files = files)),
-                StandardCharsets.UTF_8
-            )
+        suspendRunCatching {
+            val (safeId, file) = resolveConfinedBaselineFile(filesDir, projectId)
+            val normalizedFiles = files.entries.associate { (k, v) ->
+                k.replace('\\', '/').trimStart('/') to v
+            }
+            mutexForProject(safeId).withLock {
+                val preservedSha = headSha ?: if (file.exists()) {
+                    runCatching {
+                        json.decodeFromString<BaselineSnapshotDto>(file.readText(StandardCharsets.UTF_8)).headSha
+                    }.getOrNull()
+                } else {
+                    null
+                }
+                writeAtomically(
+                    targetFile = file,
+                    content = json.encodeToString(
+                        BaselineSnapshotDto(
+                            headSha = preservedSha,
+                            files = normalizedFiles
+                        )
+                    )
+                )
+            }
         }
     }
 
@@ -100,35 +235,77 @@ object GitSyncBaselineStore {
         projectId: String,
         relativePath: String
     ): String? = withContext(Dispatchers.IO) {
-        runCatching {
-            val file = File(File(filesDir, "codevean_git_baselines"), "$projectId.json")
-            if (!file.exists()) return@withContext null
-            val dto = json.decodeFromString<BaselineSnapshotDto>(file.readText(StandardCharsets.UTF_8))
-            dto.files[relativePath.replace('\\', '/').trimStart('/')]
+        suspendRunCatching {
+            val (safeId, file) = resolveConfinedBaselineFile(filesDir, projectId)
+            mutexForProject(safeId).withLock {
+                if (!file.exists()) return@withLock null
+                val dto = json.decodeFromString<BaselineSnapshotDto>(file.readText(StandardCharsets.UTF_8))
+                dto.files[relativePath.replace('\\', '/').trimStart('/')]
+            }
+        }.getOrNull()
+    }
+
+    suspend fun loadBaselineMap(
+        context: Context,
+        projectId: String
+    ): Map<String, String>? = loadBaselineMap(
+        filesDir = context.applicationContext.filesDir,
+        projectId = projectId
+    )
+
+    suspend fun loadBaselineMap(
+        filesDir: File,
+        projectId: String
+    ): Map<String, String>? = withContext(Dispatchers.IO) {
+        suspendRunCatching {
+            val (safeId, file) = resolveConfinedBaselineFile(filesDir, projectId)
+            mutexForProject(safeId).withLock {
+                if (!file.exists()) return@withLock null
+                val dto = json.decodeFromString<BaselineSnapshotDto>(file.readText(StandardCharsets.UTF_8))
+                dto.files
+            }
         }.getOrNull()
     }
 
     /**
      * Pure line-level diff comparator computing 1-based [addedLines] and [modifiedLines]
      * between [baselineContent] and [currentContent].
+     * - When [baselineContent] / [baselineText] is `null` (newly created file), marks non-empty lines as added.
+     * - Uses 64-bit `Long` cell multiplication (`oldLines.size.toLong() * newLines.size.toLong()`)
+     *   to prevent 32-bit `Int` overflow OOM on large files.
      */
     fun computeLineDiff(
         baselineContent: String? = null,
-        currentContent: String = "",
+        currentContent: String = UNSET_SENTINEL,
         baselineText: String? = baselineContent,
-        currentText: String = currentContent
+        currentText: String = UNSET_SENTINEL
     ): GitLineDiffSummary {
         val effectiveBaseline = baselineText ?: baselineContent
-        val effectiveCurrent = if (currentText.isNotEmpty() || currentContent.isEmpty()) currentText else currentContent
-        if (effectiveBaseline == null || effectiveBaseline == effectiveCurrent) {
+        val effectiveCurrent = when {
+            currentText != UNSET_SENTINEL -> currentText
+            currentContent != UNSET_SENTINEL -> currentContent
+            else -> ""
+        }
+
+        if (effectiveBaseline == null) {
+            if (effectiveCurrent.isEmpty()) return GitLineDiffSummary()
+            val newLines = effectiveCurrent.replace("\r\n", "\n").split('\n')
+            return GitLineDiffSummary(
+                addedLines = (1..newLines.size).toSet(),
+                modifiedLines = emptySet()
+            )
+        }
+
+        if (effectiveBaseline == effectiveCurrent) {
             return GitLineDiffSummary()
         }
 
         val oldLines = effectiveBaseline.replace("\r\n", "\n").split('\n')
         val newLines = effectiveCurrent.replace("\r\n", "\n").split('\n')
 
-        // Fast LCS table on bounded line counts; fallback to positional line comparison on huge files
-        if (oldLines.size * newLines.size > 250_000) {
+        // Fast LCS table on bounded line counts using 64-bit Long product to prevent Int overflow;
+        // fallback to positional line comparison on huge files.
+        if (oldLines.size.toLong() * newLines.size.toLong() > MAX_LCS_CELLS) {
             val added = mutableSetOf<Int>()
             val modified = mutableSetOf<Int>()
             for (i in newLines.indices) {

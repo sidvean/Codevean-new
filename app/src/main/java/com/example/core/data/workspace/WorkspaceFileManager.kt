@@ -6,7 +6,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
+import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.FileInputStream
 import java.io.OutputStream
 import java.nio.ByteBuffer
 import java.nio.charset.CharacterCodingException
@@ -64,7 +66,7 @@ class WorkspaceFileManager(context: Context) {
             .filter { it.isNotEmpty() }
             .joinToString("") { token ->
                 token.replaceFirstChar { ch ->
-                    if (ch.isLowerCase()) ch.titlecase() else ch.toString()
+                    if (ch.isLowerCase()) ch.titlecase(Locale.ROOT) else ch.toString()
                 }
             }
             .take(48)
@@ -138,14 +140,34 @@ class WorkspaceFileManager(context: Context) {
             "Workspace directory does not exist on disk"
         }
 
+        val confinedFiles = mutableListOf<File>()
+        val visitedDirs = mutableSetOf<String>()
+
+        fun collectExportableFiles(dir: File) {
+            val canonicalDir = runCatching { dir.canonicalFile }.getOrNull() ?: return
+            if (canonicalDir != canonicalProject && !isStrictlyInside(canonicalProject, canonicalDir)) return
+            if (!visitedDirs.add(canonicalDir.path)) return
+
+            val children = dir.listFiles()
+                ?.sortedBy { it.name.lowercase(Locale.ROOT) }
+                ?: return
+            for (child in children) {
+                val canonicalChild = runCatching { child.canonicalFile }.getOrNull() ?: continue
+                if (!isStrictlyInside(canonicalProject, canonicalChild)) continue
+                if (canonicalChild.isDirectory) {
+                    collectExportableFiles(canonicalChild)
+                } else if (canonicalChild.isFile) {
+                    confinedFiles.add(canonicalChild)
+                }
+            }
+        }
+
+        collectExportableFiles(canonicalProject)
+
         var filesExported = 0
         ZipOutputStream(BufferedOutputStream(outputStream)).use { zipOut ->
             val buffer = ByteArray(ZIP_BUFFER_BYTES)
-            canonicalProject.walkTopDown().forEach { file ->
-                val canonicalFile = file.canonicalFile
-                if (!isStrictlyInside(canonicalProject, canonicalFile)) return@forEach
-                if (canonicalFile.isDirectory) return@forEach
-
+            for (canonicalFile in confinedFiles.distinctBy { it.path }) {
                 val relativeEntryPath = canonicalFile
                     .relativeTo(canonicalProject)
                     .invariantSeparatorsPath
@@ -174,7 +196,13 @@ class WorkspaceFileManager(context: Context) {
             val projectDir = resolveConfinedProjectDir(projectPath)
             if (!projectDir.isDirectory) return@withContext emptyList()
             val results = mutableListOf<WorkspaceFileNode>()
-            collectNodes(projectDir, projectDir, depth = 0, out = results)
+            collectNodes(
+                rootDir = projectDir,
+                currentDir = projectDir,
+                depth = 0,
+                out = results,
+                visitedCanonicalDirs = mutableSetOf()
+            )
             results
         }
 
@@ -200,7 +228,13 @@ class WorkspaceFileManager(context: Context) {
         }
         if (!baseDir.isDirectory) return@withContext emptyList()
         val results = mutableListOf<WorkspaceFileNode>()
-        collectNodes(projectDir, baseDir, depth = 0, out = results)
+        collectNodes(
+            rootDir = projectDir,
+            currentDir = baseDir,
+            depth = 0,
+            out = results,
+            visitedCanonicalDirs = mutableSetOf()
+        )
         results
     }
 
@@ -340,13 +374,18 @@ class WorkspaceFileManager(context: Context) {
         rootDir: File,
         currentDir: File,
         depth: Int,
-        out: MutableList<WorkspaceFileNode>
+        out: MutableList<WorkspaceFileNode>,
+        visitedCanonicalDirs: MutableSet<String>
     ) {
+        val canonicalCurrent = runCatching { currentDir.canonicalFile }.getOrNull() ?: return
+        if (canonicalCurrent != rootDir && !isStrictlyInside(rootDir, canonicalCurrent)) return
+        if (!visitedCanonicalDirs.add(canonicalCurrent.path)) return
+
         val children = currentDir.listFiles()
-            ?.sortedWith(compareByDescending<File> { it.isDirectory }.thenBy { it.name.lowercase() })
+            ?.sortedWith(compareByDescending<File> { it.isDirectory }.thenBy { it.name.lowercase(Locale.ROOT) })
             ?: return
         for (child in children) {
-            val canonicalChild = child.canonicalFile
+            val canonicalChild = runCatching { child.canonicalFile }.getOrNull() ?: continue
             if (!isStrictlyInside(rootDir, canonicalChild)) continue
             val relPath = canonicalChild.relativeTo(rootDir).invariantSeparatorsPath
             out.add(
@@ -360,7 +399,13 @@ class WorkspaceFileManager(context: Context) {
                 )
             )
             if (canonicalChild.isDirectory) {
-                collectNodes(rootDir, canonicalChild, depth + 1, out)
+                collectNodes(
+                    rootDir = rootDir,
+                    currentDir = canonicalChild,
+                    depth = depth + 1,
+                    out = out,
+                    visitedCanonicalDirs = visitedCanonicalDirs
+                )
             }
         }
     }
@@ -412,13 +457,14 @@ class WorkspaceFileManager(context: Context) {
         return targetPath.startsWith(basePath)
     }
 
-    private fun boilerplateForFilename(filename: String): String {
-        val stem = filename.substringBeforeLast('.', filename)
+    internal fun boilerplateForFilename(filename: String): String {
+        val rawStem = filename.substringBeforeLast('.', filename)
             .replace(Regex("[^A-Za-z0-9_]"), "")
             .ifEmpty { "Module" }
-        return when (filename.substringAfterLast('.', "").lowercase()) {
+        val stem = if (rawStem.first().isDigit()) "_$rawStem" else rawStem
+        return when (filename.substringAfterLast('.', "").lowercase(Locale.ROOT)) {
             "kt" -> "package dev.codevean\n\nclass $stem {\n    // Ready to implement\n}\n"
-            "c" -> "#include <stdio.h>\n\nvoid ${stem.lowercase()}_init(void) {\n    printf(\"$stem ready\\n\");\n}\n"
+            "c" -> "#include <stdio.h>\n\nvoid ${stem.lowercase(Locale.ROOT)}_init(void) {\n    printf(\"$stem ready\\n\");\n}\n"
             "py" -> "def run() -> None:\n    print(\"$stem ready\")\n"
             "html" -> "<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n    <meta charset=\"UTF-8\" />\n    <title>$stem</title>\n</head>\n<body>\n    <h1>$stem</h1>\n</body>\n</html>\n"
             "css" -> "/* $filename */\n"
@@ -428,14 +474,25 @@ class WorkspaceFileManager(context: Context) {
         }
     }
 
-    private fun buildStarterFiles(
+    internal fun buildStarterFiles(
         projectName: String,
         template: LanguageTemplate
     ): Map<String, String> {
-        val safePackageSegment = sanitizeProjectFolderName(projectName)
-            .lowercase()
-            .filter { it.isLetterOrDigit() }
+        val rawPackageSegment = sanitizeProjectFolderName(projectName)
+            .lowercase(Locale.ROOT)
+            .filter { it in 'a'..'z' || it in '0'..'9' }
             .ifEmpty { "app" }
+        val safePackageSegment = if (rawPackageSegment.first().isDigit()) {
+            "_$rawPackageSegment"
+        } else {
+            rawPackageSegment
+        }
+
+        val ktName = escapeKotlinString(projectName)
+        val cName = escapeCString(projectName)
+        val pyName = escapePythonString(projectName)
+        val htmlName = escapeHtml(projectName)
+        val jsName = escapeJsTemplateString(projectName)
 
         return when (template) {
             LanguageTemplate.KOTLIN_ANDROID -> mapOf(
@@ -464,7 +521,7 @@ class WorkspaceFileManager(context: Context) {
                                 verticalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
                                 Text(
-                                    text = "$projectName",
+                                    text = "$ktName",
                                     style = MaterialTheme.typography.headlineMedium
                                 )
                                 Text(
@@ -510,7 +567,7 @@ class WorkspaceFileManager(context: Context) {
                     #include <stdio.h>
 
                     int main(void) {
-                        printf("Hello from %s (Codevean C workspace)!\n", "$projectName");
+                        printf("Hello from %s (Codevean C workspace)!\n", "$cName");
                         return 0;
                     }
                 """.trimIndent() + "\n",
@@ -529,7 +586,7 @@ class WorkspaceFileManager(context: Context) {
             LanguageTemplate.PYTHON -> mapOf(
                 "main.py" to """
                     def main() -> None:
-                        project = "$projectName"
+                        project = "$pyName"
                         print(f"Hello from {project} (Codevean Python workspace)!")
 
 
@@ -555,12 +612,12 @@ class WorkspaceFileManager(context: Context) {
                     <head>
                         <meta charset="UTF-8" />
                         <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-                        <title>$projectName</title>
+                        <title>$htmlName</title>
                         <link rel="stylesheet" href="style.css" />
                     </head>
                     <body>
                         <main class="shell">
-                            <h1>$projectName</h1>
+                            <h1>$htmlName</h1>
                             <p id="status">Local web workspace ready.</p>
                             <button id="ping-btn" type="button">Run check</button>
                         </main>
@@ -614,7 +671,7 @@ class WorkspaceFileManager(context: Context) {
                     buttonEl?.addEventListener("click", () => {
                         clicks += 1;
                         if (statusEl) {
-                            statusEl.textContent = `Check #${'$'}{clicks} passed in $projectName.`;
+                            statusEl.textContent = `Check #${'$'}{clicks} passed in $jsName.`;
                         }
                     });
                 """.trimIndent() + "\n",
@@ -645,9 +702,42 @@ class WorkspaceFileManager(context: Context) {
             "ttf", "otf", "woff", "woff2", "db", "sqlite", "sqlite3", "keystore", "jks"
         )
 
+        private fun escapeKotlinString(raw: String): String =
+            raw.replace("\\", "\\\\")
+                .replace("\"", "\\\"")
+                .replace("$", "\\$")
+                .replace("\n", "\\n")
+                .replace("\r", "")
+
+        private fun escapeCString(raw: String): String =
+            raw.replace("\\", "\\\\")
+                .replace("\"", "\\\"")
+                .replace("\n", "\\n")
+                .replace("\r", "")
+
+        private fun escapePythonString(raw: String): String =
+            raw.replace("\\", "\\\\")
+                .replace("\"", "\\\"")
+                .replace("\n", "\\n")
+                .replace("\r", "")
+
+        private fun escapeHtml(raw: String): String =
+            raw.replace("&", "&amp;")
+                .replace("<", "&lt;")
+                .replace(">", "&gt;")
+                .replace("\"", "&quot;")
+                .replace("'", "&#39;")
+
+        private fun escapeJsTemplateString(raw: String): String =
+            raw.replace("\\", "\\\\")
+                .replace("`", "\\`")
+                .replace("$", "\\$")
+                .replace("\n", "\\n")
+                .replace("\r", "")
+
         /**
-         * Pure file guard that blocks files larger than [maxBytes] (without loading them into memory)
-         * and rejects binary or malformed non-UTF-8 files.
+         * Pure file guard that blocks files larger than [maxBytes] (enforcing the cap directly
+         * during stream reading to eliminate TOCTOU races) and rejects binary or malformed non-UTF-8 files.
          */
         fun validateAndReadEditorFile(
             target: File,
@@ -658,16 +748,16 @@ class WorkspaceFileManager(context: Context) {
                 return EditorFileLoadResult.Error("File not found: $relativePath")
             }
 
-            val sizeBytes = target.length()
-            if (sizeBytes > maxBytes) {
+            val initialSizeBytes = target.length()
+            if (initialSizeBytes > maxBytes) {
                 return EditorFileLoadResult.TooLarge(
                     relativePath = relativePath,
-                    sizeBytes = sizeBytes,
+                    sizeBytes = initialSizeBytes,
                     limitBytes = maxBytes
                 )
             }
 
-            val ext = target.name.substringAfterLast('.', "").lowercase(Locale.US)
+            val ext = target.name.substringAfterLast('.', "").lowercase(Locale.ROOT)
             if (ext in KNOWN_BINARY_EXTENSIONS) {
                 return EditorFileLoadResult.BinaryOrInvalidUtf8(
                     relativePath = relativePath,
@@ -675,12 +765,33 @@ class WorkspaceFileManager(context: Context) {
                 )
             }
 
-            if (sizeBytes == 0L) {
-                return EditorFileLoadResult.Success(text = "", sizeBytes = 0L)
+            val bytes = try {
+                BufferedInputStream(FileInputStream(target)).use { input ->
+                    val out = ByteArrayOutputStream()
+                    val buffer = ByteArray(8 * 1024)
+                    var totalRead = 0L
+                    while (true) {
+                        val read = input.read(buffer)
+                        if (read < 0) break
+                        totalRead += read
+                        if (totalRead > maxBytes) {
+                            return EditorFileLoadResult.TooLarge(
+                                relativePath = relativePath,
+                                sizeBytes = maxOf(target.length(), totalRead),
+                                limitBytes = maxBytes
+                            )
+                        }
+                        out.write(buffer, 0, read)
+                    }
+                    out.toByteArray()
+                }
+            } catch (err: Throwable) {
+                return EditorFileLoadResult.Error(err.message ?: "Unable to read $relativePath")
             }
 
-            val bytes = runCatching { target.readBytes() }.getOrElse { err ->
-                return EditorFileLoadResult.Error(err.message ?: "Unable to read $relativePath")
+            val actualSizeBytes = bytes.size.toLong()
+            if (actualSizeBytes == 0L) {
+                return EditorFileLoadResult.Success(text = "", sizeBytes = 0L)
             }
 
             val sampleLen = bytes.size.coerceAtMost(BINARY_SAMPLE_BYTES)
@@ -717,7 +828,7 @@ class WorkspaceFileManager(context: Context) {
                 )
             }
 
-            return EditorFileLoadResult.Success(text = decoded, sizeBytes = sizeBytes)
+            return EditorFileLoadResult.Success(text = decoded, sizeBytes = actualSizeBytes)
         }
 
         fun formatByteSize(bytes: Long): String {

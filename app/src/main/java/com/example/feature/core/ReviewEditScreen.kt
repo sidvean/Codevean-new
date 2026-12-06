@@ -39,6 +39,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -78,12 +79,13 @@ fun ReviewEditScreen(
 ) {
     val colors = LocalCodeveanColors.current
     var isEditingProposed by rememberSaveable(writeApproval?.id) { mutableStateOf(false) }
-    var editableProposedText by rememberSaveable(writeApproval?.id) {
-        mutableStateOf(
-            writeApproval?.proposedContent?.ifEmpty {
-                writeApproval.proposedLines.joinToString("\n")
-            }.orEmpty()
-        )
+    val initialProposedText = remember(writeApproval?.id) {
+        writeApproval?.proposedContent?.ifEmpty {
+            writeApproval.proposedLines.joinToString("\n")
+        }.orEmpty()
+    }
+    var editableProposedText by remember(writeApproval?.id) {
+        mutableStateOf(initialProposedText)
     }
 
     BoxWithConstraints(
@@ -397,7 +399,7 @@ fun ReviewEditScreen(
                     ) {
                         Button(
                             onClick = {
-                                val edited = if (isEditingProposed) {
+                                val edited = if (isEditingProposed || editableProposedText != initialProposedText) {
                                     editableProposedText.split("\n")
                                 } else {
                                     null

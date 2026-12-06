@@ -23,6 +23,7 @@ import com.example.core.data.runtime.AndroidBuildOutcome
 import com.example.core.data.runtime.CodespaceStartOutcome
 import com.example.core.data.runtime.ExecutionRuntimeManager
 import com.example.core.data.security.SecretVault
+import com.example.core.data.workspace.EditorFileLoadResult
 import com.example.core.data.workspace.GitSyncBaselineStore
 import com.example.core.data.workspace.WorkspaceCheckpointManager
 import com.example.core.data.workspace.WorkspaceFileManager
@@ -74,17 +75,34 @@ class ToolsViewModel(
 
     private var observedProjectId: String? = null
     private var observedProvider: AiProvider? = null
+    private var workspaceObservationJob: Job? = null
+    private var workspaceFilesJob: Job? = null
+    private var apiKeyRefreshJob: Job? = null
+    private var fetchModelsJob: Job? = null
+    private var gitHubRefreshJob: Job? = null
     private var issuesObserverJob: Job? = null
     private var codespaceStartupJob: Job? = null
     private var lastCodespaceRequest: Pair<String, String>? = null
 
     init {
         observeWorkspaceAndSettings()
+        observeWorkspaceFileMutations()
         observeUnifiedAuthState()
         refreshApiKeyState(fetchModelsIfKeyPresent = true)
         refreshGitHubTokenState()
         refreshRuntimeCapabilities()
         refreshOfflineCacheSize()
+    }
+
+    private fun observeWorkspaceFileMutations() {
+        viewModelScope.launch {
+            workspaceFileChanges.collect { event ->
+                val project = _uiState.value.activeProject ?: return@collect
+                if (project.workspacePath == event.workspacePath) {
+                    loadWorkspaceFilesForTools(project, triggerRemoteRefresh = false)
+                }
+            }
+        }
     }
 
     private fun observeUnifiedAuthState() {
@@ -101,7 +119,7 @@ class ToolsViewModel(
                     )
                 }
                 if (auth.isGitHubConnected &&
-                    secretVault.hasSecret(SecretVault.KEY_GITHUB_OAUTH_TOKEN) &&
+                    secretVault.hasGitHubToken() &&
                     _uiState.value.github.userRepos.isEmpty() &&
                     !_uiState.value.github.isLoading
                 ) {
@@ -112,7 +130,8 @@ class ToolsViewModel(
     }
 
     fun observeWorkspaceAndSettings() {
-        viewModelScope.launch {
+        workspaceObservationJob?.cancel()
+        workspaceObservationJob = viewModelScope.launch {
             _uiState.update { it.copy(screenState = ToolsScreenState.Loading) }
             combine(
                 projectsRepository.observeAllProjects(),
@@ -210,21 +229,62 @@ class ToolsViewModel(
         }
     }
 
-    private fun loadWorkspaceFilesForTools(project: WorkspaceProject) {
-        viewModelScope.launch {
-            val files = runCatching {
-                workspaceFileManager.listWorkspaceTree(project.workspacePath)
-                    .filterNot { it.isDirectory }
-                    .map { it.relativePath }
-            }.getOrDefault(emptyList())
+    private fun loadWorkspaceFilesForTools(
+        project: WorkspaceProject,
+        triggerRemoteRefresh: Boolean = true
+    ) {
+        workspaceFilesJob?.cancel()
+        workspaceFilesJob = viewModelScope.launch {
+            val (files, modifiedFiles) = withContext(Dispatchers.IO) {
+                val allFiles = runCatching {
+                    workspaceFileManager.listWorkspaceTree(project.workspacePath)
+                        .filterNot { it.isDirectory }
+                        .map { it.relativePath }
+                }.getOrDefault(emptyList())
 
-            val modifiedFiles = files.take(5).map { path ->
-                GitModifiedFileItem(
-                    relativePath = path,
-                    fileName = path.substringAfterLast('/'),
-                    statusBadge = "M",
-                    summary = "Ready to review diff before committing"
-                )
+                val baselineMap = GitSyncBaselineStore.loadBaselineMap(appContext, project.id)
+                val computedModified = mutableListOf<GitModifiedFileItem>()
+                allFiles.forEach { relPath ->
+                    val normalizedKey = relPath.replace('\\', '/').trimStart('/')
+                    val currentText = when (
+                        val load = workspaceFileManager.readEditorFileSafe(project.workspacePath, relPath)
+                    ) {
+                        is EditorFileLoadResult.Success -> load.text
+                        else -> runCatching {
+                            workspaceFileManager.readFileText(project.workspacePath, relPath)
+                        }.getOrNull()
+                    } ?: return@forEach
+
+                    if (baselineMap == null) {
+                        val lineCount = currentText.lines().size
+                        computedModified += GitModifiedFileItem(
+                            relativePath = relPath,
+                            fileName = relPath.substringAfterLast('/'),
+                            statusBadge = "A",
+                            summary = "Untracked · $lineCount line(s) ready for commit"
+                        )
+                    } else {
+                        val baseText = baselineMap[normalizedKey] ?: baselineMap[relPath]
+                        if (baseText == null) {
+                            val lineCount = currentText.lines().size
+                            computedModified += GitModifiedFileItem(
+                                relativePath = relPath,
+                                fileName = relPath.substringAfterLast('/'),
+                                statusBadge = "A",
+                                summary = "Added in workspace (+$lineCount lines)"
+                            )
+                        } else if (baseText != currentText) {
+                            val diff = UnifiedDiffEngine.generateDiff(baseText, currentText)
+                            computedModified += GitModifiedFileItem(
+                                relativePath = relPath,
+                                fileName = relPath.substringAfterLast('/'),
+                                statusBadge = "M",
+                                summary = "Modified (+${diff.addedCount} / -${diff.removedCount} lines)"
+                            )
+                        }
+                    }
+                }
+                allFiles to computedModified
             }
 
             val remoteSlug = project.remoteSlug?.trim()?.takeIf { it.contains('/') }
@@ -232,32 +292,43 @@ class ToolsViewModel(
                 ?: "local / ${project.name.lowercase(Locale.US).replace(" ", "-")}"
 
             _uiState.update { state ->
+                if (state.activeProject?.id != project.id) return@update state
                 state.copy(
                     workspaceFiles = files,
                     github = state.github.copy(
                         repoSlug = displaySlug,
                         isLinkedToGitHub = remoteSlug != null,
                         currentBranch = project.branch.ifBlank { "main" },
-                        availableBranches = listOf(project.branch.ifBlank { "main" }).distinct(),
-                        syncStatusLabel = if (remoteSlug != null) {
+                        availableBranches = if (triggerRemoteRefresh) {
+                            listOf(project.branch.ifBlank { "main" }).distinct()
+                        } else {
+                            state.github.availableBranches
+                        },
+                        syncStatusLabel = if (!triggerRemoteRefresh) {
+                            state.github.syncStatusLabel
+                        } else if (remoteSlug != null) {
                             "Linked to $remoteSlug · tap Sync now"
                         } else {
                             "Local workspace · link a GitHub repo to sync & run Actions"
                         },
-                        latestBuild = GitHubBuildRunSummary(
-                            branch = project.branch.ifBlank { "main" },
-                            workflowTitle = "${project.template.label} build"
-                        ),
+                        latestBuild = if (triggerRemoteRefresh) {
+                            GitHubBuildRunSummary(
+                                branch = project.branch.ifBlank { "main" },
+                                workflowTitle = "${project.template.label} build"
+                            )
+                        } else {
+                            state.github.latestBuild
+                        },
                         modifiedFiles = modifiedFiles,
-                        downloadedApkPath = null,
-                        downloadedApkMeta = null,
-                        errorBanner = null,
-                        isConflictBanner = false
+                        downloadedApkPath = if (triggerRemoteRefresh) null else state.github.downloadedApkPath,
+                        downloadedApkMeta = if (triggerRemoteRefresh) null else state.github.downloadedApkMeta,
+                        errorBanner = if (triggerRemoteRefresh) null else state.github.errorBanner,
+                        isConflictBanner = if (triggerRemoteRefresh) false else state.github.isConflictBanner
                     )
                 )
             }
 
-            if (remoteSlug != null && secretVault.hasSecret(SecretVault.KEY_GITHUB_OAUTH_TOKEN)) {
+            if (triggerRemoteRefresh && remoteSlug != null && secretVault.hasGitHubToken()) {
                 refreshGitHubData()
             }
         }
@@ -297,7 +368,8 @@ class ToolsViewModel(
     }
 
     fun refreshApiKeyState(fetchModelsIfKeyPresent: Boolean = false) {
-        viewModelScope.launch {
+        apiKeyRefreshJob?.cancel()
+        apiKeyRefreshJob = viewModelScope.launch {
             val provider = _uiState.value.selectedAiProvider
             val configured = AiProvider.entries
                 .filter { secretVault.hasSecret(it.vaultKey) }
@@ -305,27 +377,33 @@ class ToolsViewModel(
             val hasKey = provider in configured
             val maskedDisplay = if (hasKey) {
                 val raw = secretVault.getSecret(provider.vaultKey)?.trim().orEmpty()
-                val suffix = raw.takeLast(4).ifEmpty { "••••" }
                 val prefix = provider.maskedPrefixFor(raw)
-                "$prefix••••$suffix"
+                if (raw.length <= 4) {
+                    "$prefix••••••••"
+                } else {
+                    val suffix = raw.takeLast(4)
+                    "$prefix••••$suffix"
+                }
             } else {
                 null
             }
-            _uiState.update {
-                it.copy(
+            _uiState.update { state ->
+                if (state.selectedAiProvider != provider) return@update state
+                state.copy(
                     configuredAiProviders = configured,
                     hasGeminiApiKey = hasKey,
                     maskedGeminiKeyDisplay = maskedDisplay
                 )
             }
-            if (fetchModelsIfKeyPresent && hasKey) {
+            if (fetchModelsIfKeyPresent && (hasKey || provider == AiProvider.CUSTOM_OPENAI)) {
                 fetchAvailableModels()
             }
         }
     }
 
     fun fetchAvailableModels() {
-        viewModelScope.launch {
+        fetchModelsJob?.cancel()
+        fetchModelsJob = viewModelScope.launch {
             val provider = _uiState.value.selectedAiProvider
             val baseUrl = _uiState.value.customBaseUrlInput.trim()
             if (provider.requiresCustomBaseUrl && baseUrl.isNotEmpty()) {
@@ -354,8 +432,9 @@ class ToolsViewModel(
                 .onFailure { err ->
                     val msg = (err as? GeminiApiException)?.userMessage
                         ?: "Showing default ${provider.shortLabel} models."
-                    _uiState.update {
-                        it.copy(
+                    _uiState.update { state ->
+                        if (state.selectedAiProvider != provider) return@update state
+                        state.copy(
                             isFetchingModels = false,
                             modelsError = msg
                         )
@@ -493,7 +572,7 @@ class ToolsViewModel(
             if (provider.requiresCustomBaseUrl && baseUrl.isNotEmpty()) {
                 settingsRepository.setCustomProviderBaseUrl(baseUrl)
             }
-            if (!secretVault.hasSecret(provider.vaultKey)) {
+            if (provider != AiProvider.CUSTOM_OPENAI && !secretVault.hasSecret(provider.vaultKey)) {
                 _uiState.update {
                     it.copy(
                         apiKeyTestState = ApiKeyTestState.Failure("Save a ${provider.displayName} API key first.")
@@ -512,8 +591,9 @@ class ToolsViewModel(
                             description = dto.description
                         )
                     }.ifEmpty { provider.fallbackModels() }
-                    _uiState.update {
-                        it.copy(
+                    _uiState.update { state ->
+                        if (state.selectedAiProvider != provider) return@update state
+                        state.copy(
                             availableModels = mapped,
                             apiKeyTestState = ApiKeyTestState.Success(models.size),
                             statusMessage = "Connected · ${models.size} ${provider.shortLabel} models available."
@@ -523,8 +603,9 @@ class ToolsViewModel(
                 .onFailure { err ->
                     val message = (err as? GeminiApiException)?.userMessage
                         ?: "Connection failed. Check network or key permissions."
-                    _uiState.update {
-                        it.copy(apiKeyTestState = ApiKeyTestState.Failure(message))
+                    _uiState.update { state ->
+                        if (state.selectedAiProvider != provider) return@update state
+                        state.copy(apiKeyTestState = ApiKeyTestState.Failure(message))
                     }
                 }
         }
@@ -632,17 +713,21 @@ class ToolsViewModel(
 
     fun refreshGitHubTokenState() {
         viewModelScope.launch {
-            val hasToken = secretVault.hasSecret(SecretVault.KEY_GITHUB_OAUTH_TOKEN)
+            val hasToken = secretVault.hasGitHubToken()
             val masked = if (hasToken) {
-                val raw = secretVault.getSecret(SecretVault.KEY_GITHUB_OAUTH_TOKEN)?.trim().orEmpty()
-                val suffix = raw.takeLast(4).ifEmpty { "••••" }
+                val raw = secretVault.getGitHubToken()?.trim().orEmpty()
                 val prefix = when {
                     raw.startsWith("github_pat_") -> "github_pat_"
                     raw.startsWith("ghp_") -> "ghp_"
                     raw.startsWith("gho_") -> "gho_"
                     else -> "pat_"
                 }
-                "$prefix••••$suffix"
+                if (raw.length <= 4) {
+                    "$prefix••••••••"
+                } else {
+                    val suffix = raw.takeLast(4)
+                    "$prefix••••$suffix"
+                }
             } else {
                 null
             }
@@ -794,7 +879,7 @@ class ToolsViewModel(
 
     fun openRepoPicker() {
         _uiState.update { it.copy(github = it.github.copy(isRepoPickerVisible = true)) }
-        if (_uiState.value.github.userRepos.isEmpty() && secretVault.hasSecret(SecretVault.KEY_GITHUB_OAUTH_TOKEN)) {
+        if (_uiState.value.github.userRepos.isEmpty() && secretVault.hasGitHubToken()) {
             refreshGitHubData()
         }
     }
@@ -814,40 +899,54 @@ class ToolsViewModel(
         val project = _uiState.value.activeProject ?: return
         val shouldLaunchCloudShell = _uiState.value.github.launchCloudShellAfterRepoLink
         viewModelScope.launch {
-            projectsRepository.linkProjectToGitHub(
-                projectId = project.id,
-                remoteSlug = repoDto.fullName,
-                branch = repoDto.defaultBranch
-            )
-            _uiState.update { state ->
-                state.copy(
-                    github = state.github.copy(
-                        repoSlug = repoDto.fullName,
-                        isLinkedToGitHub = true,
-                        currentBranch = repoDto.defaultBranch,
-                        isRepoPickerVisible = false,
-                        launchCloudShellAfterRepoLink = false,
-                        errorBanner = null,
-                        isConflictBanner = false
-                    ),
-                    statusMessage = if (shouldLaunchCloudShell) {
-                        "Linked ${repoDto.fullName} · starting Cloud Shell…"
-                    } else {
-                        "Linked workspace to ${repoDto.fullName}"
-                    }
+            runCatching {
+                projectsRepository.linkProjectToGitHub(
+                    projectId = project.id,
+                    remoteSlug = repoDto.fullName,
+                    branch = repoDto.defaultBranch
                 )
-            }
-            refreshGitHubData()
-            if (shouldLaunchCloudShell) {
-                openCloudShellForRepo(repoDto.fullName, repoDto.defaultBranch)
+            }.onSuccess {
+                _uiState.update { state ->
+                    state.copy(
+                        github = state.github.copy(
+                            repoSlug = repoDto.fullName,
+                            isLinkedToGitHub = true,
+                            currentBranch = repoDto.defaultBranch,
+                            isRepoPickerVisible = false,
+                            launchCloudShellAfterRepoLink = false,
+                            errorBanner = null,
+                            isConflictBanner = false
+                        ),
+                        statusMessage = if (shouldLaunchCloudShell) {
+                            "Linked ${repoDto.fullName} · starting Cloud Shell…"
+                        } else {
+                            "Linked workspace to ${repoDto.fullName}"
+                        }
+                    )
+                }
+                refreshGitHubData()
+                if (shouldLaunchCloudShell) {
+                    openCloudShellForRepo(repoDto.fullName, repoDto.defaultBranch)
+                }
+            }.onFailure { err ->
+                _uiState.update { state ->
+                    state.copy(
+                        github = state.github.copy(
+                            isRepoPickerVisible = false,
+                            launchCloudShellAfterRepoLink = false,
+                            errorBanner = err.message ?: "Failed to link repository."
+                        )
+                    )
+                }
             }
         }
     }
 
     fun refreshGitHubData() {
-        viewModelScope.launch {
+        gitHubRefreshJob?.cancel()
+        gitHubRefreshJob = viewModelScope.launch {
             refreshGitHubTokenState()
-            if (!secretVault.hasSecret(SecretVault.KEY_GITHUB_OAUTH_TOKEN)) {
+            if (!secretVault.hasGitHubToken()) {
                 _uiState.update { state ->
                     state.copy(
                         github = state.github.copy(
@@ -914,24 +1013,43 @@ class ToolsViewModel(
             val branchesResult = gitHubApiClient.listBranches(owner, repo)
             val runsResult = gitHubApiClient.listWorkflowRuns(owner, repo, perPage = 6)
 
-            val branchNames = branchesResult.getOrNull()?.map { it.name }
+            val fetchedBranches = branchesResult.getOrNull()
+            val rawError = branchesResult.exceptionOrNull() ?: runsResult.exceptionOrNull()
+            val isRemoteEmpty = (fetchedBranches != null && fetchedBranches.isEmpty()) ||
+                rawError is GitHubApiException.EmptyRepository
+
+            val branchNames = fetchedBranches?.map { it.name }
                 ?.takeIf { it.isNotEmpty() }
-                ?: listOf(_uiState.value.github.currentBranch)
+                ?: listOf(_uiState.value.github.currentBranch.ifBlank { "main" })
 
             val runs = runsResult.getOrDefault(emptyList())
             val latestRun = runs.firstOrNull()
-            val rawError = branchesResult.exceptionOrNull() ?: runsResult.exceptionOrNull()
-            val errorMsg = rawError?.let {
-                (it as? GitHubApiException)?.userMessage ?: it.message
+            val errorMsg = if (isRemoteEmpty) {
+                null
+            } else {
+                rawError?.let {
+                    (it as? GitHubApiException)?.userMessage ?: it.message
+                }
             }
             val isAuthExpired = (rawError as? GitHubApiException.Unauthorized)?.httpCode == 401
 
-            _uiState.update { state ->
-                val resolvedBranch = if (state.github.currentBranch in branchNames) {
-                    state.github.currentBranch
-                } else {
-                    branchNames.first()
+            val resolvedBranch = if (_uiState.value.github.currentBranch in branchNames) {
+                _uiState.value.github.currentBranch
+            } else {
+                branchNames.first()
+            }
+
+            if (!isRemoteEmpty) {
+                val activeProjectId = _uiState.value.activeProject?.id
+                if (activeProjectId != null && GitSyncBaselineStore.loadHeadSha(appContext, activeProjectId).isNullOrBlank()) {
+                    val headSha = gitHubApiClient.fetchBranchHeadSha(owner, repo, resolvedBranch).getOrNull()
+                    if (!headSha.isNullOrBlank()) {
+                        GitSyncBaselineStore.saveHeadSha(appContext, activeProjectId, headSha)
+                    }
                 }
+            }
+
+            _uiState.update { state ->
                 state.copy(
                     github = state.github.copy(
                         gitHubUserLogin = user.login,
@@ -944,7 +1062,11 @@ class ToolsViewModel(
                             workflowTitle = "No GitHub Actions runs found",
                             statusLabel = "IDLE"
                         ),
-                        syncStatusLabel = "Synced with origin/$resolvedBranch (@${user.login})",
+                        syncStatusLabel = if (isRemoteEmpty) {
+                            "Remote repository is empty — ready for initial push"
+                        } else {
+                            "Synced with origin/$resolvedBranch (@${user.login})"
+                        },
                         isLoading = false,
                         isSyncing = false,
                         errorBanner = errorMsg,
@@ -989,6 +1111,7 @@ class ToolsViewModel(
     }
 
     fun triggerGitHubActionsBuild() {
+        if (_uiState.value.github.isTriggeringBuild) return
         val slugParts = parseActiveOwnerRepo()
         if (slugParts == null) {
             _uiState.update {
@@ -1052,6 +1175,7 @@ class ToolsViewModel(
     }
 
     fun onDownloadBuildApk(onApkReady: (File) -> Unit = {}) {
+        if (_uiState.value.github.isDownloadingApk) return
         val slugParts = parseActiveOwnerRepo()
         if (slugParts == null) {
             _uiState.update {
@@ -1079,7 +1203,12 @@ class ToolsViewModel(
                     )
                 )
             }
-            when (val outcome = executionRuntimeManager.downloadArtifactForRun(owner, repo, runId, runNumber)) {
+            val outcome = runCatching {
+                executionRuntimeManager.downloadArtifactForRun(owner, repo, runId, runNumber)
+            }.getOrElse { err ->
+                AndroidBuildOutcome.BuildFailed(err.message ?: "Failed to download APK artifact.")
+            }
+            when (outcome) {
                 is AndroidBuildOutcome.ApkReady -> {
                     _uiState.update { state ->
                         state.copy(
@@ -1125,6 +1254,7 @@ class ToolsViewModel(
 
     fun onCommitAndPush() {
         val state = _uiState.value
+        if (state.github.isPushing) return
         val project = state.activeProject ?: return
         val msg = state.github.commitMessage.trim()
         if (msg.isEmpty()) {
@@ -1195,17 +1325,22 @@ class ToolsViewModel(
                 message = msg,
                 changedFiles = payloadMap
             ).onSuccess { result ->
-                GitSyncBaselineStore.recordWorkspaceBaseline(
-                    context = appContext,
-                    projectId = project.id,
-                    workspaceFileManager = workspaceFileManager,
-                    workspacePath = project.workspacePath
-                )
+                withContext(Dispatchers.IO) {
+                    GitSyncBaselineStore.recordWorkspaceBaseline(
+                        context = appContext,
+                        projectId = project.id,
+                        workspaceFileManager = workspaceFileManager,
+                        workspacePath = project.workspacePath,
+                        headSha = result.commitSha
+                    )
+                }
                 val shortSha = result.commitSha.take(7)
                 _uiState.update { current ->
                     current.copy(
                         github = current.github.copy(
                             isPushing = false,
+                            modifiedFiles = emptyList(),
+                            commitMessage = "Update workspace files from Codevean",
                             syncStatusLabel = "Pushed $shortSha to $owner/$repo ($branch)",
                             errorBanner = null,
                             isConflictBanner = false
@@ -1213,18 +1348,30 @@ class ToolsViewModel(
                         statusMessage = "Pushed ${result.filesCommitted} file(s) · commit $shortSha"
                     )
                 }
+                loadWorkspaceFilesForTools(project, triggerRemoteRefresh = false)
             }.onFailure { err ->
                 val apiErr = err as? GitHubApiException
-                val bannerText = apiErr?.userMessage ?: err.message ?: "Push failed."
+                val isEmptyRepo = apiErr is GitHubApiException.EmptyRepository
+                val bannerText = if (isEmptyRepo) null else (apiErr?.userMessage ?: err.message ?: "Push failed.")
                 val isExpired = (apiErr as? GitHubApiException.Unauthorized)?.httpCode == 401
                 _uiState.update { current ->
                     current.copy(
                         github = current.github.copy(
                             isPushing = false,
+                            syncStatusLabel = if (isEmptyRepo) {
+                                "Remote repository is empty — ready for initial push"
+                            } else {
+                                current.github.syncStatusLabel
+                            },
                             errorBanner = bannerText,
-                            isConflictBanner = apiErr?.isConflict == true,
+                            isConflictBanner = apiErr?.isConflict == true && !isEmptyRepo,
                             isAuthExpired = isExpired
-                        )
+                        ),
+                        statusMessage = if (isEmptyRepo) {
+                            "Remote repository is empty — ready for initial push"
+                        } else {
+                            current.statusMessage
+                        }
                     )
                 }
             }
@@ -1301,6 +1448,7 @@ class ToolsViewModel(
 
     fun createAndPushGitHubRepo() {
         val state = _uiState.value
+        if (state.github.isCreatingRepo) return
         val project = state.activeProject ?: return
         val repoName = state.github.createRepoNameInput.trim()
         if (repoName.isEmpty()) {
@@ -1309,7 +1457,7 @@ class ToolsViewModel(
             }
             return
         }
-        if (!secretVault.hasSecret(SecretVault.KEY_GITHUB_OAUTH_TOKEN)) {
+        if (!secretVault.hasGitHubToken()) {
             _uiState.update {
                 it.copy(github = it.github.copy(createRepoError = GitHubApiException.MissingToken.userMessage))
             }
@@ -1346,15 +1494,50 @@ class ToolsViewModel(
             }
 
             val branch = createdRepo.defaultBranch.ifBlank { "main" }
-            projectsRepository.linkProjectToGitHub(
-                projectId = project.id,
-                remoteSlug = createdRepo.fullName,
-                branch = branch
-            )
+            val linkResult = runCatching {
+                projectsRepository.linkProjectToGitHub(
+                    projectId = project.id,
+                    remoteSlug = createdRepo.fullName,
+                    branch = branch
+                )
+            }
+            if (linkResult.isFailure) {
+                _uiState.update {
+                    it.copy(
+                        github = it.github.copy(
+                            isCreatingRepo = false,
+                            createRepoError = linkResult.exceptionOrNull()?.message
+                                ?: "Created repository on GitHub, but failed to update local project link."
+                        )
+                    )
+                }
+                return@launch
+            }
 
             val slugParts = createdRepo.fullName.split('/').filter { it.isNotBlank() }
             val owner = slugParts.getOrNull(0).orEmpty()
             val repo = slugParts.getOrNull(1).orEmpty()
+
+            // Poll briefly for the auto_init default branch HEAD SHA and save it as the workspace's
+            // initial local sync baseline so immediate push succeeds without forcing a pull first.
+            val initialHeadSha = if (owner.isNotBlank() && repo.isNotBlank()) {
+                gitHubApiClient.fetchBranchHeadSha(
+                    owner = owner,
+                    repo = repo,
+                    branch = branch,
+                    maxAttempts = 4,
+                    retryDelayMs = 350L
+                ).getOrNull()
+            } else {
+                null
+            }
+            if (!initialHeadSha.isNullOrBlank()) {
+                GitSyncBaselineStore.saveHeadSha(
+                    context = appContext,
+                    projectId = project.id,
+                    headSha = initialHeadSha
+                )
+            }
 
             val payloadMap = withContext(Dispatchers.IO) {
                 val allPaths = runCatching {
@@ -1375,6 +1558,7 @@ class ToolsViewModel(
             }
 
             var pushedCount = 0
+            var pushFailedMessage: String? = null
             if (owner.isNotBlank() && repo.isNotBlank() && payloadMap.isNotEmpty()) {
                 gitHubApiClient.commitAndPushFiles(
                     owner = owner,
@@ -1384,11 +1568,28 @@ class ToolsViewModel(
                     changedFiles = payloadMap
                 ).onSuccess { res ->
                     pushedCount = res.filesCommitted
+                    withContext(Dispatchers.IO) {
+                        GitSyncBaselineStore.recordWorkspaceBaseline(
+                            context = appContext,
+                            projectId = project.id,
+                            workspaceFileManager = workspaceFileManager,
+                            workspacePath = project.workspacePath,
+                            headSha = res.commitSha
+                        )
+                    }
+                }.onFailure { err ->
+                    pushFailedMessage = (err as? GitHubApiException)?.userMessage
+                        ?: err.message
+                        ?: "Initial push failed."
+                }
+            } else if (!initialHeadSha.isNullOrBlank()) {
+                withContext(Dispatchers.IO) {
                     GitSyncBaselineStore.recordWorkspaceBaseline(
                         context = appContext,
                         projectId = project.id,
                         workspaceFileManager = workspaceFileManager,
-                        workspacePath = project.workspacePath
+                        workspacePath = project.workspacePath,
+                        headSha = initialHeadSha
                     )
                 }
             }
@@ -1402,16 +1603,26 @@ class ToolsViewModel(
                         isCreatingRepo = false,
                         isCreateRepoSheetVisible = false,
                         createRepoError = null,
-                        syncStatusLabel = "Created & pushed ${createdRepo.fullName} ($branch)"
+                        errorBanner = pushFailedMessage,
+                        isConflictBanner = false,
+                        modifiedFiles = if (pushedCount > 0) emptyList() else current.github.modifiedFiles,
+                        syncStatusLabel = when {
+                            pushedCount > 0 -> "Created & pushed ${createdRepo.fullName} ($branch)"
+                            pushFailedMessage != null -> "Created ${createdRepo.fullName} · initial push failed"
+                            else -> "Created & linked ${createdRepo.fullName} ($branch)"
+                        }
                     ),
-                    statusMessage = if (pushedCount > 0) {
-                        "Created ${createdRepo.fullName} & pushed $pushedCount file(s)"
-                    } else {
-                        "Created & linked ${createdRepo.fullName}"
+                    statusMessage = when {
+                        pushedCount > 0 -> "Created ${createdRepo.fullName} & pushed $pushedCount file(s)"
+                        pushFailedMessage != null -> "Created ${createdRepo.fullName}, but initial push failed: $pushFailedMessage"
+                        else -> "Created & linked ${createdRepo.fullName}"
                     }
                 )
             }
-            refreshGitHubData()
+            loadWorkspaceFilesForTools(
+                project = project.copy(remoteSlug = createdRepo.fullName, branch = branch),
+                triggerRemoteRefresh = true
+            )
         }
     }
 
@@ -1444,6 +1655,17 @@ class ToolsViewModel(
             }
 
             val previewResult = withContext(Dispatchers.IO) {
+                val headShaResult = gitHubApiClient.fetchBranchHeadSha(
+                    owner = owner,
+                    repo = repo,
+                    branch = branch
+                )
+                if (headShaResult.isSuccess && headShaResult.getOrNull() == null) {
+                    return@withContext Result.failure<List<RemotePullPreviewItem>>(
+                        GitHubApiException.EmptyRepository()
+                    )
+                }
+
                 val tempDir = File(appContext.cacheDir, "pull_preview_${UUID.randomUUID()}")
                 try {
                     val cloneOutcome = gitHubApiClient.downloadRepoZipball(
@@ -1529,6 +1751,23 @@ class ToolsViewModel(
                     )
                 }
             }.onFailure { err ->
+                if (err is GitHubApiException.EmptyRepository) {
+                    _uiState.update {
+                        it.copy(
+                            github = it.github.copy(
+                                isPullPreviewSheetVisible = false,
+                                isLoadingPullPreview = false,
+                                pullPreviewItems = emptyList(),
+                                pullPreviewError = null,
+                                errorBanner = null,
+                                isConflictBanner = false,
+                                syncStatusLabel = "Remote repository is empty — ready for initial push"
+                            ),
+                            statusMessage = "Remote repository is empty — ready for initial push"
+                        )
+                    }
+                    return@onFailure
+                }
                 val msg = (err as? GitHubApiException)?.userMessage
                     ?: err.message
                     ?: "Could not compare remote branch."
@@ -1559,6 +1798,7 @@ class ToolsViewModel(
 
     fun applyPulledChanges() {
         val state = _uiState.value
+        if (state.github.isApplyingPull) return
         val project = state.activeProject ?: return
         val changedItems = state.github.pullPreviewItems.filter {
             it.kind != RemotePullChangeKind.UNCHANGED
@@ -1597,14 +1837,13 @@ class ToolsViewModel(
                         )
                     }
                 }
+                GitSyncBaselineStore.recordWorkspaceBaseline(
+                    context = appContext,
+                    projectId = project.id,
+                    workspaceFileManager = workspaceFileManager,
+                    workspacePath = project.workspacePath
+                )
             }
-
-            GitSyncBaselineStore.recordWorkspaceBaseline(
-                context = appContext,
-                projectId = project.id,
-                workspaceFileManager = workspaceFileManager,
-                workspacePath = project.workspacePath
-            )
 
             changedItems.forEach { item ->
                 workspaceFileChanges.tryEmit(
@@ -1615,7 +1854,7 @@ class ToolsViewModel(
                 )
             }
 
-            loadWorkspaceFilesForTools(project)
+            loadWorkspaceFilesForTools(project, triggerRemoteRefresh = false)
             _uiState.update { current ->
                 current.copy(
                     github = current.github.copy(
@@ -1633,7 +1872,7 @@ class ToolsViewModel(
     }
 
     fun openCloudShell() {
-        if (!secretVault.hasSecret(SecretVault.KEY_GITHUB_OAUTH_TOKEN)) {
+        if (!secretVault.hasGitHubToken()) {
             _uiState.update {
                 it.copy(
                     isRuntimeInfoSheetVisible = false,
@@ -1870,23 +2109,25 @@ class ToolsViewModel(
      */
     suspend fun buildDiffReviewForFile(item: GitModifiedFileItem): WriteApprovalData? {
         val project = _uiState.value.activeProject ?: return null
-        val diskText = runCatching {
-            workspaceFileManager.readFileText(project.workspacePath, item.relativePath)
-        }.getOrNull() ?: return null
+        val (beforeText, diskText) = withContext(Dispatchers.IO) {
+            val current = runCatching {
+                workspaceFileManager.readFileText(project.workspacePath, item.relativePath)
+            }.getOrNull() ?: return@withContext null
+            val baseline = GitSyncBaselineStore.loadBaselineFileContent(
+                context = appContext,
+                projectId = project.id,
+                relativePath = item.relativePath
+            ).orEmpty()
+            baseline to current
+        } ?: return null
 
-        val lines = diskText.lines()
-        val beforeText = if (lines.size > 2) {
-            lines.dropLast(1).joinToString("\n")
-        } else {
-            "// Previous revision of ${item.fileName}\n$diskText"
-        }
         val diff = UnifiedDiffEngine.generateDiff(beforeText, diskText)
         return WriteApprovalData(
             id = "git_diff_${item.relativePath}",
             filePath = item.relativePath,
             fileName = item.fileName,
             shortSummary = "Working tree diff · ${item.relativePath}",
-            hunkLabel = "Git working tree",
+            hunkLabel = diff.hunkCountLabel,
             beforeLines = diff.beforeLines,
             proposedLines = diff.proposedLines,
             unifiedLines = diff.unifiedLines,

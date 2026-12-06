@@ -1210,6 +1210,14 @@ fun SvgBlockCard(
                                 null
                             )
                         }
+                    },
+                    onRelease = { webView ->
+                        runCatching {
+                            webView.stopLoading()
+                            webView.webViewClient = WebViewClient()
+                            webView.removeAllViews()
+                            webView.destroy()
+                        }
                     }
                 )
             }
@@ -1908,6 +1916,11 @@ fun MermaidBlockCard(
                         settings.allowFileAccess = false
                         settings.allowContentAccess = false
                         webViewClient = object : WebViewClient() {
+                            override fun shouldOverrideUrlLoading(
+                                view: WebView?,
+                                request: WebResourceRequest?
+                            ): Boolean = true
+
                             override fun onReceivedError(
                                 view: WebView?,
                                 request: WebResourceRequest?,
@@ -1918,6 +1931,7 @@ fun MermaidBlockCard(
                                 }
                             }
                         }
+                        tag = html
                         loadDataWithBaseURL(
                             "https://codevean.local/",
                             html,
@@ -1926,22 +1940,58 @@ fun MermaidBlockCard(
                             null
                         )
                     }
+                },
+                update = { webView ->
+                    if (webView.tag != html) {
+                        webView.tag = html
+                        webView.loadDataWithBaseURL(
+                            "https://codevean.local/",
+                            html,
+                            "text/html",
+                            "UTF-8",
+                            null
+                        )
+                    }
+                },
+                onRelease = { webView ->
+                    runCatching {
+                        webView.stopLoading()
+                        webView.webViewClient = WebViewClient()
+                        webView.removeAllViews()
+                        webView.destroy()
+                    }
                 }
             )
         }
     }
 }
 
+private fun escapeJsStringLiteral(raw: String): String = buildString(raw.length + 16) {
+    append('"')
+    for (ch in raw) {
+        when (ch) {
+            '\\' -> append("\\\\")
+            '"' -> append("\\\"")
+            '\n' -> append("\\n")
+            '\r' -> append("\\r")
+            '\t' -> append("\\t")
+            '/' -> append("\\/")
+            else -> append(ch)
+        }
+    }
+    append('"')
+}
+
 /**
  * Dark Carbon HTML page that renders Mermaid via CDN when online and falls back cleanly
  * to an inline Carbon node/edge SVG layout when offline.
  */
-private fun buildMermaidDarkHtml(mermaidCode: String): String {
+internal fun buildMermaidDarkHtml(mermaidCode: String): String {
     val escapedForHtml = mermaidCode
         .replace("&", "&amp;")
         .replace("<", "&lt;")
         .replace(">", "&gt;")
-    val escapedForJs = JSONObject.quote(mermaidCode)
+    val escapedForJs = escapeJsStringLiteral(mermaidCode)
     return """
         <!DOCTYPE html>
         <html>
@@ -2008,8 +2058,8 @@ private fun buildMermaidDarkHtml(mermaidCode: String): String {
               }
             }
           </script>
-          <script src="https://cdn.jsdelivr.net/npm/mermaid@10/dist/mermaid.min.js"
-                  onload="mermaid.initialize({startOnLoad:false,theme:'dark',themeVariables:{primaryColor:'#0A0A0A',primaryTextColor:'#FFFFFF',primaryBorderColor:'#1E1E1E',lineColor:'#A8C9FF',background:'#141414'}});mermaid.run({querySelector:'.mermaid'});"
+          <script src="https://cdn.jsdelivr.net/npm/mermaid@10.9.1/dist/mermaid.min.js"
+                  onload="mermaid.initialize({startOnLoad:false,securityLevel:'strict',theme:'dark',themeVariables:{primaryColor:'#0A0A0A',primaryTextColor:'#FFFFFF',primaryBorderColor:'#1E1E1E',lineColor:'#A8C9FF',background:'#141414'}});mermaid.run({querySelector:'.mermaid'});"
                   onerror="renderOfflineFallback()"></script>
         </body>
         </html>

@@ -10,7 +10,8 @@ import androidx.room.PrimaryKey
     tableName = "projects",
     indices = [
         Index(value = ["last_opened_at"]),
-        Index(value = ["name"])
+        Index(value = ["name"]),
+        Index(value = ["workspace_path"], unique = true)
     ]
 )
 data class ProjectEntity(
@@ -33,7 +34,10 @@ data class ProjectEntity(
     val isOfflineReady: Boolean = true,
     @ColumnInfo(name = "git_status_symbol")
     val gitStatusSymbol: String? = null
-)
+) {
+    val localPath: String
+        get() = workspacePath
+}
 
 @Entity(
     tableName = "chat_sessions",

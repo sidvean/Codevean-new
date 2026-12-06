@@ -16,7 +16,7 @@
 }
 
 # ------------------------------------------------------------------------------
-# 1. kotlinx.serialization (Gemini SSE DTOs, GitHub REST DTOs, Navigation)
+# 1. kotlinx.serialization (Gemini SSE DTOs, GitHub REST DTOs, Checkpoints, Baselines, Navigation)
 # ------------------------------------------------------------------------------
 -keepclassmembers class kotlinx.serialization.json.** {
     *** Companion;
@@ -24,21 +24,36 @@
 -keepclasseswithmembers class kotlinx.serialization.json.** {
     kotlinx.serialization.KSerializer serializer(...);
 }
--keep,includedescriptorclasses class com.example.core.data.remote.**$$serializer { *; }
--keepclassmembers class com.example.core.data.remote.** {
+-keep @kotlinx.serialization.Serializable class com.example.** { *; }
+-keep,includedescriptorclasses class com.example.**$$serializer { *; }
+-keepclassmembers class com.example.** {
     *** Companion;
 }
--keepclasseswithmembers class com.example.core.data.remote.** {
+-keepclasseswithmembers class com.example.** {
     kotlinx.serialization.KSerializer serializer(...);
 }
 -if @kotlinx.serialization.Serializable class **
 -keepclassmembers class <1> {
     static <1>$Companion Companion;
+    kotlinx.serialization.KSerializer serializer(...);
+}
+-if @kotlinx.serialization.Serializable class **
+-keepnames class <1>$Companion
+-if @kotlinx.serialization.Serializable class **
+-keepclassmembers class <1>$* {
+    kotlinx.serialization.KSerializer serializer(...);
 }
 -if @kotlinx.serialization.Serializable class ** {
     static **$* *;
 }
--keep class <1>$$serializer { *; }
+-keepnames class <1>$$serializer
+-keepclassmembers class <1>$$serializer {
+    static <1>$$serializer INSTANCE;
+    kotlinx.serialization.KSerializer[] childSerializers();
+    java.lang.Object deserialize(kotlinx.serialization.encoding.Decoder);
+    void serialize(kotlinx.serialization.encoding.Encoder, java.lang.Object);
+    kotlinx.serialization.descriptors.SerialDescriptor getDescriptor();
+}
 -keepclassmembers class * extends kotlinx.serialization.internal.GeneratedSerializer {
     *;
 }
@@ -67,38 +82,24 @@
 -dontwarn org.jcodings.**
 
 # ------------------------------------------------------------------------------
-# 4. OkHttp / OkHttp-SSE / Okio / TLS Providers
+# 4. OkHttp / OkHttp-SSE / Okio / TLS Providers (rely on bundled consumer rules)
 # ------------------------------------------------------------------------------
--keep class okhttp3.** { *; }
--keep interface okhttp3.** { *; }
--keep class okio.** { *; }
--dontwarn okhttp3.**
--dontwarn okio.**
 -dontwarn javax.annotation.**
 -dontwarn org.conscrypt.**
 -dontwarn org.bouncycastle.**
 -dontwarn org.openjsse.**
 
 # ------------------------------------------------------------------------------
-# 5. Firebase Auth & Android Credential Manager (Google Sign-In / GitHub OAuth)
+# 5. Firebase Auth & Android Credential Manager (bundled consumer rules apply)
 # ------------------------------------------------------------------------------
--keep class com.google.firebase.** { *; }
--keep class com.google.android.gms.auth.** { *; }
--keep class com.google.android.recaptcha.** { *; }
--keep class androidx.browser.customtabs.** { *; }
+-keep class com.google.firebase.auth.** { *; }
 -keep class androidx.credentials.** { *; }
 -keep class com.google.android.libraries.identity.googleid.** { *; }
--dontwarn com.google.firebase.**
--dontwarn com.google.android.recaptcha.**
--dontwarn androidx.browser.customtabs.**
--dontwarn androidx.credentials.**
--dontwarn com.google.android.libraries.identity.googleid.**
 
 # ------------------------------------------------------------------------------
 # 6. Strip verbose debug logging (Log.d / Log.v) in minified release builds
 # ------------------------------------------------------------------------------
 -assumenosideeffects class android.util.Log {
-    public static boolean isLoggable(java.lang.String, int);
     public static int v(...);
     public static int d(...);
 }

@@ -295,13 +295,14 @@ data class CoreUiState(
 
     val activeReviewWriteApproval: WriteApprovalData?
         get() {
-            customReviewWriteApproval?.let { return it }
             val targetId = activeReviewWriteId
             if (targetId != null) {
-                activeMessages.firstNotNullOfOrNull { msg ->
+                customReviewWriteApproval?.takeIf { it.id == targetId }?.let { return it }
+                return activeMessages.firstNotNullOfOrNull { msg ->
                     msg.writeApproval?.takeIf { it.id == targetId }
-                }?.let { return it }
+                }
             }
+            customReviewWriteApproval?.let { return it }
             return latestWriteApproval
         }
 

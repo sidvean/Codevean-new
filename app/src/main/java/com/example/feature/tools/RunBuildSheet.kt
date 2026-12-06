@@ -874,6 +874,10 @@ private fun RealLocalWebPreviewView(
         }
     }
 
+    val currentAllowedOrigin by androidx.compose.runtime.rememberUpdatedState(allowedOrigin)
+    val currentOnOpenExternalUrl by androidx.compose.runtime.rememberUpdatedState(onOpenExternalUrl)
+    val currentOnNavigationStateChanged by androidx.compose.runtime.rememberUpdatedState(onNavigationStateChanged)
+
     AndroidView(
         modifier = modifier,
         factory = { context ->
@@ -902,10 +906,11 @@ private fun RealLocalWebPreviewView(
                     ): Boolean {
                         val target = request?.url?.toString().orEmpty()
                         if (target.isEmpty()) return false
-                        val isLocalOrigin = allowedOrigin != null && target.startsWith(allowedOrigin)
+                        val origin = currentAllowedOrigin
+                        val isLocalOrigin = origin != null && target.startsWith(origin)
                         if (isLocalOrigin) return false
                         if (target.startsWith("http://") || target.startsWith("https://")) {
-                            onOpenExternalUrl(target)
+                            currentOnOpenExternalUrl(target)
                             return true
                         }
                         return true
@@ -913,7 +918,7 @@ private fun RealLocalWebPreviewView(
 
                     override fun onPageFinished(view: WebView?, url: String?) {
                         super.onPageFinished(view, url)
-                        onNavigationStateChanged(
+                        currentOnNavigationStateChanged(
                             url,
                             view?.canGoBack() == true,
                             view?.canGoForward() == true
@@ -922,8 +927,12 @@ private fun RealLocalWebPreviewView(
                 }
                 onWebViewCreated(this)
                 if (!serverUrl.isNullOrBlank()) {
+                    val loadKey = "$serverUrl#${htmlContent?.hashCode() ?: 0}"
+                    tag = loadKey
                     loadUrl(serverUrl)
                 } else if (htmlContent != null && baseUrl != null) {
+                    val fallbackKey = "$baseUrl#${htmlContent.hashCode()}"
+                    tag = fallbackKey
                     loadDataWithBaseURL(baseUrl, htmlContent, "text/html", "UTF-8", null)
                 }
             }
@@ -942,6 +951,15 @@ private fun RealLocalWebPreviewView(
                     webView.tag = fallbackKey
                     webView.loadDataWithBaseURL(baseUrl, htmlContent, "text/html", "UTF-8", null)
                 }
+            }
+        },
+        onRelease = { webView ->
+            runCatching {
+                webView.stopLoading()
+                webView.webChromeClient = null
+                webView.webViewClient = WebViewClient()
+                webView.removeAllViews()
+                webView.destroy()
             }
         }
     )

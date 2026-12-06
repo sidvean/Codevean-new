@@ -145,14 +145,19 @@ fun CloudShellWebViewSheet(
     val context = LocalContext.current
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
-    var pageProgress by remember { mutableIntStateOf(0) }
-    var isPageFinished by remember { mutableStateOf(false) }
-    var isPageLoadStalled by remember { mutableStateOf(false) }
-    var loadErrorMessage by remember { mutableStateOf<String?>(null) }
-    var reloadCounter by remember { mutableIntStateOf(0) }
+    val sessionWebUrl = session?.webUrl.orEmpty()
+    var pageProgress by remember(sessionWebUrl) { mutableIntStateOf(0) }
+    var isPageFinished by remember(sessionWebUrl) { mutableStateOf(false) }
+    var isPageLoadStalled by remember(sessionWebUrl) { mutableStateOf(false) }
+    var loadErrorMessage by remember(sessionWebUrl) { mutableStateOf<String?>(null) }
+    var reloadCounter by remember(sessionWebUrl) { mutableIntStateOf(0) }
+    var canGoBack by remember(sessionWebUrl) { mutableStateOf(false) }
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
 
-    val sessionWebUrl = session?.webUrl.orEmpty()
+    androidx.activity.compose.BackHandler(enabled = canGoBack && webViewRef?.canGoBack() == true) {
+        webViewRef?.goBack()
+    }
+
     val isTrusted = remember(sessionWebUrl) {
         GitHubApiClient.isTrustedCodespaceUrl(sessionWebUrl)
     }
@@ -412,15 +417,20 @@ fun CloudShellWebViewSheet(
                             onPageStarted = {
                                 isPageFinished = false
                                 loadErrorMessage = null
+                                canGoBack = webViewRef?.canGoBack() == true
                             },
                             onPageFinished = {
                                 pageProgress = 100
                                 isPageFinished = true
                                 isPageLoadStalled = false
+                                canGoBack = webViewRef?.canGoBack() == true
                             },
                             onLoadError = { err ->
                                 loadErrorMessage = err
                                 isPageFinished = true
+                            },
+                            onOpenExternalTrustedUrl = { externalUrl ->
+                                launchChromeCustomTabOrFallback(context, externalUrl)
                             },
                             modifier = Modifier
                                 .fillMaxSize()
@@ -563,27 +573,41 @@ fun CloudShellWebViewSheet(
 @Composable
 private fun CodespaceSecureWebView(
     url: String,
-    onWebViewCreated: (WebView) -> Unit,
+    onWebViewCreated: (WebView?) -> Unit,
     onProgressChanged: (Int) -> Unit,
     onPageStarted: () -> Unit,
     onPageFinished: () -> Unit,
     onLoadError: (String?) -> Unit,
+    onOpenExternalTrustedUrl: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
     var createdWebView by remember { mutableStateOf<WebView?>(null) }
+    val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
 
-    DisposableEffect(Unit) {
+    DisposableEffect(lifecycleOwner) {
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            when (event) {
+                androidx.lifecycle.Lifecycle.Event.ON_PAUSE -> createdWebView?.onPause()
+                androidx.lifecycle.Lifecycle.Event.ON_RESUME -> createdWebView?.onResume()
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
         onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
             createdWebView?.let { wv ->
                 runCatching {
+                    (wv.parent as? android.view.ViewGroup)?.removeView(wv)
                     wv.stopLoading()
-                    wv.loadUrl("about:blank")
+                    wv.webChromeClient = null
+                    wv.webViewClient = WebViewClient()
                     wv.clearHistory()
                     wv.removeAllViews()
                     wv.destroy()
                 }
             }
             createdWebView = null
+            onWebViewCreated(null)
         }
     }
 
@@ -598,7 +622,7 @@ private fun CodespaceSecureWebView(
                 settings.apply {
                     javaScriptEnabled = true
                     domStorageEnabled = true
-                    databaseEnabled = true
+                    setSupportMultipleWindows(true)
                     val cleanedUa = sanitizeCodespaceUserAgent(userAgentString)
                     if (cleanedUa.isNotBlank()) {
                         userAgentString = cleanedUa
@@ -618,13 +642,27 @@ private fun CodespaceSecureWebView(
                     override fun onProgressChanged(view: WebView?, newProgress: Int) {
                         onProgressChanged(newProgress.coerceIn(0, 100))
                     }
+
+                    override fun onCreateWindow(
+                        view: WebView?,
+                        isDialog: Boolean,
+                        isUserGesture: Boolean,
+                        resultMsg: android.os.Message?
+                    ): Boolean {
+                        val hitUrl = view?.hitTestResult?.extra
+                        if (!hitUrl.isNullOrBlank() && GitHubApiClient.isTrustedCodespaceUrl(hitUrl)) {
+                            onOpenExternalTrustedUrl(hitUrl)
+                        }
+                        return false
+                    }
                 }
                 webViewClient = object : WebViewClient() {
                     override fun shouldOverrideUrlLoading(
                         view: WebView?,
                         request: WebResourceRequest?
                     ): Boolean {
-                        val target = request?.url?.toString().orEmpty()
+                        if (request?.isForMainFrame != true) return false
+                        val target = request.url?.toString().orEmpty()
                         return !GitHubApiClient.isAllowedCodespaceWebViewUrl(target)
                     }
 
@@ -665,7 +703,30 @@ private fun CodespaceSecureWebView(
                 }
                 createdWebView = this
                 onWebViewCreated(this)
-                loadUrl(url)
+                if (GitHubApiClient.isAllowedCodespaceWebViewUrl(url)) {
+                    tag = url
+                    loadUrl(url)
+                }
+            }
+        },
+        update = { webView ->
+            if (webView.tag != url && GitHubApiClient.isAllowedCodespaceWebViewUrl(url)) {
+                webView.tag = url
+                webView.loadUrl(url)
+            }
+        },
+        onRelease = { webView ->
+            runCatching {
+                (webView.parent as? android.view.ViewGroup)?.removeView(webView)
+                webView.stopLoading()
+                webView.webChromeClient = null
+                webView.webViewClient = WebViewClient()
+                webView.removeAllViews()
+                webView.destroy()
+            }
+            if (createdWebView === webView) {
+                createdWebView = null
+                onWebViewCreated(null)
             }
         }
     )

@@ -117,7 +117,8 @@ data class GeminiUsageMetadata(
 
 @Serializable
 private data class GeminiModelsResponse(
-    val models: List<GeminiRemoteModelDto> = emptyList()
+    val models: List<GeminiRemoteModelDto> = emptyList(),
+    val nextPageToken: String? = null
 )
 
 @Serializable
@@ -225,6 +226,12 @@ class GeminiApiClient(
         explicitNulls = false
     }
 
+    private val restHttpClient: OkHttpClient by lazy {
+        okHttpClient.newBuilder()
+            .readTimeout(30, TimeUnit.SECONDS)
+            .build()
+    }
+
     /**
      * Streams content, real reasoning thoughts, and tool calls from:
      * `POST https://generativelanguage.googleapis.com/v1beta/models/{modelId}:streamGenerateContent?alt=sse`
@@ -246,7 +253,8 @@ class GeminiApiClient(
         }
 
         val normalizedModel = normalizeModelId(modelId)
-        val url = "$BASE_URL/models/$normalizedModel:streamGenerateContent?alt=sse"
+        val encodedModelSegment = java.net.URLEncoder.encode(normalizedModel, "UTF-8").replace("+", "%20")
+        val url = "$BASE_URL/models/$encodedModelSegment:streamGenerateContent?alt=sse"
         val factory = EventSources.createFactory(okHttpClient)
 
         val lock = Any()
@@ -269,6 +277,14 @@ class GeminiApiClient(
 
             var lastFinishReason: String? = null
             var receivedAnyEvent = false
+            var completedSent = false
+
+            fun emitCompletedOnce() {
+                if (!completedSent) {
+                    completedSent = true
+                    trySend(GeminiStreamEvent.Completed(lastFinishReason))
+                }
+            }
 
             val listener = object : EventSourceListener() {
                 override fun onEvent(
@@ -281,8 +297,10 @@ class GeminiApiClient(
                     if (events.isEmpty()) return
                     receivedAnyEvent = true
                     events.forEach { event ->
-                        if (event is GeminiStreamEvent.Completed && !event.finishReason.isNullOrBlank()) {
-                            lastFinishReason = event.finishReason
+                        if (event is GeminiStreamEvent.Completed) {
+                            if (!event.finishReason.isNullOrBlank()) {
+                                lastFinishReason = event.finishReason
+                            }
                         } else {
                             trySend(event)
                         }
@@ -290,7 +308,7 @@ class GeminiApiClient(
                 }
 
                 override fun onClosed(eventSource: EventSource) {
-                    trySend(GeminiStreamEvent.Completed(lastFinishReason))
+                    emitCompletedOnce()
                     close()
                 }
 
@@ -307,6 +325,7 @@ class GeminiApiClient(
                         // Graceful fallback: if model rejects thinkingConfig with HTTP 400 before
                         // emitting content, retry once without thinkingConfig rather than failing.
                         if (code == 400 && includeThinkingConfig && !receivedAnyEvent) {
+                            eventSource.cancel()
                             val shouldRetry = synchronized(lock) { !isClosedByDownstream }
                             if (shouldRetry) {
                                 logNonFatalWarning(
@@ -329,9 +348,15 @@ class GeminiApiClient(
                                 sanitizeErrorReason(t.message ?: "request cancelled")
                             )
                         )
-                    } else {
-                        trySend(GeminiStreamEvent.Completed(lastFinishReason))
+                    } else if (receivedAnyEvent) {
+                        emitCompletedOnce()
                         close()
+                    } else {
+                        close(
+                            GeminiApiException.NetworkUnavailable(
+                                "Stream terminated without response."
+                            )
+                        )
                     }
                 }
             }
@@ -383,43 +408,59 @@ class GeminiApiClient(
                 return@withContext Result.failure(GeminiApiException.MissingApiKey)
             }
 
-            val request = Request.Builder()
-                .url("$BASE_URL/models?pageSize=100")
-                .header("x-goog-api-key", apiKey)
-                .header("Accept", "application/json")
-                .get()
-                .build()
-
             try {
-                okHttpClient.newCall(request).execute().use { response ->
-                    val rawBody = response.body?.string().orEmpty()
-                    if (!response.isSuccessful) {
-                        return@withContext Result.failure(mapHttpError(response.code, rawBody))
+                val collectedModels = mutableListOf<GeminiRemoteModelDto>()
+                var pageToken: String? = null
+                var pageCount = 0
+
+                while (pageCount < 5) {
+                    pageCount++
+                    val encodedToken = pageToken?.let {
+                        "&pageToken=" + java.net.URLEncoder.encode(it, "UTF-8")
+                    }.orEmpty()
+                    val request = Request.Builder()
+                        .url("$BASE_URL/models?pageSize=100$encodedToken")
+                        .header("x-goog-api-key", apiKey)
+                        .header("Accept", "application/json")
+                        .get()
+                        .build()
+
+                    val parsedPage = restHttpClient.newCall(request).execute().use { response ->
+                        val rawBody = response.body?.string().orEmpty()
+                        if (!response.isSuccessful) {
+                            return@withContext Result.failure(mapHttpError(response.code, rawBody))
+                        }
+                        json.decodeFromString<GeminiModelsResponse>(rawBody)
                     }
-
-                    val parsed = json.decodeFromString<GeminiModelsResponse>(rawBody)
-                    val filtered = parsed.models
-                        .filter { dto ->
-                            "generateContent" in dto.supportedGenerationMethods &&
-                                dto.name.contains("gemini", ignoreCase = true)
-                        }
-                        .map { dto ->
-                            val cleanId = dto.name.removePrefix("models/")
-                            GeminiModelDescriptor(
-                                id = cleanId,
-                                displayName = dto.displayName.ifBlank { cleanId },
-                                contextWindowTokens = dto.inputTokenLimit.coerceAtLeast(32_000),
-                                description = dto.description.trim()
-                            )
-                        }
-                        .sortedWith(
-                            compareByDescending<GeminiModelDescriptor> { modelPriority(it.id) }
-                                .thenBy { it.displayName.lowercase() }
-                        )
-                        .distinctBy { it.id }
-
-                    Result.success(filtered)
+                    collectedModels += parsedPage.models
+                    val next = parsedPage.nextPageToken?.trim()?.takeIf { it.isNotEmpty() }
+                    if (next == null || next == pageToken) break
+                    pageToken = next
                 }
+
+                val filtered = collectedModels
+                    .filter { dto ->
+                        "generateContent" in dto.supportedGenerationMethods &&
+                            dto.name.contains("gemini", ignoreCase = true)
+                    }
+                    .map { dto ->
+                        val cleanId = dto.name.removePrefix("models/")
+                        GeminiModelDescriptor(
+                            id = cleanId,
+                            displayName = dto.displayName.ifBlank { cleanId },
+                            contextWindowTokens = dto.inputTokenLimit.coerceAtLeast(32_000),
+                            description = dto.description.trim()
+                        )
+                    }
+                    .sortedWith(
+                        compareByDescending<GeminiModelDescriptor> { modelPriority(it.id) }
+                            .thenBy { it.displayName.lowercase() }
+                    )
+                    .distinctBy { it.id }
+
+                Result.success(filtered)
+            } catch (ce: kotlinx.coroutines.CancellationException) {
+                throw ce
             } catch (ioe: IOException) {
                 Result.failure(
                     GeminiApiException.NetworkUnavailable(
@@ -442,7 +483,20 @@ class GeminiApiClient(
         }.getOrNull()?.let(::sanitizeErrorReason)
 
         return when (code) {
-            401, 403 -> GeminiApiException.InvalidApiKey(code)
+            401 -> GeminiApiException.InvalidApiKey(code)
+            403 -> {
+                val lower = parsedMessage?.lowercase().orEmpty()
+                if (lower.contains("api key") || lower.contains("api_key") || lower.contains("unauthenticated") || lower.contains("credential") || lower.isEmpty()) {
+                    GeminiApiException.InvalidApiKey(code)
+                } else if (lower.contains("quota") || lower.contains("rate limit") || lower.contains("resource_exhausted")) {
+                    GeminiApiException.RateLimited(parsedMessage)
+                } else {
+                    GeminiApiException.ServerError(
+                        httpCode = code,
+                        detail = parsedMessage ?: "Access denied by Gemini API (HTTP 403)."
+                    )
+                }
+            }
             429 -> GeminiApiException.RateLimited(parsedMessage)
             else -> GeminiApiException.ServerError(
                 httpCode = code,
@@ -460,8 +514,11 @@ class GeminiApiClient(
             .ifBlank { "Request error" }
     }
 
-    private fun normalizeModelId(rawId: String): String =
-        rawId.trim().removePrefix("models/").ifEmpty { DEFAULT_MODEL_ID }
+    private fun normalizeModelId(rawId: String): String {
+        val candidate = rawId.trim().removePrefix("models/")
+            .replace(Regex("[^A-Za-z0-9._-]"), "")
+        return candidate.ifEmpty { DEFAULT_MODEL_ID }
+    }
 
     private fun modelPriority(modelId: String): Int {
         val lower = modelId.lowercase()

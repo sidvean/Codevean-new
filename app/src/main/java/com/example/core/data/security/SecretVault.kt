@@ -5,10 +5,13 @@ import android.content.SharedPreferences
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
+import com.example.core.util.suspendRunCatching
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.nio.charset.StandardCharsets
 import java.security.KeyStore
+import javax.crypto.AEADBadTagException
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
@@ -28,6 +31,10 @@ class SecretVault(context: Context) {
 
     suspend fun putSecret(key: String, plaintext: String) = withContext(Dispatchers.IO) {
         require(key.isNotBlank()) { "Secret key alias must not be blank" }
+        if (plaintext.isBlank()) {
+            prefs.edit().remove(key).commit()
+            return@withContext
+        }
         val secretKey = getOrCreateAesKey()
         val cipher = Cipher.getInstance(TRANSFORMATION)
         cipher.init(Cipher.ENCRYPT_MODE, secretKey)
@@ -41,14 +48,21 @@ class SecretVault(context: Context) {
         System.arraycopy(ciphertext, 0, payload, iv.size, ciphertext.size)
 
         val encoded = Base64.encodeToString(payload, Base64.NO_WRAP)
-        prefs.edit().putString(key, encoded).apply()
+        prefs.edit().putString(key, encoded).commit()
     }
 
     suspend fun getSecret(key: String): String? = withContext(Dispatchers.IO) {
         val encoded = prefs.getString(key, null) ?: return@withContext null
-        runCatching {
+        if (encoded.isBlank()) {
+            prefs.edit().remove(key).commit()
+            return@withContext null
+        }
+        suspendRunCatching {
             val payload = Base64.decode(encoded, Base64.NO_WRAP)
-            if (payload.size <= GCM_IV_LENGTH_BYTES) return@runCatching null
+            if (payload.size <= GCM_IV_LENGTH_BYTES) {
+                prefs.edit().remove(key).commit()
+                return@suspendRunCatching null
+            }
 
             val iv = payload.copyOfRange(0, GCM_IV_LENGTH_BYTES)
             val ciphertext = payload.copyOfRange(GCM_IV_LENGTH_BYTES, payload.size)
@@ -60,20 +74,29 @@ class SecretVault(context: Context) {
 
             val plaintextBytes = cipher.doFinal(ciphertext)
             String(plaintextBytes, StandardCharsets.UTF_8)
-        }.onFailure {
-            // Clear undecryptable ciphertext (e.g., after an OS Keystore reset) so stale state never persists.
-            prefs.edit().remove(key).apply()
+        }.onFailure { err ->
+            if (err is CancellationException) throw err
+            // Only remove stored entry on deterministic ciphertext/Base64 corruption,
+            // never on transient Keystore state or coroutine cancellation.
+            if (err is AEADBadTagException || err is IllegalArgumentException) {
+                prefs.edit().remove(key).commit()
+            }
         }.getOrNull()
     }
 
     suspend fun removeSecret(key: String) = withContext(Dispatchers.IO) {
-        prefs.edit().remove(key).apply()
+        prefs.edit().remove(key).commit()
     }
 
-    fun hasSecret(key: String): Boolean = !prefs.getString(key, null).isNullOrEmpty()
+    fun hasSecret(key: String): Boolean = !prefs.getString(key, null).isNullOrBlank()
 
     suspend fun saveGitHubToken(token: String) {
-        putSecret(KEY_GITHUB_OAUTH_TOKEN, token.trim())
+        val trimmed = token.trim()
+        if (trimmed.isEmpty()) {
+            removeSecret(KEY_GITHUB_OAUTH_TOKEN)
+        } else {
+            putSecret(KEY_GITHUB_OAUTH_TOKEN, trimmed)
+        }
     }
 
     suspend fun getGitHubToken(): String? = getSecret(KEY_GITHUB_OAUTH_TOKEN)
@@ -100,7 +123,7 @@ class SecretVault(context: Context) {
             hasSecret(KEY_OPENAI_API_KEY) ||
             hasSecret(KEY_CUSTOM_OPENAI_API_KEY)
 
-    private fun getOrCreateAesKey(): SecretKey {
+    private fun getOrCreateAesKey(): SecretKey = synchronized(keyLock) {
         val keyStore = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
         val existing = keyStore.getKey(KEY_ALIAS, null) as? SecretKey
         if (existing != null) return existing
@@ -124,6 +147,7 @@ class SecretVault(context: Context) {
     }
 
     companion object {
+        private val keyLock = Any()
         private const val ANDROID_KEYSTORE = "AndroidKeyStore"
         private const val KEY_ALIAS = "codevean_secret_vault_aes_256_gcm"
         private const val PREFS_NAME = "codevean_secret_vault"

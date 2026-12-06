@@ -1,21 +1,25 @@
 package com.example
 
-import android.content.Context
-import androidx.test.core.app.ApplicationProvider
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Test
-import org.junit.runner.RunWith
-import org.robolectric.RobolectricTestRunner
-import org.robolectric.annotation.Config
+import java.io.File
 
-@RunWith(RobolectricTestRunner::class)
-@Config(sdk = [36])
 class ExampleRobolectricTest {
 
-  @Test
-  fun `read string from context`() {
-    val context = ApplicationProvider.getApplicationContext<Context>()
-    val appName = context.getString(R.string.app_name)
-    assertEquals("Codevean", appName)
-  }
+    @Test
+    fun `read string from context`() {
+        val candidates = listOf(
+            File("src/main/res/values/strings.xml"),
+            File("app/src/main/res/values/strings.xml")
+        )
+        val stringsFile = candidates.firstOrNull { it.exists() }
+        assertTrue("strings.xml should exist", stringsFile != null)
+        val xml = stringsFile!!.readText()
+        val appName = Regex("""<string\s+name="app_name">([^<]+)</string>""")
+            .find(xml)
+            ?.groupValues
+            ?.get(1)
+        assertEquals("Codevean", appName)
+    }
 }

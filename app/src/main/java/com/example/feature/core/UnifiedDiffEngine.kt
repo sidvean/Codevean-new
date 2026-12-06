@@ -40,7 +40,11 @@ data class UnifiedDiffResult(
         }
 
     val hunkCountLabel: String
-        get() = if (hunks.isEmpty()) "0 hunks" else "Hunk 1 of ${hunks.size}"
+        get() = when (hunks.size) {
+            0 -> "0 hunks"
+            1 -> "1 hunk"
+            else -> "${hunks.size} hunks"
+        }
 }
 
 sealed interface PatchApplyResult {
@@ -189,13 +193,13 @@ object UnifiedDiffEngine {
                 return@withContext failureOrConflict
             }
 
-            val parent = file.parentFile
+            val parent = file.canonicalFile.parentFile ?: file.absoluteFile.parentFile
             if (parent != null && !parent.exists() && !parent.mkdirs()) {
                 return@withContext PatchApplyResult.Failure("Unable to create parent directory for ${file.name}.")
             }
 
             val newBytes = proposedContent.toByteArray(Charsets.UTF_8)
-            val tempFile = File.createTempFile(".codevean_patch_", ".tmp", parent ?: file.absoluteFile.parentFile)
+            val tempFile = File.createTempFile(".codevean_patch_", ".tmp", parent)
             try {
                 FileOutputStream(tempFile).use { fos ->
                     fos.write(newBytes)
@@ -369,10 +373,10 @@ object UnifiedDiffEngine {
 
         return ranges.mapIndexed { hunkIndex, range ->
             val slice = ops.subList(range.first, range.last + 1)
-            val oldStart = slice.firstNotNullOfOrNull { it.oldLineNumber } ?: 1
-            val newStart = slice.firstNotNullOfOrNull { it.newLineNumber } ?: 1
             val oldCount = slice.count { it.kind != DiffLineKind.ADDED }
             val newCount = slice.count { it.kind != DiffLineKind.REMOVED }
+            val oldStart = if (oldCount == 0) 0 else (slice.firstNotNullOfOrNull { it.oldLineNumber } ?: 1)
+            val newStart = if (newCount == 0) 0 else (slice.firstNotNullOfOrNull { it.newLineNumber } ?: 1)
             DiffHunk(
                 index = hunkIndex,
                 oldStart = oldStart,

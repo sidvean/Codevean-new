@@ -25,6 +25,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -36,6 +37,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 
 class WeaveViewModel(
     private val appContext: Context,
@@ -50,9 +52,11 @@ class WeaveViewModel(
     private val _uiState = MutableStateFlow(WeaveUiState())
     val uiState: StateFlow<WeaveUiState> = _uiState.asStateFlow()
 
-    private val autoSaveJobs = mutableMapOf<String, Job>()
+    private val autoSaveJobs = ConcurrentHashMap<String, Job>()
     private val persistenceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var diagnosticsJob: Job? = null
+    private var workspaceAnalysisJob: Job? = null
+    private var gitDiffJob: Job? = null
     private var runBuildJob: Job? = null
     private var workspaceSearchJob: Job? = null
     private var terminalCommandsJob: Job? = null
@@ -80,26 +84,31 @@ class WeaveViewModel(
                     else -> null
                 }
 
-                var updatedTabs = _uiState.value.openTabs
-                var skippedDirtyReload = false
-                if (reloadedContent != null) {
-                    val existingTab = updatedTabs.firstOrNull { it.relativePath == event.relativePath }
-                    if (existingTab != null) {
-                        if (existingTab.hasUnsavedChanges) {
-                            skippedDirtyReload = true
-                        } else {
-                            updatedTabs = updatedTabs.map { tab ->
-                                if (tab.relativePath == event.relativePath) {
-                                    tab.copy(content = reloadedContent, isDirty = false)
-                                } else {
-                                    tab
-                                }
-                            }
-                        }
-                    }
-                }
+                if (_uiState.value.activeProject?.workspacePath != event.workspacePath) return@collect
 
                 _uiState.update { state ->
+                    if (state.activeProject?.workspacePath != event.workspacePath) return@update state
+                    var skippedDirtyReload = false
+                    val updatedTabs = if (reloadedContent != null) {
+                        state.openTabs.map { tab ->
+                            if (tab.relativePath == event.relativePath) {
+                                if (tab.hasUnsavedChanges) {
+                                    skippedDirtyReload = true
+                                    tab
+                                } else {
+                                    tab.copy(
+                                        content = reloadedContent,
+                                        savedContent = reloadedContent,
+                                        isDirty = false
+                                    )
+                                }
+                            } else {
+                                tab
+                            }
+                        }
+                    } else {
+                        state.openTabs
+                    }
                     val updatedPendingReloads = if (skippedDirtyReload) {
                         state.pendingExternalReloadPaths + event.relativePath
                     } else {
@@ -119,7 +128,7 @@ class WeaveViewModel(
 
                 notifyWebPreviewIfRelevant(event.relativePath)
                 refreshActiveFileGitDiff()
-                refreshWorkspaceAnalysis(project.workspacePath, updatedNodes, updatedTabs)
+                refreshWorkspaceAnalysis(project.workspacePath, updatedNodes, _uiState.value.openTabs)
             }
         }
     }
@@ -142,7 +151,11 @@ class WeaveViewModel(
                     _uiState.update { state ->
                         val updatedTabs = state.openTabs.map { tab ->
                             if (tab.relativePath == relativePath) {
-                                tab.copy(content = res.text, isDirty = false)
+                                tab.copy(
+                                    content = res.text,
+                                    savedContent = res.text,
+                                    isDirty = false
+                                )
                             } else {
                                 tab
                             }
@@ -309,23 +322,36 @@ class WeaveViewModel(
     }
 
     private fun refreshActiveFileGitDiff() {
-        val project = _uiState.value.activeProject ?: return
+        gitDiffJob?.cancel()
+        val project = _uiState.value.activeProject ?: run {
+            _uiState.update { it.copy(activeFileGitDiff = GitLineDiffSummary()) }
+            return
+        }
         val tab = _uiState.value.activeTab ?: run {
             _uiState.update { it.copy(activeFileGitDiff = GitLineDiffSummary()) }
             return
         }
-        viewModelScope.launch {
+        val projectId = project.id
+        val tabPath = tab.relativePath
+        val snapshotContent = tab.content
+        gitDiffJob = viewModelScope.launch {
             val baseline = GitSyncBaselineStore.loadBaselineFileContent(
                 context = appContext,
-                projectId = project.id,
-                relativePath = tab.relativePath
+                projectId = projectId,
+                relativePath = tabPath
             )
             val diff = if (baseline != null) {
-                GitSyncBaselineStore.computeLineDiff(baseline, tab.content)
+                GitSyncBaselineStore.computeLineDiff(baseline, snapshotContent)
             } else {
                 GitLineDiffSummary()
             }
-            _uiState.update { it.copy(activeFileGitDiff = diff) }
+            _uiState.update { state ->
+                if (state.activeProject?.id != projectId || state.activeTabPath != tabPath) {
+                    state
+                } else {
+                    state.copy(activeFileGitDiff = diff)
+                }
+            }
         }
     }
 
@@ -374,9 +400,11 @@ class WeaveViewModel(
                         activeTabPath = relativePath,
                         pendingJump = jump,
                         terminalVisible = false,
-                        commandsVisible = false
+                        commandsVisible = false,
+                        workspaceSearch = state.workspaceSearch.copy(visible = false)
                     )
                 }
+                refreshActiveFileGitDiff()
                 return@launch
             }
 
@@ -387,14 +415,21 @@ class WeaveViewModel(
                         relativePath = relativePath,
                         fileName = fileName,
                         content = loadResult.text,
+                        savedContent = loadResult.text,
                         isDirty = false,
                         cursorLine = targetLine ?: 1,
                         cursorColumn = targetColumn
                     )
                     _uiState.update { state ->
+                        if (state.activeProject?.id != project.id) return@update state
+                        val nextTabs = if (state.openTabs.any { it.relativePath == relativePath }) {
+                            state.openTabs
+                        } else {
+                            state.openTabs + newTab
+                        }
                         state.copy(
                             surfaceMode = WeaveSurfaceMode.EDITOR,
-                            openTabs = state.openTabs + newTab,
+                            openTabs = nextTabs,
                             activeTabPath = relativePath,
                             pendingJump = jump,
                             terminalVisible = false,
@@ -458,12 +493,21 @@ class WeaveViewModel(
             autoSaveJobs.remove(relativePath)?.cancel()
             viewModelScope.launch {
                 if (project != null) {
-                    runCatching {
+                    val saved = runCatching {
                         workspaceFileManager.writeFileText(
                             projectPath = project.workspacePath,
                             relativePath = targetTab.relativePath,
                             content = targetTab.content
                         )
+                    }
+                    if (saved.isFailure) {
+                        _uiState.update {
+                            it.copy(
+                                statusMessage = saved.exceptionOrNull()?.message
+                                    ?: "Failed to save ${targetTab.fileName}"
+                            )
+                        }
+                        return@launch
                     }
                 }
                 removeTabImmediate(relativePath)
@@ -574,25 +618,37 @@ class WeaveViewModel(
                 activeTabPath = nextActive
             )
         }
+        refreshActiveFileGitDiff()
     }
 
     fun onEditorTextChanged(newText: String) {
         val currentTab = _uiState.value.activeTab ?: return
         if (newText == currentTab.content) return
+        val activePath = currentTab.relativePath
 
-        val updatedTabs = _uiState.value.openTabs.map { tab ->
-            if (tab.relativePath == currentTab.relativePath) {
-                tab.copy(content = newText, isDirty = true)
-            } else {
-                tab
+        var becameClean = false
+        _uiState.update { state ->
+            val targetPath = state.activeTabPath ?: activePath
+            val updatedTabs = state.openTabs.map { tab ->
+                if (tab.relativePath == targetPath) {
+                    val dirty = newText != tab.savedContent
+                    if (!dirty) becameClean = true
+                    tab.copy(content = newText, isDirty = dirty)
+                } else {
+                    tab
+                }
             }
+            state.copy(openTabs = updatedTabs)
         }
-        _uiState.update { it.copy(openTabs = updatedTabs) }
 
-        scheduleLiveAnalysis(currentTab.relativePath, newText)
+        if (becameClean) {
+            autoSaveJobs.remove(activePath)?.cancel()
+        }
+
+        scheduleLiveAnalysis(activePath, newText)
         refreshActiveFileGitDiff()
-        if (_uiState.value.settings.autoSave) {
-            scheduleAutoSave(currentTab.relativePath, newText)
+        if (_uiState.value.settings.autoSave && !becameClean) {
+            scheduleAutoSave(activePath, newText)
         }
     }
 
@@ -661,8 +717,11 @@ class WeaveViewModel(
                 _uiState.update { state ->
                     state.copy(
                         openTabs = state.openTabs.map {
-                            if (it.relativePath == tab.relativePath && it.content == tab.content) {
-                                it.copy(isDirty = false)
+                            if (it.relativePath == tab.relativePath) {
+                                it.copy(
+                                    savedContent = tab.content,
+                                    isDirty = it.content != tab.content
+                                )
                             } else {
                                 it
                             }
@@ -826,15 +885,13 @@ class WeaveViewModel(
                 return@launch
             }
 
-            // Reload any modified open tabs from disk
-            val reloadedTabs = _uiState.value.openTabs.map { tab ->
-                if (tab.relativePath in outcome.modifiedPaths) {
-                    when (val res = workspaceFileManager.readEditorFileSafe(project.workspacePath, tab.relativePath)) {
-                        is EditorFileLoadResult.Success -> tab.copy(content = res.text, isDirty = false)
-                        else -> tab
+            // Reload any modified open tabs from disk without clobbering concurrent edits
+            val reloadedByPath = buildMap<String, String> {
+                outcome.modifiedPaths.forEach { relPath ->
+                    when (val res = workspaceFileManager.readEditorFileSafe(project.workspacePath, relPath)) {
+                        is EditorFileLoadResult.Success -> put(relPath, res.text)
+                        else -> Unit
                     }
-                } else {
-                    tab
                 }
             }
             val nodes = runCatching {
@@ -842,6 +899,19 @@ class WeaveViewModel(
             }.getOrDefault(_uiState.value.fileTree)
 
             _uiState.update { state ->
+                if (state.activeProject?.id != project.id) return@update state
+                val reloadedTabs = state.openTabs.map { tab ->
+                    val newText = reloadedByPath[tab.relativePath]
+                    if (newText != null) {
+                        tab.copy(
+                            content = newText,
+                            savedContent = newText,
+                            isDirty = false
+                        )
+                    } else {
+                        tab
+                    }
+                }
                 state.copy(
                     fileTree = nodes,
                     openTabs = reloadedTabs,
@@ -850,7 +920,7 @@ class WeaveViewModel(
             }
             outcome.modifiedPaths.forEach { notifyWebPreviewIfRelevant(it) }
             refreshActiveFileGitDiff()
-            refreshWorkspaceAnalysis(project.workspacePath, nodes, reloadedTabs)
+            refreshWorkspaceAnalysis(project.workspacePath, nodes, _uiState.value.openTabs)
             triggerWorkspaceSearch()
         }
     }
@@ -905,16 +975,20 @@ class WeaveViewModel(
     private fun scheduleAutoSave(relativePath: String, content: String) {
         val project = _uiState.value.activeProject ?: return
         autoSaveJobs.remove(relativePath)?.cancel()
-        autoSaveJobs[relativePath] = viewModelScope.launch {
+        val job = viewModelScope.launch {
             delay(650L)
+            val thisJob = currentCoroutineContext()[Job]
             runCatching {
                 workspaceFileManager.writeFileText(project.workspacePath, relativePath, content)
             }.onSuccess {
                 _uiState.update { state ->
                     state.copy(
                         openTabs = state.openTabs.map {
-                            if (it.relativePath == relativePath && it.content == content) {
-                                it.copy(isDirty = false)
+                            if (it.relativePath == relativePath) {
+                                it.copy(
+                                    savedContent = content,
+                                    isDirty = it.content != content
+                                )
                             } else {
                                 it
                             }
@@ -924,8 +998,11 @@ class WeaveViewModel(
                 }
                 notifyWebPreviewIfRelevant(relativePath)
             }
-            autoSaveJobs.remove(relativePath)
+            if (thisJob != null) {
+                autoSaveJobs.remove(relativePath, thisJob)
+            }
         }
+        autoSaveJobs[relativePath] = job
     }
 
     private suspend fun persistDirtyTabs(
@@ -944,8 +1021,11 @@ class WeaveViewModel(
                 _uiState.update { state ->
                     state.copy(
                         openTabs = state.openTabs.map {
-                            if (it.relativePath == tab.relativePath && it.content == tab.content) {
-                                it.copy(isDirty = false)
+                            if (it.relativePath == tab.relativePath) {
+                                it.copy(
+                                    savedContent = tab.content,
+                                    isDirty = it.content != tab.content
+                                )
                             } else {
                                 it
                             }
@@ -962,6 +1042,15 @@ class WeaveViewModel(
     private fun cancelAllAutoSaves() {
         autoSaveJobs.values.forEach { it.cancel() }
         autoSaveJobs.clear()
+    }
+
+    private fun cancelAutoSavesForPrefix(relativePath: String) {
+        autoSaveJobs.remove(relativePath)?.cancel()
+        val prefix = "$relativePath/"
+        val matchingKeys = autoSaveJobs.keys.filter { it.startsWith(prefix) }
+        matchingKeys.forEach { key ->
+            autoSaveJobs.remove(key)?.cancel()
+        }
     }
 
     override fun onCleared() {
@@ -1008,8 +1097,9 @@ class WeaveViewModel(
         projectPath: String,
         nodes: List<WorkspaceFileNode>,
         openTabs: List<OpenEditorTab>
-    ) {
-        viewModelScope.launch {
+    ): Job {
+        workspaceAnalysisJob?.cancel()
+        val job = viewModelScope.launch {
             val openMap = openTabs.associateBy { it.relativePath }
             val (allDiagnostics, allSymbols) = withContext(Dispatchers.Default) {
                 val diagList = mutableListOf<CodeDiagnostic>()
@@ -1026,13 +1116,19 @@ class WeaveViewModel(
                 }
                 diagList to symbolList
             }
-            _uiState.update {
-                it.copy(
-                    diagnostics = allDiagnostics,
-                    symbols = allSymbols
-                )
+            _uiState.update { state ->
+                if (state.activeProject?.workspacePath != projectPath) {
+                    state
+                } else {
+                    state.copy(
+                        diagnostics = allDiagnostics,
+                        symbols = allSymbols
+                    )
+                }
             }
         }
+        workspaceAnalysisJob = job
+        return job
     }
 
     // --- Files Explorer ---
@@ -1179,6 +1275,7 @@ class WeaveViewModel(
                     }
                     return
                 }
+                cancelAutoSavesForPrefix(dialog.relativePath)
                 viewModelScope.launch {
                     runCatching {
                         val newRelPath = workspaceFileManager.renameWorkspaceEntry(
@@ -1189,25 +1286,42 @@ class WeaveViewModel(
                         val refreshedTree = workspaceFileManager.listWorkspaceTree(project.workspacePath)
                         newRelPath to refreshedTree
                     }.onSuccess { (newRelPath, tree) ->
+                        val oldPrefix = "${dialog.relativePath}/"
                         _uiState.update { state ->
                             val updatedTabs = state.openTabs.map { tab ->
-                                if (tab.relativePath == dialog.relativePath) {
-                                    tab.copy(
-                                        relativePath = newRelPath,
-                                        fileName = newRelPath.substringAfterLast('/')
-                                    )
-                                } else {
-                                    tab
+                                when {
+                                    tab.relativePath == dialog.relativePath -> {
+                                        tab.copy(
+                                            relativePath = newRelPath,
+                                            fileName = newRelPath.substringAfterLast('/')
+                                        )
+                                    }
+                                    tab.relativePath.startsWith(oldPrefix) -> {
+                                        val remapped = "$newRelPath/${tab.relativePath.removePrefix(oldPrefix)}"
+                                        tab.copy(
+                                            relativePath = remapped,
+                                            fileName = remapped.substringAfterLast('/')
+                                        )
+                                    }
+                                    else -> tab
                                 }
+                            }
+                            val updatedActivePath = when {
+                                state.activeTabPath == dialog.relativePath -> newRelPath
+                                state.activeTabPath?.startsWith(oldPrefix) == true -> {
+                                    "$newRelPath/${state.activeTabPath.removePrefix(oldPrefix)}"
+                                }
+                                else -> state.activeTabPath
                             }
                             state.copy(
                                 fileTree = tree,
                                 openTabs = updatedTabs,
-                                activeTabPath = if (state.activeTabPath == dialog.relativePath) newRelPath else state.activeTabPath,
+                                activeTabPath = updatedActivePath,
                                 filesDialog = FilesDialogState.None,
                                 statusMessage = "Renamed to $newName"
                             )
                         }
+                        refreshActiveFileGitDiff()
                         refreshWorkspaceAnalysis(project.workspacePath, tree, _uiState.value.openTabs)
                     }.onFailure { error ->
                         _uiState.update {
@@ -1218,6 +1332,7 @@ class WeaveViewModel(
             }
 
             is FilesDialogState.ConfirmDelete -> {
+                cancelAutoSavesForPrefix(dialog.relativePath)
                 viewModelScope.launch {
                     runCatching {
                         workspaceFileManager.deleteWorkspaceEntry(project.workspacePath, dialog.relativePath)
@@ -1239,6 +1354,7 @@ class WeaveViewModel(
                                 statusMessage = "Deleted ${dialog.displayName}"
                             )
                         }
+                        refreshActiveFileGitDiff()
                         refreshWorkspaceAnalysis(project.workspacePath, tree, _uiState.value.openTabs)
                     }.onFailure { error ->
                         _uiState.update {
@@ -1443,8 +1559,7 @@ class WeaveViewModel(
 
                 "check" -> {
                     val tree = workspaceFileManager.listWorkspaceTree(project.workspacePath)
-                    refreshWorkspaceAnalysis(project.workspacePath, tree, _uiState.value.openTabs)
-                    delay(120L)
+                    refreshWorkspaceAnalysis(project.workspacePath, tree, _uiState.value.openTabs).join()
                     val issues = _uiState.value.diagnostics
                     if (issues.isEmpty()) {
                         listOf(TerminalLine("Static check passed: 0 issues across ${tree.count { !it.isDirectory }} files.", isSuccess = true))
@@ -1548,8 +1663,14 @@ class WeaveViewModel(
         runBuildJob?.cancel()
 
         runBuildJob = viewModelScope.launch {
-            if (saveDirtyTabsFirst && snapshot.hasUnsavedChanges) {
-                persistDirtyTabs(project.workspacePath, snapshot.openTabs)
+            if (saveDirtyTabsFirst && _uiState.value.hasUnsavedChanges) {
+                val savedAll = persistDirtyTabs(project.workspacePath, _uiState.value.openTabs)
+                if (!savedAll) {
+                    _uiState.update {
+                        it.copy(statusMessage = "Failed to save one or more files before running.")
+                    }
+                    return@launch
+                }
             }
 
             val workspaceDir = File(project.workspacePath)
@@ -1600,16 +1721,18 @@ class WeaveViewModel(
                 )
             }
 
+            val openTabsByPath = _uiState.value.openTabs.associateBy { it.relativePath }
             val (diagnostics, symbols) = withContext(Dispatchers.Default) {
                 val diagList = mutableListOf<CodeDiagnostic>()
                 val symList = mutableListOf<CodeSymbol>()
                 files.forEach { node ->
-                    val content = when (
-                        val res = workspaceFileManager.readEditorFileSafe(project.workspacePath, node.relativePath)
-                    ) {
-                        is EditorFileLoadResult.Success -> res.text
-                        else -> null
-                    } ?: return@forEach
+                    val content = openTabsByPath[node.relativePath]?.content
+                        ?: when (
+                            val res = workspaceFileManager.readEditorFileSafe(project.workspacePath, node.relativePath)
+                        ) {
+                            is EditorFileLoadResult.Success -> res.text
+                            else -> null
+                        } ?: return@forEach
                     diagList += CodeDiagnosticsEngine.analyze(node.relativePath, content)
                     symList += CodeDiagnosticsEngine.extractSymbols(node.relativePath, content)
                 }
@@ -1692,12 +1815,12 @@ class WeaveViewModel(
                             }
                         }
                     } else {
-                        listOf(TerminalLine(text = "No HTML entry file found in workspace."))
+                        listOf(TerminalLine(text = "No HTML entry file found in workspace.", isError = true))
                     }
                     _uiState.update { state ->
                         state.copy(
                             runBuild = state.runBuild.copy(
-                                status = RunBuildStatus.PASSED,
+                                status = if (webHandle != null) RunBuildStatus.PASSED else RunBuildStatus.FAILED,
                                 targetFilePath = webHandle?.entryPath ?: activeFilePath,
                                 elapsedSeconds = elapsedSec,
                                 progressFraction = 1f,
@@ -1937,11 +2060,11 @@ class WeaveViewModel(
     }
 
     fun executeQuickAccessItem(item: QuickAccessItem) {
+        dismissCommandsPalette()
         when (item) {
             is QuickAccessItem.FileItem -> openFile(item.relativePath)
             is QuickAccessItem.SymbolItem -> openFile(item.filePath, item.line)
             is QuickAccessItem.ActionItem -> {
-                dismissCommandsPalette()
                 when (item.actionId) {
                     WeaveCommandAction.SAVE_FILE -> saveActiveFile()
                     WeaveCommandAction.FIND_IN_FILE -> {

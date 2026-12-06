@@ -40,12 +40,18 @@ object ApkInstaller {
         }
     }
 
+    internal fun isValidApkFile(apkFile: File): Boolean =
+        apkFile.exists() &&
+            apkFile.isFile &&
+            apkFile.length() > 0L &&
+            apkFile.name.endsWith(".apk", ignoreCase = true)
+
     /**
      * Launches Android's system package installer for [apkFile], or opens the app's
      * "Install unknown apps" system settings screen if permission is not yet granted.
      */
     fun installDebugApk(context: Context, apkFile: File): ApkInstallResult {
-        if (!apkFile.exists() || !apkFile.isFile || !apkFile.name.endsWith(".apk", ignoreCase = true)) {
+        if (!isValidApkFile(apkFile)) {
             return ApkInstallResult.Error("No valid .apk file found on disk. Download a build artifact first.")
         }
 
@@ -84,17 +90,21 @@ object ApkInstaller {
      * Shares [apkFile] via [Intent.ACTION_SEND] using a temporary read-granted [FileProvider] URI.
      */
     fun shareApk(context: Context, apkFile: File): Result<Unit> = runCatching {
-        require(apkFile.exists() && apkFile.isFile) {
+        require(isValidApkFile(apkFile)) {
             "No downloaded APK available to share yet."
         }
         val contentUri = fileProviderUri(context, apkFile)
+        val clip = android.content.ClipData.newRawUri(apkFile.name, contentUri)
         val shareIntent = Intent(Intent.ACTION_SEND).apply {
             type = APK_MIME
+            clipData = clip
             putExtra(Intent.EXTRA_STREAM, contentUri)
             putExtra(Intent.EXTRA_SUBJECT, apkFile.name)
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
         val chooser = Intent.createChooser(shareIntent, "Share ${apkFile.name}").apply {
+            clipData = clip
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
         context.startActivity(chooser)
@@ -104,7 +114,7 @@ object ApkInstaller {
      * Reads real package name and version metadata from a downloaded APK using [PackageManager].
      */
     fun inspectApkMetadata(context: Context, apkFile: File): ApkMetadata? {
-        if (!apkFile.exists() || !apkFile.isFile) return null
+        if (!isValidApkFile(apkFile)) return null
         val pm = context.packageManager
         val info = runCatching {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -116,18 +126,19 @@ object ApkInstaller {
                 @Suppress("DEPRECATION")
                 pm.getPackageArchiveInfo(apkFile.absolutePath, 0)
             }
-        }.getOrNull()
+        }.getOrNull() ?: return null
 
-        val versionCode = if (info != null) {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) info.longVersionCode
-            else @Suppress("DEPRECATION") info.versionCode.toLong()
+        val pkgName = info.packageName?.takeIf { it.isNotBlank() } ?: return null
+        val versionCode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            info.longVersionCode
         } else {
-            1L
+            @Suppress("DEPRECATION")
+            info.versionCode.toLong()
         }
 
         return ApkMetadata(
-            packageName = info?.packageName ?: "Unknown package",
-            versionName = info?.versionName ?: "1.0-debug",
+            packageName = pkgName,
+            versionName = info.versionName ?: "1.0-debug",
             versionCode = versionCode,
             fileSizeLabel = formatSize(apkFile.length())
         )
@@ -138,10 +149,10 @@ object ApkInstaller {
         return FileProvider.getUriForFile(context, authority, file)
     }
 
-    private fun formatSize(bytes: Long): String {
+    internal fun formatSize(bytes: Long): String {
         if (bytes < 1024L) return "$bytes B"
         val kb = bytes / 1024.0
-        if (kb < 1024.0) return String.format(Locale.US, "%.1f KB", kb)
+        if (kb < 1023.95) return String.format(Locale.US, "%.1f KB", kb)
         val mb = kb / 1024.0
         return String.format(Locale.US, "%.1f MB", mb)
     }

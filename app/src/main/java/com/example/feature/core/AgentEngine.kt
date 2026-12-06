@@ -17,6 +17,7 @@ import com.example.core.data.runtime.TermuxExecutionResult
 import com.example.core.data.workspace.EditorFileLoadResult
 import com.example.core.data.workspace.WorkspaceFileManager
 import com.example.core.data.workspace.WorkspaceSearchEngine
+import com.example.core.util.suspendRunCatching
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.serialization.json.JsonArray
@@ -223,6 +224,7 @@ class AgentEngine(
             callbacks.onThinkingStateChanged(isThinking = false, durationMs = accumulatedThinkingMs)
         }
 
+        var exhaustedToolTurns = false
         try {
             for (turn in 0 until MAX_TOOL_TURNS) {
                 currentCoroutineContext().ensureActive()
@@ -268,13 +270,15 @@ class AgentEngine(
                             }
                         }
                         is GeminiStreamEvent.TextChunk -> {
-                            freezeThinkingIfActive()
-                            if (accumulatedAssistantText.isNotEmpty() && turnText.isEmpty()) {
-                                accumulatedAssistantText.append("\n\n")
+                            if (event.text.isNotEmpty()) {
+                                freezeThinkingIfActive()
+                                if (accumulatedAssistantText.isNotEmpty() && turnText.isEmpty()) {
+                                    accumulatedAssistantText.append("\n\n")
+                                }
+                                turnText.append(event.text)
+                                accumulatedAssistantText.append(event.text)
+                                callbacks.onTextDelta(accumulatedAssistantText.toString())
                             }
-                            turnText.append(event.text)
-                            accumulatedAssistantText.append(event.text)
-                            callbacks.onTextDelta(accumulatedAssistantText.toString())
                         }
                         is GeminiStreamEvent.FunctionCallReceived -> {
                             freezeThinkingIfActive()
@@ -335,6 +339,17 @@ class AgentEngine(
                 }
 
                 workingContents += GeminiContent(role = "user", parts = responseParts)
+                if (turn == MAX_TOOL_TURNS - 1) {
+                    exhaustedToolTurns = true
+                }
+            }
+            if (exhaustedToolTurns) {
+                val notice = "> [!WARNING] Reached maximum tool-calling steps ($MAX_TOOL_TURNS) for this turn."
+                if (accumulatedAssistantText.isNotEmpty()) {
+                    accumulatedAssistantText.append("\n\n")
+                }
+                accumulatedAssistantText.append(notice)
+                callbacks.onTextDelta(accumulatedAssistantText.toString())
             }
         } finally {
             freezeThinkingIfActive()
@@ -421,7 +436,7 @@ class AgentEngine(
         callbacks: AgentGateCallbacks
     ): JsonObject {
         val relativePath = args["relativePath"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
-        return runCatching {
+        return suspendRunCatching {
             val nodes = workspaceFileManager.listRelativeEntries(workspacePath, relativePath)
             val label = if (relativePath.isEmpty() || relativePath == ".") "./" else "$relativePath/"
             inspectedPaths += label
@@ -493,12 +508,32 @@ class AgentEngine(
                 }.getOrNull()
                 val sha256 = targetFile?.let { UnifiedDiffEngine.sha256Hex(it) }
                     ?: UnifiedDiffEngine.sha256Hex(load.text)
-                val allLines = load.text.replace("\r\n", "\n").split("\n")
+                val allLines = if (load.text.isEmpty()) emptyList() else load.text.replace("\r\n", "\n").split("\n")
                 val totalFileLines = allLines.size
+
+                if (startLineArg != null && startLineArg > totalFileLines.coerceAtLeast(1)) {
+                    return buildJsonObject {
+                        put("status", "error")
+                        put("relativePath", relativePath)
+                        put("totalLines", totalFileLines)
+                        put("error", "start_line ($startLineArg) exceeds totalLines ($totalFileLines).")
+                    }
+                }
+
+                var clampedStart: Int? = null
+                var clampedEnd: Int? = null
                 val sliceText = if (startLineArg != null || endLineArg != null) {
-                    val s = (startLineArg ?: 1).coerceIn(1, totalFileLines.coerceAtLeast(1))
-                    val e = (endLineArg ?: totalFileLines).coerceIn(s, totalFileLines.coerceAtLeast(s))
-                    allLines.subList(s - 1, e).joinToString("\n")
+                    if (allLines.isEmpty()) {
+                        clampedStart = 0
+                        clampedEnd = 0
+                        ""
+                    } else {
+                        val s = (startLineArg ?: 1).coerceIn(1, totalFileLines)
+                        val e = (endLineArg ?: totalFileLines).coerceIn(s, totalFileLines)
+                        clampedStart = s
+                        clampedEnd = e
+                        allLines.subList(s - 1, e).joinToString("\n")
+                    }
                 } else {
                     load.text
                 }
@@ -521,8 +556,8 @@ class AgentEngine(
                     put("truncated", bounded.wasTruncated)
                     put("totalLines", totalFileLines)
                     put("includedLines", bounded.includedLines)
-                    if (startLineArg != null) put("startLine", startLineArg)
-                    if (endLineArg != null) put("endLine", endLineArg)
+                    clampedStart?.let { put("startLine", it) }
+                    clampedEnd?.let { put("endLine", it) }
                     bounded.notice?.let { put("truncationNotice", it) }
                     put("content", bounded.content)
                 }
@@ -621,7 +656,7 @@ class AgentEngine(
         val exactDiskHash = UnifiedDiffEngine.sha256Hex(targetFile)
 
         val diffResult = UnifiedDiffEngine.generateDiff(existingContent, proposedContent)
-        if (!diffResult.hasChanges) {
+        if (originalFileExisted && !diffResult.hasChanges) {
             return buildJsonObject {
                 put("status", "no_op")
                 put("relativePath", relativePath)
@@ -631,11 +666,16 @@ class AgentEngine(
 
         val gateId = "write_${System.nanoTime()}"
         val fileName = relativePath.substringAfterLast('/')
+        val defaultSummary = if (!originalFileExisted && proposedContent.isEmpty()) {
+            "Create empty file"
+        } else {
+            diffResult.summaryLabel
+        }
         val writeApproval = WriteApprovalData(
             id = gateId,
             filePath = relativePath,
             fileName = fileName,
-            shortSummary = explanation.ifBlank { diffResult.summaryLabel },
+            shortSummary = explanation.ifBlank { defaultSummary },
             hunkLabel = diffResult.hunkCountLabel,
             beforeLines = diffResult.beforeLines,
             proposedLines = diffResult.proposedLines,
@@ -651,6 +691,38 @@ class AgentEngine(
 
         // Auto-edit mode applies immediately after exact hash + existence verification
         if (permissionMode == CorePermissionMode.AUTO_EDIT) {
+            UnifiedDiffEngine.verifyFileStateForPatch(
+                file = targetFile,
+                expectedOriginalHash = exactDiskHash,
+                expectedExisted = originalFileExisted
+            )?.let { preCheckError ->
+                val errMsg = when (preCheckError) {
+                    is PatchApplyResult.Conflict -> preCheckError.message
+                    is PatchApplyResult.Failure -> preCheckError.message
+                    is PatchApplyResult.Applied -> ""
+                }
+                callbacks.onTraceStepAdded(
+                    AgentTraceStep.ProposedEdit(
+                        path = relativePath,
+                        added = diffResult.addedCount,
+                        removed = diffResult.removedCount,
+                        applied = false
+                    )
+                )
+                callbacks.onWriteAutoApplied(
+                    writeApproval = writeApproval.copy(
+                        status = WriteGateStatus.CONFLICT,
+                        conflictMessage = errMsg,
+                        isExpandedInline = true
+                    ),
+                    resultMessage = errMsg
+                )
+                return buildJsonObject {
+                    put("status", if (preCheckError is PatchApplyResult.Conflict) "conflict" else "error")
+                    put("error", errMsg)
+                }
+            }
+
             callbacks.onBeforeWorkspaceWrite(
                 relativePaths = listOf(relativePath),
                 label = "Core edit: $fileName"
@@ -675,7 +747,7 @@ class AgentEngine(
                     )
                     callbacks.onWriteAutoApplied(
                         writeApproval = writeApproval.copy(status = WriteGateStatus.ACCEPTED),
-                        resultMessage = "Auto-applied edit to $fileName (${diffResult.summaryLabel})."
+                        resultMessage = "Auto-applied edit to $fileName ($defaultSummary)."
                     )
                     buildJsonObject {
                         put("status", "applied")
@@ -707,6 +779,22 @@ class AgentEngine(
                     }
                 }
                 is PatchApplyResult.Failure -> {
+                    callbacks.onTraceStepAdded(
+                        AgentTraceStep.ProposedEdit(
+                            path = relativePath,
+                            added = diffResult.addedCount,
+                            removed = diffResult.removedCount,
+                            applied = false
+                        )
+                    )
+                    callbacks.onWriteAutoApplied(
+                        writeApproval = writeApproval.copy(
+                            status = WriteGateStatus.CONFLICT,
+                            conflictMessage = applyResult.message,
+                            isExpandedInline = true
+                        ),
+                        resultMessage = applyResult.message
+                    )
                     buildJsonObject {
                         put("status", "error")
                         put("error", applyResult.message)
@@ -747,6 +835,36 @@ class AgentEngine(
                 } else {
                     diffResult
                 }
+                UnifiedDiffEngine.verifyFileStateForPatch(
+                    file = targetFile,
+                    expectedOriginalHash = exactDiskHash,
+                    expectedExisted = originalFileExisted
+                )?.let { preCheckError ->
+                    val errMsg = when (preCheckError) {
+                        is PatchApplyResult.Conflict -> preCheckError.message
+                        is PatchApplyResult.Failure -> preCheckError.message
+                        is PatchApplyResult.Applied -> ""
+                    }
+                    callbacks.onTraceStepAdded(
+                        AgentTraceStep.ProposedEdit(
+                            path = relativePath,
+                            added = finalDiff.addedCount,
+                            removed = finalDiff.removedCount,
+                            applied = false
+                        )
+                    )
+                    callbacks.onWriteResolved(
+                        writeGateId = gateId,
+                        status = WriteGateStatus.CONFLICT,
+                        updatedProposedContent = null,
+                        message = errMsg
+                    )
+                    return buildJsonObject {
+                        put("status", if (preCheckError is PatchApplyResult.Conflict) "conflict" else "error")
+                        put("error", errMsg)
+                    }
+                }
+
                 callbacks.onBeforeWorkspaceWrite(
                     relativePaths = listOf(relativePath),
                     label = "Core edit: $fileName"
@@ -813,7 +931,7 @@ class AgentEngine(
                         )
                         callbacks.onWriteResolved(
                             writeGateId = gateId,
-                            status = WriteGateStatus.REJECTED,
+                            status = WriteGateStatus.CONFLICT,
                             updatedProposedContent = null,
                             message = applyResult.message
                         )
@@ -842,7 +960,7 @@ class AgentEngine(
                 put("error", "query is required.")
             }
         }
-        return runCatching {
+        return suspendRunCatching {
             val result = WorkspaceSearchEngine.search(
                 workspaceFileManager = workspaceFileManager,
                 workspacePath = workspacePath,
@@ -964,8 +1082,27 @@ class AgentEngine(
             }
         }
 
+        if (!targetFile.exists() || !targetFile.isFile) {
+            val errMsg = "File '$relativePath' no longer exists on disk."
+            callbacks.onTraceStepAdded(
+                AgentTraceStep.FileOperation(actionLabel = "Deleted", path = relativePath, success = false)
+            )
+            if (permissionMode == CorePermissionMode.AUTO_EDIT) {
+                callbacks.onWriteAutoApplied(
+                    writeApproval.copy(status = WriteGateStatus.CONFLICT, conflictMessage = errMsg, isExpandedInline = true),
+                    errMsg
+                )
+            } else {
+                callbacks.onWriteResolved(gateId, WriteGateStatus.CONFLICT, null, errMsg)
+            }
+            return buildJsonObject {
+                put("status", "conflict")
+                put("error", errMsg)
+            }
+        }
+
         callbacks.onBeforeWorkspaceWrite(listOf(relativePath), "Core delete: $fileName")
-        val deleted = runCatching { workspaceFileManager.deleteWorkspaceEntry(workspacePath, relativePath) }.isSuccess
+        val deleted = suspendRunCatching { workspaceFileManager.deleteWorkspaceEntry(workspacePath, relativePath) }.isSuccess
         callbacks.onTraceStepAdded(
             AgentTraceStep.FileOperation(actionLabel = "Deleted", path = relativePath, success = deleted)
         )
@@ -981,9 +1118,18 @@ class AgentEngine(
                 put("relativePath", relativePath)
             }
         } else {
+            val errMsg = "Failed to delete '$relativePath'."
+            if (permissionMode == CorePermissionMode.AUTO_EDIT) {
+                callbacks.onWriteAutoApplied(
+                    writeApproval.copy(status = WriteGateStatus.CONFLICT, conflictMessage = errMsg, isExpandedInline = true),
+                    errMsg
+                )
+            } else {
+                callbacks.onWriteResolved(gateId, WriteGateStatus.CONFLICT, null, errMsg)
+            }
             return buildJsonObject {
                 put("status", "error")
-                put("error", "Failed to delete '$relativePath'.")
+                put("error", errMsg)
             }
         }
     }
@@ -1003,12 +1149,49 @@ class AgentEngine(
                 put("error", "oldRelativePath and newRelativePath are required.")
             }
         }
+        if (oldPath == newPath) {
+            return buildJsonObject {
+                put("status", "no_op")
+                put("oldRelativePath", oldPath)
+                put("newRelativePath", newPath)
+                put("message", "Source and destination paths are identical.")
+            }
+        }
         if (permissionMode == CorePermissionMode.PLAN_READ_ONLY) {
             return buildJsonObject {
                 put("status", "blocked")
                 put("reason", "Plan / Read-Only mode prohibits renaming files.")
             }
         }
+        val sourceFile = runCatching {
+            workspaceFileManager.resolveConfinedFile(workspacePath, oldPath)
+        }.getOrElse { err ->
+            return buildJsonObject {
+                put("status", "error")
+                put("error", err.message ?: "Invalid source path '$oldPath'.")
+            }
+        }
+        val destFile = runCatching {
+            workspaceFileManager.resolveConfinedFile(workspacePath, newPath)
+        }.getOrElse { err ->
+            return buildJsonObject {
+                put("status", "error")
+                put("error", err.message ?: "Invalid destination path '$newPath'.")
+            }
+        }
+        if (!sourceFile.exists()) {
+            return buildJsonObject {
+                put("status", "error")
+                put("error", "Source '$oldPath' does not exist.")
+            }
+        }
+        if (destFile.exists()) {
+            return buildJsonObject {
+                put("status", "error")
+                put("error", "Destination '$newPath' already exists.")
+            }
+        }
+
         val gateId = "write_ren_${System.nanoTime()}"
         val writeApproval = WriteApprovalData(
             id = gateId,
@@ -1043,14 +1226,13 @@ class AgentEngine(
             }
         }
 
-        callbacks.onBeforeWorkspaceWrite(
-            relativePaths = listOf(oldPath, newPath),
-            label = "Core rename: ${oldPath.substringAfterLast('/')} -> ${newPath.substringAfterLast('/')}"
-        )
-        return runCatching {
-            val sourceFile = workspaceFileManager.resolveConfinedFile(workspacePath, oldPath)
-            val destFile = workspaceFileManager.resolveConfinedFile(workspacePath, newPath)
-            require(sourceFile.exists()) { "Source '$oldPath' does not exist." }
+        return suspendRunCatching {
+            require(sourceFile.exists()) { "Source '$oldPath' no longer exists." }
+            require(!destFile.exists()) { "Destination '$newPath' already exists." }
+            callbacks.onBeforeWorkspaceWrite(
+                relativePaths = listOf(oldPath, newPath),
+                label = "Core rename: ${oldPath.substringAfterLast('/')} -> ${newPath.substringAfterLast('/')}"
+            )
             destFile.parentFile?.mkdirs()
             check(sourceFile.renameTo(destFile)) { "Could not rename '$oldPath' to '$newPath'." }
             callbacks.onTraceStepAdded(
@@ -1068,12 +1250,21 @@ class AgentEngine(
                 put("newRelativePath", newPath)
             }
         }.getOrElse { err ->
+            val errMsg = err.message ?: "Rename failed."
             callbacks.onTraceStepAdded(
                 AgentTraceStep.FileOperation(actionLabel = "Renamed", path = "$oldPath -> $newPath", success = false)
             )
+            if (permissionMode == CorePermissionMode.AUTO_EDIT) {
+                callbacks.onWriteAutoApplied(
+                    writeApproval.copy(status = WriteGateStatus.CONFLICT, conflictMessage = errMsg, isExpandedInline = true),
+                    errMsg
+                )
+            } else {
+                callbacks.onWriteResolved(gateId, WriteGateStatus.CONFLICT, null, errMsg)
+            }
             buildJsonObject {
                 put("status", "error")
-                put("error", err.message ?: "Rename failed.")
+                put("error", errMsg)
             }
         }
     }
@@ -1144,9 +1335,6 @@ class AgentEngine(
                 }
             }
             ExecuteGateDecision.RUN_ONCE, ExecuteGateDecision.ALLOW_FOR_SESSION -> {
-                if (decision == ExecuteGateDecision.ALLOW_FOR_SESSION) {
-                    sessionAllowedCommands += command
-                }
                 val resolvedStatus = if (decision == ExecuteGateDecision.ALLOW_FOR_SESSION) {
                     ExecuteGateStatus.ALLOWED_FOR_SESSION
                 } else {
@@ -1155,14 +1343,31 @@ class AgentEngine(
 
                 when (val exec = executionRuntimeManager.executeViaTermux(command, workspacePath)) {
                     is TermuxExecutionResult.Completed -> {
+                        if (decision == ExecuteGateDecision.ALLOW_FOR_SESSION) {
+                            sessionAllowedCommands += command
+                        }
+                        val firstStdoutLine = exec.stdout.lineSequence().firstOrNull { it.isNotBlank() }?.trim()
+                        val firstStderrLine = exec.stderr.lineSequence().firstOrNull { it.isNotBlank() }?.trim()
                         val summary = buildString {
                             append("Termux exited with code ${exec.exitCode}.")
-                            if (exec.stdout.isNotBlank()) {
-                                append(" Output: ${exec.stdout.lines().first().take(120)}")
-                            } else if (exec.stderr.isNotBlank()) {
-                                append(" Stderr: ${exec.stderr.lines().first().take(120)}")
+                            if (!firstStdoutLine.isNullOrEmpty()) {
+                                append(" Output: ${firstStdoutLine.take(120)}")
+                            } else if (!firstStderrLine.isNullOrEmpty()) {
+                                append(" Stderr: ${firstStderrLine.take(120)}")
                             }
                         }
+                        val boundedStdout = CoreContextBudget.truncate(
+                            rawText = exec.stdout,
+                            maxLines = CoreContextBudget.MAX_TOOL_READ_LINES,
+                            maxChars = CoreContextBudget.MAX_TOOL_READ_CHARS,
+                            unitLabel = "lines"
+                        )
+                        val boundedStderr = CoreContextBudget.truncate(
+                            rawText = exec.stderr,
+                            maxLines = CoreContextBudget.MAX_TOOL_READ_LINES,
+                            maxChars = CoreContextBudget.MAX_TOOL_READ_CHARS,
+                            unitLabel = "lines"
+                        )
                         callbacks.onTraceStepAdded(
                             AgentTraceStep.ExecutedCommand(cmd = command, success = exec.exitCode == 0)
                         )
@@ -1176,8 +1381,10 @@ class AgentEngine(
                             put("executed", true)
                             put("command", command)
                             put("exitCode", exec.exitCode)
-                            put("stdout", exec.stdout)
-                            put("stderr", exec.stderr)
+                            put("stdout", boundedStdout.content)
+                            put("stderr", boundedStderr.content)
+                            put("stdoutTruncated", boundedStdout.wasTruncated)
+                            put("stderrTruncated", boundedStderr.wasTruncated)
                             put("sessionAllowed", decision == ExecuteGateDecision.ALLOW_FOR_SESSION)
                         }
                     }

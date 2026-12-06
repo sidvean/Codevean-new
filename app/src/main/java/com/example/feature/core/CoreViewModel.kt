@@ -34,6 +34,7 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -41,11 +42,13 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
 import java.util.Locale
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Production UDF ViewModel for Core AI (M3 Pass 2).
@@ -80,14 +83,15 @@ class CoreViewModel(
     private var activeStreamAssistantMsgId: String? = null
     private var sessionsObserverJob: Job? = null
     private var checkpointsObserverJob: Job? = null
+    private var loadThreadJob: Job? = null
     private var lastSubmittedPrompt: String? = null
     private var observedProjectId: String? = null
     private var observedProvider: AiProvider? = null
     private var hasInitializedFirstThread: Boolean = false
 
-    private val sessionAllowedCommands = mutableSetOf<String>()
-    private val pendingWriteDeferreds = mutableMapOf<String, CompletableDeferred<WriteGateDecision>>()
-    private val pendingExecuteDeferreds = mutableMapOf<String, CompletableDeferred<ExecuteGateDecision>>()
+    private val sessionAllowedCommands: MutableSet<String> = ConcurrentHashMap.newKeySet()
+    private val pendingWriteDeferreds = ConcurrentHashMap<String, CompletableDeferred<WriteGateDecision>>()
+    private val pendingExecuteDeferreds = ConcurrentHashMap<String, CompletableDeferred<ExecuteGateDecision>>()
 
     init {
         observeWorkspaceAndSettings()
@@ -142,9 +146,28 @@ class CoreViewModel(
 
                 val nextProjectId = project?.id
                 if (nextProjectId != observedProjectId) {
+                    val wasInitialAttach = observedProjectId == null && !hasInitializedFirstThread
                     observedProjectId = nextProjectId
                     hasInitializedFirstThread = false
                     sessionAllowedCommands.clear()
+                    loadThreadJob?.cancel()
+                    loadThreadJob = null
+                    if (!wasInitialAttach) {
+                        stopStreaming()
+                        _uiState.update {
+                            it.copy(
+                                activeThreadId = null,
+                                activeMessages = emptyList(),
+                                activeThreadTokenCount = 0,
+                                activeReviewWriteId = null,
+                                customReviewWriteApproval = null,
+                                isReviewSideBySideOverride = null,
+                                learnState = LearnWalkthroughState(),
+                                isCheckpointsSheetVisible = false,
+                                inlineError = null
+                            )
+                        }
+                    }
                     if (nextProjectId != null) {
                         observeProjectSessions(nextProjectId)
                         observeProjectCheckpoints(nextProjectId)
@@ -216,7 +239,8 @@ class CoreViewModel(
     }
 
     private fun loadThreadFromRoom(sessionId: String) {
-        viewModelScope.launch {
+        loadThreadJob?.cancel()
+        loadThreadJob = viewModelScope.launch {
             val entities = runCatching { chatMessageDao.getBySessionOnce(sessionId) }
                 .getOrDefault(emptyList())
             val messages = entities.map { it.toCoreMessage() }
@@ -234,7 +258,8 @@ class CoreViewModel(
                     selectedModel = matchingModel ?: state.selectedModel,
                     screenState = if (messages.isEmpty()) CoreScreenState.Empty else CoreScreenState.Content,
                     inlineError = null,
-                    activeReviewWriteId = messages.asReversed().firstNotNullOfOrNull { it.writeApproval?.id }
+                    activeReviewWriteId = messages.asReversed().firstNotNullOfOrNull { it.writeApproval?.id },
+                    customReviewWriteApproval = null
                 )
             }
         }
@@ -244,7 +269,7 @@ class CoreViewModel(
         _uiState.update { state ->
             state.copy(
                 activeFilePath = relativePath,
-                activeFileName = relativePath?.substringAfterLast('/') ?: state.activeFileName,
+                activeFileName = relativePath?.substringAfterLast('/').orEmpty(),
                 activeDiagnosticMessage = diagnosticMessage
             )
         }
@@ -303,6 +328,7 @@ class CoreViewModel(
                     val msg = (err as? GeminiApiException)?.userMessage
                         ?: "Using default ${provider.shortLabel} model list."
                     _uiState.update { state ->
+                        if (state.selectedProvider != provider) return@update state
                         state.copy(
                             isFetchingModels = false,
                             modelsLoadError = msg
@@ -384,7 +410,7 @@ class CoreViewModel(
     }
 
     fun openAttachmentSheet() {
-        val ghConnected = secretVault.hasSecret(SecretVault.KEY_GITHUB_OAUTH_TOKEN)
+        val ghConnected = secretVault.hasGitHubToken()
         _uiState.update {
             it.copy(
                 isAttachmentSheetVisible = true,
@@ -398,7 +424,7 @@ class CoreViewModel(
     }
 
     fun loadGitHubReposForAttachment() {
-        val ghConnected = secretVault.hasSecret(SecretVault.KEY_GITHUB_OAUTH_TOKEN)
+        val ghConnected = secretVault.hasGitHubToken()
         if (!ghConnected) {
             _uiState.update {
                 it.copy(
@@ -573,6 +599,8 @@ class CoreViewModel(
 
     fun startNewChat() {
         stopStreaming()
+        loadThreadJob?.cancel()
+        loadThreadJob = null
         _uiState.update { state ->
             state.copy(
                 activeThreadId = null,
@@ -583,7 +611,11 @@ class CoreViewModel(
                 composerInput = "",
                 selectedContextChips = emptySet(),
                 pendingAttachments = emptyList(),
-                activeReviewWriteId = null
+                activeReviewWriteId = null,
+                customReviewWriteApproval = null,
+                isReviewSideBySideOverride = null,
+                learnState = LearnWalkthroughState(),
+                isCheckpointsSheetVisible = false
             )
         }
     }
@@ -646,6 +678,7 @@ class CoreViewModel(
     fun openReviewForCustomDiff(writeApproval: WriteApprovalData) {
         _uiState.update { state ->
             state.copy(
+                activeReviewWriteId = writeApproval.id,
                 customReviewWriteApproval = writeApproval,
                 isReviewSideBySideOverride = null
             )
@@ -675,12 +708,93 @@ class CoreViewModel(
         if (gate.status != WriteGateStatus.PENDING) return
         val workspacePath = _uiState.value.activeWorkspacePath ?: return
         viewModelScope.launch {
-            val targetFile = runCatching {
-                workspaceFileManager.resolveConfinedFile(workspacePath, gate.filePath)
-            }.getOrNull() ?: return@launch
+            val projectId = _uiState.value.activeWorkspaceId
+            if (writeGateId.startsWith("write_del_")) {
+                if (!projectId.isNullOrBlank()) {
+                    runCatching {
+                        workspaceCheckpointManager.captureBeforeMutation(
+                            projectId = projectId,
+                            workspacePath = workspacePath,
+                            relativePaths = listOf(gate.filePath),
+                            label = "Core delete: ${gate.fileName}"
+                        )
+                    }
+                }
+                val deleted = withContext(Dispatchers.IO) {
+                    runCatching { workspaceFileManager.deleteWorkspaceEntry(workspacePath, gate.filePath) }.isSuccess
+                }
+                if (deleted) {
+                    updateWriteApprovalById(writeGateId) { current ->
+                        current.copy(status = WriteGateStatus.ACCEPTED, conflictMessage = null)
+                    }
+                    workspaceFileChanges.tryEmit(WorkspaceFileChangeEvent(workspacePath, gate.filePath))
+                    _uiState.update { it.copy(statusMessage = "Deleted ${gate.fileName}.") }
+                } else {
+                    val errMsg = "Failed to delete '${gate.filePath}'."
+                    updateWriteApprovalById(writeGateId) { current ->
+                        current.copy(
+                            status = WriteGateStatus.CONFLICT,
+                            conflictMessage = errMsg,
+                            isExpandedInline = true
+                        )
+                    }
+                    _uiState.update { it.copy(statusMessage = errMsg) }
+                }
+                return@launch
+            }
+
+            if (writeGateId.startsWith("write_ren_")) {
+                val oldPath = gate.originalContent
+                val newPath = overrideContent ?: gate.proposedContent
+                val renameResult = withContext(Dispatchers.IO) {
+                    runCatching {
+                        val sourceFile = workspaceFileManager.resolveConfinedFile(workspacePath, oldPath)
+                        val destFile = workspaceFileManager.resolveConfinedFile(workspacePath, newPath)
+                        require(sourceFile.exists()) { "Source '$oldPath' does not exist." }
+                        require(!destFile.exists()) { "Destination '$newPath' already exists." }
+                        if (!projectId.isNullOrBlank()) {
+                            workspaceCheckpointManager.captureBeforeMutation(
+                                projectId = projectId,
+                                workspacePath = workspacePath,
+                                relativePaths = listOf(oldPath, newPath),
+                                label = "Core rename: ${oldPath.substringAfterLast('/')} -> ${newPath.substringAfterLast('/')}"
+                            )
+                        }
+                        destFile.parentFile?.mkdirs()
+                        check(sourceFile.renameTo(destFile)) { "Could not rename '$oldPath' to '$newPath'." }
+                    }
+                }
+                renameResult.onSuccess {
+                    updateWriteApprovalById(writeGateId) { current ->
+                        current.copy(
+                            proposedContent = newPath,
+                            status = WriteGateStatus.ACCEPTED,
+                            conflictMessage = null
+                        )
+                    }
+                    workspaceFileChanges.tryEmit(WorkspaceFileChangeEvent(workspacePath, newPath))
+                    _uiState.update { it.copy(statusMessage = "Renamed to $newPath.") }
+                }.onFailure { err ->
+                    val errMsg = err.message ?: "Rename failed."
+                    updateWriteApprovalById(writeGateId) { current ->
+                        current.copy(
+                            status = WriteGateStatus.CONFLICT,
+                            conflictMessage = errMsg,
+                            isExpandedInline = true
+                        )
+                    }
+                    _uiState.update { it.copy(statusMessage = errMsg) }
+                }
+                return@launch
+            }
+
+            val targetFile = withContext(Dispatchers.IO) {
+                runCatching {
+                    workspaceFileManager.resolveConfinedFile(workspacePath, gate.filePath)
+                }.getOrNull()
+            } ?: return@launch
 
             val finalContent = overrideContent ?: gate.proposedContent
-            val projectId = _uiState.value.activeWorkspaceId
             if (!projectId.isNullOrBlank()) {
                 runCatching {
                     workspaceCheckpointManager.captureBeforeMutation(
@@ -725,6 +839,13 @@ class CoreViewModel(
                     _uiState.update { it.copy(statusMessage = result.message) }
                 }
                 is PatchApplyResult.Failure -> {
+                    updateWriteApprovalById(writeGateId) { current ->
+                        current.copy(
+                            status = WriteGateStatus.CONFLICT,
+                            conflictMessage = result.message,
+                            isExpandedInline = true
+                        )
+                    }
                     _uiState.update { it.copy(statusMessage = result.message) }
                 }
             }
@@ -763,6 +884,9 @@ class CoreViewModel(
             ExecuteGateStatus.RAN_ONCE
         }
         updateExecuteApprovalById(executeGateId) { gate ->
+            if (allowForSession && gate.command.isNotBlank()) {
+                sessionAllowedCommands += gate.command
+            }
             gate.copy(
                 status = status,
                 commandOutput = "Command approved (${gate.command}). Run it via Termux or GitHub Codespaces in Tools."
@@ -896,10 +1020,12 @@ class CoreViewModel(
 
     fun restoreCheckpoint(checkpointId: String) {
         val workspacePath = _uiState.value.activeWorkspacePath ?: return
+        val projectId = _uiState.value.activeWorkspaceId
         viewModelScope.launch {
             workspaceCheckpointManager.restoreCheckpoint(
                 checkpointId = checkpointId,
-                workspacePath = workspacePath
+                workspacePath = workspacePath,
+                projectId = projectId
             ).onSuccess { restoredPaths ->
                 restoredPaths.forEach { relPath ->
                     workspaceFileChanges.emit(WorkspaceFileChangeEvent(workspacePath, relPath))
@@ -1143,7 +1269,9 @@ class CoreViewModel(
                     override fun onUsageUpdated(promptTokens: Int, candidatesTokens: Int, totalTokens: Int) {
                         if (!isCurrentStream()) return
                         if (totalTokens > 0) {
-                            _uiState.update { it.copy(activeThreadTokenCount = totalTokens) }
+                            _uiState.update {
+                                it.copy(activeThreadTokenCount = maxOf(it.activeThreadTokenCount, totalTokens))
+                            }
                         }
                     }
 
@@ -1161,9 +1289,7 @@ class CoreViewModel(
 
                     override fun onWriteAutoApplied(writeApproval: WriteApprovalData, resultMessage: String) {
                         if (!isCurrentStream()) return
-                        updateActiveMessage(createdAssistantMsgId) { msg ->
-                            msg.copy(writeApproval = writeApproval)
-                        }
+                        attachWriteApprovalToMessage(createdAssistantMsgId, writeApproval)
                         _uiState.update {
                             it.copy(
                                 activeReviewWriteId = writeApproval.id,
@@ -1175,9 +1301,7 @@ class CoreViewModel(
                     override suspend fun awaitWriteApproval(writeApproval: WriteApprovalData): WriteGateDecision {
                         val deferred = CompletableDeferred<WriteGateDecision>()
                         pendingWriteDeferreds[writeApproval.id] = deferred
-                        updateActiveMessage(createdAssistantMsgId) { msg ->
-                            msg.copy(writeApproval = writeApproval)
-                        }
+                        attachWriteApprovalToMessage(createdAssistantMsgId, writeApproval)
                         _uiState.update { it.copy(activeReviewWriteId = writeApproval.id) }
                         return try {
                             deferred.await()
@@ -1223,9 +1347,7 @@ class CoreViewModel(
                     override suspend fun awaitExecuteApproval(executeApproval: ExecuteApprovalData): ExecuteGateDecision {
                         val deferred = CompletableDeferred<ExecuteGateDecision>()
                         pendingExecuteDeferreds[executeApproval.id] = deferred
-                        updateActiveMessage(createdAssistantMsgId) { msg ->
-                            msg.copy(executeApproval = executeApproval)
-                        }
+                        attachExecuteApprovalToMessage(createdAssistantMsgId, executeApproval)
                         return try {
                             deferred.await()
                         } finally {
@@ -1287,7 +1409,7 @@ class CoreViewModel(
 
                 val finishedAt = System.currentTimeMillis()
                 val recordedTokens = if (runResult.totalTokens > 0) {
-                    runResult.totalTokens
+                    maxOf(_uiState.value.activeThreadTokenCount, runResult.totalTokens)
                 } else {
                     _uiState.value.activeThreadTokenCount + estimateTokens(finalText)
                 }
@@ -1378,13 +1500,26 @@ class CoreViewModel(
         pendingExecuteDeferreds.values.forEach { it.cancel() }
         pendingExecuteDeferreds.clear()
 
-        var finalizedPartialText: String? = null
         _uiState.update { state ->
             val updatedMessages = state.activeMessages.map { msg ->
+                val resolvedWrite = msg.writeApproval?.let { gate ->
+                    if (gate.status == WriteGateStatus.PENDING) {
+                        gate.copy(status = WriteGateStatus.REJECTED, conflictMessage = null)
+                    } else {
+                        gate
+                    }
+                }
+                val resolvedExecute = msg.executeApproval?.let { gate ->
+                    if (gate.status == ExecuteGateStatus.PENDING) {
+                        gate.copy(status = ExecuteGateStatus.DENIED, commandOutput = "Cancelled when generation stopped.")
+                    } else {
+                        gate
+                    }
+                }
                 if (msg.isStreaming || msg.isThinking) {
                     val finalized = if (msg.text.isBlank() &&
-                        msg.writeApproval == null &&
-                        msg.executeApproval == null
+                        resolvedWrite == null &&
+                        resolvedExecute == null
                     ) {
                         "Generation stopped."
                     } else {
@@ -1393,13 +1528,17 @@ class CoreViewModel(
                             appendMarker = STOPPED_BY_USER_MARKER
                         )
                     }
-                    if (msg.id == stoppedAssistantMsgId) {
-                        finalizedPartialText = finalized
-                    }
                     msg.copy(
                         text = finalized,
+                        writeApproval = resolvedWrite,
+                        executeApproval = resolvedExecute,
                         isThinking = false,
                         isStreaming = false
+                    )
+                } else if (resolvedWrite != msg.writeApproval || resolvedExecute != msg.executeApproval) {
+                    msg.copy(
+                        writeApproval = resolvedWrite,
+                        executeApproval = resolvedExecute
                     )
                 } else {
                     msg
@@ -1411,11 +1550,13 @@ class CoreViewModel(
             )
         }
 
-        val textToPersist = finalizedPartialText
-        if (stoppedSessionId != null && stoppedAssistantMsgId != null && !textToPersist.isNullOrBlank()) {
+        val stoppedMessage = stoppedAssistantMsgId?.let { id ->
+            _uiState.value.activeMessages.firstOrNull { it.id == id }
+        }
+        if (stoppedSessionId != null && stoppedAssistantMsgId != null && stoppedMessage != null) {
             val stoppedAt = System.currentTimeMillis()
             viewModelScope.launch {
-                persistAssistantMessage(stoppedSessionId, stoppedAssistantMsgId, textToPersist, stoppedAt)
+                persistAssistantMessage(stoppedSessionId, stoppedAssistantMsgId, stoppedMessage.text, stoppedAt)
             }
         }
     }
@@ -1430,17 +1571,29 @@ class CoreViewModel(
         content: String,
         timestampMs: Long
     ) {
-        if (sessionId == null || content.isBlank()) return
+        if (sessionId == null) return
         val currentMsg = _uiState.value.activeMessages.firstOrNull { it.id == messageId }
+        val hasPersistedMetadata = currentMsg != null && (
+            currentMsg.thoughtText.isNotBlank() ||
+                currentMsg.traceSteps.isNotEmpty() ||
+                currentMsg.writeApproval != null ||
+                currentMsg.executeApproval != null
+            )
+        if (content.isBlank() && !hasPersistedMetadata) return
+        val normalizedContent = content.ifBlank {
+            currentMsg?.writeApproval?.shortSummary
+                ?: currentMsg?.executeApproval?.command
+                ?: "Completed tool step."
+        }
         runCatching {
             chatMessageDao.insert(
                 ChatMessageEntity(
                     id = messageId,
                     sessionId = sessionId,
                     role = ROLE_ASSISTANT,
-                    content = content,
+                    content = normalizedContent,
                     createdAt = timestampMs,
-                    tokenCount = estimateTokens(content),
+                    tokenCount = estimateTokens(normalizedContent),
                     thoughtText = currentMsg?.thoughtText.orEmpty(),
                     thinkingDurationMs = currentMsg?.thinkingDurationMs ?: 0L,
                     traceStepsJson = CoreTraceSerializer.encodeTraceSteps(currentMsg?.traceSteps.orEmpty())
@@ -1783,12 +1936,72 @@ class CoreViewModel(
         }
     }
 
+    private fun attachWriteApprovalToMessage(
+        messageId: String,
+        writeApproval: WriteApprovalData
+    ) {
+        _uiState.update { state ->
+            val updated = mutableListOf<CoreMessage>()
+            for (msg in state.activeMessages) {
+                if (msg.id == messageId) {
+                    val existing = msg.writeApproval
+                    if (existing != null && existing.id != writeApproval.id) {
+                        updated += CoreMessage(
+                            id = "${msg.id}_write_${existing.id}",
+                            role = CoreMessageRole.ASSISTANT,
+                            text = "",
+                            timestampLabel = msg.timestampLabel,
+                            writeApproval = existing,
+                            isStreaming = false
+                        )
+                    }
+                    updated += msg.copy(writeApproval = writeApproval)
+                } else {
+                    updated += msg
+                }
+            }
+            state.copy(activeMessages = updated)
+        }
+    }
+
+    private fun attachExecuteApprovalToMessage(
+        messageId: String,
+        executeApproval: ExecuteApprovalData
+    ) {
+        _uiState.update { state ->
+            val updated = mutableListOf<CoreMessage>()
+            for (msg in state.activeMessages) {
+                if (msg.id == messageId) {
+                    val existing = msg.executeApproval
+                    if (existing != null && existing.id != executeApproval.id) {
+                        updated += CoreMessage(
+                            id = "${msg.id}_exec_${existing.id}",
+                            role = CoreMessageRole.ASSISTANT,
+                            text = "",
+                            timestampLabel = msg.timestampLabel,
+                            executeApproval = existing,
+                            isStreaming = false
+                        )
+                    }
+                    updated += msg.copy(executeApproval = executeApproval)
+                } else {
+                    updated += msg
+                }
+            }
+            state.copy(activeMessages = updated)
+        }
+    }
+
     private fun updateWriteApprovalById(
         writeGateId: String,
         transform: (WriteApprovalData) -> WriteApprovalData
     ) {
         _uiState.update { state ->
+            val updatedCustom = state.customReviewWriteApproval?.let { custom ->
+                if (custom.id == writeGateId) transform(custom) else custom
+            }
             state.copy(
+                customReviewWriteApproval = updatedCustom,
                 activeMessages = state.activeMessages.map { msg ->
                     val gate = msg.writeApproval
                     if (gate != null && gate.id == writeGateId) {

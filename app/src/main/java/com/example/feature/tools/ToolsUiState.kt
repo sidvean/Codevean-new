@@ -188,16 +188,25 @@ data class ToolsUiState(
     val filteredAvailableModels: List<CoreModelOption>
         get() {
             val q = modelSearchQuery.trim()
-            if (q.isEmpty()) return availableModels.take(40)
+            if (q.isEmpty()) return availableModels
             return availableModels.filter { model ->
                 model.id.contains(q, ignoreCase = true) ||
                     model.displayName.contains(q, ignoreCase = true)
-            }.take(40)
+            }
         }
 
     val selectedModelDisplayName: String
-        get() = availableModels.firstOrNull { it.id == settings.selectedModelId }?.displayName
-            ?: settings.selectedModelId
+        get() {
+            val pool = if (selectedAiProvider == settings.selectedAiProvider) {
+                availableModels
+            } else {
+                settings.selectedAiProvider.fallbackModels()
+            }
+            return pool.firstOrNull { it.id == settings.selectedModelId }?.displayName
+                ?: settings.selectedAiProvider.fallbackModels()
+                    .firstOrNull { it.id == settings.selectedModelId }?.displayName
+                ?: settings.selectedModelId
+        }
 
     companion object {
         const val DEFAULT_MILESTONE_TITLE = "Debug build ready"

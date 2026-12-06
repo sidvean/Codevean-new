@@ -389,6 +389,10 @@ private fun SandboxedWorkspaceWebPreview(
     baseUrl: String,
     modifier: Modifier = Modifier
 ) {
+    val loadKey = "$baseUrl#${htmlContent.hashCode()}"
+    val normalizedBaseUrl = remember(baseUrl) {
+        runCatching { java.net.URI(baseUrl).normalize().toString() }.getOrDefault(baseUrl)
+    }
     AndroidView(
         modifier = modifier,
         factory = { context ->
@@ -397,7 +401,7 @@ private fun SandboxedWorkspaceWebPreview(
                 settings.apply {
                     javaScriptEnabled = true
                     domStorageEnabled = false
-                    allowFileAccess = true
+                    allowFileAccess = false
                     allowContentAccess = false
                     @Suppress("DEPRECATION")
                     allowUniversalAccessFromFileURLs = false
@@ -409,15 +413,31 @@ private fun SandboxedWorkspaceWebPreview(
                         view: WebView?,
                         request: WebResourceRequest?
                     ): Boolean {
-                        val target = request?.url?.toString().orEmpty()
-                        return !target.startsWith(baseUrl)
+                        val rawTarget = request?.url?.toString().orEmpty()
+                        if (rawTarget.isEmpty()) return true
+                        val normalizedTarget = runCatching {
+                            java.net.URI(rawTarget).normalize().toString()
+                        }.getOrNull() ?: return true
+                        return !normalizedTarget.startsWith(normalizedBaseUrl)
                     }
                 }
+                tag = loadKey
                 loadDataWithBaseURL(baseUrl, htmlContent, "text/html", "UTF-8", null)
             }
         },
         update = { webView ->
-            webView.loadDataWithBaseURL(baseUrl, htmlContent, "text/html", "UTF-8", null)
+            if (webView.tag != loadKey) {
+                webView.tag = loadKey
+                webView.loadDataWithBaseURL(baseUrl, htmlContent, "text/html", "UTF-8", null)
+            }
+        },
+        onRelease = { webView ->
+            runCatching {
+                webView.stopLoading()
+                webView.webViewClient = WebViewClient()
+                webView.removeAllViews()
+                webView.destroy()
+            }
         }
     )
 }

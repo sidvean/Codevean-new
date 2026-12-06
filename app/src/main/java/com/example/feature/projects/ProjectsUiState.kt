@@ -215,12 +215,33 @@ fun validateGitHubRepoInput(rawInput: String): GitHubUrlValidationResult {
         return GitHubUrlValidationResult.Invalid("Enter a GitHub repository URL or owner/repo.")
     }
 
-    val ownerRepoPattern = Regex("^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})/[A-Za-z0-9._-]{1,100}$")
+    val ownerPattern = Regex("^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$")
+    val repoPattern = Regex("^[A-Za-z0-9._-]{1,100}$")
+    val gitSuffixRegex = Regex("(?i)\\.git$")
 
-    if (trimmed.startsWith("http://", ignoreCase = true) ||
-        trimmed.startsWith("https://", ignoreCase = true)
+    fun validateOwnerAndRepo(owner: String, repo: String): GitHubUrlValidationResult {
+        if (repo == "." || repo == "..") {
+            return GitHubUrlValidationResult.Invalid("Repository name cannot be '.' or '..'.")
+        }
+        if (!ownerPattern.matches(owner) || !repoPattern.matches(repo)) {
+            return GitHubUrlValidationResult.Invalid("Repository owner or name contains unsupported characters.")
+        }
+        return GitHubUrlValidationResult.Valid(owner = owner, repo = repo)
+    }
+
+    val normalizedForUrl = if (
+        trimmed.startsWith("github.com/", ignoreCase = true) ||
+        trimmed.startsWith("www.github.com/", ignoreCase = true)
     ) {
-        val uri = runCatching { URI(trimmed) }.getOrNull()
+        "https://$trimmed"
+    } else {
+        trimmed
+    }
+
+    if (normalizedForUrl.startsWith("http://", ignoreCase = true) ||
+        normalizedForUrl.startsWith("https://", ignoreCase = true)
+    ) {
+        val uri = runCatching { URI(normalizedForUrl) }.getOrNull()
             ?: return GitHubUrlValidationResult.Invalid("Enter a valid https://github.com/owner/repo URL.")
         if (!uri.scheme.equals("https", ignoreCase = true)) {
             return GitHubUrlValidationResult.Invalid("Use an HTTPS GitHub URL (https://github.com/owner/repo).")
@@ -231,26 +252,24 @@ fun validateGitHubRepoInput(rawInput: String): GitHubUrlValidationResult {
         }
         val cleanPath = (uri.path ?: "")
             .trim('/')
-            .removeSuffix(".git")
+            .replace(gitSuffixRegex, "")
+            .trim('/')
         val segments = cleanPath.split('/').filter { it.isNotEmpty() }
         if (segments.size != 2) {
             return GitHubUrlValidationResult.Invalid("URL must point to a repository: https://github.com/owner/repo.")
         }
-        val slug = "${segments[0]}/${segments[1]}"
-        if (!ownerRepoPattern.matches(slug)) {
-            return GitHubUrlValidationResult.Invalid("Repository owner or name contains unsupported characters.")
-        }
-        return GitHubUrlValidationResult.Valid(owner = segments[0], repo = segments[1])
+        return validateOwnerAndRepo(segments[0], segments[1])
     }
 
     val normalizedSlug = trimmed
         .replace(Regex("\\s*/\\s*"), "/")
-        .removeSuffix(".git")
+        .trim('/')
+        .replace(gitSuffixRegex, "")
         .trim('/')
 
-    if (!ownerRepoPattern.matches(normalizedSlug)) {
+    val parts = normalizedSlug.split('/').filter { it.isNotEmpty() }
+    if (parts.size != 2) {
         return GitHubUrlValidationResult.Invalid("Use owner/repo or https://github.com/owner/repo.")
     }
-    val parts = normalizedSlug.split('/')
-    return GitHubUrlValidationResult.Valid(owner = parts[0], repo = parts[1])
+    return validateOwnerAndRepo(parts[0], parts[1])
 }

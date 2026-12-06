@@ -47,7 +47,8 @@ data class CodeveanSettings(
     val accessoryTabKey: Boolean = true,
     val accessoryUndoRedo: Boolean = true,
     val accessoryCursorControls: Boolean = true,
-    val accessoryExtraSymbols: Boolean = false
+    val accessoryExtraSymbols: Boolean = false,
+    val firebaseSyncEnabled: Boolean = false
 ) {
     companion object {
         const val DEFAULT_FONT_SIZE_SP = 14
@@ -85,6 +86,7 @@ class SettingsRepository(context: Context) {
         val ACCESSORY_UNDO_REDO = booleanPreferencesKey("accessory_undo_redo")
         val ACCESSORY_CURSOR_CONTROLS = booleanPreferencesKey("accessory_cursor_controls")
         val ACCESSORY_EXTRA_SYMBOLS = booleanPreferencesKey("accessory_extra_symbols")
+        val FIREBASE_SYNC_ENABLED = booleanPreferencesKey("firebase_sync_enabled")
     }
 
     val settingsFlow: Flow<CodeveanSettings> = dataStore.data
@@ -97,11 +99,14 @@ class SettingsRepository(context: Context) {
         }
         .map { prefs ->
             val provider = AiProvider.fromNameOrDefault(prefs[Keys.SELECTED_AI_PROVIDER])
+            val storedModelId = prefs[Keys.SELECTED_MODEL_ID]?.trim()?.takeIf { it.isNotEmpty() }
+            val resolvedModelId = storedModelId
+                ?.takeIf { isModelCompatibleWithProvider(it, provider) }
+                ?: provider.defaultModelId
             CodeveanSettings(
                 editorFontSizeSp = (prefs[Keys.EDITOR_FONT_SIZE] ?: CodeveanSettings.DEFAULT_FONT_SIZE_SP)
                     .coerceIn(10, 24),
-                tabWidth = (prefs[Keys.TAB_WIDTH] ?: CodeveanSettings.DEFAULT_TAB_WIDTH)
-                    .let { if (it == 4) 4 else 2 },
+                tabWidth = normalizeTabWidth(prefs[Keys.TAB_WIDTH] ?: CodeveanSettings.DEFAULT_TAB_WIDTH),
                 wordWrap = prefs[Keys.WORD_WRAP] ?: CodeveanSettings.DEFAULT_WORD_WRAP,
                 autoSave = prefs[Keys.AUTO_SAVE] ?: CodeveanSettings.DEFAULT_AUTO_SAVE,
                 themeMode = prefs[Keys.THEME_MODE]
@@ -112,20 +117,18 @@ class SettingsRepository(context: Context) {
                     ?: CorePermissionMode.DEFAULT,
                 selectedAiProvider = provider,
                 customProviderBaseUrl = prefs[Keys.CUSTOM_PROVIDER_BASE_URL]
-                    ?.trim()
-                    ?.takeIf { it.isNotEmpty() }
+                    ?.let { sanitizeCustomProviderBaseUrl(it) }
                     ?: AiProvider.CUSTOM_OPENAI.defaultBaseUrl,
-                selectedModelId = prefs[Keys.SELECTED_MODEL_ID]
-                    ?.takeIf { it.isNotBlank() }
-                    ?: provider.defaultModelId,
+                selectedModelId = resolvedModelId,
                 showThinking = prefs[Keys.SHOW_THINKING] ?: CodeveanSettings.DEFAULT_SHOW_THINKING,
-                activeWorkspaceId = prefs[Keys.ACTIVE_WORKSPACE_ID],
+                activeWorkspaceId = prefs[Keys.ACTIVE_WORKSPACE_ID]?.trim()?.takeIf { it.isNotEmpty() },
                 accessoryPairedSymbols = prefs[Keys.ACCESSORY_PAIRED_SYMBOLS] ?: true,
                 accessoryQuickOperators = prefs[Keys.ACCESSORY_QUICK_OPERATORS] ?: true,
                 accessoryTabKey = prefs[Keys.ACCESSORY_TAB_KEY] ?: true,
                 accessoryUndoRedo = prefs[Keys.ACCESSORY_UNDO_REDO] ?: true,
                 accessoryCursorControls = prefs[Keys.ACCESSORY_CURSOR_CONTROLS] ?: true,
-                accessoryExtraSymbols = prefs[Keys.ACCESSORY_EXTRA_SYMBOLS] ?: false
+                accessoryExtraSymbols = prefs[Keys.ACCESSORY_EXTRA_SYMBOLS] ?: false,
+                firebaseSyncEnabled = prefs[Keys.FIREBASE_SYNC_ENABLED] ?: false
             )
         }
 
@@ -134,7 +137,7 @@ class SettingsRepository(context: Context) {
     }
 
     suspend fun setTabWidth(width: Int) {
-        dataStore.edit { it[Keys.TAB_WIDTH] = if (width == 4) 4 else 2 }
+        dataStore.edit { it[Keys.TAB_WIDTH] = normalizeTabWidth(width) }
     }
 
     suspend fun setWordWrap(enabled: Boolean) {
@@ -156,27 +159,33 @@ class SettingsRepository(context: Context) {
     suspend fun setSelectedAiProvider(provider: AiProvider, resetModelToDefault: Boolean = true) {
         dataStore.edit { prefs ->
             prefs[Keys.SELECTED_AI_PROVIDER] = provider.name
-            if (resetModelToDefault) {
+            val existingModel = prefs[Keys.SELECTED_MODEL_ID]?.trim().orEmpty()
+            if (resetModelToDefault || existingModel.isEmpty() || !isModelCompatibleWithProvider(existingModel, provider)) {
                 prefs[Keys.SELECTED_MODEL_ID] = provider.defaultModelId
             }
         }
     }
 
     suspend fun setCustomProviderBaseUrl(baseUrl: String) {
-        val cleaned = baseUrl.trim().trimEnd('/')
+        val validated = sanitizeCustomProviderBaseUrl(baseUrl)
         dataStore.edit { prefs ->
-            if (cleaned.isEmpty()) {
+            if (validated == null) {
                 prefs.remove(Keys.CUSTOM_PROVIDER_BASE_URL)
             } else {
-                prefs[Keys.CUSTOM_PROVIDER_BASE_URL] = cleaned
+                prefs[Keys.CUSTOM_PROVIDER_BASE_URL] = validated
             }
         }
     }
 
     suspend fun setSelectedModelId(modelId: String) {
         val cleaned = modelId.trim()
-        if (cleaned.isNotEmpty()) {
-            dataStore.edit { it[Keys.SELECTED_MODEL_ID] = cleaned }
+        dataStore.edit { prefs ->
+            if (cleaned.isNotEmpty()) {
+                prefs[Keys.SELECTED_MODEL_ID] = cleaned
+            } else {
+                val provider = AiProvider.fromNameOrDefault(prefs[Keys.SELECTED_AI_PROVIDER])
+                prefs[Keys.SELECTED_MODEL_ID] = provider.defaultModelId
+            }
         }
     }
 
@@ -185,11 +194,41 @@ class SettingsRepository(context: Context) {
     }
 
     suspend fun setActiveWorkspaceId(workspaceId: String?) {
+        val cleaned = workspaceId?.trim()
         dataStore.edit { prefs ->
-            if (workspaceId.isNullOrBlank()) {
+            if (cleaned.isNullOrEmpty()) {
                 prefs.remove(Keys.ACTIVE_WORKSPACE_ID)
             } else {
-                prefs[Keys.ACTIVE_WORKSPACE_ID] = workspaceId
+                prefs[Keys.ACTIVE_WORKSPACE_ID] = cleaned
+            }
+        }
+    }
+
+    companion object {
+        internal fun normalizeTabWidth(width: Int): Int = width.coerceIn(2, 8)
+
+        internal fun sanitizeCustomProviderBaseUrl(rawUrl: String): String? {
+            val cleaned = rawUrl.trim().trimEnd('/')
+            if (cleaned.isEmpty()) return null
+            val uri = runCatching { java.net.URI(cleaned) }.getOrNull() ?: return null
+            val scheme = uri.scheme?.lowercase() ?: return null
+            if (scheme != "http" && scheme != "https") return null
+            val host = uri.host?.trim().orEmpty()
+            if (host.isEmpty()) return null
+            return cleaned
+        }
+
+        internal fun isModelCompatibleWithProvider(modelId: String, provider: AiProvider): Boolean {
+            val cleaned = modelId.trim()
+            if (cleaned.isEmpty()) return false
+            return when (provider) {
+                AiProvider.GEMINI -> !cleaned.contains('/') && (
+                    cleaned.startsWith("gemini-", ignoreCase = true) ||
+                        cleaned.startsWith("gemma-", ignoreCase = true) ||
+                        cleaned.startsWith("learnlm-", ignoreCase = true) ||
+                        cleaned.startsWith("models/", ignoreCase = true)
+                    )
+                else -> true
             }
         }
     }
@@ -216,5 +255,9 @@ class SettingsRepository(context: Context) {
 
     suspend fun setAccessoryExtraSymbols(enabled: Boolean) {
         dataStore.edit { it[Keys.ACCESSORY_EXTRA_SYMBOLS] = enabled }
+    }
+
+    suspend fun setFirebaseSyncEnabled(enabled: Boolean) {
+        dataStore.edit { it[Keys.FIREBASE_SYNC_ENABLED] = enabled }
     }
 }

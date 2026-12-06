@@ -52,6 +52,12 @@ class MultiProviderAiClient(
         explicitNulls = false
     }
 
+    private val restHttpClient: OkHttpClient by lazy {
+        okHttpClient.newBuilder()
+            .readTimeout(30, java.util.concurrent.TimeUnit.SECONDS)
+            .build()
+    }
+
     fun streamGenerateContent(
         provider: AiProvider,
         modelId: String,
@@ -99,7 +105,7 @@ class MultiProviderAiClient(
         enableThinking: Boolean
     ): Flow<GeminiStreamEvent> = callbackFlow {
         val apiKey = secretVault.getSecret(provider.vaultKey)?.trim().orEmpty()
-        if (apiKey.isEmpty()) {
+        if (apiKey.isEmpty() && provider != AiProvider.CUSTOM_OPENAI) {
             close(GeminiApiException.MissingProviderApiKey(provider.displayName))
             return@callbackFlow
         }
@@ -119,15 +125,19 @@ class MultiProviderAiClient(
         val payloadJson = buildOpenAiChatPayload(
             provider = provider,
             modelId = normalizedModel,
-            requestPayload = requestPayload
+            requestPayload = requestPayload,
+            enableThinking = enableThinking
         )
 
         val requestBuilder = Request.Builder()
             .url("$baseUrl/chat/completions")
-            .header("Authorization", "Bearer $apiKey")
             .header("Accept", "text/event-stream")
             .header("Content-Type", "application/json")
             .post(payloadJson.toString().toRequestBody(JSON_MEDIA_TYPE))
+
+        if (apiKey.isNotEmpty()) {
+            requestBuilder.header("Authorization", "Bearer $apiKey")
+        }
 
         if (provider == AiProvider.OPENROUTER) {
             requestBuilder
@@ -136,7 +146,10 @@ class MultiProviderAiClient(
         }
 
         val pendingToolCalls = linkedMapOf<Int, MutableOpenAiToolCall>()
+        var lastToolCallIndex = 0
         var emittedToolCalls = false
+        var completedSent = false
+        var receivedAnyEvent = false
         var lastFinishReason: String? = null
 
         fun flushToolCallsOnce() {
@@ -159,6 +172,13 @@ class MultiProviderAiClient(
             }
         }
 
+        fun emitCompletedOnce() {
+            if (!completedSent) {
+                completedSent = true
+                trySend(GeminiStreamEvent.Completed(lastFinishReason))
+            }
+        }
+
         val eventSource = EventSources.createFactory(okHttpClient).newEventSource(
             requestBuilder.build(),
             object : EventSourceListener() {
@@ -170,6 +190,7 @@ class MultiProviderAiClient(
                 ) {
                     val payload = data.trim()
                     if (payload.isEmpty()) return
+                    receivedAnyEvent = true
                     if (payload == "[DONE]") {
                         flushToolCallsOnce()
                         return
@@ -190,9 +211,9 @@ class MultiProviderAiClient(
                     // Extract usage if present
                     root["usage"]?.let { usageElem ->
                         runCatching { usageElem.jsonObject }.getOrNull()?.let { u ->
-                            val prompt = u["prompt_tokens"]?.jsonPrimitive?.intOrNull ?: 0
-                            val completion = u["completion_tokens"]?.jsonPrimitive?.intOrNull ?: 0
-                            val total = u["total_tokens"]?.jsonPrimitive?.intOrNull
+                            val prompt = (u["prompt_tokens"] as? JsonPrimitive)?.intOrNull ?: 0
+                            val completion = (u["completion_tokens"] as? JsonPrimitive)?.intOrNull ?: 0
+                            val total = (u["total_tokens"] as? JsonPrimitive)?.intOrNull
                                 ?: (prompt + completion)
                             if (total > 0) {
                                 trySend(
@@ -210,7 +231,7 @@ class MultiProviderAiClient(
                         ?: return
                     for (choiceElem in choices) {
                         val choice = runCatching { choiceElem.jsonObject }.getOrNull() ?: continue
-                        val finish = choice["finish_reason"]?.jsonPrimitive?.contentOrNull
+                        val finish = (choice["finish_reason"] as? JsonPrimitive)?.contentOrNull
                         if (!finish.isNullOrBlank()) {
                             lastFinishReason = finish
                         }
@@ -219,14 +240,14 @@ class MultiProviderAiClient(
                             ?: continue
 
                         if (enableThinking) {
-                            val reasoningDelta = delta["reasoning_content"]?.jsonPrimitive?.contentOrNull
-                                ?: delta["reasoning"]?.jsonPrimitive?.contentOrNull
+                            val reasoningDelta = (delta["reasoning_content"] as? JsonPrimitive)?.contentOrNull
+                                ?: (delta["reasoning"] as? JsonPrimitive)?.contentOrNull
                             if (!reasoningDelta.isNullOrEmpty()) {
                                 trySend(GeminiStreamEvent.ThoughtChunk(reasoningDelta))
                             }
                         }
 
-                        val textDelta = delta["content"]?.jsonPrimitive?.contentOrNull
+                        val textDelta = (delta["content"] as? JsonPrimitive)?.contentOrNull
                         if (!textDelta.isNullOrEmpty()) {
                             trySend(GeminiStreamEvent.TextChunk(textDelta))
                         }
@@ -236,17 +257,28 @@ class MultiProviderAiClient(
                         if (toolCalls != null) {
                             for (tcElem in toolCalls) {
                                 val tc = runCatching { tcElem.jsonObject }.getOrNull() ?: continue
-                                val index = tc["index"]?.jsonPrimitive?.intOrNull
-                                    ?: pendingToolCalls.size
-                                val acc = pendingToolCalls.getOrPut(index) { MutableOpenAiToolCall() }
-                                tc["id"]?.jsonPrimitive?.contentOrNull
+                                val explicitIndex = (tc["index"] as? JsonPrimitive)?.intOrNull
+                                val incomingId = (tc["id"] as? JsonPrimitive)?.contentOrNull
                                     ?.takeIf { it.isNotBlank() }
-                                    ?.let { acc.id = it }
+                                val index = when {
+                                    explicitIndex != null -> explicitIndex
+                                    incomingId != null -> {
+                                        pendingToolCalls.entries.firstOrNull { it.value.id == incomingId }?.key
+                                            ?: ((pendingToolCalls.keys.maxOrNull() ?: -1) + 1)
+                                    }
+                                    pendingToolCalls.isNotEmpty() -> lastToolCallIndex
+                                    else -> 0
+                                }
+                                lastToolCallIndex = index
+                                val acc = pendingToolCalls.getOrPut(index) { MutableOpenAiToolCall() }
+                                if (incomingId != null) {
+                                    acc.id = incomingId
+                                }
                                 val fn = tc["function"]?.let { runCatching { it.jsonObject }.getOrNull() }
-                                fn?.get("name")?.jsonPrimitive?.contentOrNull
+                                (fn?.get("name") as? JsonPrimitive)?.contentOrNull
                                     ?.takeIf { it.isNotBlank() }
                                     ?.let { acc.name += it }
-                                fn?.get("arguments")?.jsonPrimitive?.contentOrNull
+                                (fn?.get("arguments") as? JsonPrimitive)?.contentOrNull
                                     ?.let { acc.argumentsBuffer.append(it) }
                             }
                         }
@@ -255,7 +287,7 @@ class MultiProviderAiClient(
 
                 override fun onClosed(eventSource: EventSource) {
                     flushToolCallsOnce()
-                    trySend(GeminiStreamEvent.Completed(lastFinishReason))
+                    emitCompletedOnce()
                     close()
                 }
 
@@ -281,10 +313,16 @@ class MultiProviderAiClient(
                                 sanitizeErrorReason(t.message ?: "request cancelled")
                             )
                         )
-                    } else {
+                    } else if (receivedAnyEvent) {
                         flushToolCallsOnce()
-                        trySend(GeminiStreamEvent.Completed(lastFinishReason))
+                        emitCompletedOnce()
                         close()
+                    } else {
+                        close(
+                            GeminiApiException.NetworkUnavailable(
+                                "Stream terminated without response."
+                            )
+                        )
                     }
                 }
             }
@@ -298,7 +336,7 @@ class MultiProviderAiClient(
         customBaseUrl: String?
     ): Result<List<GeminiModelDescriptor>> = withContext(Dispatchers.IO) {
         val apiKey = secretVault.getSecret(provider.vaultKey)?.trim().orEmpty()
-        if (apiKey.isEmpty()) {
+        if (apiKey.isEmpty() && provider != AiProvider.CUSTOM_OPENAI) {
             return@withContext Result.failure(
                 GeminiApiException.MissingProviderApiKey(provider.displayName)
             )
@@ -307,15 +345,18 @@ class MultiProviderAiClient(
             ?: return@withContext Result.failure(
                 GeminiApiException.ServerError(
                     httpCode = 0,
-                    detail = "Invalid base URL. Enter an https:// API endpoint."
+                    detail = "Invalid base URL. Enter an https:// API endpoint (or http://localhost for local servers)."
                 )
             )
 
         val requestBuilder = Request.Builder()
             .url("$baseUrl/models")
-            .header("Authorization", "Bearer $apiKey")
             .header("Accept", "application/json")
             .get()
+
+        if (apiKey.isNotEmpty()) {
+            requestBuilder.header("Authorization", "Bearer $apiKey")
+        }
 
         if (provider == AiProvider.OPENROUTER) {
             requestBuilder
@@ -324,7 +365,7 @@ class MultiProviderAiClient(
         }
 
         try {
-            okHttpClient.newCall(requestBuilder.build()).execute().use { response ->
+            restHttpClient.newCall(requestBuilder.build()).execute().use { response ->
                 val rawBody = response.body?.string().orEmpty()
                 if (!response.isSuccessful) {
                     return@withContext Result.failure(
@@ -338,23 +379,23 @@ class MultiProviderAiClient(
 
                 val models = dataArray.mapNotNull { elem ->
                     val obj = runCatching { elem.jsonObject }.getOrNull() ?: return@mapNotNull null
-                    val id = obj["id"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                    val id = (obj["id"] as? JsonPrimitive)?.contentOrNull?.trim().orEmpty()
                     if (id.isEmpty()) return@mapNotNull null
                     if (provider == AiProvider.OPENAI && !isChatCapableOpenAiModel(id)) {
                         return@mapNotNull null
                     }
-                    val displayName = obj["name"]?.jsonPrimitive?.contentOrNull
+                    val displayName = (obj["name"] as? JsonPrimitive)?.contentOrNull
                         ?.trim()
                         ?.ifEmpty { id }
                         ?: id
-                    val ctx = obj["context_length"]?.jsonPrimitive?.intOrNull
+                    val ctx = (obj["context_length"] as? JsonPrimitive)?.intOrNull
                         ?: obj["top_provider"]?.let {
                             runCatching {
-                                it.jsonObject["context_length"]?.jsonPrimitive?.intOrNull
+                                (it.jsonObject["context_length"] as? JsonPrimitive)?.intOrNull
                             }.getOrNull()
                         }
                         ?: defaultContextForModel(id)
-                    val description = obj["description"]?.jsonPrimitive?.contentOrNull
+                    val description = (obj["description"] as? JsonPrimitive)?.contentOrNull
                         ?.trim()
                         ?.replace("\n", " ")
                         ?.take(120)
@@ -375,6 +416,8 @@ class MultiProviderAiClient(
 
                 Result.success(models)
             }
+        } catch (ce: kotlinx.coroutines.CancellationException) {
+            throw ce
         } catch (ioe: IOException) {
             Result.failure(
                 GeminiApiException.NetworkUnavailable(
@@ -409,7 +452,8 @@ class MultiProviderAiClient(
         val normalizedModel = modelId.trim().ifEmpty { AiProvider.ANTHROPIC.defaultModelId }
         val payloadJson = buildAnthropicPayload(
             modelId = normalizedModel,
-            requestPayload = requestPayload
+            requestPayload = requestPayload,
+            enableThinking = enableThinking
         )
 
         val request = Request.Builder()
@@ -425,6 +469,15 @@ class MultiProviderAiClient(
         var inputTokens = 0
         var outputTokens = 0
         var lastStopReason: String? = null
+        var completedSent = false
+        var receivedAnyEvent = false
+
+        fun emitCompletedOnce() {
+            if (!completedSent) {
+                completedSent = true
+                trySend(GeminiStreamEvent.Completed(lastStopReason))
+            }
+        }
 
         val eventSource = EventSources.createFactory(okHttpClient).newEventSource(
             request,
@@ -437,17 +490,18 @@ class MultiProviderAiClient(
                 ) {
                     val payload = data.trim()
                     if (payload.isEmpty()) return
+                    receivedAnyEvent = true
 
                     val root = runCatching { json.parseToJsonElement(payload).jsonObject }
                         .getOrNull() ?: return
                     val eventType = type?.takeIf { it.isNotBlank() }
-                        ?: root["type"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                        ?: (root["type"] as? JsonPrimitive)?.contentOrNull.orEmpty()
 
                     when (eventType) {
                         "message_start" -> {
                             val usage = root["message"]
                                 ?.let { runCatching { it.jsonObject["usage"]?.jsonObject }.getOrNull() }
-                            inputTokens = usage?.get("input_tokens")?.jsonPrimitive?.intOrNull ?: inputTokens
+                            inputTokens = (usage?.get("input_tokens") as? JsonPrimitive)?.intOrNull ?: inputTokens
                             if (inputTokens > 0) {
                                 trySend(
                                     GeminiStreamEvent.UsageUpdated(
@@ -460,15 +514,15 @@ class MultiProviderAiClient(
                         }
 
                         "content_block_start" -> {
-                            val index = root["index"]?.jsonPrimitive?.intOrNull ?: return
+                            val index = (root["index"] as? JsonPrimitive)?.intOrNull ?: return
                             val block = root["content_block"]
                                 ?.let { runCatching { it.jsonObject }.getOrNull() } ?: return
-                            val blockType = block["type"]?.jsonPrimitive?.contentOrNull
+                            val blockType = (block["type"] as? JsonPrimitive)?.contentOrNull
                             if (blockType == "tool_use") {
-                                val toolId = block["id"]?.jsonPrimitive?.contentOrNull
+                                val toolId = (block["id"] as? JsonPrimitive)?.contentOrNull
                                     .orEmpty()
                                     .ifBlank { "toolu_$index" }
-                                val toolName = block["name"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                                val toolName = (block["name"] as? JsonPrimitive)?.contentOrNull.orEmpty()
                                 val initialInput = block["input"]
                                     ?.let { runCatching { it.jsonObject }.getOrNull() }
                                 activeToolBlocks[index] = MutableAnthropicToolBlock(
@@ -480,26 +534,26 @@ class MultiProviderAiClient(
                         }
 
                         "content_block_delta" -> {
-                            val index = root["index"]?.jsonPrimitive?.intOrNull
+                            val index = (root["index"] as? JsonPrimitive)?.intOrNull
                             val delta = root["delta"]
                                 ?.let { runCatching { it.jsonObject }.getOrNull() } ?: return
-                            when (delta["type"]?.jsonPrimitive?.contentOrNull) {
+                            when ((delta["type"] as? JsonPrimitive)?.contentOrNull) {
                                 "thinking_delta" -> {
                                     if (enableThinking) {
-                                        val thinking = delta["thinking"]?.jsonPrimitive?.contentOrNull
+                                        val thinking = (delta["thinking"] as? JsonPrimitive)?.contentOrNull
                                         if (!thinking.isNullOrEmpty()) {
                                             trySend(GeminiStreamEvent.ThoughtChunk(thinking))
                                         }
                                     }
                                 }
                                 "text_delta" -> {
-                                    val text = delta["text"]?.jsonPrimitive?.contentOrNull
+                                    val text = (delta["text"] as? JsonPrimitive)?.contentOrNull
                                     if (!text.isNullOrEmpty()) {
                                         trySend(GeminiStreamEvent.TextChunk(text))
                                     }
                                 }
                                 "input_json_delta" -> {
-                                    val partial = delta["partial_json"]?.jsonPrimitive?.contentOrNull
+                                    val partial = (delta["partial_json"] as? JsonPrimitive)?.contentOrNull
                                     if (index != null && !partial.isNullOrEmpty()) {
                                         activeToolBlocks[index]?.jsonBuffer?.append(partial)
                                     }
@@ -508,7 +562,7 @@ class MultiProviderAiClient(
                         }
 
                         "content_block_stop" -> {
-                            val index = root["index"]?.jsonPrimitive?.intOrNull ?: return
+                            val index = (root["index"] as? JsonPrimitive)?.intOrNull ?: return
                             val toolBlock = activeToolBlocks.remove(index) ?: return
                             if (toolBlock.name.isNotBlank()) {
                                 val rawArgs = toolBlock.jsonBuffer.toString().trim()
@@ -532,13 +586,13 @@ class MultiProviderAiClient(
                         "message_delta" -> {
                             val delta = root["delta"]
                                 ?.let { runCatching { it.jsonObject }.getOrNull() }
-                            delta?.get("stop_reason")?.jsonPrimitive?.contentOrNull
+                            (delta?.get("stop_reason") as? JsonPrimitive)?.contentOrNull
                                 ?.takeIf { it.isNotBlank() }
                                 ?.let { lastStopReason = it }
 
                             val usage = root["usage"]
                                 ?.let { runCatching { it.jsonObject }.getOrNull() }
-                            outputTokens = usage?.get("output_tokens")?.jsonPrimitive?.intOrNull
+                            outputTokens = (usage?.get("output_tokens") as? JsonPrimitive)?.intOrNull
                                 ?: outputTokens
                             val total = inputTokens + outputTokens
                             if (total > 0) {
@@ -562,7 +616,7 @@ class MultiProviderAiClient(
                 }
 
                 override fun onClosed(eventSource: EventSource) {
-                    trySend(GeminiStreamEvent.Completed(lastStopReason))
+                    emitCompletedOnce()
                     close()
                 }
 
@@ -588,9 +642,15 @@ class MultiProviderAiClient(
                                 sanitizeErrorReason(t.message ?: "request cancelled")
                             )
                         )
-                    } else {
-                        trySend(GeminiStreamEvent.Completed(lastStopReason))
+                    } else if (receivedAnyEvent) {
+                        emitCompletedOnce()
                         close()
+                    } else {
+                        close(
+                            GeminiApiException.NetworkUnavailable(
+                                "Stream terminated without response."
+                            )
+                        )
                     }
                 }
             }
@@ -617,7 +677,7 @@ class MultiProviderAiClient(
                 .build()
 
             try {
-                okHttpClient.newCall(request).execute().use { response ->
+                restHttpClient.newCall(request).execute().use { response ->
                     val rawBody = response.body?.string().orEmpty()
                     if (!response.isSuccessful) {
                         return@withContext Result.failure(
@@ -629,9 +689,9 @@ class MultiProviderAiClient(
                         ?: JsonArray(emptyList())
                     val models = data.mapNotNull { elem ->
                         val obj = runCatching { elem.jsonObject }.getOrNull() ?: return@mapNotNull null
-                        val id = obj["id"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                        val id = (obj["id"] as? JsonPrimitive)?.contentOrNull?.trim().orEmpty()
                         if (id.isEmpty()) return@mapNotNull null
-                        val name = obj["display_name"]?.jsonPrimitive?.contentOrNull
+                        val name = (obj["display_name"] as? JsonPrimitive)?.contentOrNull
                             ?.trim()
                             ?.ifEmpty { id }
                             ?: id
@@ -651,6 +711,8 @@ class MultiProviderAiClient(
 
                     Result.success(models)
                 }
+            } catch (ce: kotlinx.coroutines.CancellationException) {
+                throw ce
             } catch (ioe: IOException) {
                 Result.failure(
                     GeminiApiException.NetworkUnavailable(
@@ -671,16 +733,18 @@ class MultiProviderAiClient(
     // Wire Payload Translators (Gemini Canonical Request -> OpenAI / Anthropic)
     // -------------------------------------------------------------------------
 
-    private fun buildOpenAiChatPayload(
+    internal fun buildOpenAiChatPayload(
         provider: AiProvider,
         modelId: String,
-        requestPayload: GeminiGenerateRequest
+        requestPayload: GeminiGenerateRequest,
+        enableThinking: Boolean = true
     ): JsonObject {
         val callIdQueue = ArrayDeque<String>()
         var syntheticCounter = 0
 
         val messages = buildJsonArray {
             val sysText = requestPayload.systemInstruction?.parts
+                ?.filter { it.thought != true }
                 ?.mapNotNull { it.text }
                 ?.joinToString("\n")
                 ?.trim()
@@ -695,25 +759,51 @@ class MultiProviderAiClient(
             }
 
             requestPayload.contents.forEach { content ->
-                val textBody = content.parts
+                val nonThoughtText = content.parts
+                    .filter { it.thought != true }
                     .mapNotNull { it.text }
                     .joinToString("\n")
                     .trim()
+                val nonImageAttachments = content.parts
+                    .mapNotNull { it.inlineData }
+                    .filterNot { it.mimeType.startsWith("image/", ignoreCase = true) }
+                val attachmentNotice = if (nonImageAttachments.isNotEmpty()) {
+                    nonImageAttachments.joinToString("\n") { att ->
+                        "[Binary attachment (${att.mimeType}) omitted: ${provider.displayName} OpenAI chat endpoint only supports image attachments or text files.]"
+                    }
+                } else {
+                    ""
+                }
+                val textBody = listOf(nonThoughtText, attachmentNotice)
+                    .filter { it.isNotEmpty() }
+                    .joinToString("\n\n")
+
                 val functionCalls = content.parts.mapNotNull { it.functionCall }
                 val functionResponses = content.parts.mapNotNull { it.functionResponse }
 
                 when {
                     functionResponses.isNotEmpty() -> {
                         functionResponses.forEach { resp ->
-                            val resolvedCallId = resp.callId
-                                ?.takeIf { it.isNotBlank() }
-                                ?: callIdQueue.removeFirstOrNull()
-                                ?: "call_resp_${syntheticCounter++}"
+                            val explicitId = resp.callId?.takeIf { it.isNotBlank() }
+                            val resolvedCallId = if (explicitId != null) {
+                                callIdQueue.remove(explicitId)
+                                explicitId
+                            } else {
+                                callIdQueue.removeFirstOrNull() ?: "call_resp_${syntheticCounter++}"
+                            }
                             add(
                                 buildJsonObject {
                                     put("role", "tool")
                                     put("tool_call_id", resolvedCallId)
                                     put("content", resp.response.toString())
+                                }
+                            )
+                        }
+                        if (textBody.isNotEmpty()) {
+                            add(
+                                buildJsonObject {
+                                    put("role", "user")
+                                    put("content", textBody)
                                 }
                             )
                         }
@@ -829,6 +919,9 @@ class MultiProviderAiClient(
                 modelId.contains("/o1") ||
                 modelId.contains("/o3") ||
                 modelId.contains("/o4")
+            if (isReasoningModel && enableThinking && (provider == AiProvider.OPENAI || provider == AiProvider.OPENROUTER)) {
+                put("reasoning_effort", "medium")
+            }
             if (!isReasoningModel) {
                 requestPayload.generationConfig?.temperature?.let { put("temperature", it) }
             }
@@ -867,14 +960,16 @@ class MultiProviderAiClient(
         }
     }
 
-    private fun buildAnthropicPayload(
+    internal fun buildAnthropicPayload(
         modelId: String,
-        requestPayload: GeminiGenerateRequest
+        requestPayload: GeminiGenerateRequest,
+        enableThinking: Boolean = true
     ): JsonObject {
         val toolUseIdQueue = ArrayDeque<String>()
         var syntheticCounter = 0
 
         val sysText = requestPayload.systemInstruction?.parts
+            ?.filter { it.thought != true }
             ?.mapNotNull { it.text }
             ?.joinToString("\n")
             ?.trim()
@@ -882,10 +977,28 @@ class MultiProviderAiClient(
 
         val messages = buildJsonArray {
             requestPayload.contents.forEach { content ->
-                val textBody = content.parts
+                val nonThoughtText = content.parts
+                    .filter { it.thought != true }
                     .mapNotNull { it.text }
                     .joinToString("\n")
                     .trim()
+                val unsupportedAttachments = content.parts
+                    .mapNotNull { it.inlineData }
+                    .filterNot {
+                        it.mimeType.startsWith("image/", ignoreCase = true) ||
+                            it.mimeType.equals("application/pdf", ignoreCase = true)
+                    }
+                val unsupportedNotice = if (unsupportedAttachments.isNotEmpty()) {
+                    unsupportedAttachments.joinToString("\n") { att ->
+                        "[Binary attachment (${att.mimeType}) omitted: Anthropic supports image and PDF attachments.]"
+                    }
+                } else {
+                    ""
+                }
+                val textBody = listOf(nonThoughtText, unsupportedNotice)
+                    .filter { it.isNotEmpty() }
+                    .joinToString("\n\n")
+
                 val functionCalls = content.parts.mapNotNull { it.functionCall }
                 val functionResponses = content.parts.mapNotNull { it.functionResponse }
 
@@ -898,15 +1011,27 @@ class MultiProviderAiClient(
                                     "content",
                                     buildJsonArray {
                                         functionResponses.forEach { resp ->
-                                            val resolvedId = resp.callId
-                                                ?.takeIf { it.isNotBlank() }
-                                                ?: toolUseIdQueue.removeFirstOrNull()
-                                                ?: "toolu_resp_${syntheticCounter++}"
+                                            val explicitId = resp.callId?.takeIf { it.isNotBlank() }
+                                            val resolvedId = if (explicitId != null) {
+                                                toolUseIdQueue.remove(explicitId)
+                                                explicitId
+                                            } else {
+                                                toolUseIdQueue.removeFirstOrNull()
+                                                    ?: "toolu_resp_${syntheticCounter++}"
+                                            }
                                             add(
                                                 buildJsonObject {
                                                     put("type", "tool_result")
                                                     put("tool_use_id", resolvedId)
                                                     put("content", resp.response.toString())
+                                                }
+                                            )
+                                        }
+                                        if (textBody.isNotEmpty()) {
+                                            add(
+                                                buildJsonObject {
+                                                    put("type", "text")
+                                                    put("text", textBody)
                                                 }
                                             )
                                         }
@@ -955,7 +1080,10 @@ class MultiProviderAiClient(
                         val inlineImages = content.parts
                             .mapNotNull { it.inlineData }
                             .filter { it.mimeType.startsWith("image/", ignoreCase = true) }
-                        if (inlineImages.isNotEmpty()) {
+                        val inlinePdfs = content.parts
+                            .mapNotNull { it.inlineData }
+                            .filter { it.mimeType.equals("application/pdf", ignoreCase = true) }
+                        if (inlineImages.isNotEmpty() || inlinePdfs.isNotEmpty()) {
                             add(
                                 buildJsonObject {
                                     put("role", "user")
@@ -972,6 +1100,21 @@ class MultiProviderAiClient(
                                                                 put("type", "base64")
                                                                 put("media_type", img.mimeType)
                                                                 put("data", img.data)
+                                                            }
+                                                        )
+                                                    }
+                                                )
+                                            }
+                                            inlinePdfs.forEach { pdf ->
+                                                add(
+                                                    buildJsonObject {
+                                                        put("type", "document")
+                                                        put(
+                                                            "source",
+                                                            buildJsonObject {
+                                                                put("type", "base64")
+                                                                put("media_type", "application/pdf")
+                                                                put("data", pdf.data)
                                                             }
                                                         )
                                                     }
@@ -1006,10 +1149,33 @@ class MultiProviderAiClient(
             ?.flatMap { it.functionDeclarations }
             .orEmpty()
 
+        val lowerModel = modelId.lowercase()
+        val supportsAnthropicThinking = enableThinking && (
+            lowerModel.contains("claude-3-7") ||
+                lowerModel.contains("claude-sonnet-4") ||
+                lowerModel.contains("claude-opus-4")
+            )
+        val requestedMaxTokens = requestPayload.generationConfig?.maxOutputTokens ?: 8192
+        val effectiveMaxTokens = if (supportsAnthropicThinking) {
+            requestedMaxTokens.coerceAtLeast(4096)
+        } else {
+            requestedMaxTokens
+        }
+
         return buildJsonObject {
             put("model", modelId)
-            put("max_tokens", requestPayload.generationConfig?.maxOutputTokens ?: 8192)
-            requestPayload.generationConfig?.temperature?.let { put("temperature", it) }
+            put("max_tokens", effectiveMaxTokens)
+            if (supportsAnthropicThinking) {
+                put(
+                    "thinking",
+                    buildJsonObject {
+                        put("type", "enabled")
+                        put("budget_tokens", (effectiveMaxTokens / 2).coerceIn(1024, 8192))
+                    }
+                )
+            } else {
+                requestPayload.generationConfig?.temperature?.let { put("temperature", it) }
+            }
             if (sysText.isNotEmpty()) {
                 put("system", sysText)
             }
@@ -1041,19 +1207,38 @@ class MultiProviderAiClient(
     // Helpers
     // -------------------------------------------------------------------------
 
-    private fun resolveBaseUrl(provider: AiProvider, customBaseUrl: String?): String? {
+    internal fun resolveBaseUrl(provider: AiProvider, customBaseUrl: String?): String? {
         val raw = if (provider.requiresCustomBaseUrl) {
             customBaseUrl?.trim().orEmpty().ifEmpty { provider.defaultBaseUrl }
         } else {
             provider.defaultBaseUrl
         }
-        val cleaned = raw.trimEnd('/')
-        val isHttps = cleaned.startsWith("https://", ignoreCase = true)
-        val isLocalHttp = cleaned.startsWith("http://localhost", ignoreCase = true) ||
-            cleaned.startsWith("http://127.0.0.1", ignoreCase = true) ||
-            cleaned.startsWith("http://10.0.2.2", ignoreCase = true) ||
-            cleaned.startsWith("http://192.168.", ignoreCase = true)
-        return if (isHttps || isLocalHttp) cleaned else null
+        val cleaned = raw.trim().trimEnd('/')
+        val parsed = okhttp3.HttpUrl.run { cleaned.toHttpUrlOrNull() } ?: return null
+        val scheme = parsed.scheme.lowercase()
+        val host = parsed.host.lowercase()
+        return when (scheme) {
+            "https" -> if (host.isNotBlank()) cleaned else null
+            "http" -> if (isAllowedLocalHttpHost(host)) cleaned else null
+            else -> null
+        }
+    }
+
+    private fun isAllowedLocalHttpHost(host: String): Boolean {
+        if (host == "localhost" || host == "127.0.0.1" || host == "10.0.2.2") return true
+        val octets = host.split('.')
+        if (octets.size != 4) return false
+        val nums = octets.map { part ->
+            if (part.isEmpty() || part.length > 3 || (part.length > 1 && part.startsWith('0'))) return false
+            part.toIntOrNull()?.takeIf { it in 0..255 } ?: return false
+        }
+        return when (nums[0]) {
+            10 -> true
+            127 -> true
+            192 -> nums[1] == 168
+            172 -> nums[1] in 16..31
+            else -> false
+        }
     }
 
     private fun normalizeJsonSchemaForStandardApi(element: JsonElement): JsonElement = when (element) {
@@ -1088,7 +1273,7 @@ class MultiProviderAiClient(
         val parsedMsg = runCatching {
             val root = json.parseToJsonElement(rawBody).jsonObject
             root["error"]?.let(::extractErrorMessage)
-                ?: root["message"]?.jsonPrimitive?.contentOrNull
+                ?: (root["message"] as? JsonPrimitive)?.contentOrNull
         }.getOrNull()?.let(::sanitizeErrorReason)
 
         return when (code) {
@@ -1103,8 +1288,8 @@ class MultiProviderAiClient(
 
     private fun extractErrorMessage(elem: JsonElement): String? = when (elem) {
         is JsonPrimitive -> elem.contentOrNull
-        is JsonObject -> elem["message"]?.jsonPrimitive?.contentOrNull
-            ?: elem["error"]?.jsonPrimitive?.contentOrNull
+        is JsonObject -> (elem["message"] as? JsonPrimitive)?.contentOrNull
+            ?: (elem["error"] as? JsonPrimitive)?.contentOrNull
         else -> null
     }
 

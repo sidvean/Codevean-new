@@ -17,7 +17,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         WorkspaceCheckpointEntity::class
     ],
     version = 2,
-    exportSchema = false
+    exportSchema = true
 )
 abstract class CodeveanDatabase : RoomDatabase() {
 
@@ -33,6 +33,7 @@ abstract class CodeveanDatabase : RoomDatabase() {
 
         val MIGRATION_1_2: Migration = object : Migration(1, 2) {
             override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS `index_projects_workspace_path` ON `projects` (`workspace_path`)")
                 db.execSQL("ALTER TABLE `chat_messages` ADD COLUMN `thought_text` TEXT")
                 db.execSQL("ALTER TABLE `chat_messages` ADD COLUMN `thinking_duration_ms` INTEGER NOT NULL DEFAULT 0")
                 db.execSQL("ALTER TABLE `chat_messages` ADD COLUMN `trace_steps_json` TEXT")
@@ -81,7 +82,6 @@ abstract class CodeveanDatabase : RoomDatabase() {
                 DATABASE_NAME
             )
                 .addMigrations(MIGRATION_1_2)
-                .fallbackToDestructiveMigrationOnDowngrade(dropAllTables = true)
                 .build()
     }
 }

@@ -1,6 +1,8 @@
 package com.example.core.data.workspace
 
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.nio.charset.StandardCharsets
@@ -81,9 +83,8 @@ object WorkspaceSearchEngine {
         }
 
         val startDir = if (!subDirectory.isNullOrBlank() && subDirectory.trim() != ".") {
-            val candidate = File(rootDir, subDirectory.trim().trimStart('/')).canonicalFile
-            val rootPrefix = rootDir.path.let { if (it.endsWith(File.separator)) it else "$it${File.separator}" }
-            if (candidate.path != rootDir.path && !candidate.path.startsWith(rootPrefix)) {
+            val candidate = File(rootDir, subDirectory.trim().replace('\\', '/').trimStart('/')).canonicalFile
+            if (candidate != rootDir && !isStrictlyInside(rootDir, candidate)) {
                 return@withContext WorkspaceSearchResult(
                     query = trimmed,
                     matches = emptyList(),
@@ -129,6 +130,7 @@ object WorkspaceSearchEngine {
 
         val files = collectSearchableFiles(startDir, rootDir)
         for (file in files) {
+            currentCoroutineContext().ensureActive()
             if (filesSearched >= MAX_FILES_SCANNED) {
                 truncated = true
                 break
@@ -201,6 +203,27 @@ object WorkspaceSearchEngine {
             return@withContext WorkspaceBatchReplaceResult(emptyList(), 0, "Workspace directory not found.")
         }
 
+        val startDir = if (!subDirectory.isNullOrBlank() && subDirectory.trim() != ".") {
+            val candidate = File(rootDir, subDirectory.trim().replace('\\', '/').trimStart('/')).canonicalFile
+            if (candidate != rootDir && !isStrictlyInside(rootDir, candidate)) {
+                return@withContext WorkspaceBatchReplaceResult(
+                    emptyList(),
+                    0,
+                    "Subdirectory escapes active workspace."
+                )
+            }
+            if (!candidate.exists()) {
+                return@withContext WorkspaceBatchReplaceResult(
+                    emptyList(),
+                    0,
+                    "Directory '$subDirectory' does not exist."
+                )
+            }
+            candidate
+        } else {
+            rootDir
+        }
+
         val regex = runCatching {
             val options = if (caseSensitive) emptySet() else setOf(RegexOption.IGNORE_CASE)
             if (effectiveRegex) Regex(trimmed, options) else Regex(Regex.escape(trimmed), options)
@@ -208,23 +231,31 @@ object WorkspaceSearchEngine {
             return@withContext WorkspaceBatchReplaceResult(emptyList(), 0, "Invalid pattern: ${err.message}")
         }
 
-        val startDir = if (!subDirectory.isNullOrBlank() && subDirectory.trim() != ".") {
-            File(rootDir, subDirectory.trim().trimStart('/')).canonicalFile
+        val effectiveReplacement = if (effectiveRegex) {
+            replacement
         } else {
-            rootDir
+            Regex.escapeReplacement(replacement)
         }
 
         val modifiedFiles = mutableListOf<String>()
         var totalReplacements = 0
 
         for (file in collectSearchableFiles(startDir, rootDir).take(MAX_FILES_SCANNED)) {
+            currentCoroutineContext().ensureActive()
             val original = readSmallUtf8FileOrNull(file) ?: continue
-            var fileCount = 0
-            val updated = regex.replace(original) {
-                fileCount++
-                if (effectiveRegex) replacement else Regex.escapeReplacement(replacement)
+            val fileCount = regex.findAll(original).count()
+            if (fileCount <= 0) continue
+
+            val updated = try {
+                regex.replace(original, effectiveReplacement)
+            } catch (err: Exception) {
+                return@withContext WorkspaceBatchReplaceResult(
+                    modifiedFiles,
+                    totalReplacements,
+                    "Invalid replacement pattern: ${err.message}"
+                )
             }
-            if (fileCount > 0 && updated != original) {
+            if (updated != original) {
                 runCatching {
                     file.writeText(updated, StandardCharsets.UTF_8)
                     modifiedFiles.add(file.relativeTo(rootDir).path.replace('\\', '/'))
@@ -240,12 +271,43 @@ object WorkspaceSearchEngine {
     }
 
     private fun collectSearchableFiles(startDir: File, rootDir: File): List<File> {
-        if (startDir.isFile) return listOf(startDir)
-        return startDir.walkTopDown()
-            .onEnter { dir -> dir == rootDir || dir == startDir || dir.name !in IGNORED_DIRS }
-            .filter { it.isFile && it.length() <= MAX_FILE_BYTES }
-            .sortedBy { it.path }
-            .toList()
+        val canonicalStart = startDir.canonicalFile
+        if (canonicalStart != rootDir && !isStrictlyInside(rootDir, canonicalStart)) {
+            return emptyList()
+        }
+        if (canonicalStart.isFile) {
+            return if (canonicalStart.length() <= MAX_FILE_BYTES) listOf(canonicalStart) else emptyList()
+        }
+        val visitedDirs = mutableSetOf<String>()
+        val collected = mutableListOf<File>()
+
+        fun walkSafe(currentDir: File) {
+            val canonicalDir = runCatching { currentDir.canonicalFile }.getOrNull() ?: return
+            if (canonicalDir != rootDir && !isStrictlyInside(rootDir, canonicalDir)) return
+            if (!visitedDirs.add(canonicalDir.path)) return
+
+            val children = currentDir.listFiles() ?: return
+            for (child in children) {
+                val canonicalChild = runCatching { child.canonicalFile }.getOrNull() ?: continue
+                if (!isStrictlyInside(rootDir, canonicalChild)) continue
+                if (canonicalChild.isDirectory) {
+                    if (child.name !in IGNORED_DIRS && canonicalChild.name !in IGNORED_DIRS) {
+                        walkSafe(canonicalChild)
+                    }
+                } else if (canonicalChild.isFile && canonicalChild.length() <= MAX_FILE_BYTES) {
+                    collected.add(canonicalChild)
+                }
+            }
+        }
+
+        walkSafe(canonicalStart)
+        return collected.distinctBy { it.path }.sortedBy { it.path }
+    }
+
+    private fun isStrictlyInside(baseDir: File, target: File): Boolean {
+        val basePath = baseDir.canonicalPath.trimEnd(File.separatorChar) + File.separator
+        val targetPath = target.canonicalPath
+        return targetPath.startsWith(basePath)
     }
 
     private fun readSmallUtf8FileOrNull(file: File): String? {

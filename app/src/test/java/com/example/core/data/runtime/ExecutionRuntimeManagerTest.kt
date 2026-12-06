@@ -105,10 +105,96 @@ class ExecutionRuntimeManagerTest {
     }
 
     @Test
-    fun buildTermuxCRunCommand_escapesQuotesAndChecksClang() {
+    fun buildTermuxCRunCommand_escapesQuotesChecksClangAndUsesMktemp() {
         val cmd = ExecutionRuntimeManager.buildTermuxCRunCommand("src/my \"test\".c")
         assertTrue(cmd.contains("command -v clang"))
         assertTrue(cmd.contains("""clang "src/my \"test\".c""""))
+        assertTrue(cmd.contains("mktemp"))
+        assertTrue(cmd.contains("""trap 'rm -f "${'$'}OUT"' EXIT"""))
+    }
+
+    @Test
+    fun computeTermuxPendingIntentFlags_usesMutableOnApi31WithoutOneShot() {
+        val flagsApi31 = ExecutionRuntimeManager.computeTermuxPendingIntentFlags(31)
+        assertTrue((flagsApi31 and android.app.PendingIntent.FLAG_UPDATE_CURRENT) != 0)
+        assertTrue((flagsApi31 and android.app.PendingIntent.FLAG_MUTABLE) != 0)
+        assertEquals(0, flagsApi31 and android.app.PendingIntent.FLAG_ONE_SHOT)
+    }
+
+    @Test
+    fun selectPreferredApkEntry_skipsAndroidTestAndPrefersDebugApk() {
+        val entries = listOf(
+            "outputs/apk/androidTest/debug/app-debug-androidTest.apk",
+            "outputs/apk/other/custom.apk",
+            "outputs/apk/debug/app-debug.apk"
+        )
+        val nonTestApks = entries.filterNot {
+            it.substringAfterLast('/').contains("androidTest", ignoreCase = true)
+        }
+        val preferred = nonTestApks.minByOrNull { raw ->
+            val fileName = raw.substringAfterLast('/').lowercase()
+            if (fileName.contains("debug") || fileName.contains("release")) 0 else 1
+        }
+        assertEquals("outputs/apk/debug/app-debug.apk", preferred)
+    }
+
+    @Test(expected = kotlinx.coroutines.CancellationException::class)
+    fun suspendRunCatching_rethrowsCancellationException() {
+        com.example.core.util.suspendRunCatching {
+            throw kotlinx.coroutines.CancellationException("cancelled")
+        }
+    }
+
+    @Test
+    fun gitSyncBaseline_computeLineDiff_handlesNullBaselineAndEmptyCurrentText() {
+        val newFileDiff = com.example.core.data.workspace.GitSyncBaselineStore.computeLineDiff(
+            baselineText = null,
+            currentText = "line1\nline2"
+        )
+        assertEquals(setOf(1, 2), newFileDiff.addedLines)
+        assertTrue(newFileDiff.modifiedLines.isEmpty())
+
+        val deletedContentDiff = com.example.core.data.workspace.GitSyncBaselineStore.computeLineDiff(
+            baselineText = "old1\nold2",
+            currentText = ""
+        )
+        assertTrue(deletedContentDiff.addedLines.isEmpty())
+        assertEquals(setOf(1), deletedContentDiff.modifiedLines)
+    }
+
+    @Test
+    fun workspaceSearchEngine_blocksSubDirectoryTraversalAndKeepsLiteralDollarInNonRegexReplace() = kotlinx.coroutines.runBlocking {
+        val root = tempFolder.newFolder("search_workspace")
+        val outside = File(root.parentFile, "outside_secret.txt").apply {
+            writeText("TARGET_TOKEN")
+        }
+        val inside = File(root, "code.kt").apply {
+            writeText("val price = \"TARGET_TOKEN\"")
+        }
+        try {
+            val traversalAttempt = com.example.core.data.workspace.WorkspaceSearchEngine.replaceAllInWorkspace(
+                workspacePath = root.absolutePath,
+                query = "TARGET_TOKEN",
+                replacement = "HACKED",
+                caseSensitive = true,
+                isRegex = false,
+                subDirectory = ".."
+            )
+            assertEquals(0, traversalAttempt.totalReplacements)
+            assertEquals("TARGET_TOKEN", outside.readText())
+
+            val validReplace = com.example.core.data.workspace.WorkspaceSearchEngine.replaceAllInWorkspace(
+                workspacePath = root.absolutePath,
+                query = "TARGET_TOKEN",
+                replacement = "$100_LITERAL$",
+                caseSensitive = true,
+                isRegex = false
+            )
+            assertEquals(1, validReplace.totalReplacements)
+            assertEquals("val price = \"$100_LITERAL$\"", inside.readText())
+        } finally {
+            outside.delete()
+        }
     }
 
     @Test

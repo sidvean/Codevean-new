@@ -98,10 +98,27 @@ object CodeFormatter {
         val out = ArrayList<String>(lines.size)
         var indentLevel = 0
         var inBlockComment = false
+        var inMultilineLiteralDelim: String? = null
         var consecutiveBlanks = 0
 
         for (rawLine in lines) {
             val trimmedRight = rawLine.trimEnd()
+
+            val activeLiteralDelim = inMultilineLiteralDelim
+            if (activeLiteralDelim != null) {
+                out.add(trimmedRight)
+                val closeIdx = findClosingMultilineDelim(trimmedRight, activeLiteralDelim, startIndex = 0)
+                if (closeIdx >= 0) {
+                    inMultilineLiteralDelim = null
+                    val remainder = trimmedRight.substring(closeIdx + activeLiteralDelim.length)
+                    val scan = scanLineForBracesAndMultilineState(remainder)
+                    indentLevel = (indentLevel + scan.netBraceDelta).coerceAtLeast(0)
+                    inBlockComment = scan.endsInBlockComment
+                    inMultilineLiteralDelim = scan.endsInMultilineDelim
+                }
+                continue
+            }
+
             val trimmed = trimmedRight.trim()
             if (trimmed.isEmpty()) {
                 consecutiveBlanks++
@@ -112,22 +129,26 @@ object CodeFormatter {
 
             if (inBlockComment) {
                 out.add(indentUnit.repeat(indentLevel) + " " + trimmed)
-                if (trimmed.contains("*/")) {
+                val closeCommentIdx = trimmed.indexOf("*/")
+                if (closeCommentIdx >= 0) {
                     inBlockComment = false
+                    val remainder = trimmed.substring(closeCommentIdx + 2)
+                    val scan = scanLineForBracesAndMultilineState(remainder)
+                    indentLevel = (indentLevel + scan.netBraceDelta).coerceAtLeast(0)
+                    inBlockComment = scan.endsInBlockComment
+                    inMultilineLiteralDelim = scan.endsInMultilineDelim
                 }
                 continue
-            }
-
-            if (trimmed.startsWith("/*") && !trimmed.contains("*/")) {
-                inBlockComment = true
             }
 
             val leadingCloses = countLeadingClosers(trimmed)
             val effectiveIndent = (indentLevel - leadingCloses).coerceAtLeast(0)
             out.add(indentUnit.repeat(effectiveIndent) + trimmed)
 
-            val netDelta = countNetBraceDeltaOutsideStrings(trimmed)
-            indentLevel = (indentLevel + netDelta).coerceAtLeast(0)
+            val scan = scanLineForBracesAndMultilineState(trimmed)
+            indentLevel = (indentLevel + scan.netBraceDelta).coerceAtLeast(0)
+            inBlockComment = scan.endsInBlockComment
+            inMultilineLiteralDelim = scan.endsInMultilineDelim
         }
 
         return out.joinToString("\n").trimEnd() + "\n"
@@ -153,11 +174,12 @@ object CodeFormatter {
             val effectiveIndent = if (startsWithCloseTag) (indentLevel - 1).coerceAtLeast(0) else indentLevel
             out.add(indentUnit.repeat(effectiveIndent) + trimmed)
 
-            val opens = HTML_OPEN_TAG_REGEX.findAll(trimmed).count { match ->
+            val withoutComments = HTML_COMMENT_STRIP_REGEX.replace(trimmed, "")
+            val opens = HTML_OPEN_TAG_REGEX.findAll(withoutComments).count { match ->
                 val tag = match.groupValues[1].lowercase()
                 tag !in VOID_HTML_TAGS && !match.value.endsWith("/>")
             }
-            val closes = HTML_CLOSE_TAG_REGEX.findAll(trimmed).count()
+            val closes = HTML_CLOSE_TAG_REGEX.findAll(withoutComments).count()
             indentLevel = (indentLevel + opens - closes).coerceAtLeast(0)
         }
 
@@ -194,7 +216,28 @@ object CodeFormatter {
         return count
     }
 
-    private fun countNetBraceDeltaOutsideStrings(line: String): Int {
+    private data class BraceLineScan(
+        val netBraceDelta: Int,
+        val endsInBlockComment: Boolean,
+        val endsInMultilineDelim: String?
+    )
+
+    private fun findClosingMultilineDelim(line: String, delim: String, startIndex: Int): Int {
+        var i = startIndex
+        while (i <= line.length - delim.length) {
+            if (delim == "`" && line[i] == '\\') {
+                i += 2
+                continue
+            }
+            if (line.startsWith(delim, i)) {
+                return i
+            }
+            i++
+        }
+        return -1
+    }
+
+    private fun scanLineForBracesAndMultilineState(line: String): BraceLineScan {
         var delta = 0
         var inDouble = false
         var inSingle = false
@@ -212,14 +255,63 @@ object CodeFormatter {
                 i++
                 continue
             }
-            if (!inDouble && !inSingle && ch == '/' && i + 1 < line.length && line[i + 1] == '/') {
+            if (inDouble) {
+                if (ch == '"') inDouble = false
+                i++
+                continue
+            }
+            if (inSingle) {
+                if (ch == '\'') inSingle = false
+                i++
+                continue
+            }
+            if (line.startsWith("//", i)) {
                 break
             }
-            if (ch == '"' && !inSingle) {
-                inDouble = !inDouble
-            } else if (ch == '\'' && !inDouble) {
-                inSingle = !inSingle
-            } else if (!inDouble && !inSingle) {
+            if (line.startsWith("/*", i)) {
+                val closeComment = line.indexOf("*/", i + 2)
+                if (closeComment >= 0) {
+                    i = closeComment + 2
+                    continue
+                } else {
+                    return BraceLineScan(
+                        netBraceDelta = delta,
+                        endsInBlockComment = true,
+                        endsInMultilineDelim = null
+                    )
+                }
+            }
+            if (line.startsWith("\"\"\"", i)) {
+                val closeRaw = findClosingMultilineDelim(line, "\"\"\"", i + 3)
+                if (closeRaw >= 0) {
+                    i = closeRaw + 3
+                    continue
+                } else {
+                    return BraceLineScan(
+                        netBraceDelta = delta,
+                        endsInBlockComment = false,
+                        endsInMultilineDelim = "\"\"\""
+                    )
+                }
+            }
+            if (ch == '`') {
+                val closeTemplate = findClosingMultilineDelim(line, "`", i + 1)
+                if (closeTemplate >= 0) {
+                    i = closeTemplate + 1
+                    continue
+                } else {
+                    return BraceLineScan(
+                        netBraceDelta = delta,
+                        endsInBlockComment = false,
+                        endsInMultilineDelim = "`"
+                    )
+                }
+            }
+            if (ch == '"') {
+                inDouble = true
+            } else if (ch == '\'') {
+                inSingle = true
+            } else {
                 when (ch) {
                     '{', '(', '[' -> delta++
                     '}', ')', ']' -> delta--
@@ -227,13 +319,18 @@ object CodeFormatter {
             }
             i++
         }
-        return delta
+        return BraceLineScan(
+            netBraceDelta = delta,
+            endsInBlockComment = false,
+            endsInMultilineDelim = null
+        )
     }
 
     private val VOID_HTML_TAGS = setOf(
         "area", "base", "br", "col", "embed", "hr", "img", "input",
         "link", "meta", "param", "source", "track", "wbr", "!doctype"
     )
-    private val HTML_OPEN_TAG_REGEX = Regex("<([A-Za-z!][A-Za-z0-9-]*)(\\s[^>]*)?>")
+    private val HTML_COMMENT_STRIP_REGEX = Regex("<!--[\\s\\S]*?-->")
+    private val HTML_OPEN_TAG_REGEX = Regex("<([A-Za-z][A-Za-z0-9-]*)(\\s[^>]*)?>")
     private val HTML_CLOSE_TAG_REGEX = Regex("</([A-Za-z][A-Za-z0-9-]*)\\s*>")
 }

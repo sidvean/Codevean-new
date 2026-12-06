@@ -31,11 +31,18 @@ enum class EditorLanguage(val displayName: String) {
     }
 }
 
+enum class DiagnosticSeverity {
+    ERROR,
+    WARNING,
+    INFO
+}
+
 data class CodeDiagnostic(
     val filePath: String,
     val line: Int,
     val column: Int,
-    val message: String
+    val message: String,
+    val severity: DiagnosticSeverity = DiagnosticSeverity.ERROR
 )
 
 data class CodeSymbol(
@@ -68,7 +75,8 @@ data class OpenEditorTab(
     val cursorLine: Int = 1,
     val cursorColumn: Int = 1,
     val scrollX: Int = 0,
-    val scrollY: Int = 0
+    val scrollY: Int = 0,
+    val savedContent: String = content
 ) {
     val language: EditorLanguage get() = EditorLanguage.fromPath(relativePath)
     val hasUnsavedChanges: Boolean get() = isDirty

@@ -5,33 +5,37 @@ import androidx.room.Delete
 import androidx.room.Insert
 import androidx.room.OnConflictStrategy
 import androidx.room.Query
+import androidx.room.Upsert
 import kotlinx.coroutines.flow.Flow
 
 @Dao
 interface ProjectDao {
 
-    @Query("SELECT * FROM projects ORDER BY last_opened_at DESC, created_at DESC")
+    @Query("SELECT * FROM projects ORDER BY last_opened_at DESC, created_at DESC, rowid DESC")
     fun observeAll(): Flow<List<ProjectEntity>>
 
-    @Query("SELECT * FROM projects ORDER BY last_opened_at DESC LIMIT 1")
+    @Query("SELECT * FROM projects ORDER BY last_opened_at DESC, created_at DESC, rowid DESC LIMIT 1")
     fun observeRecent(): Flow<ProjectEntity?>
 
     @Query(
         """
         SELECT * FROM projects
-        WHERE name LIKE '%' || :query || '%'
-           OR branch LIKE '%' || :query || '%'
-           OR COALESCE(remote_slug, '') LIKE '%' || :query || '%'
-           OR template_id LIKE '%' || :query || '%'
-        ORDER BY last_opened_at DESC
+        WHERE name LIKE '%' || :escapedQuery || '%' ESCAPE '\'
+           OR branch LIKE '%' || :escapedQuery || '%' ESCAPE '\'
+           OR COALESCE(remote_slug, '') LIKE '%' || :escapedQuery || '%' ESCAPE '\'
+           OR template_id LIKE '%' || :escapedQuery || '%' ESCAPE '\'
+        ORDER BY last_opened_at DESC, created_at DESC, rowid DESC
         """
     )
-    fun searchByName(query: String): Flow<List<ProjectEntity>>
+    fun searchByNameEscaped(escapedQuery: String): Flow<List<ProjectEntity>>
+
+    fun searchByName(query: String): Flow<List<ProjectEntity>> =
+        searchByNameEscaped(escapeLikeWildcards(query))
 
     @Query("SELECT * FROM projects WHERE id = :id LIMIT 1")
     suspend fun getById(id: String): ProjectEntity?
 
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    @Upsert
     suspend fun insert(project: ProjectEntity)
 
     @Query("UPDATE projects SET last_opened_at = :timestamp WHERE id = :id")
@@ -51,18 +55,25 @@ interface ProjectDao {
 
     @Query("DELETE FROM projects WHERE id = :id")
     suspend fun deleteById(id: String)
+
+    companion object {
+        fun escapeLikeWildcards(raw: String): String =
+            raw.replace("\\", "\\\\")
+                .replace("%", "\\%")
+                .replace("_", "\\_")
+    }
 }
 
 @Dao
 interface ChatSessionDao {
 
-    @Query("SELECT * FROM chat_sessions WHERE project_id = :projectId ORDER BY updated_at DESC")
+    @Query("SELECT * FROM chat_sessions WHERE project_id = :projectId ORDER BY updated_at DESC, created_at DESC, rowid DESC")
     fun observeByProject(projectId: String): Flow<List<ChatSessionEntity>>
 
     @Query("SELECT * FROM chat_sessions WHERE id = :sessionId LIMIT 1")
     suspend fun getById(sessionId: String): ChatSessionEntity?
 
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    @Upsert
     suspend fun insert(session: ChatSessionEntity)
 
     @Query("UPDATE chat_sessions SET updated_at = :timestamp WHERE id = :sessionId")
@@ -78,10 +89,10 @@ interface ChatSessionDao {
 @Dao
 interface ChatMessageDao {
 
-    @Query("SELECT * FROM chat_messages WHERE session_id = :sessionId ORDER BY created_at ASC")
+    @Query("SELECT * FROM chat_messages WHERE session_id = :sessionId ORDER BY created_at ASC, rowid ASC")
     fun observeBySession(sessionId: String): Flow<List<ChatMessageEntity>>
 
-    @Query("SELECT * FROM chat_messages WHERE session_id = :sessionId ORDER BY created_at ASC")
+    @Query("SELECT * FROM chat_messages WHERE session_id = :sessionId ORDER BY created_at ASC, rowid ASC")
     suspend fun getBySessionOnce(sessionId: String): List<ChatMessageEntity>
 
     @Query("SELECT COALESCE(SUM(token_count), 0) FROM chat_messages WHERE session_id = :sessionId")

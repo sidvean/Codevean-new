@@ -193,7 +193,9 @@ enum class AiProvider(
     }
 
     companion object {
-        fun fromNameOrDefault(raw: String?): AiProvider =
-            entries.firstOrNull { it.name.equals(raw, ignoreCase = true) } ?: GEMINI
+        fun fromNameOrDefault(raw: String?): AiProvider {
+            val cleaned = raw?.trim()
+            return entries.firstOrNull { it.name.equals(cleaned, ignoreCase = true) } ?: GEMINI
+        }
     }
 }

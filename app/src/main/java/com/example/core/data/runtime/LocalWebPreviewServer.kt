@@ -106,10 +106,18 @@ class LocalWebPreviewServer {
         runCatching { serverSocket?.close() }
         serverSocket = null
         servingRootCanonical = null
-        runCatching { acceptThread?.interrupt() }
+        val threadToJoin = acceptThread
         acceptThread = null
-        runCatching { workerPool?.shutdownNow() }
+        runCatching { threadToJoin?.interrupt() }
+        if (threadToJoin != null && threadToJoin !== Thread.currentThread()) {
+            runCatching { threadToJoin.join(500L) }
+        }
+        val poolToStop = workerPool
         workerPool = null
+        runCatching {
+            poolToStop?.shutdownNow()
+            poolToStop?.awaitTermination(500L, java.util.concurrent.TimeUnit.MILLISECONDS)
+        }
     }
 
     private fun handleClient(socket: Socket, rootCanonical: File) {
@@ -142,11 +150,15 @@ class LocalWebPreviewServer {
                     return
                 }
 
-                val rawTarget = parts[1]
-                    .substringBefore('#')
-                    .substringBefore('?')
+                val rawTargetWithQuery = parts[1].substringBefore('#')
+                val queryPart = if ('?' in rawTargetWithQuery) {
+                    "?" + rawTargetWithQuery.substringAfter('?')
+                } else {
+                    ""
+                }
+                val rawTarget = rawTargetWithQuery.substringBefore('?')
                 val decodedPath = runCatching {
-                    URLDecoder.decode(rawTarget, StandardCharsets.UTF_8.name())
+                    decodeUrlPath(rawTarget)
                 }.getOrElse {
                     writeSimpleResponse(output, 400, "Bad Request", "Invalid URL encoding.")
                     return
@@ -158,17 +170,32 @@ class LocalWebPreviewServer {
                     return
                 }
 
+                val rootPrefix = rootCanonical.path.let { path ->
+                    if (path.endsWith(File.separator)) path else "$path${File.separator}"
+                }
+
                 val candidate = if (relativePath.isEmpty()) {
                     File(rootCanonical, "index.html")
                 } else {
                     val direct = File(rootCanonical, relativePath)
-                    if (direct.isDirectory) File(direct, "index.html") else direct
+                    val canonicalDirect = direct.canonicalFile
+                    if (canonicalDirect.path != rootCanonical.path && !canonicalDirect.path.startsWith(rootPrefix)) {
+                        writeSimpleResponse(output, 403, "Forbidden", "Access denied.")
+                        return
+                    }
+                    if (canonicalDirect.exists() && canonicalDirect.isDirectory) {
+                        if (!rawTarget.endsWith("/")) {
+                            val redirectLocation = "/" + encodeUrlPath(relativePath) + "/" + queryPart
+                            writeRedirectResponse(output, redirectLocation)
+                            return
+                        }
+                        File(canonicalDirect, "index.html")
+                    } else {
+                        canonicalDirect
+                    }
                 }
 
                 val canonicalTarget = candidate.canonicalFile
-                val rootPrefix = rootCanonical.path.let { path ->
-                    if (path.endsWith(File.separator)) path else "$path${File.separator}"
-                }
                 if (canonicalTarget.path != rootCanonical.path && !canonicalTarget.path.startsWith(rootPrefix)) {
                     writeSimpleResponse(output, 403, "Forbidden", "Access denied.")
                     return
@@ -204,31 +231,51 @@ class LocalWebPreviewServer {
                     return
                 }
 
-                val length = canonicalTarget.length()
-                val headers = buildString {
-                    append("HTTP/1.1 200 OK\r\n")
-                    append("Content-Type: ").append(mimeType).append("\r\n")
-                    append("Content-Length: ").append(length).append("\r\n")
-                    append("Cache-Control: no-store, no-cache, must-revalidate\r\n")
-                    append("X-Content-Type-Options: nosniff\r\n")
-                    append("Connection: close\r\n")
-                    append("\r\n")
-                }
-                output.write(headers.toByteArray(StandardCharsets.US_ASCII))
+                FileInputStream(canonicalTarget).use { fis ->
+                    val length = fis.channel.size()
+                    val headers = buildString {
+                        append("HTTP/1.1 200 OK\r\n")
+                        append("Content-Type: ").append(mimeType).append("\r\n")
+                        append("Content-Length: ").append(length).append("\r\n")
+                        append("Cache-Control: no-store, no-cache, must-revalidate\r\n")
+                        append("X-Content-Type-Options: nosniff\r\n")
+                        append("Connection: close\r\n")
+                        append("\r\n")
+                    }
+                    output.write(headers.toByteArray(StandardCharsets.US_ASCII))
 
-                if (method == "GET") {
-                    BufferedInputStream(FileInputStream(canonicalTarget)).use { input ->
+                    if (method == "GET") {
+                        val input = BufferedInputStream(fis)
                         val buffer = ByteArray(16 * 1024)
-                        while (true) {
-                            val read = input.read(buffer)
+                        var remaining = length
+                        while (remaining > 0L) {
+                            val toRead = minOf(buffer.size.toLong(), remaining).toInt()
+                            val read = input.read(buffer, 0, toRead)
                             if (read <= 0) break
                             output.write(buffer, 0, read)
+                            remaining -= read.toLong()
                         }
                     }
+                    output.flush()
                 }
-                output.flush()
             }
         }
+    }
+
+    private fun writeRedirectResponse(
+        output: OutputStream,
+        location: String
+    ) {
+        val headers = buildString {
+            append("HTTP/1.1 302 Found\r\n")
+            append("Location: ").append(location).append("\r\n")
+            append("Content-Length: 0\r\n")
+            append("Cache-Control: no-store\r\n")
+            append("Connection: close\r\n")
+            append("\r\n")
+        }
+        output.write(headers.toByteArray(StandardCharsets.US_ASCII))
+        output.flush()
     }
 
     private fun writeSimpleResponse(
@@ -254,10 +301,40 @@ class LocalWebPreviewServer {
     companion object {
         const val LOOPBACK_HOST = "127.0.0.1"
         const val LIVE_RELOAD_ENDPOINT = "__codevean_reload"
-        private const val SOCKET_TIMEOUT_MS = 5_000
+        private const val SOCKET_TIMEOUT_MS = 15_000
         private const val MAX_HEADERS = 64
         private const val MAX_WORKERS = 6
         private const val MAX_INJECTABLE_HTML_BYTES = 512L * 1024L
+
+        /**
+         * Decodes RFC 3986 percent-encoded URI paths in UTF-8 without converting literal `+` into spaces.
+         * Throws [IllegalArgumentException] on malformed `%` escape sequences.
+         */
+        fun decodeUrlPath(rawPath: String): String {
+            if (!rawPath.contains('%')) return rawPath
+            val out = java.io.ByteArrayOutputStream(rawPath.length)
+            var i = 0
+            while (i < rawPath.length) {
+                val ch = rawPath[i]
+                if (ch == '%') {
+                    if (i + 2 >= rawPath.length) {
+                        throw IllegalArgumentException("Incomplete percent escape in path: $rawPath")
+                    }
+                    val hi = Character.digit(rawPath[i + 1], 16)
+                    val lo = Character.digit(rawPath[i + 2], 16)
+                    if (hi < 0 || lo < 0) {
+                        throw IllegalArgumentException("Invalid hex in percent escape in path: $rawPath")
+                    }
+                    out.write((hi shl 4) or lo)
+                    i += 3
+                } else {
+                    val bytes = ch.toString().toByteArray(StandardCharsets.UTF_8)
+                    out.write(bytes, 0, bytes.size)
+                    i++
+                }
+            }
+            return out.toString(StandardCharsets.UTF_8.name())
+        }
 
         fun injectLiveReloadScript(html: String, initialRevision: Long): String {
             if (html.contains(LIVE_RELOAD_ENDPOINT)) return html
@@ -298,8 +375,13 @@ class LocalWebPreviewServer {
                 }
         }
 
-        fun mimeTypeFor(fileName: String): String =
-            when (fileName.substringAfterLast('.', "").lowercase(Locale.US)) {
+        fun mimeTypeFor(fileName: String): String {
+            val ext = if (fileName.contains('.')) {
+                fileName.substringAfterLast('.').lowercase(Locale.US)
+            } else {
+                ""
+            }
+            return when (ext) {
                 "html", "htm" -> "text/html; charset=utf-8"
                 "css" -> "text/css; charset=utf-8"
                 "js", "mjs" -> "application/javascript; charset=utf-8"
@@ -323,5 +405,6 @@ class LocalWebPreviewServer {
                 "webm" -> "video/webm"
                 else -> "application/octet-stream"
             }
+        }
     }
 }

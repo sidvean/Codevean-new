@@ -1,7 +1,9 @@
 package com.example.core.data.workspace
 
+import com.example.core.data.remote.GitHubApiClient
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.ByteArrayInputStream
@@ -82,5 +84,23 @@ class Phase4PortabilityAndSyncTest {
         assertTrue(diff.hasChanges)
         assertTrue(2 in diff.modifiedLines || 2 in diff.addedLines)
         assertTrue(4 in diff.addedLines)
+    }
+
+    @Test
+    fun `GitHubApiClient distinguishes empty repository 409 from branch conflict`() {
+        assertTrue(GitHubApiClient.isEmptyRepositoryMessage("Git Repository is empty."))
+        assertTrue(GitHubApiClient.isEmptyRepositoryMessage("{\"message\":\"Git Repository is empty.\"}"))
+        assertFalse(GitHubApiClient.isEmptyRepositoryMessage("Update is not a fast forward"))
+    }
+
+    @Test
+    fun `GitSyncBaselineStore persists and loads initial branch HEAD SHA`() = runBlocking {
+        val wsDir = Files.createTempDirectory("codevean_baseline_sha").toFile()
+        try {
+            GitSyncBaselineStore.saveHeadSha(wsDir, "proj-1", "abc1234def5678")
+            assertEquals("abc1234def5678", GitSyncBaselineStore.loadHeadSha(wsDir, "proj-1"))
+        } finally {
+            wsDir.deleteRecursively()
+        }
     }
 }

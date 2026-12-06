@@ -168,26 +168,26 @@ fun CodeveanAppShell(
 
     LaunchedEffect(projectsUiState.snackbarMessage) {
         val message = projectsUiState.snackbarMessage ?: return@LaunchedEffect
-        snackbarHostState.showSnackbar(message)
         projectsViewModel.consumeSnackbar()
+        snackbarHostState.showSnackbar(message)
     }
 
     LaunchedEffect(weaveUiState.statusMessage) {
         val message = weaveUiState.statusMessage ?: return@LaunchedEffect
-        snackbarHostState.showSnackbar(message)
         weaveViewModel.consumeStatusMessage()
+        snackbarHostState.showSnackbar(message)
     }
 
     LaunchedEffect(coreUiState.statusMessage) {
         val message = coreUiState.statusMessage ?: return@LaunchedEffect
-        snackbarHostState.showSnackbar(message)
         coreViewModel.consumeStatusMessage()
+        snackbarHostState.showSnackbar(message)
     }
 
     LaunchedEffect(toolsUiState.statusMessage) {
         val message = toolsUiState.statusMessage ?: return@LaunchedEffect
-        snackbarHostState.showSnackbar(message)
         toolsViewModel.consumeStatusMessage()
+        snackbarHostState.showSnackbar(message)
     }
 
     LaunchedEffect(weaveUiState.activeTab?.relativePath, weaveUiState.activeFileDiagnostics) {
@@ -221,9 +221,12 @@ fun CodeveanAppShell(
             .background(colors.canvas)
     ) {
         val useNavigationRail = maxWidth >= 720.dp && !isFullScreenDiffRoute
+        val density = androidx.compose.ui.platform.LocalDensity.current
+        val isImeVisible = WindowInsets.ime.getBottom(density) > 0
+        val showBottomBar = !useNavigationRail && !isImeVisible && !isFullScreenDiffRoute
 
-        if (useNavigationRail) {
-            Row(modifier = Modifier.fillMaxSize()) {
+        Row(modifier = Modifier.fillMaxSize()) {
+            if (useNavigationRail) {
                 CodeveanSideRail(
                     activeTab = activeTab,
                     onTabSelected = navigateToTab
@@ -234,38 +237,16 @@ fun CodeveanAppShell(
                         .width(1.dp)
                         .background(colors.hairline)
                 )
-                Scaffold(
-                    modifier = Modifier.weight(1f),
-                    containerColor = colors.canvas,
-                    contentWindowInsets = WindowInsets.statusBars,
-                    snackbarHost = { CodeveanSnackbarHost(snackbarHostState) }
-                ) { innerPadding ->
-                    CodeveanNavHost(
-                        navController = navController,
-                        projectsViewModel = projectsViewModel,
-                        weaveViewModel = weaveViewModel,
-                        coreViewModel = coreViewModel,
-                        toolsViewModel = toolsViewModel,
-                        onNavigateToTab = navigateToTab,
-                        onShowSnackbar = showSnackbar,
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .padding(innerPadding)
-                            .consumeWindowInsets(innerPadding)
-                            .navigationBarsPadding()
-                    )
-                }
             }
-        } else {
-            val density = androidx.compose.ui.platform.LocalDensity.current
-            val isImeVisible = WindowInsets.ime.getBottom(density) > 0
             Scaffold(
-                modifier = Modifier.fillMaxSize(),
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxHeight(),
                 containerColor = colors.canvas,
                 contentWindowInsets = WindowInsets.statusBars,
                 snackbarHost = { CodeveanSnackbarHost(snackbarHostState) },
                 bottomBar = {
-                    if (!isImeVisible && !isFullScreenDiffRoute) {
+                    if (showBottomBar) {
                         CodeveanBottomNavigationBar(
                             activeTab = activeTab,
                             onTabSelected = navigateToTab
@@ -273,18 +254,23 @@ fun CodeveanAppShell(
                     }
                 }
             ) { innerPadding ->
+                val baseModifier = Modifier
+                    .fillMaxSize()
+                    .padding(innerPadding)
+                    .consumeWindowInsets(innerPadding)
                 CodeveanNavHost(
                     navController = navController,
                     projectsViewModel = projectsViewModel,
                     weaveViewModel = weaveViewModel,
                     coreViewModel = coreViewModel,
                     toolsViewModel = toolsViewModel,
+                    projectsUiState = projectsUiState,
+                    weaveUiState = weaveUiState,
+                    coreUiState = coreUiState,
+                    toolsUiState = toolsUiState,
                     onNavigateToTab = navigateToTab,
                     onShowSnackbar = showSnackbar,
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(innerPadding)
-                        .consumeWindowInsets(innerPadding)
+                    modifier = if (showBottomBar) baseModifier else baseModifier.navigationBarsPadding()
                 )
             }
         }
@@ -298,14 +284,14 @@ private fun CodeveanNavHost(
     weaveViewModel: WeaveViewModel,
     coreViewModel: CoreViewModel,
     toolsViewModel: ToolsViewModel,
+    projectsUiState: com.example.feature.projects.ProjectsUiState,
+    weaveUiState: com.example.feature.weave.WeaveUiState,
+    coreUiState: com.example.feature.core.CoreUiState,
+    toolsUiState: com.example.feature.tools.ToolsUiState,
     onNavigateToTab: (CodeveanTab) -> Unit,
     onShowSnackbar: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val projectsUiState by projectsViewModel.uiState.collectAsStateWithLifecycle()
-    val weaveUiState by weaveViewModel.uiState.collectAsStateWithLifecycle()
-    val coreUiState by coreViewModel.uiState.collectAsStateWithLifecycle()
-    val toolsUiState by toolsViewModel.uiState.collectAsStateWithLifecycle()
     val context = androidx.compose.ui.platform.LocalContext.current
     val coroutineScope = rememberCoroutineScope()
 
@@ -314,11 +300,13 @@ private fun CodeveanNavHost(
     ) { uri ->
         val project = projectsUiState.pendingExportProject
         if (uri != null && project != null) {
-            val stream = runCatching { context.contentResolver.openOutputStream(uri) }.getOrNull()
-            if (stream != null) {
-                projectsViewModel.exportWorkspaceToStream(project, stream)
-            } else {
-                projectsViewModel.clearPendingExport()
+            coroutineScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                val stream = runCatching { context.contentResolver.openOutputStream(uri) }.getOrNull()
+                if (stream != null) {
+                    projectsViewModel.exportWorkspaceToStream(project, stream)
+                } else {
+                    projectsViewModel.clearPendingExport()
+                }
             }
         } else {
             projectsViewModel.clearPendingExport()
@@ -329,17 +317,19 @@ private fun CodeveanNavHost(
         contract = androidx.activity.result.contract.ActivityResultContracts.OpenDocument()
     ) { uri ->
         if (uri != null) {
-            val stream = runCatching { context.contentResolver.openInputStream(uri) }.getOrNull()
-            if (stream != null) {
+            coroutineScope.launch(kotlinx.coroutines.Dispatchers.IO) {
                 val suggestedName = runCatching {
                     context.contentResolver.query(uri, null, null, null, null)?.use { cursor ->
                         val nameIdx = cursor.getColumnIndex(android.provider.OpenableColumns.DISPLAY_NAME)
                         if (nameIdx >= 0 && cursor.moveToFirst()) cursor.getString(nameIdx) else null
                     }
                 }.getOrNull() ?: uri.lastPathSegment?.substringAfterLast('/') ?: "Imported Project"
-                projectsViewModel.importWorkspaceFromZipStream(suggestedName, stream)
-            } else {
-                onShowSnackbar("Could not open selected ZIP file.")
+                val stream = runCatching { context.contentResolver.openInputStream(uri) }.getOrNull()
+                if (stream != null) {
+                    projectsViewModel.importWorkspaceFromZipStream(suggestedName, stream)
+                } else {
+                    onShowSnackbar("Could not open selected ZIP file.")
+                }
             }
         }
     }
@@ -408,13 +398,13 @@ private fun CodeveanNavHost(
                     projectsViewModel.dismissSheet()
                     toolsViewModel.refreshGitHubTokenState()
                     toolsViewModel.openGitHubTokenEditor()
-                    navController.navigate(ROUTE_TOOLS_GITHUB)
+                    navController.navigate(ROUTE_TOOLS_GITHUB) { launchSingleTop = true }
                 },
                 onSignOut = projectsViewModel::signOut,
                 onToggleFirebaseSync = projectsViewModel::setFirebaseSyncEnabled,
                 onOpenAppSettings = {
                     projectsViewModel.dismissSheet()
-                    navController.navigate(ROUTE_TOOLS_APP_SETTINGS)
+                    navController.navigate(ROUTE_TOOLS_APP_SETTINGS) { launchSingleTop = true }
                 },
                 onTemplateSelected = projectsViewModel::onTemplateSelected,
                 onCreateNameChanged = projectsViewModel::onCreateProjectNameChanged,
@@ -515,7 +505,7 @@ private fun CodeveanNavHost(
                     if (toolsUiState.github.hasGitHubToken) {
                         toolsViewModel.openCloudShell()
                     } else {
-                        navController.navigate(ROUTE_TOOLS_GITHUB)
+                        navController.navigate(ROUTE_TOOLS_GITHUB) { launchSingleTop = true }
                         onShowSnackbar("Sign in with GitHub or add a PAT to launch Codespaces Cloud Shell.")
                     }
                 },
@@ -563,7 +553,7 @@ private fun CodeveanNavHost(
                 onStopStreaming = coreViewModel::stopStreaming,
                 onQuickPromptClick = coreViewModel::sendQuickPrompt,
                 onNewChatClick = coreViewModel::startNewChat,
-                onOpenSplitView = { navController.navigate(ROUTE_CORE_SPLIT) },
+                onOpenSplitView = { navController.navigate(ROUTE_CORE_SPLIT) { launchSingleTop = true } },
                 onSelectThread = coreViewModel::selectThread,
                 onDrawerSearchChanged = coreViewModel::onDrawerSearchQueryChanged,
                 onOpenModelSheet = coreViewModel::openModelPermissionsSheet,
@@ -579,13 +569,13 @@ private fun CodeveanNavHost(
                 onToggleWriteInlineExpand = coreViewModel::toggleInlineDiffExpanded,
                 onOpenFullReviewEdit = { writeId ->
                     coreViewModel.openReviewForWriteGate(writeId)
-                    navController.navigate(ROUTE_CORE_REVIEW)
+                    navController.navigate(ROUTE_CORE_REVIEW) { launchSingleTop = true }
                 },
                 onAcceptWriteGate = { writeId -> coreViewModel.acceptWriteApproval(writeId) },
                 onRejectWriteGate = coreViewModel::rejectWriteApproval,
                 onExplainInLearnMode = { writeId ->
                     coreViewModel.openLearnModeForWriteGate(writeId)
-                    navController.navigate(ROUTE_CORE_LEARN)
+                    navController.navigate(ROUTE_CORE_LEARN) { launchSingleTop = true }
                 },
                 onDenyExecuteGate = coreViewModel::denyExecuteCommand,
                 onAllowSessionExecuteGate = { execId ->
@@ -604,7 +594,7 @@ private fun CodeveanNavHost(
                 onSelectGitHubRepo = coreViewModel::attachGitHubRepo,
                 onConnectGitHub = {
                     toolsViewModel.refreshGitHubTokenState()
-                    navController.navigate(ROUTE_TOOLS_GITHUB)
+                    navController.navigate(ROUTE_TOOLS_GITHUB) { launchSingleTop = true }
                 },
                 onRemoveAttachment = coreViewModel::removePendingAttachment,
                 onAttachmentStatus = coreViewModel::reportAttachmentStatus,
@@ -617,28 +607,33 @@ private fun CodeveanNavHost(
 
         composable(route = ROUTE_CORE_REVIEW) {
             val activeWriteGate = coreUiState.activeReviewWriteApproval
+            val popReviewSafely: () -> Unit = {
+                if (navController.currentDestination?.route == ROUTE_CORE_REVIEW) {
+                    navController.popBackStack()
+                }
+            }
             ReviewEditScreen(
                 writeApproval = activeWriteGate,
                 sideBySideOverride = coreUiState.isReviewSideBySideOverride,
                 onToggleDiffLayout = coreViewModel::toggleReviewDiffLayout,
-                onNavigateBack = { navController.popBackStack() },
+                onNavigateBack = popReviewSafely,
                 onAccept = { editedLines ->
                     val targetId = activeWriteGate?.id
                     if (targetId != null) {
                         coreViewModel.acceptWriteApproval(targetId, editedLines)
                     }
-                    navController.popBackStack()
+                    popReviewSafely()
                 },
                 onReject = {
                     val targetId = activeWriteGate?.id
                     if (targetId != null) {
                         coreViewModel.rejectWriteApproval(targetId)
                     }
-                    navController.popBackStack()
+                    popReviewSafely()
                 },
                 onExplainInLearnMode = {
                     coreViewModel.openLearnModeForWriteGate(activeWriteGate?.id)
-                    navController.navigate(ROUTE_CORE_LEARN)
+                    navController.navigate(ROUTE_CORE_LEARN) { launchSingleTop = true }
                 }
             )
         }
@@ -656,10 +651,14 @@ private fun CodeveanNavHost(
                 onToggleContextChip = coreViewModel::toggleContextChip,
                 onSendMessage = coreViewModel::sendMessage,
                 onStopStreaming = coreViewModel::stopStreaming,
-                onExpandCore = { navController.popBackStack() },
+                onExpandCore = {
+                    if (navController.currentDestination?.route == ROUTE_CORE_SPLIT) {
+                        navController.popBackStack()
+                    }
+                },
                 onReviewEdit = {
                     coreViewModel.openReviewForWriteGate(coreUiState.latestWriteApproval?.id)
-                    navController.navigate(ROUTE_CORE_REVIEW)
+                    navController.navigate(ROUTE_CORE_REVIEW) { launchSingleTop = true }
                 },
                 onDismissAttachmentSheet = coreViewModel::dismissAttachmentSheet,
                 onAttachCameraPhoto = { uri -> coreViewModel.attachImageUri(uri, fromCamera = true) },
@@ -669,7 +668,7 @@ private fun CodeveanNavHost(
                 onSelectGitHubRepo = coreViewModel::attachGitHubRepo,
                 onConnectGitHub = {
                     toolsViewModel.refreshGitHubTokenState()
-                    navController.navigate(ROUTE_TOOLS_GITHUB)
+                    navController.navigate(ROUTE_TOOLS_GITHUB) { launchSingleTop = true }
                 },
                 onRemoveAttachment = coreViewModel::removePendingAttachment,
                 onAttachmentStatus = coreViewModel::reportAttachmentStatus
@@ -691,7 +690,11 @@ private fun CodeveanNavHost(
                     }
                     navController.popBackStack(CodeveanTab.CORE.route, inclusive = false)
                 },
-                onClose = { navController.popBackStack() }
+                onClose = {
+                    if (navController.currentDestination?.route == ROUTE_CORE_LEARN) {
+                        navController.popBackStack()
+                    }
+                }
             )
         }
 
@@ -702,27 +705,27 @@ private fun CodeveanNavHost(
                 onOpenProjects = { onNavigateToTab(CodeveanTab.PROJECTS) },
                 onOpenAiBrain = {
                     toolsViewModel.refreshApiKeyState(fetchModelsIfKeyPresent = false)
-                    navController.navigate(ROUTE_TOOLS_AI_BRAIN)
+                    navController.navigate(ROUTE_TOOLS_AI_BRAIN) { launchSingleTop = true }
                 },
                 onOpenGitHubBuilds = {
                     toolsViewModel.refreshGitHubTokenState()
                     if (toolsUiState.github.hasGitHubToken) {
                         toolsViewModel.refreshGitHubData()
                     }
-                    navController.navigate(ROUTE_TOOLS_GITHUB)
+                    navController.navigate(ROUTE_TOOLS_GITHUB) { launchSingleTop = true }
                 },
                 onOpenExecutionRuntime = toolsViewModel::showRuntimeInfoSheet,
                 onDismissExecutionRuntime = toolsViewModel::dismissRuntimeInfoSheet,
                 onOpenCloudShell = toolsViewModel::openCloudShell,
                 onDismissCloudShell = toolsViewModel::dismissCloudShellSheet,
                 onStopCodespace = toolsViewModel::stopCodespace,
-                onOpenIssuesMilestones = { navController.navigate(ROUTE_TOOLS_ISSUES) },
+                onOpenIssuesMilestones = { navController.navigate(ROUTE_TOOLS_ISSUES) { launchSingleTop = true } },
                 onOpenAppSettings = {
                     toolsViewModel.refreshOfflineCacheSize()
-                    navController.navigate(ROUTE_TOOLS_APP_SETTINGS)
+                    navController.navigate(ROUTE_TOOLS_APP_SETTINGS) { launchSingleTop = true }
                 },
                 onOpenKeyboardAccessory = {
-                    navController.navigate(ROUTE_TOOLS_KEYBOARD_ACCESSORY)
+                    navController.navigate(ROUTE_TOOLS_KEYBOARD_ACCESSORY) { launchSingleTop = true }
                 }
             )
         }
@@ -806,7 +809,7 @@ private fun CodeveanNavHost(
                         val diff = toolsViewModel.buildDiffReviewForFile(modifiedItem)
                         if (diff != null) {
                             coreViewModel.openReviewForCustomDiff(diff)
-                            navController.navigate(ROUTE_CORE_REVIEW)
+                            navController.navigate(ROUTE_CORE_REVIEW) { launchSingleTop = true }
                         } else {
                             onShowSnackbar("Could not read ${modifiedItem.fileName} for diff view.")
                         }
@@ -865,7 +868,7 @@ private fun CodeveanNavHost(
                 onAutoSaveChanged = toolsViewModel::setAutoSave,
                 onThemeModeChanged = toolsViewModel::setThemeMode,
                 onOpenKeyboardAccessory = {
-                    navController.navigate(ROUTE_TOOLS_KEYBOARD_ACCESSORY)
+                    navController.navigate(ROUTE_TOOLS_KEYBOARD_ACCESSORY) { launchSingleTop = true }
                 },
                 onClearOfflineCache = toolsViewModel::clearOfflineEngineCache
             )

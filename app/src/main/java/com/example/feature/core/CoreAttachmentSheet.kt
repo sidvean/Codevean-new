@@ -5,6 +5,8 @@ import android.content.Context
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Matrix
+import android.media.ExifInterface
 import android.net.Uri
 import android.provider.OpenableColumns
 import android.util.Base64
@@ -85,6 +87,7 @@ import com.example.core.designsystem.InterFontFamily
 import com.example.core.designsystem.LocalCodeveanColors
 import com.example.core.designsystem.RedDotIndicator
 import com.example.core.designsystem.RobotoMonoFontFamily
+import com.example.core.util.suspendRunCatching
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
@@ -114,90 +117,145 @@ object CoreAttachmentProcessor {
         )
     }
 
+    fun cleanupTempCameraFile(context: Context, uri: Uri?) {
+        if (uri == null) return
+        runCatching {
+            val fileName = uri.lastPathSegment?.substringAfterLast('/') ?: return
+            if (!fileName.startsWith("core_capture_")) return
+            val cameraDir = File(context.cacheDir, "camera")
+            val candidate = File(cameraDir, fileName)
+            if (candidate.exists() && candidate.canonicalPath.startsWith(cameraDir.canonicalPath)) {
+                candidate.delete()
+            }
+        }
+    }
+
     suspend fun processImageUri(
         context: Context,
         uri: Uri,
         kind: CoreAttachmentKind
     ): Result<ComposerAttachment> = withContext(Dispatchers.IO) {
-        runCatching {
-            val resolver = context.contentResolver
-            val meta = queryUriMetadata(context, uri)
-            val displayName = meta.displayName
-                ?: if (kind == CoreAttachmentKind.CAMERA) "camera_photo.jpg" else "photo.jpg"
+        try {
+            suspendRunCatching {
+                val resolver = context.contentResolver
+                val meta = queryUriMetadata(context, uri)
+                val displayName = meta.displayName
+                    ?: if (kind == CoreAttachmentKind.CAMERA) "camera_photo.jpg" else "photo.jpg"
 
-            // First pass: inspect bounds without loading full bitmap into RAM
-            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-            resolver.openInputStream(uri)?.use { stream ->
-                BitmapFactory.decodeStream(stream, null, bounds)
-            } ?: error("Unable to open selected image.")
+                val exifOrientation = runCatching {
+                    resolver.openInputStream(uri)?.use { stream ->
+                        ExifInterface(stream).getAttributeInt(
+                            ExifInterface.TAG_ORIENTATION,
+                            ExifInterface.ORIENTATION_NORMAL
+                        )
+                    } ?: ExifInterface.ORIENTATION_NORMAL
+                }.getOrDefault(ExifInterface.ORIENTATION_NORMAL)
 
-            val srcW = bounds.outWidth
-            val srcH = bounds.outHeight
-            if (srcW <= 0 || srcH <= 0) {
-                error("Selected file is not a supported image.")
-            }
+                // First pass: inspect bounds without loading full bitmap into RAM
+                val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                resolver.openInputStream(uri)?.use { stream ->
+                    BitmapFactory.decodeStream(stream, null, bounds)
+                } ?: error("Unable to open selected image.")
 
-            var sampleSize = 1
-            while (max(srcW / sampleSize, srcH / sampleSize) > MAX_IMAGE_DIMENSION_PX * 2) {
-                sampleSize *= 2
-            }
-
-            val decoded = resolver.openInputStream(uri)?.use { stream ->
-                BitmapFactory.decodeStream(
-                    stream,
-                    null,
-                    BitmapFactory.Options().apply { inSampleSize = sampleSize }
-                )
-            } ?: error("Failed to decode image.")
-
-            val longest = max(decoded.width, decoded.height)
-            val scaled = if (longest > MAX_IMAGE_DIMENSION_PX) {
-                val ratio = MAX_IMAGE_DIMENSION_PX.toFloat() / longest.toFloat()
-                val targetW = (decoded.width * ratio).roundToInt().coerceAtLeast(1)
-                val targetH = (decoded.height * ratio).roundToInt().coerceAtLeast(1)
-                Bitmap.createScaledBitmap(decoded, targetW, targetH, true).also {
-                    if (it !== decoded) decoded.recycle()
+                val srcW = bounds.outWidth
+                val srcH = bounds.outHeight
+                if (srcW <= 0 || srcH <= 0) {
+                    error("Selected file is not a supported image.")
                 }
-            } else {
-                decoded
-            }
 
-            val jpegBytes = ByteArrayOutputStream().use { out ->
-                scaled.compress(Bitmap.CompressFormat.JPEG, 82, out)
-                out.toByteArray()
-            }
+                var sampleSize = 1
+                while (max(srcW / sampleSize, srcH / sampleSize) > MAX_IMAGE_DIMENSION_PX * 2) {
+                    sampleSize *= 2
+                }
 
-            val thumbRatio = THUMBNAIL_SIZE_PX.toFloat() / max(scaled.width, scaled.height).toFloat()
-            val thumbW = (scaled.width * thumbRatio).roundToInt().coerceAtLeast(1)
-            val thumbH = (scaled.height * thumbRatio).roundToInt().coerceAtLeast(1)
-            val thumbBitmap = Bitmap.createScaledBitmap(scaled, thumbW, thumbH, true)
-            if (thumbBitmap !== scaled) {
-                scaled.recycle()
-            }
+                val rawDecoded = resolver.openInputStream(uri)?.use { stream ->
+                    BitmapFactory.decodeStream(
+                        stream,
+                        null,
+                        BitmapFactory.Options().apply { inSampleSize = sampleSize }
+                    )
+                } ?: error("Failed to decode image.")
 
-            val encodedBase64 = Base64.encodeToString(jpegBytes, Base64.NO_WRAP)
-            ComposerAttachment(
-                id = "att_${UUID.randomUUID()}",
-                kind = kind,
-                displayName = displayName,
-                subtitle = formatByteSize(jpegBytes.size.toLong()),
-                mimeType = "image/jpeg",
-                inlineDataBase64 = encodedBase64,
-                inlineDataMimeType = "image/jpeg",
-                thumbnail = thumbBitmap.asImageBitmap()
-            )
+                val decoded = applyExifOrientation(rawDecoded, exifOrientation)
+
+                val longest = max(decoded.width, decoded.height)
+                val scaled = if (longest > MAX_IMAGE_DIMENSION_PX) {
+                    val ratio = MAX_IMAGE_DIMENSION_PX.toFloat() / longest.toFloat()
+                    val targetW = (decoded.width * ratio).roundToInt().coerceAtLeast(1)
+                    val targetH = (decoded.height * ratio).roundToInt().coerceAtLeast(1)
+                    Bitmap.createScaledBitmap(decoded, targetW, targetH, true).also {
+                        if (it !== decoded) decoded.recycle()
+                    }
+                } else {
+                    decoded
+                }
+
+                val jpegBytes = ByteArrayOutputStream().use { out ->
+                    scaled.compress(Bitmap.CompressFormat.JPEG, 82, out)
+                    out.toByteArray()
+                }
+
+                val thumbRatio = THUMBNAIL_SIZE_PX.toFloat() / max(scaled.width, scaled.height).toFloat()
+                val thumbW = (scaled.width * thumbRatio).roundToInt().coerceAtLeast(1)
+                val thumbH = (scaled.height * thumbRatio).roundToInt().coerceAtLeast(1)
+                val thumbBitmap = Bitmap.createScaledBitmap(scaled, thumbW, thumbH, true)
+                if (thumbBitmap !== scaled) {
+                    scaled.recycle()
+                }
+
+                val encodedBase64 = Base64.encodeToString(jpegBytes, Base64.NO_WRAP)
+                ComposerAttachment(
+                    id = "att_${UUID.randomUUID()}",
+                    kind = kind,
+                    displayName = displayName,
+                    subtitle = formatByteSize(jpegBytes.size.toLong()),
+                    mimeType = "image/jpeg",
+                    inlineDataBase64 = encodedBase64,
+                    inlineDataMimeType = "image/jpeg",
+                    thumbnail = thumbBitmap.asImageBitmap()
+                )
+            }
+        } finally {
+            if (kind == CoreAttachmentKind.CAMERA) {
+                cleanupTempCameraFile(context, uri)
+            }
         }
+    }
+
+    private fun applyExifOrientation(bitmap: Bitmap, orientation: Int): Bitmap {
+        val matrix = Matrix()
+        when (orientation) {
+            ExifInterface.ORIENTATION_ROTATE_90 -> matrix.postRotate(90f)
+            ExifInterface.ORIENTATION_ROTATE_180 -> matrix.postRotate(180f)
+            ExifInterface.ORIENTATION_ROTATE_270 -> matrix.postRotate(270f)
+            ExifInterface.ORIENTATION_FLIP_HORIZONTAL -> matrix.preScale(-1f, 1f)
+            ExifInterface.ORIENTATION_FLIP_VERTICAL -> matrix.preScale(1f, -1f)
+            ExifInterface.ORIENTATION_TRANSPOSE -> {
+                matrix.postRotate(90f)
+                matrix.preScale(-1f, 1f)
+            }
+            ExifInterface.ORIENTATION_TRANSVERSE -> {
+                matrix.postRotate(270f)
+                matrix.preScale(-1f, 1f)
+            }
+            else -> return bitmap
+        }
+        return runCatching {
+            Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, matrix, true).also {
+                if (it !== bitmap) bitmap.recycle()
+            }
+        }.getOrDefault(bitmap)
     }
 
     suspend fun processDocumentUri(
         context: Context,
         uri: Uri
     ): Result<ComposerAttachment> = withContext(Dispatchers.IO) {
-        runCatching {
+        suspendRunCatching {
             val resolver = context.contentResolver
             val mimeType = resolver.getType(uri) ?: guessMimeFromName(queryUriMetadata(context, uri).displayName)
             if (mimeType.startsWith("image/", ignoreCase = true)) {
-                return@runCatching processImageUri(context, uri, CoreAttachmentKind.FILE).getOrThrow()
+                return@suspendRunCatching processImageUri(context, uri, CoreAttachmentKind.FILE).getOrThrow()
             }
 
             val meta = queryUriMetadata(context, uri)
@@ -224,7 +282,7 @@ object CoreAttachmentProcessor {
 
             if (isPdf) {
                 val base64 = Base64.encodeToString(rawBytes, Base64.NO_WRAP)
-                return@runCatching ComposerAttachment(
+                return@suspendRunCatching ComposerAttachment(
                     id = "att_${UUID.randomUUID()}",
                     kind = CoreAttachmentKind.FILE,
                     displayName = displayName,
@@ -1062,6 +1120,8 @@ fun CoreAttachmentSheetHost(
         pendingCameraUriString = null
         if (saved && capturedUri != null) {
             onAttachCameraPhoto(capturedUri)
+        } else {
+            CoreAttachmentProcessor.cleanupTempCameraFile(context, capturedUri)
         }
     }
 

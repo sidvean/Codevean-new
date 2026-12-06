@@ -11,6 +11,7 @@ import com.example.core.data.remote.GitHubApiClient
 import com.example.core.data.remote.GitHubApiException
 import com.example.core.data.security.SecretVault
 import com.example.core.data.workspace.WorkspaceFileManager
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -19,6 +20,7 @@ import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.InputStream
 import java.io.OutputStream
 
@@ -95,7 +97,7 @@ class ProjectsViewModel(
                 projectsRepository.observeRecentProject(),
                 settingsRepository.settingsFlow
             ) { allProjects, recentProject, settings ->
-                Triple(allProjects, recentProject, settings.activeWorkspaceId)
+                Triple(allProjects, recentProject, settings)
             }
                 .catch { throwable ->
                     _uiState.update {
@@ -107,17 +109,23 @@ class ProjectsViewModel(
                         )
                     }
                 }
-                .collect { (allProjects, recentProject, savedActiveId) ->
+                .collect { (allProjects, recentProject, settings) ->
+                    val savedActiveId = settings.activeWorkspaceId
                     _uiState.update { current ->
                         val resolvedActiveId = savedActiveId
                             ?.takeIf { id -> allProjects.any { it.id == id } }
                             ?: recentProject?.id
                             ?: allProjects.firstOrNull()?.id
 
+                        val updatedAccount = current.account.copy(
+                            firebaseSyncEnabled = settings.firebaseSyncEnabled
+                        )
+
                         if (allProjects.isEmpty()) {
                             current.copy(
                                 loadState = ProjectsLoadState.Empty,
-                                activeWorkspaceId = null
+                                activeWorkspaceId = null,
+                                account = updatedAccount
                             )
                         } else {
                             current.copy(
@@ -125,7 +133,8 @@ class ProjectsViewModel(
                                     recentProject = recentProject ?: allProjects.first(),
                                     workspaces = allProjects
                                 ),
-                                activeWorkspaceId = resolvedActiveId
+                                activeWorkspaceId = resolvedActiveId,
+                                account = updatedAccount
                             )
                         }
                     }
@@ -204,7 +213,7 @@ class ProjectsViewModel(
 
     private fun refreshGitHubAccountStatus() {
         viewModelScope.launch {
-            val hasToken = secretVault.hasSecret(SecretVault.KEY_GITHUB_OAUTH_TOKEN)
+            val hasToken = secretVault.hasGitHubToken()
             if (!hasToken) {
                 _uiState.update { state ->
                     state.copy(
@@ -269,47 +278,68 @@ class ProjectsViewModel(
 
     fun signInWithGitHub(activity: Activity) {
         viewModelScope.launch {
-            authRepository.signInWithGitHub(activity).onSuccess {
-                refreshGitHubAccountStatus()
-                val handle = authRepository.authState.value.gitHubUsername
-                _uiState.update { state ->
-                    state.copy(
-                        snackbarMessage = if (!handle.isNullOrBlank()) {
-                            "Signed in as @$handle · Repos, Actions & Codespaces ready."
-                        } else {
-                            "Signed in with GitHub."
-                        }
-                    )
+            authRepository.signInWithGitHub(activity)
+                .onSuccess {
+                    refreshGitHubAccountStatus()
+                    val handle = authRepository.authState.value.gitHubUsername
+                    _uiState.update { state ->
+                        state.copy(
+                            snackbarMessage = if (!handle.isNullOrBlank()) {
+                                "Signed in as @$handle · Repos, Actions & Codespaces ready."
+                            } else {
+                                "Signed in with GitHub."
+                            }
+                        )
+                    }
                 }
-            }
+                .onFailure { err ->
+                    val msg = authRepository.authState.value.errorMessage
+                        ?: err.localizedMessage
+                        ?: "GitHub sign-in failed."
+                    _uiState.update { state -> state.copy(snackbarMessage = msg) }
+                }
         }
     }
 
     fun signInWithGoogle(activity: Activity) {
         viewModelScope.launch {
-            authRepository.signInWithGoogle(activity).onSuccess { signedIn ->
-                val label = signedIn.email ?: signedIn.displayName ?: "Google account"
-                _uiState.update { state ->
-                    state.copy(snackbarMessage = "Signed in as $label.")
+            authRepository.signInWithGoogle(activity)
+                .onSuccess { signedIn ->
+                    val label = signedIn.email ?: signedIn.displayName ?: "Google account"
+                    _uiState.update { state ->
+                        state.copy(snackbarMessage = "Signed in as $label.")
+                    }
                 }
-            }
+                .onFailure { err ->
+                    val msg = authRepository.authState.value.errorMessage
+                        ?: err.localizedMessage
+                        ?: "Google sign-in failed."
+                    _uiState.update { state -> state.copy(snackbarMessage = msg) }
+                }
         }
     }
 
     fun linkGitHubAccount(activity: Activity) {
         viewModelScope.launch {
-            authRepository.linkGitHubToCurrentAccount(activity).onSuccess { handle ->
-                refreshGitHubAccountStatus()
-                _uiState.update { state ->
-                    state.copy(
-                        snackbarMessage = if (!handle.isNullOrBlank()) {
-                            "Connected GitHub (@$handle) · Repos, Actions & Codespaces ready."
-                        } else {
-                            "GitHub account connected."
-                        }
-                    )
+            authRepository.linkGitHubToCurrentAccount(activity)
+                .onSuccess { handle ->
+                    refreshGitHubAccountStatus()
+                    _uiState.update { state ->
+                        state.copy(
+                            snackbarMessage = if (!handle.isNullOrBlank()) {
+                                "Connected GitHub (@$handle) · Repos, Actions & Codespaces ready."
+                            } else {
+                                "GitHub account connected."
+                            }
+                        )
+                    }
                 }
-            }
+                .onFailure { err ->
+                    val msg = authRepository.authState.value.errorMessage
+                        ?: err.localizedMessage
+                        ?: "Could not link GitHub account."
+                    _uiState.update { state -> state.copy(snackbarMessage = msg) }
+                }
         }
     }
 
@@ -326,18 +356,28 @@ class ProjectsViewModel(
 
     fun toggleGitHubConnection() {
         val hasToken = secretVault.hasGitHubToken()
-        _uiState.update { state ->
-            state.copy(
-                snackbarMessage = if (hasToken) {
-                    "Manage or revoke your GitHub credentials in Tools -> GitHub & builds."
-                } else {
-                    "Sign in with GitHub or add a Fine-Grained PAT in Tools -> GitHub & builds."
+        if (hasToken) {
+            viewModelScope.launch {
+                secretVault.clearGitHubToken()
+                authRepository.syncGitHubConnectionState()
+                refreshGitHubAccountStatus()
+                _uiState.update { state ->
+                    state.copy(snackbarMessage = "Disconnected GitHub token from Android Keystore.")
                 }
-            )
+            }
+        } else {
+            _uiState.update { state ->
+                state.copy(
+                    snackbarMessage = "Sign in with GitHub or add a Fine-Grained PAT in Tools -> GitHub & builds."
+                )
+            }
         }
     }
 
     fun setFirebaseSyncEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            settingsRepository.setFirebaseSyncEnabled(enabled)
+        }
         _uiState.update { state ->
             state.copy(
                 account = state.account.copy(firebaseSyncEnabled = enabled),
@@ -375,23 +415,35 @@ class ProjectsViewModel(
     }
 
     fun submitCreateLocalProject() {
-        val sheet = _uiState.value.activeSheet as? ProjectsSheetState.CreateLocalProject ?: return
-        if (sheet.isCreating) return
-        val name = sheet.projectName.trim()
-        if (name.isEmpty()) {
-            _uiState.update {
-                it.copy(activeSheet = sheet.copy(validationError = "Enter a project name."))
+        var nameToCreate: String? = null
+        var templateToCreate: LanguageTemplate? = null
+        _uiState.update { state ->
+            val currentSheet = state.activeSheet as? ProjectsSheetState.CreateLocalProject
+                ?: return@update state
+            if (currentSheet.isCreating) return@update state
+            val trimmed = currentSheet.projectName.trim()
+            if (trimmed.isEmpty()) {
+                return@update state.copy(
+                    activeSheet = currentSheet.copy(validationError = "Enter a project name.")
+                )
             }
-            return
+            nameToCreate = trimmed
+            templateToCreate = currentSheet.selectedTemplate
+            state.copy(
+                activeSheet = currentSheet.copy(
+                    isCreating = true,
+                    validationError = null
+                )
+            )
         }
-
-        _uiState.update { it.copy(activeSheet = sheet.copy(isCreating = true, validationError = null)) }
+        val name = nameToCreate ?: return
+        val selectedTemplate = templateToCreate ?: return
 
         viewModelScope.launch {
             runCatching {
                 val created = projectsRepository.createLocalProject(
                     name = name,
-                    template = sheet.selectedTemplate
+                    template = selectedTemplate
                 )
                 settingsRepository.setActiveWorkspaceId(created.id)
                 created
@@ -453,80 +505,106 @@ class ProjectsViewModel(
     }
 
     fun submitCloneRepository() {
-        val sheet = _uiState.value.activeSheet as? ProjectsSheetState.CloneGitHubRepo ?: return
-        if (sheet.isCloning) return
-
-        when (val validation = validateGitHubRepoInput(sheet.repositoryInput)) {
-            is GitHubUrlValidationResult.Invalid -> {
-                _uiState.update {
-                    it.copy(
-                        activeSheet = sheet.copy(
+        var validatedTarget: GitHubUrlValidationResult.Valid? = null
+        var branchToClone: String? = null
+        _uiState.update { state ->
+            val currentSheet = state.activeSheet as? ProjectsSheetState.CloneGitHubRepo
+                ?: return@update state
+            if (currentSheet.isCloning) return@update state
+            when (val validation = validateGitHubRepoInput(currentSheet.repositoryInput)) {
+                is GitHubUrlValidationResult.Invalid -> {
+                    state.copy(
+                        activeSheet = currentSheet.copy(
                             validationError = validation.reason,
                             infoMessage = null
                         )
                     )
                 }
-            }
-
-            is GitHubUrlValidationResult.Valid -> {
-                _uiState.update {
-                    it.copy(
-                        activeSheet = sheet.copy(
+                is GitHubUrlValidationResult.Valid -> {
+                    validatedTarget = validation
+                    branchToClone = currentSheet.selectedBranch
+                    state.copy(
+                        activeSheet = currentSheet.copy(
                             isCloning = true,
                             validationError = null,
-                            infoMessage = "Downloading ${validation.slug} (${sheet.selectedBranch}) from GitHub…"
+                            infoMessage = "Downloading ${validation.slug} (${currentSheet.selectedBranch}) from GitHub…"
                         )
                     )
                 }
-
-                viewModelScope.launch {
-                    val destDir = workspaceFileManager.allocateWorkspaceDirectory(validation.repo)
-                    val cloneResult = gitHubApiClient.downloadRepoZipball(
-                        owner = validation.owner,
-                        repo = validation.repo,
-                        branch = sheet.selectedBranch,
-                        destDir = destDir
-                    )
-
-                    cloneResult.fold(
-                        onSuccess = { extracted ->
-                            val template = LanguageTemplate.fromId(extracted.detectedTemplateHint)
-                            val project = projectsRepository.registerClonedGitHubProject(
-                                name = validation.repo,
-                                owner = validation.owner,
-                                repo = validation.repo,
-                                branch = sheet.selectedBranch,
-                                template = template,
-                                workspaceDir = destDir
-                            )
-                            settingsRepository.setActiveWorkspaceId(project.id)
-                            _uiState.update { state ->
-                                state.copy(
-                                    activeWorkspaceId = project.id,
-                                    activeSheet = ProjectsSheetState.None,
-                                    snackbarMessage = "Cloned ${validation.slug} (${extracted.filesExtracted} files)"
-                                )
-                            }
-                        },
-                        onFailure = { err ->
-                            runCatching { destDir.deleteRecursively() }
-                            val msg = (err as? GitHubApiException)?.userMessage
-                                ?: err.message
-                                ?: "Unable to clone repository from GitHub."
-                            _uiState.update { state ->
-                                val currentSheet = state.activeSheet as? ProjectsSheetState.CloneGitHubRepo
-                                state.copy(
-                                    activeSheet = currentSheet?.copy(
-                                        isCloning = false,
-                                        validationError = msg,
-                                        infoMessage = null
-                                    ) ?: ProjectsSheetState.None
-                                )
-                            }
-                        }
-                    )
-                }
             }
+        }
+        val validation = validatedTarget ?: return
+        val selectedBranch = branchToClone ?: return
+
+        viewModelScope.launch {
+            val destDir = withContext(Dispatchers.IO) {
+                workspaceFileManager.allocateWorkspaceDirectory(validation.repo)
+            }
+            val cloneResult = gitHubApiClient.downloadRepoZipball(
+                owner = validation.owner,
+                repo = validation.repo,
+                branch = selectedBranch,
+                destDir = destDir
+            )
+
+            cloneResult.fold(
+                onSuccess = { extracted ->
+                    runCatching {
+                        val template = LanguageTemplate.fromId(extracted.detectedTemplateHint)
+                        val project = projectsRepository.registerClonedGitHubProject(
+                            name = validation.repo,
+                            owner = validation.owner,
+                            repo = validation.repo,
+                            branch = selectedBranch,
+                            template = template,
+                            workspaceDir = destDir
+                        )
+                        settingsRepository.setActiveWorkspaceId(project.id)
+                        project
+                    }.onSuccess { project ->
+                        _uiState.update { state ->
+                            state.copy(
+                                activeWorkspaceId = project.id,
+                                activeSheet = ProjectsSheetState.None,
+                                snackbarMessage = "Cloned ${validation.slug} (${extracted.filesExtracted} files)"
+                            )
+                        }
+                    }.onFailure { err ->
+                        withContext(Dispatchers.IO) {
+                            runCatching { destDir.deleteRecursively() }
+                        }
+                        val msg = err.message ?: "Failed to register cloned workspace."
+                        _uiState.update { state ->
+                            val currentSheet = state.activeSheet as? ProjectsSheetState.CloneGitHubRepo
+                            state.copy(
+                                activeSheet = currentSheet?.copy(
+                                    isCloning = false,
+                                    validationError = msg,
+                                    infoMessage = null
+                                ) ?: ProjectsSheetState.None
+                            )
+                        }
+                    }
+                },
+                onFailure = { err ->
+                    withContext(Dispatchers.IO) {
+                        runCatching { destDir.deleteRecursively() }
+                    }
+                    val msg = (err as? GitHubApiException)?.userMessage
+                        ?: err.message
+                        ?: "Unable to clone repository from GitHub."
+                    _uiState.update { state ->
+                        val currentSheet = state.activeSheet as? ProjectsSheetState.CloneGitHubRepo
+                        state.copy(
+                            activeSheet = currentSheet?.copy(
+                                isCloning = false,
+                                validationError = msg,
+                                infoMessage = null
+                            ) ?: ProjectsSheetState.None
+                        )
+                    }
+                }
+            )
         }
     }
 
@@ -580,7 +658,11 @@ class ProjectsViewModel(
         _uiState.update { it.copy(pendingExportProject = null) }
         viewModelScope.launch {
             runCatching {
-                projectsRepository.exportProjectToZip(project, outputStream)
+                withContext(Dispatchers.IO) {
+                    outputStream.use { stream ->
+                        projectsRepository.exportProjectToZip(project, stream)
+                    }
+                }
             }.onSuccess { fileCount ->
                 _uiState.update {
                     it.copy(
