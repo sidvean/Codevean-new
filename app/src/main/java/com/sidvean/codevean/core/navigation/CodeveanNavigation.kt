@@ -380,7 +380,7 @@ private fun CodeveanNavHost(
                     if (activity != null) {
                         projectsViewModel.signInWithGitHub(activity)
                     } else {
-                        onShowSnackbar("Unable to launch GitHub sign-in from this window.")
+                        projectsViewModel.reportAuthError("Unable to launch GitHub sign-in from this window.")
                     }
                 },
                 onContinueWithGoogle = {
@@ -388,7 +388,7 @@ private fun CodeveanNavHost(
                     if (activity != null) {
                         projectsViewModel.signInWithGoogle(activity)
                     } else {
-                        onShowSnackbar("Unable to launch Google Sign-In from this window.")
+                        projectsViewModel.reportAuthError("Unable to launch Google Sign-In from this window.")
                     }
                 },
                 onLinkGitHubAccount = {
@@ -396,7 +396,7 @@ private fun CodeveanNavHost(
                     if (activity != null) {
                         projectsViewModel.linkGitHubAccount(activity)
                     } else {
-                        onShowSnackbar("Unable to launch GitHub account linking from this window.")
+                        projectsViewModel.reportAuthError("Unable to launch GitHub account linking from this window.")
                     }
                 },
                 onOpenGitHubPatFallback = {

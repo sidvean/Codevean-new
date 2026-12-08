@@ -294,9 +294,14 @@ class ProjectsViewModel(
                 }
                 .onFailure { err ->
                     val msg = authRepository.authState.value.errorMessage
-                        ?: err.localizedMessage
+                        ?: err.localizedMessage?.takeIf { it.isNotBlank() }
                         ?: "GitHub sign-in failed."
-                    _uiState.update { state -> state.copy(snackbarMessage = msg) }
+                    _uiState.update { state ->
+                        state.copy(
+                            account = state.account.copy(authErrorMessage = msg),
+                            snackbarMessage = msg
+                        )
+                    }
                 }
         }
     }
@@ -312,9 +317,14 @@ class ProjectsViewModel(
                 }
                 .onFailure { err ->
                     val msg = authRepository.authState.value.errorMessage
-                        ?: err.localizedMessage
+                        ?: err.localizedMessage?.takeIf { it.isNotBlank() }
                         ?: "Google sign-in failed."
-                    _uiState.update { state -> state.copy(snackbarMessage = msg) }
+                    _uiState.update { state ->
+                        state.copy(
+                            account = state.account.copy(authErrorMessage = msg),
+                            snackbarMessage = msg
+                        )
+                    }
                 }
         }
     }
@@ -336,10 +346,25 @@ class ProjectsViewModel(
                 }
                 .onFailure { err ->
                     val msg = authRepository.authState.value.errorMessage
-                        ?: err.localizedMessage
+                        ?: err.localizedMessage?.takeIf { it.isNotBlank() }
                         ?: "Could not link GitHub account."
-                    _uiState.update { state -> state.copy(snackbarMessage = msg) }
+                    _uiState.update { state ->
+                        state.copy(
+                            account = state.account.copy(authErrorMessage = msg),
+                            snackbarMessage = msg
+                        )
+                    }
                 }
+        }
+    }
+
+    fun reportAuthError(message: String) {
+        authRepository.reportError(message)
+        _uiState.update { state ->
+            state.copy(
+                account = state.account.copy(authErrorMessage = message),
+                snackbarMessage = message
+            )
         }
     }
 

@@ -206,15 +206,25 @@ class AuthRepository(
                 )
                 if (recovered == null) {
                     val decision = mapFirebaseAuthError(e, providerLabel = "GitHub")
-                    _authState.update { it.copy(isBusy = false, errorMessage = decision.userMessage) }
+                    _authState.update {
+                        it.copy(
+                            isBusy = false,
+                            errorMessage = decision.userMessage ?: GITHUB_CANCELED_DIAGNOSTIC_MESSAGE
+                        )
+                    }
                 }
             } catch (e: CancellationException) {
                 _authState.update { it.copy(isBusy = false) }
                 throw e
             } catch (e: Exception) {
                 val decision = mapFirebaseAuthError(e, providerLabel = "GitHub")
-                Log.w(TAG, "Pending GitHub OAuth did not complete: ${e::class.java.simpleName}")
-                _authState.update { it.copy(isBusy = false, errorMessage = decision.userMessage) }
+                Log.w(TAG, "Pending GitHub OAuth did not complete: ${e::class.java.simpleName}: ${e.message}")
+                _authState.update {
+                    it.copy(
+                        isBusy = false,
+                        errorMessage = decision.userMessage ?: GITHUB_CANCELED_DIAGNOSTIC_MESSAGE
+                    )
+                }
             } finally {
                 isGitHubOAuthInFlight = false
             }
@@ -238,14 +248,14 @@ class AuthRepository(
             _authState.update { it.copy(isBusy = true, errorMessage = null) }
             try {
                 val provider = buildGitHubProvider()
-                val pending = auth.pendingAuthResult
                 val currentUser = auth.currentUser
-                val authResult = when {
-                    pending != null -> pending.awaitResult()
-                    currentUser != null && currentUser.providerData.any { it.providerId == GOOGLE_PROVIDER_ID } ->
-                        currentUser.startActivityForLinkWithProvider(activity, provider).awaitResult()
-                    else ->
-                        auth.startActivityForSignInWithProvider(activity, provider).awaitResult()
+                val authResult = if (
+                    currentUser != null &&
+                    currentUser.providerData.any { it.providerId == GOOGLE_PROVIDER_ID }
+                ) {
+                    currentUser.startActivityForLinkWithProvider(activity, provider).awaitResult()
+                } else {
+                    auth.startActivityForSignInWithProvider(activity, provider).awaitResult()
                 }
 
                 val signedIn = completeGitHubAuthSuccess(
@@ -272,7 +282,7 @@ class AuthRepository(
                     _authState.update {
                         it.copy(
                             isBusy = false,
-                            errorMessage = if (decision.isCancellation) null else decision.userMessage
+                            errorMessage = decision.userMessage ?: GITHUB_CANCELED_DIAGNOSTIC_MESSAGE
                         )
                     }
                     Result.failure(e)
@@ -282,11 +292,11 @@ class AuthRepository(
                 throw e
             } catch (e: Exception) {
                 val decision = mapFirebaseAuthError(e, providerLabel = "GitHub")
-                Log.w(TAG, "GitHub sign-in did not complete: ${e::class.java.simpleName}")
+                Log.w(TAG, "GitHub sign-in did not complete: ${e::class.java.simpleName}: ${e.message}")
                 _authState.update {
                     it.copy(
                         isBusy = false,
-                        errorMessage = if (decision.isCancellation) null else decision.userMessage
+                        errorMessage = decision.userMessage ?: GITHUB_CANCELED_DIAGNOSTIC_MESSAGE
                     )
                 }
                 Result.failure(e)
@@ -410,11 +420,11 @@ class AuthRepository(
                 throw e
             } catch (e: Exception) {
                 val decision = mapGoogleCredentialError(e)
-                Log.w(TAG, "Google sign-in did not complete: ${e::class.java.simpleName}")
+                Log.w(TAG, "Google sign-in did not complete: ${e::class.java.simpleName}: ${e.message}")
                 _authState.update {
                     it.copy(
                         isBusy = false,
-                        errorMessage = if (decision.isCancellation) null else decision.userMessage
+                        errorMessage = decision.userMessage ?: GOOGLE_CANCELED_DIAGNOSTIC_MESSAGE
                     )
                 }
                 Result.failure(e)
@@ -438,12 +448,7 @@ class AuthRepository(
             _authState.update { it.copy(isBusy = true, errorMessage = null) }
             try {
                 val provider = buildGitHubProvider()
-                val pending = auth.pendingAuthResult
-                val authResult = if (pending != null) {
-                    pending.awaitResult()
-                } else {
-                    currentUser.startActivityForLinkWithProvider(activity, provider).awaitResult()
-                }
+                val authResult = currentUser.startActivityForLinkWithProvider(activity, provider).awaitResult()
 
                 completeGitHubAuthSuccess(
                     auth = auth,
@@ -471,11 +476,11 @@ class AuthRepository(
                 throw e
             } catch (e: Exception) {
                 val decision = mapFirebaseAuthError(e, providerLabel = "GitHub")
-                Log.w(TAG, "GitHub link failed: ${e::class.java.simpleName}")
+                Log.w(TAG, "GitHub link failed: ${e::class.java.simpleName}: ${e.message}")
                 _authState.update {
                     it.copy(
                         isBusy = false,
-                        errorMessage = if (decision.isCancellation) null else decision.userMessage
+                        errorMessage = decision.userMessage ?: GITHUB_CANCELED_DIAGNOSTIC_MESSAGE
                     )
                 }
                 Result.failure(e)
@@ -688,6 +693,10 @@ class AuthRepository(
         _authState.update { it.copy(errorMessage = null) }
     }
 
+    fun reportError(message: String) {
+        _authState.update { it.copy(isBusy = false, errorMessage = message) }
+    }
+
     private fun buildGitHubProvider(): OAuthProvider =
         OAuthProvider.newBuilder(GITHUB_PROVIDER_ID)
             .setScopes(listOf("read:user", "user:email", "repo", "workflow", "codespace"))
@@ -751,6 +760,10 @@ class AuthRepository(
         private const val GOOGLE_PROVIDER_ID = "google.com"
         internal const val GITHUB_SESSION_UID = "github_session"
         private const val GOOGLE_CLIENT_ID_SUFFIX = ".apps.googleusercontent.com"
+        internal const val GOOGLE_CANCELED_DIAGNOSTIC_MESSAGE =
+            "Google Sign-In did not complete. If it closed right after tapping an account, verify this APK's SHA-1/SHA-256 fingerprint and Web Client ID in Firebase Console for com.sidvean.codevean."
+        internal const val GITHUB_CANCELED_DIAGNOSTIC_MESSAGE =
+            "GitHub sign-in did not complete. Ensure a browser/Custom Tabs app is enabled and verify GitHub OAuth + SHA-1/SHA-256 in Firebase Console for com.sidvean.codevean."
 
         /**
          * Prefers the `default_web_client_id` auto-generated from `google-services.json`
@@ -776,6 +789,17 @@ class AuthRepository(
 
         internal fun mapGoogleCredentialError(error: Exception): AuthErrorDecision {
             if (error is GetCredentialCancellationException) {
+                val raw = "${error.errorMessage?.toString().orEmpty()} ${error.message.orEmpty()}".trim()
+                if (looksLikeDeveloperConsoleMismatch(raw)) {
+                    return AuthErrorDecision(
+                        userMessage = "Google Sign-In configuration mismatch. Verify this APK's SHA-1/SHA-256 fingerprint and Web Client ID in Firebase Console for com.sidvean.codevean."
+                    )
+                }
+                if (raw.contains("network", ignoreCase = true) || raw.contains("offline", ignoreCase = true)) {
+                    return AuthErrorDecision(
+                        userMessage = "You appear to be offline. Local workspaces still work — reconnect to sign in with Google."
+                    )
+                }
                 return AuthErrorDecision(userMessage = null, isCancellation = true)
             }
             if (error is GetCredentialProviderConfigurationException) {
@@ -807,9 +831,6 @@ class AuthRepository(
             }
             if (error is GetCredentialException) {
                 val raw = "${error.errorMessage?.toString().orEmpty()} ${error.message.orEmpty()}".trim()
-                if (raw.contains("cancel", ignoreCase = true)) {
-                    return AuthErrorDecision(userMessage = null, isCancellation = true)
-                }
                 if (looksLikeDeveloperConsoleMismatch(raw)) {
                     return AuthErrorDecision(
                         userMessage = "Google Sign-In configuration mismatch. Verify this APK's SHA-1/SHA-256 fingerprint and Web Client ID in Firebase Console for com.sidvean.codevean."
@@ -819,6 +840,9 @@ class AuthRepository(
                     return AuthErrorDecision(
                         userMessage = "You appear to be offline. Local workspaces still work — reconnect to sign in with Google."
                     )
+                }
+                if (looksLikePureUserCancellation(raw)) {
+                    return AuthErrorDecision(userMessage = null, isCancellation = true)
                 }
                 val cleanDetail = error.errorMessage?.toString()?.takeIf { it.isNotBlank() }
                     ?: error.localizedMessage?.takeIf { it.isNotBlank() }
@@ -831,6 +855,9 @@ class AuthRepository(
         }
 
         internal fun mapFirebaseAuthError(error: Exception, providerLabel: String): AuthErrorDecision {
+            if (error is AuthTaskCanceledException) {
+                return AuthErrorDecision(userMessage = null, isCancellation = true)
+            }
             if (error is FirebaseNetworkException) {
                 return AuthErrorDecision(
                     userMessage = "You appear to be offline. Local workspaces still work — reconnect to sign in with $providerLabel."
@@ -852,7 +879,7 @@ class AuthRepository(
                 )
             }
             val msg = error.localizedMessage.orEmpty()
-            if (msg.contains("cancel", ignoreCase = true)) {
+            if (looksLikePureUserCancellation(msg)) {
                 return AuthErrorDecision(userMessage = null, isCancellation = true)
             }
             return AuthErrorDecision(
@@ -902,28 +929,47 @@ class AuthRepository(
             )
             else -> AuthErrorDecision(
                 userMessage = fallbackMessage?.takeIf { it.isNotBlank() }
-                    ?: "$providerLabel sign-in failed. Local workspaces remain available offline."
+                    ?: "$providerLabel sign-in failed ($errorCode). Local workspaces remain available offline."
             )
         }
 
         private fun looksLikeDeveloperConsoleMismatch(raw: String): Boolean {
             val lower = raw.lowercase()
             return lower.contains("28444") ||
+                lower.contains("12500") ||
                 lower.contains("developer console") ||
                 lower.contains("developer_error") ||
+                lower.contains("[10]") ||
+                lower.contains("[16]") ||
                 lower.contains("reauth failed") ||
                 lower.contains("caller not whitelisted") ||
+                lower.contains("cannot find a matching credential") ||
                 lower.contains("sha-1") ||
+                lower.contains("sha1") ||
+                lower.contains("sha-256") ||
                 lower.contains("misconfigured")
+        }
+
+        private fun looksLikePureUserCancellation(raw: String): Boolean {
+            val lower = raw.lowercase()
+            return lower.contains("user cancel") ||
+                lower.contains("user_canceled") ||
+                lower.contains("cancelled by user") ||
+                lower.contains("canceled by user") ||
+                lower.contains("cancelled by the user") ||
+                lower.contains("canceled by the user") ||
+                lower.contains("user dismissed")
         }
     }
 }
+
+internal class AuthTaskCanceledException(message: String) : Exception(message)
 
 internal suspend fun <T> Task<T>.awaitResult(): T {
     if (isComplete) {
         val e = exception
         return if (e == null) {
-            if (isCanceled) throw CancellationException("Task $this was cancelled.")
+            if (isCanceled) throw AuthTaskCanceledException("Firebase auth task was canceled before completing.")
             result
         } else {
             throw e
@@ -937,7 +983,11 @@ internal suspend fun <T> Task<T>.awaitResult(): T {
             if (cont.isActive) cont.resumeWithException(exception)
         }
         addOnCanceledListener {
-            if (cont.isActive) cont.cancel()
+            if (cont.isActive) {
+                cont.resumeWithException(
+                    AuthTaskCanceledException("Firebase auth task was canceled before completing.")
+                )
+            }
         }
     }
 }

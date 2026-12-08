@@ -1,6 +1,5 @@
 <resources>
     <string name="app_name">Codevean</string>
-    <string name="default_web_client_id"></string>
 
     <!-- Bottom Navigation -->
     <string name="nav_projects">Projects</string>

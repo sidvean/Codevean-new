@@ -10,6 +10,8 @@ import com.google.android.libraries.identity.googleid.GoogleIdTokenParsingExcept
 import com.google.firebase.FirebaseNetworkException
 import com.google.firebase.auth.FirebaseAuthException
 import com.google.firebase.auth.FirebaseAuthUserCollisionException
+import com.google.android.gms.tasks.Tasks
+import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -20,7 +22,7 @@ import org.junit.Test
 class AuthRepositoryTest {
 
     @Test
-    fun `application id remains locked to com aistudio codevean xkmrzt`() {
+    fun `application id is com sidvean codevean`() {
         assertEquals("com.sidvean.codevean", BuildConfig.APPLICATION_ID)
     }
 
@@ -159,5 +161,42 @@ class AuthRepositoryTest {
             providerLabel = "Google"
         )
         assertTrue(networkDecision.userMessage.orEmpty().contains("Network error"))
+    }
+
+    @Test
+    fun `cancellation exception carrying sha1 or mismatch details is never silently swallowed`() {
+        val decision = AuthRepository.mapGoogleCredentialError(
+            GetCredentialCancellationException("Canceled: [28444] Developer console is not set up correctly.")
+        )
+        assertFalse(decision.isCancellation)
+        assertTrue(decision.userMessage.orEmpty().contains("SHA-1/SHA-256"))
+        assertTrue(decision.userMessage.orEmpty().contains("com.sidvean.codevean"))
+    }
+
+    @Test
+    fun `custom credential exception containing cancel and error 16 reports config mismatch`() {
+        val decision = AuthRepository.mapGoogleCredentialError(
+            GetCredentialCustomException(
+                type = "android.credentials.GetCredentialException.TYPE_UNKNOWN",
+                errorMessage = "Request canceled: [16] Cannot find a matching credential."
+            )
+        )
+        assertFalse(decision.isCancellation)
+        assertTrue(decision.userMessage.orEmpty().contains("SHA-1/SHA-256"))
+    }
+
+    @Test
+    fun `canceled GMS task throws AuthTaskCanceledException rather than coroutine CancellationException`() = runTest {
+        val canceledTask = Tasks.forCanceled<String>()
+        var caught: Throwable? = null
+        try {
+            canceledTask.awaitResult()
+        } catch (t: Throwable) {
+            caught = t
+        }
+        assertTrue(caught is AuthTaskCanceledException)
+        val decision = AuthRepository.mapFirebaseAuthError(caught as Exception, providerLabel = "GitHub")
+        assertTrue(decision.isCancellation)
+        assertNull(decision.userMessage)
     }
 }

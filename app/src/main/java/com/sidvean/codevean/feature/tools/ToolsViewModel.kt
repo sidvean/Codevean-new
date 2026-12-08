@@ -1113,41 +1113,48 @@ class ToolsViewModel(
                     )
                 )
             }
-            val currentMode = authRepository.authState.value.mode
-            val result: Result<Any?> = if (
-                currentMode is AuthMode.SignedIn &&
-                currentMode.primaryProvider == AuthProvider.GOOGLE
-            ) {
-                authRepository.linkGitHubToCurrentAccount(activity)
-            } else {
-                authRepository.signInWithGitHub(activity)
-            }
+            try {
+                val currentMode = authRepository.authState.value.mode
+                val result: Result<Any?> = if (
+                    currentMode is AuthMode.SignedIn &&
+                    currentMode.primaryProvider == AuthProvider.GOOGLE
+                ) {
+                    authRepository.linkGitHubToCurrentAccount(activity)
+                } else {
+                    authRepository.signInWithGitHub(activity)
+                }
 
-            result.onSuccess {
-                _uiState.update { state ->
-                    state.copy(
-                        github = state.github.copy(
-                            isReconnectingAuth = false,
-                            isAuthExpired = false,
-                            errorBanner = null
-                        ),
-                        statusMessage = "GitHub reconnected."
-                    )
-                }
-                refreshGitHubTokenState()
-                refreshGitHubData()
-            }.onFailure { err ->
-                val message = authRepository.authState.value.errorMessage
-                    ?: err.localizedMessage
-                    ?: "Could not reconnect GitHub. You can also update your Fine-Grained PAT below."
-                _uiState.update { state ->
-                    state.copy(
-                        github = state.github.copy(
-                            isReconnectingAuth = false,
-                            errorBanner = message
+                result.onSuccess {
+                    _uiState.update { state ->
+                        state.copy(
+                            github = state.github.copy(
+                                isReconnectingAuth = false,
+                                isAuthExpired = false,
+                                errorBanner = null
+                            ),
+                            statusMessage = "GitHub reconnected."
                         )
-                    )
+                    }
+                    refreshGitHubTokenState()
+                    refreshGitHubData()
+                }.onFailure { err ->
+                    val message = authRepository.authState.value.errorMessage
+                        ?: err.localizedMessage?.takeIf { it.isNotBlank() }
+                        ?: "Could not reconnect GitHub. You can also update your Fine-Grained PAT below."
+                    _uiState.update { state ->
+                        state.copy(
+                            github = state.github.copy(
+                                isReconnectingAuth = false,
+                                errorBanner = message
+                            )
+                        )
+                    }
                 }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                _uiState.update { state ->
+                    state.copy(github = state.github.copy(isReconnectingAuth = false))
+                }
+                throw e
             }
         }
     }

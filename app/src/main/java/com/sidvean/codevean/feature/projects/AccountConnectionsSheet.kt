@@ -163,7 +163,7 @@ fun AccountConnectionsSheet(
                 )
             }
 
-            // Inline error callout (collision, missing Firebase config, offline error)
+            // Inline error callout (collision, missing Firebase config, SHA-1/OAuth diagnostic, offline error)
             if (!accountState.authErrorMessage.isNullOrBlank()) {
                 Spacer(modifier = Modifier.height(12.dp))
                 Column(
@@ -171,17 +171,20 @@ fun AccountConnectionsSheet(
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(10.dp))
                         .background(colors.canvas)
-                        .border(1.dp, colors.hairline, RoundedCornerShape(10.dp))
+                        .border(1.dp, colors.error.copy(alpha = 0.65f), RoundedCornerShape(10.dp))
                         .padding(12.dp)
                         .testTag("account_auth_error_banner")
                 ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        RedDotIndicator(size = 6.dp)
+                    Row(verticalAlignment = Alignment.Top) {
+                        RedDotIndicator(
+                            size = 6.dp,
+                            modifier = Modifier.padding(top = 5.dp)
+                        )
                         Spacer(modifier = Modifier.width(8.dp))
                         Text(
                             text = accountState.authErrorMessage,
                             style = MaterialTheme.typography.bodySmall,
-                            color = colors.textSecondary
+                            color = colors.textPrimary
                         )
                     }
                 }
