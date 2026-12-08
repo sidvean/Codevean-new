@@ -1,0 +1,318 @@
+package com.sidvean.codevean.feature.core
+
+import androidx.compose.ui.graphics.ImageBitmap
+import com.sidvean.codevean.core.data.preferences.CorePermissionMode
+import com.sidvean.codevean.core.data.remote.AiProvider
+import com.sidvean.codevean.core.data.remote.GitHubRepoDto
+import com.sidvean.codevean.core.data.workspace.WorkspaceCheckpointItem
+
+/**
+ * Dynamic Gemini model descriptor populated from `GET /v1beta/models` (filtered for `generateContent`),
+ * with sensible fallback defaults when offline or before a BYOK key is saved.
+ */
+data class CoreModelOption(
+    val id: String,
+    val displayName: String,
+    val contextWindowTokens: Int = 128_000,
+    val description: String = ""
+) {
+    companion object {
+        val FALLBACK_MODELS: List<CoreModelOption> = listOf(
+            CoreModelOption(
+                id = "gemini-2.5-pro",
+                displayName = "Gemini 2.5 Pro",
+                contextWindowTokens = 1_048_576,
+                description = "Deep reasoning and multi-file refactoring"
+            ),
+            CoreModelOption(
+                id = "gemini-2.5-flash",
+                displayName = "Gemini 2.5 Flash",
+                contextWindowTokens = 1_048_576,
+                description = "Fast streaming responses and tool calling"
+            ),
+            CoreModelOption(
+                id = "gemini-2.0-flash",
+                displayName = "Gemini 2.0 Flash",
+                contextWindowTokens = 1_048_576,
+                description = "Low-latency coding assistant"
+            )
+        )
+
+        val DEFAULT: CoreModelOption = FALLBACK_MODELS[1]
+    }
+}
+
+enum class ThreadGroup {
+    TODAY,
+    PAST_7_DAYS
+}
+
+enum class CoreMessageRole {
+    USER,
+    ASSISTANT
+}
+
+enum class DiffLineKind {
+    CONTEXT,
+    ADDED,
+    REMOVED
+}
+
+data class DiffLine(
+    val kind: DiffLineKind,
+    val text: String,
+    val oldLineNumber: Int? = null,
+    val newLineNumber: Int? = null
+)
+
+enum class WriteGateStatus {
+    PENDING,
+    ACCEPTED,
+    REJECTED,
+    CONFLICT
+}
+
+enum class ExecuteGateStatus {
+    PENDING,
+    RUNNING,
+    RAN_ONCE,
+    ALLOWED_FOR_SESSION,
+    DENIED
+}
+
+data class ReadStatusCardData(
+    val summary: String = "No files changed",
+    val inspectedPaths: List<String>
+)
+
+data class WriteApprovalData(
+    val id: String,
+    val filePath: String,
+    val fileName: String,
+    val shortSummary: String,
+    val hunkLabel: String = "Hunk 1 of 1",
+    val beforeLines: List<String>,
+    val proposedLines: List<String>,
+    val unifiedLines: List<DiffLine>,
+    val originalContent: String = "",
+    val proposedContent: String = "",
+    val originalHash: String = "",
+    val originalFileExisted: Boolean = true,
+    val explanation: String = "",
+    val status: WriteGateStatus = WriteGateStatus.PENDING,
+    val conflictMessage: String? = null,
+    val isExpandedInline: Boolean = false
+)
+
+data class ExecuteApprovalData(
+    val id: String,
+    val command: String,
+    val workingDirectoryLabel: String,
+    val safetyNote: String,
+    val status: ExecuteGateStatus = ExecuteGateStatus.PENDING,
+    val commandOutput: String? = null
+)
+
+sealed interface AgentTraceStep {
+    data class ReadFile(val path: String, val lineCount: Int) : AgentTraceStep
+    data class ListFiles(val path: String, val count: Int) : AgentTraceStep
+    data class ProposedEdit(
+        val path: String,
+        val added: Int,
+        val removed: Int,
+        val applied: Boolean = true
+    ) : AgentTraceStep
+    data class ExecutedCommand(val cmd: String, val success: Boolean) : AgentTraceStep
+    data class SearchedFiles(val query: String, val matchCount: Int) : AgentTraceStep
+    data class FileOperation(
+        val actionLabel: String,
+        val path: String,
+        val success: Boolean = true
+    ) : AgentTraceStep
+}
+
+data class CoreMessage(
+    val id: String,
+    val role: CoreMessageRole,
+    val text: String,
+    val timestampLabel: String = "now",
+    val attachedContexts: List<String> = emptyList(),
+    val thoughtText: String = "",
+    val thinkingDurationMs: Long = 0L,
+    val isThinking: Boolean = false,
+    val traceSteps: List<AgentTraceStep> = emptyList(),
+    val readStatus: ReadStatusCardData? = null,
+    val writeApproval: WriteApprovalData? = null,
+    val executeApproval: ExecuteApprovalData? = null,
+    val isStreaming: Boolean = false
+)
+
+data class CoreThread(
+    val id: String,
+    val title: String,
+    val subtitle: String,
+    val group: ThreadGroup,
+    val tokenCount: Int,
+    val modelId: String = CoreModelOption.DEFAULT.id,
+    val updatedAtMs: Long = 0L,
+    val messages: List<CoreMessage> = emptyList()
+)
+
+data class LearnStep(
+    val index: Int,
+    val label: String,
+    val title: String,
+    val explanation: String,
+    val diffLines: List<DiffLine> = emptyList(),
+    val checkpointQuiz: QuizSpec? = null
+)
+
+data class LearnWalkthroughState(
+    val sourceWriteGateId: String? = null,
+    val isPauseEnabled: Boolean = true,
+    val currentStepIndex: Int = 0,
+    val steps: List<LearnStep> = emptyList()
+)
+
+enum class ComposerContextChip(val tag: String) {
+    FILE("@file"),
+    FOLDER("@folder"),
+    TERMINAL("@terminal")
+}
+
+enum class CoreAttachmentKind {
+    CAMERA,
+    PHOTO,
+    FILE,
+    GITHUB_REPO
+}
+
+data class ComposerAttachment(
+    val id: String,
+    val kind: CoreAttachmentKind,
+    val displayName: String,
+    val subtitle: String? = null,
+    val mimeType: String? = null,
+    val textContent: String? = null,
+    val inlineDataBase64: String? = null,
+    val inlineDataMimeType: String? = null,
+    val thumbnail: ImageBitmap? = null
+) {
+    val badgeTag: String
+        get() = when (kind) {
+            CoreAttachmentKind.CAMERA -> "camera:$displayName"
+            CoreAttachmentKind.PHOTO -> "photo:$displayName"
+            CoreAttachmentKind.FILE -> "file:$displayName"
+            CoreAttachmentKind.GITHUB_REPO -> "repo:$displayName"
+        }
+}
+
+data class CoreInlineError(
+    val title: String,
+    val message: String,
+    val isKeyIssue: Boolean = false
+)
+
+sealed interface CoreScreenState {
+    data object Loading : CoreScreenState
+    data object Empty : CoreScreenState
+    data object Content : CoreScreenState
+    data class Error(
+        val title: String,
+        val message: String,
+        val isKeyIssue: Boolean = false
+    ) : CoreScreenState
+}
+
+/**
+ * Immutable UDF state for Core AI powered by live [GeminiApiClient], [AgentEngine],
+ * [UnifiedDiffEngine], and Room chat persistence.
+ */
+data class CoreUiState(
+    val screenState: CoreScreenState = CoreScreenState.Loading,
+    val inlineError: CoreInlineError? = null,
+    val activeWorkspaceId: String? = null,
+    val activeWorkspacePath: String? = null,
+    val workspaceName: String = "Codevean Workspace",
+    val workspacePathLabel: String = "~/Workspace",
+    val activeFileName: String = "MainScreen.kt",
+    val activeFilePath: String? = null,
+    val activeDiagnosticMessage: String? = null,
+    val selectedProvider: AiProvider = AiProvider.GEMINI,
+    val customBaseUrl: String = AiProvider.CUSTOM_OPENAI.defaultBaseUrl,
+    val configuredProviders: Set<AiProvider> = emptySet(),
+    val availableModels: List<CoreModelOption> = CoreModelOption.FALLBACK_MODELS,
+    val isFetchingModels: Boolean = false,
+    val modelsLoadError: String? = null,
+    val selectedModel: CoreModelOption = CoreModelOption.DEFAULT,
+    val showThinking: Boolean = true,
+    val permissionMode: CorePermissionMode = CorePermissionMode.DEFAULT,
+    val hasLocalApiKey: Boolean = false,
+    val maskedApiKeySuffix: String? = null,
+    val threads: List<CoreThread> = emptyList(),
+    val activeThreadId: String? = null,
+    val activeMessages: List<CoreMessage> = emptyList(),
+    val activeThreadTokenCount: Int = 0,
+    val drawerSearchQuery: String = "",
+    val composerInput: String = "",
+    val selectedContextChips: Set<ComposerContextChip> = emptySet(),
+    val showAttachmentChips: Boolean = false,
+    val pendingAttachments: List<ComposerAttachment> = emptyList(),
+    val isAttachmentSheetVisible: Boolean = false,
+    val isAttachingItem: Boolean = false,
+    val isGitHubConnected: Boolean = false,
+    val isLoadingGitHubRepos: Boolean = false,
+    val gitHubRepos: List<GitHubRepoDto> = emptyList(),
+    val gitHubReposError: String? = null,
+    val isStreaming: Boolean = false,
+    val isModelSheetVisible: Boolean = false,
+    val activeReviewWriteId: String? = null,
+    val customReviewWriteApproval: WriteApprovalData? = null,
+    val isReviewSideBySideOverride: Boolean? = null,
+    val learnState: LearnWalkthroughState = LearnWalkthroughState(),
+    val splitRatio: Float = 0.55f,
+    val statusMessage: String? = null,
+    val checkpoints: List<WorkspaceCheckpointItem> = emptyList(),
+    val isCheckpointsSheetVisible: Boolean = false
+) {
+    val activeThread: CoreThread?
+        get() = threads.firstOrNull { it.id == activeThreadId }
+
+    val usedTokens: Int
+        get() = activeThreadTokenCount
+
+    val maxTokens: Int
+        get() = selectedModel.contextWindowTokens
+
+    val contextUsageFraction: Float
+        get() = if (maxTokens <= 0) 0f else (usedTokens.toFloat() / maxTokens.toFloat()).coerceIn(0f, 1f)
+
+    val contextUsagePercent: Int
+        get() = (contextUsageFraction * 100f).toInt().coerceIn(0, 100)
+
+    val latestWriteApproval: WriteApprovalData?
+        get() = activeMessages.asReversed().firstNotNullOfOrNull { it.writeApproval }
+
+    val activeReviewWriteApproval: WriteApprovalData?
+        get() {
+            val targetId = activeReviewWriteId
+            if (targetId != null) {
+                customReviewWriteApproval?.takeIf { it.id == targetId }?.let { return it }
+                return activeMessages.firstNotNullOfOrNull { msg ->
+                    msg.writeApproval?.takeIf { it.id == targetId }
+                }
+            }
+            customReviewWriteApproval?.let { return it }
+            return latestWriteApproval
+        }
+
+    val modelPillLabel: String
+        get() {
+            val modeShort = when (permissionMode) {
+                CorePermissionMode.DEFAULT -> "Default"
+                CorePermissionMode.AUTO_EDIT -> "Auto-Edit"
+                CorePermissionMode.PLAN_READ_ONLY -> "Read-Only"
+            }
+            return "${selectedModel.displayName} • $modeShort"
+        }
+}

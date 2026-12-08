@@ -1,0 +1,1149 @@
+package com.sidvean.codevean.feature.tools
+
+import android.annotation.SuppressLint
+import android.content.Intent
+import android.net.Uri
+import android.webkit.WebChromeClient
+import android.webkit.WebResourceRequest
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateContentSize
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.ArrowForward
+import androidx.compose.material.icons.automirrored.rounded.OpenInNew
+import androidx.compose.material.icons.outlined.Android
+import androidx.compose.material.icons.outlined.Share
+import androidx.compose.material.icons.outlined.Terminal
+import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.DownloadDone
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.KeyboardArrowUp
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.Text
+import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
+import com.sidvean.codevean.R
+import com.sidvean.codevean.core.data.runtime.ExecutionRuntime
+import com.sidvean.codevean.core.data.runtime.ExecutionRuntimeManager
+import com.sidvean.codevean.core.designsystem.CodeveanSectionLabel
+import com.sidvean.codevean.core.designsystem.HairlineDivider
+import com.sidvean.codevean.core.designsystem.LocalCodeveanColors
+import com.sidvean.codevean.core.designsystem.PrimaryPillButton
+import com.sidvean.codevean.core.designsystem.RedDotIndicator
+import com.sidvean.codevean.core.designsystem.RobotoMonoFontFamily
+import com.sidvean.codevean.core.designsystem.SecondaryPillButton
+import com.sidvean.codevean.core.designsystem.SheetTwoTabSwitcher
+import com.sidvean.codevean.core.designsystem.codeveanQuickSpring
+import com.sidvean.codevean.core.designsystem.rememberCodeveanHaptics
+import com.sidvean.codevean.feature.projects.CodeveanSheetDragHandle
+import com.sidvean.codevean.feature.projects.WorkspaceProject
+import com.sidvean.codevean.feature.weave.RunBuildState
+import com.sidvean.codevean.feature.weave.RunBuildStatus
+import com.sidvean.codevean.feature.weave.RunBuildTab
+import java.io.File
+import java.util.Locale
+
+/**
+ * Screens 21 & 22 — Run output & APK ready / Live Preview modal bottom sheet.
+ * Hooked directly to Weave's Run button:
+ * - Console Output tab (Screen 21): streaming monospace console logs, red dot status while running,
+ *   elapsed timer, crisp white progress bar, and Stop / Rerun action.
+ * - Live Preview / APK Ready tab (Screen 22):
+ *   * For [LanguageTemplate.WEB] ONLY: real sandboxed WebView live preview (`allowFileAccess = false`).
+ *   * For Android Kotlin / C / Python: honest APK Build Summary Card (package name, version,
+ *     workspace files / target artifact, build duration, Install Debug APK, Share APK, View Build Logs).
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun RunBuildSheet(
+    project: WorkspaceProject,
+    state: RunBuildState,
+    onDismiss: () -> Unit,
+    onSelectTab: (RunBuildTab) -> Unit,
+    onStopBuild: () -> Unit,
+    onRerunCheck: () -> Unit,
+    onInstallDebugApk: () -> Unit,
+    onShareApk: () -> Unit,
+    onJumpToFileLine: (String, Int) -> Unit,
+    onAskCoreToFixBuild: (String) -> Unit = {},
+    onStdinChanged: (String) -> Unit = {},
+    activeFilePath: String? = null
+) {
+    val colors = LocalCodeveanColors.current
+    val haptics = rememberCodeveanHaptics()
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    var previousStatus by remember { mutableStateOf(state.status) }
+    LaunchedEffect(state.status) {
+        if (previousStatus == RunBuildStatus.RUNNING &&
+            (state.status == RunBuildStatus.PASSED || state.status == RunBuildStatus.FAILED)
+        ) {
+            haptics.buildCompleted(passed = state.status == RunBuildStatus.PASSED)
+        }
+        previousStatus = state.status
+    }
+    val resolvedRuntime = state.resolvedRuntime ?: remember(activeFilePath, project.workspacePath, project.template) {
+        ExecutionRuntimeManager.resolveRuntime(
+            activeFilePath = activeFilePath,
+            workspaceDir = File(project.workspacePath),
+            projectTemplate = project.template.name
+        )
+    }
+    val isWebRuntime = resolvedRuntime == ExecutionRuntime.WEB_PREVIEW
+    val isNativeScriptRuntime = resolvedRuntime == ExecutionRuntime.C_RUNNER ||
+        resolvedRuntime == ExecutionRuntime.PYTHON_RUNNER
+    val secondTabLabel = when (resolvedRuntime) {
+        ExecutionRuntime.WEB_PREVIEW -> stringResource(R.string.weave_run_tab_preview)
+        ExecutionRuntime.ANDROID_APK -> stringResource(R.string.run_sheet_tab_apk_ready)
+        ExecutionRuntime.C_RUNNER,
+        ExecutionRuntime.PYTHON_RUNNER -> resolvedRuntime.secondTabLabel
+    }
+    val subtitleTask = when (resolvedRuntime) {
+        ExecutionRuntime.ANDROID_APK -> ":app:assembleDebug"
+        ExecutionRuntime.WEB_PREVIEW -> "Live Web Preview"
+        ExecutionRuntime.C_RUNNER -> "C Runner"
+        ExecutionRuntime.PYTHON_RUNNER -> "Python Runner"
+    }
+    val elapsedFormatted = String.format(
+        Locale.US,
+        "%02d:%02d",
+        state.elapsedSeconds / 60,
+        state.elapsedSeconds % 60
+    )
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = colors.surface,
+        contentColor = colors.textPrimary,
+        scrimColor = Color.Black.copy(alpha = 0.72f),
+        shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp),
+        dragHandle = { CodeveanSheetDragHandle() },
+        modifier = Modifier.testTag("run_build_modal_sheet")
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .animateContentSize(animationSpec = codeveanQuickSpring())
+                .navigationBarsPadding()
+                .imePadding()
+                .padding(horizontal = 20.dp)
+                .padding(bottom = 22.dp)
+        ) {
+            // Header
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(
+                    text = stringResource(R.string.weave_run_build_title),
+                    style = MaterialTheme.typography.headlineMedium,
+                    color = colors.textPrimary
+                )
+                IconButton(
+                    onClick = onDismiss,
+                    modifier = Modifier.testTag("run_build_close_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Close,
+                        contentDescription = stringResource(R.string.sheet_close_cd),
+                        tint = colors.textPrimary,
+                        modifier = Modifier.size(22.dp)
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.height(2.dp))
+
+            Text(
+                text = "${project.name} · $subtitleTask",
+                style = MaterialTheme.typography.bodyMedium.copy(
+                    fontFamily = RobotoMonoFontFamily,
+                    fontSize = 12.5.sp
+                ),
+                color = colors.textMuted
+            )
+
+            Spacer(modifier = Modifier.height(14.dp))
+
+            // Two-tab underline switcher: Console Output | Live Preview / APK Ready
+            SheetTwoTabSwitcher(
+                firstLabel = stringResource(R.string.weave_run_tab_console),
+                secondLabel = secondTabLabel,
+                selectedIndex = if (state.activeTab == RunBuildTab.CONSOLE_OUTPUT) 0 else 1,
+                onSelect = { idx ->
+                    onSelectTab(if (idx == 0) RunBuildTab.CONSOLE_OUTPUT else RunBuildTab.LIVE_PREVIEW)
+                }
+            )
+
+            Spacer(modifier = Modifier.height(16.dp))
+
+            // Live status strip (Screen 21 running / Screen 22 ready)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    when (state.status) {
+                        RunBuildStatus.RUNNING -> {
+                            RedDotIndicator(size = 7.dp)
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = state.runtimeNotice?.takeIf { it.isNotBlank() }
+                                    ?: if (resolvedRuntime == ExecutionRuntime.ANDROID_APK) {
+                                        stringResource(R.string.run_sheet_building_apk)
+                                    } else {
+                                        stringResource(R.string.weave_run_status_running)
+                                    },
+                                style = MaterialTheme.typography.titleSmall,
+                                color = colors.textPrimary
+                            )
+                        }
+                        RunBuildStatus.PASSED -> {
+                            Icon(
+                                imageVector = Icons.Rounded.CheckCircle,
+                                contentDescription = null,
+                                tint = colors.success,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = when (resolvedRuntime) {
+                                    ExecutionRuntime.WEB_PREVIEW -> stringResource(R.string.run_sheet_web_ready)
+                                    ExecutionRuntime.ANDROID_APK -> stringResource(R.string.run_sheet_apk_ready_status)
+                                    ExecutionRuntime.C_RUNNER -> "C execution succeeded"
+                                    ExecutionRuntime.PYTHON_RUNNER -> "Python execution succeeded"
+                                },
+                                style = MaterialTheme.typography.titleSmall,
+                                color = colors.success
+                            )
+                        }
+                        RunBuildStatus.FAILED -> {
+                            RedDotIndicator(size = 7.dp)
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = stringResource(R.string.weave_run_status_failed),
+                                style = MaterialTheme.typography.titleSmall,
+                                color = colors.error
+                            )
+                        }
+                        RunBuildStatus.IDLE -> {
+                            Text(
+                                text = stringResource(R.string.weave_run_status_idle),
+                                style = MaterialTheme.typography.titleSmall,
+                                color = colors.textMuted
+                            )
+                        }
+                    }
+                }
+                Text(
+                    text = "$elapsedFormatted elapsed",
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontFamily = RobotoMonoFontFamily
+                    ),
+                    color = colors.textMuted
+                )
+            }
+
+            if (state.status == RunBuildStatus.RUNNING) {
+                Spacer(modifier = Modifier.height(10.dp))
+                LinearProgressIndicator(
+                    progress = { state.progressFraction },
+                    color = colors.textPrimary,
+                    trackColor = colors.surfaceElevated,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(3.dp)
+                        .clip(RoundedCornerShape(2.dp))
+                )
+            }
+
+            Spacer(modifier = Modifier.height(14.dp))
+
+            when (state.activeTab) {
+                RunBuildTab.CONSOLE_OUTPUT -> {
+                    LazyColumn(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 210.dp, max = 280.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(colors.canvas)
+                            .border(1.dp, colors.hairline, RoundedCornerShape(10.dp))
+                            .padding(14.dp)
+                            .testTag("run_build_console_logs"),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        items(
+                            count = state.logs.size,
+                            key = { index -> "run_log_$index" }
+                        ) { index ->
+                            val line = state.logs[index]
+                            val lineColor = when {
+                                line.isError -> colors.error
+                                line.isSuccess -> colors.success
+                                line.isCommand -> colors.textPrimary
+                                else -> colors.textSecondary
+                            }
+                            if (line.jumpFilePath != null) {
+                                Text(
+                                    text = line.text,
+                                    style = MaterialTheme.typography.bodySmall.copy(
+                                        fontFamily = RobotoMonoFontFamily,
+                                        fontSize = 12.sp,
+                                        textDecoration = TextDecoration.Underline
+                                    ),
+                                    color = lineColor,
+                                    modifier = Modifier.clickable(role = Role.Button) {
+                                        onJumpToFileLine(line.jumpFilePath, line.jumpLine ?: 1)
+                                    }
+                                )
+                            } else {
+                                Text(
+                                    text = line.text,
+                                    style = MaterialTheme.typography.bodySmall.copy(
+                                        fontFamily = RobotoMonoFontFamily,
+                                        fontSize = 12.sp
+                                    ),
+                                    color = lineColor
+                                )
+                            }
+                        }
+                    }
+
+                    if (isNativeScriptRuntime && !state.runtimeNotice.isNullOrBlank()) {
+                        Spacer(modifier = Modifier.height(12.dp))
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(colors.canvas)
+                                .border(1.dp, colors.hairline, RoundedCornerShape(10.dp))
+                                .padding(horizontal = 12.dp, vertical = 10.dp)
+                                .testTag("run_build_setup_banner"),
+                            verticalAlignment = Alignment.Top,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            RedDotIndicator(
+                                size = 6.dp,
+                                modifier = Modifier.padding(top = 6.dp)
+                            )
+                            Text(
+                                text = state.runtimeNotice,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.textSecondary
+                            )
+                        }
+                    }
+
+                    if (isNativeScriptRuntime) {
+                        Spacer(modifier = Modifier.height(12.dp))
+                        RunBuildStdinSection(
+                            projectId = project.id,
+                            runtime = resolvedRuntime,
+                            stdinInput = state.stdinInput,
+                            isRunning = state.status == RunBuildStatus.RUNNING,
+                            onStdinChanged = onStdinChanged,
+                            onRunWithInput = onRerunCheck
+                        )
+                    }
+
+                    Spacer(modifier = Modifier.height(16.dp))
+
+                    if (state.status == RunBuildStatus.RUNNING) {
+                        SecondaryPillButton(
+                            text = stringResource(R.string.run_sheet_stop_build),
+                            onClick = onStopBuild,
+                            modifier = Modifier.fillMaxWidth(),
+                            testTag = "run_build_stop_button"
+                        )
+                    } else if (state.status == RunBuildStatus.FAILED) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            PrimaryPillButton(
+                                text = stringResource(R.string.weave_fix_with_core),
+                                onClick = {
+                                    val errorSummary = state.logs
+                                        .filter { it.isError }
+                                        .takeLast(12)
+                                        .joinToString("\n") { it.text }
+                                        .ifBlank {
+                                            state.logs.takeLast(10).joinToString("\n") { it.text }
+                                        }
+                                    onAskCoreToFixBuild(errorSummary)
+                                },
+                                modifier = Modifier.weight(1f),
+                                testTag = "run_build_fix_with_core_button"
+                            )
+                            SecondaryPillButton(
+                                text = stringResource(R.string.weave_run_rerun),
+                                onClick = onRerunCheck,
+                                leadingIcon = Icons.Rounded.Refresh,
+                                modifier = Modifier.weight(1f),
+                                testTag = "run_build_rerun_button"
+                            )
+                        }
+                    } else {
+                        SecondaryPillButton(
+                            text = stringResource(R.string.weave_run_rerun),
+                            onClick = onRerunCheck,
+                            leadingIcon = Icons.Rounded.Refresh,
+                            modifier = Modifier.fillMaxWidth(),
+                            testTag = "run_build_rerun_button"
+                        )
+                    }
+                }
+
+                RunBuildTab.LIVE_PREVIEW -> {
+                    val previewHtml = state.webPreviewHtml
+                    val baseUrl = state.webPreviewBaseUrl
+                    val serverUrl = state.webPreviewUrl
+
+                    if (isWebRuntime && (serverUrl != null || (previewHtml != null && baseUrl != null))) {
+                        val context = LocalContext.current
+                        var webViewRef by remember { mutableStateOf<WebView?>(null) }
+                        var currentUrl by rememberSaveable(serverUrl, state.targetFilePath) {
+                            mutableStateOf(serverUrl ?: state.targetFilePath ?: "index.html")
+                        }
+                        var canGoBack by remember { mutableStateOf(false) }
+                        var canGoForward by remember { mutableStateOf(false) }
+                        var browserLaunchError by remember { mutableStateOf<String?>(null) }
+
+                        // Auto-reload the in-app WebView whenever an HTML, CSS, or JS file is saved in Weave
+                        LaunchedEffect(state.previewRevision) {
+                            if (state.previewRevision > 0L) {
+                                webViewRef?.reload()
+                            }
+                        }
+
+                        // Real loopback HTTP browser preview — supports relative CSS/JS/assets + external browser launch
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(colors.canvas)
+                                .border(1.dp, colors.hairline, RoundedCornerShape(10.dp))
+                                .padding(10.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(colors.surface)
+                                    .border(1.dp, colors.hairline, RoundedCornerShape(8.dp))
+                                    .padding(horizontal = 4.dp, vertical = 2.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                IconButton(
+                                    onClick = { webViewRef?.takeIf { it.canGoBack() }?.goBack() },
+                                    enabled = canGoBack,
+                                    modifier = Modifier.testTag("run_sheet_browser_back")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                                        contentDescription = "Back",
+                                        tint = if (canGoBack) colors.textPrimary else colors.textMuted.copy(alpha = 0.4f),
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                                IconButton(
+                                    onClick = { webViewRef?.takeIf { it.canGoForward() }?.goForward() },
+                                    enabled = canGoForward,
+                                    modifier = Modifier.testTag("run_sheet_browser_forward")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.AutoMirrored.Rounded.ArrowForward,
+                                        contentDescription = "Forward",
+                                        tint = if (canGoForward) colors.textPrimary else colors.textMuted.copy(alpha = 0.4f),
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                                Text(
+                                    text = currentUrl.removePrefix("http://"),
+                                    style = MaterialTheme.typography.bodySmall.copy(
+                                        fontFamily = RobotoMonoFontFamily,
+                                        fontSize = 11.5.sp
+                                    ),
+                                    color = colors.textSecondary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .padding(horizontal = 4.dp)
+                                        .testTag("run_sheet_browser_url")
+                                )
+                                IconButton(
+                                    onClick = { webViewRef?.reload() },
+                                    modifier = Modifier.testTag("run_sheet_browser_reload")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Refresh,
+                                        contentDescription = "Reload page",
+                                        tint = colors.textPrimary,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                            }
+
+                            Spacer(modifier = Modifier.height(8.dp))
+
+                            RealLocalWebPreviewView(
+                                serverUrl = serverUrl,
+                                htmlContent = previewHtml,
+                                baseUrl = baseUrl,
+                                onWebViewCreated = { webViewRef = it },
+                                onNavigationStateChanged = { url, back, forward ->
+                                    if (!url.isNullOrBlank()) currentUrl = url
+                                    canGoBack = back
+                                    canGoForward = forward
+                                },
+                                onOpenExternalUrl = { externalUrl ->
+                                    runCatching {
+                                        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(externalUrl)).apply {
+                                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                        }
+                                        context.startActivity(intent)
+                                    }
+                                },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(270.dp)
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .testTag("run_sheet_webview")
+                            )
+                        }
+
+                        if (!browserLaunchError.isNullOrBlank()) {
+                            Spacer(modifier = Modifier.height(8.dp))
+                            Text(
+                                text = browserLaunchError.orEmpty(),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.error
+                            )
+                        }
+
+                        Spacer(modifier = Modifier.height(14.dp))
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            PrimaryPillButton(
+                                text = "Open in Browser",
+                                onClick = {
+                                    val launchUrl = serverUrl ?: currentUrl.takeIf { it.startsWith("http://") || it.startsWith("https://") }
+                                    if (launchUrl != null) {
+                                        browserLaunchError = null
+                                        runCatching {
+                                            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(launchUrl)).apply {
+                                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                            }
+                                            context.startActivity(intent)
+                                        }.onFailure { err ->
+                                            browserLaunchError = err.message ?: "No web browser installed on this device."
+                                        }
+                                    } else {
+                                        browserLaunchError = "Local HTTP server is not running. Tap Rerun to start it."
+                                    }
+                                },
+                                leadingIcon = Icons.AutoMirrored.Rounded.OpenInNew,
+                                enabled = serverUrl != null,
+                                minHeight = 48.dp,
+                                modifier = Modifier.weight(1.25f),
+                                testTag = "run_build_open_in_browser_button"
+                            )
+                            SecondaryPillButton(
+                                text = stringResource(R.string.weave_run_rerun),
+                                onClick = onRerunCheck,
+                                leadingIcon = Icons.Rounded.Refresh,
+                                minHeight = 48.dp,
+                                modifier = Modifier.weight(0.75f),
+                                testTag = "run_build_preview_refresh_button"
+                            )
+                        }
+                    } else if (isNativeScriptRuntime) {
+                        val targetLabel = state.targetFilePath ?: activeFilePath
+                            ?: if (resolvedRuntime == ExecutionRuntime.C_RUNNER) "main.c" else "main.py"
+                        val commandLabel = if (resolvedRuntime == ExecutionRuntime.C_RUNNER) {
+                            """clang "$targetLabel" -o /tmp/a.out && /tmp/a.out"""
+                        } else {
+                            """python3 "$targetLabel""""
+                        }
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(colors.canvas)
+                                .border(1.dp, colors.hairline, RoundedCornerShape(10.dp))
+                                .padding(16.dp)
+                                .testTag("run_sheet_native_runtime_card")
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.Terminal,
+                                        contentDescription = null,
+                                        tint = if (state.status == RunBuildStatus.PASSED) colors.success else colors.textMuted,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    CodeveanSectionLabel(text = resolvedRuntime.runnerLabel.uppercase(Locale.US))
+                                }
+                                Text(
+                                    text = state.runnerEngineLabel ?: "Termux Bridge",
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontFamily = RobotoMonoFontFamily
+                                    ),
+                                    color = colors.textMuted
+                                )
+                            }
+
+                            Spacer(modifier = Modifier.height(12.dp))
+                            Text(
+                                text = targetLabel,
+                                style = MaterialTheme.typography.titleMedium.copy(
+                                    fontFamily = RobotoMonoFontFamily
+                                ),
+                                color = colors.textPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Spacer(modifier = Modifier.height(12.dp))
+                            HairlineDivider()
+                            Spacer(modifier = Modifier.height(10.dp))
+
+                            ApkSummaryMetaRow(label = "Runtime", value = resolvedRuntime.runnerLabel)
+                            ApkSummaryMetaRow(label = "Command", value = commandLabel)
+                            ApkSummaryMetaRow(label = "Duration", value = elapsedFormatted)
+
+                            if (!state.runtimeNotice.isNullOrBlank()) {
+                                Spacer(modifier = Modifier.height(10.dp))
+                                Text(
+                                    text = state.runtimeNotice,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = colors.textMuted
+                                )
+                            }
+                        }
+
+                        Spacer(modifier = Modifier.height(14.dp))
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            SecondaryPillButton(
+                                text = stringResource(R.string.run_sheet_view_logs_cta),
+                                onClick = { onSelectTab(RunBuildTab.CONSOLE_OUTPUT) },
+                                leadingIcon = Icons.Outlined.Terminal,
+                                minHeight = 48.dp,
+                                modifier = Modifier.weight(1f),
+                                testTag = "run_sheet_view_logs_button"
+                            )
+                            PrimaryPillButton(
+                                text = stringResource(R.string.weave_run_rerun),
+                                onClick = onRerunCheck,
+                                leadingIcon = Icons.Rounded.Refresh,
+                                minHeight = 48.dp,
+                                modifier = Modifier.weight(1f),
+                                testTag = "run_sheet_native_rerun_button"
+                            )
+                        }
+                    } else {
+                        // Honest APK Build Summary Card for Android Kotlin
+                        val hasRealApk = !state.downloadedApkPath.isNullOrBlank()
+                        val slug = project.name
+                            .lowercase(Locale.US)
+                            .replace(Regex("[^a-z0-9]+"), "")
+                            .ifEmpty { "workspace" }
+                        val packageName = state.apkPackageName ?: "com.codevean.$slug"
+                        val versionLabel = state.apkVersionLabel ?: "Awaiting CI artifact"
+                        val sizeLabel = state.apkFileSizeLabel ?: "${state.filesCheckedCount} local files checked"
+
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(colors.canvas)
+                                .border(1.dp, colors.hairline, RoundedCornerShape(10.dp))
+                                .padding(16.dp)
+                                .testTag("run_sheet_apk_summary_card")
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.Android,
+                                        contentDescription = null,
+                                        tint = if (hasRealApk) colors.success else colors.textMuted,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    CodeveanSectionLabel(
+                                        text = if (state.cloudRunNumber != null) {
+                                            "APK READY · RUN #${state.cloudRunNumber}"
+                                        } else {
+                                            stringResource(R.string.run_sheet_apk_summary_eyebrow)
+                                        }
+                                    )
+                                }
+                                Text(
+                                    text = project.template.label,
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontFamily = RobotoMonoFontFamily
+                                    ),
+                                    color = colors.textMuted
+                                )
+                            }
+
+                            Spacer(modifier = Modifier.height(12.dp))
+                            Text(
+                                text = project.name,
+                                style = MaterialTheme.typography.titleLarge,
+                                color = colors.textPrimary
+                            )
+                            Spacer(modifier = Modifier.height(12.dp))
+                            HairlineDivider()
+                            Spacer(modifier = Modifier.height(10.dp))
+
+                            ApkSummaryMetaRow(
+                                label = stringResource(R.string.run_sheet_meta_package),
+                                value = packageName
+                            )
+                            ApkSummaryMetaRow(
+                                label = stringResource(R.string.run_sheet_meta_version),
+                                value = versionLabel
+                            )
+                            ApkSummaryMetaRow(
+                                label = stringResource(R.string.run_sheet_meta_size),
+                                value = sizeLabel
+                            )
+                            ApkSummaryMetaRow(
+                                label = stringResource(R.string.run_sheet_meta_duration),
+                                value = elapsedFormatted
+                            )
+
+                            Spacer(modifier = Modifier.height(10.dp))
+                            Text(
+                                text = when {
+                                    hasRealApk -> stringResource(R.string.run_sheet_apk_downloaded_note)
+                                    !state.runtimeNotice.isNullOrBlank() -> state.runtimeNotice
+                                    else -> stringResource(R.string.run_sheet_apk_honest_note)
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.textMuted
+                            )
+                        }
+
+                        Spacer(modifier = Modifier.height(14.dp))
+
+                        PrimaryPillButton(
+                            text = stringResource(R.string.run_sheet_install_apk_cta),
+                            onClick = onInstallDebugApk,
+                            leadingIcon = Icons.Rounded.DownloadDone,
+                            enabled = hasRealApk,
+                            minHeight = 48.dp,
+                            modifier = Modifier.fillMaxWidth(),
+                            testTag = "run_sheet_install_apk_button"
+                        )
+
+                        Spacer(modifier = Modifier.height(10.dp))
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            SecondaryPillButton(
+                                text = stringResource(R.string.run_sheet_share_apk_cta),
+                                onClick = onShareApk,
+                                leadingIcon = Icons.Outlined.Share,
+                                enabled = hasRealApk,
+                                minHeight = 48.dp,
+                                modifier = Modifier.weight(1f),
+                                testTag = "run_sheet_share_apk_button"
+                            )
+                            SecondaryPillButton(
+                                text = stringResource(R.string.run_sheet_view_logs_cta),
+                                onClick = { onSelectTab(RunBuildTab.CONSOLE_OUTPUT) },
+                                leadingIcon = Icons.Outlined.Terminal,
+                                minHeight = 48.dp,
+                                modifier = Modifier.weight(1f),
+                                testTag = "run_sheet_view_logs_button"
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ApkSummaryMetaRow(
+    label: String,
+    value: String
+) {
+    val colors = LocalCodeveanColors.current
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.bodySmall,
+            color = colors.textMuted,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+        Spacer(modifier = Modifier.width(12.dp))
+        Text(
+            text = value,
+            style = MaterialTheme.typography.bodySmall.copy(
+                fontFamily = RobotoMonoFontFamily,
+                fontWeight = FontWeight.Medium
+            ),
+            color = colors.textPrimary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
+}
+
+/**
+ * Real local HTTP WebView preview serving the workspace from `http://127.0.0.1:<port>/...`
+ * so relative CSS, JavaScript, ES modules, images, and `localStorage` work identically to a desktop browser,
+ * while keeping `allowFileAccess = false` and routing outbound `https://` links to the external browser.
+ */
+@SuppressLint("SetJavaScriptEnabled")
+@Composable
+private fun RealLocalWebPreviewView(
+    serverUrl: String?,
+    htmlContent: String?,
+    baseUrl: String?,
+    onWebViewCreated: (WebView) -> Unit,
+    onNavigationStateChanged: (url: String?, canGoBack: Boolean, canGoForward: Boolean) -> Unit,
+    onOpenExternalUrl: (String) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val allowedOrigin = remember(serverUrl) {
+        serverUrl?.let { raw ->
+            runCatching {
+                val uri = Uri.parse(raw)
+                "${uri.scheme}://${uri.host}:${uri.port}/"
+            }.getOrNull()
+        }
+    }
+
+    val currentAllowedOrigin by androidx.compose.runtime.rememberUpdatedState(allowedOrigin)
+    val currentOnOpenExternalUrl by androidx.compose.runtime.rememberUpdatedState(onOpenExternalUrl)
+    val currentOnNavigationStateChanged by androidx.compose.runtime.rememberUpdatedState(onNavigationStateChanged)
+
+    AndroidView(
+        modifier = modifier,
+        factory = { context ->
+            WebView(context).apply {
+                setBackgroundColor(android.graphics.Color.parseColor("#0A0A0A"))
+                settings.apply {
+                    javaScriptEnabled = true
+                    domStorageEnabled = true
+                    loadWithOverviewMode = true
+                    useWideViewPort = true
+                    setSupportZoom(true)
+                    builtInZoomControls = true
+                    displayZoomControls = false
+                    allowFileAccess = false
+                    allowContentAccess = false
+                    @Suppress("DEPRECATION")
+                    allowUniversalAccessFromFileURLs = false
+                    @Suppress("DEPRECATION")
+                    allowFileAccessFromFileURLs = false
+                }
+                webChromeClient = WebChromeClient()
+                webViewClient = object : WebViewClient() {
+                    override fun shouldOverrideUrlLoading(
+                        view: WebView?,
+                        request: WebResourceRequest?
+                    ): Boolean {
+                        val target = request?.url?.toString().orEmpty()
+                        if (target.isEmpty()) return false
+                        val origin = currentAllowedOrigin
+                        val isLocalOrigin = origin != null && target.startsWith(origin)
+                        if (isLocalOrigin) return false
+                        if (target.startsWith("http://") || target.startsWith("https://")) {
+                            currentOnOpenExternalUrl(target)
+                            return true
+                        }
+                        return true
+                    }
+
+                    override fun onPageFinished(view: WebView?, url: String?) {
+                        super.onPageFinished(view, url)
+                        currentOnNavigationStateChanged(
+                            url,
+                            view?.canGoBack() == true,
+                            view?.canGoForward() == true
+                        )
+                    }
+                }
+                onWebViewCreated(this)
+                if (!serverUrl.isNullOrBlank()) {
+                    val loadKey = "$serverUrl#${htmlContent?.hashCode() ?: 0}"
+                    tag = loadKey
+                    loadUrl(serverUrl)
+                } else if (htmlContent != null && baseUrl != null) {
+                    val fallbackKey = "$baseUrl#${htmlContent.hashCode()}"
+                    tag = fallbackKey
+                    loadDataWithBaseURL(baseUrl, htmlContent, "text/html", "UTF-8", null)
+                }
+            }
+        },
+        update = { webView ->
+            onWebViewCreated(webView)
+            if (!serverUrl.isNullOrBlank()) {
+                val loadKey = "$serverUrl#${htmlContent?.hashCode() ?: 0}"
+                if (webView.tag != loadKey) {
+                    webView.tag = loadKey
+                    webView.loadUrl(serverUrl)
+                }
+            } else if (htmlContent != null && baseUrl != null) {
+                val fallbackKey = "$baseUrl#${htmlContent.hashCode()}"
+                if (webView.tag != fallbackKey) {
+                    webView.tag = fallbackKey
+                    webView.loadDataWithBaseURL(baseUrl, htmlContent, "text/html", "UTF-8", null)
+                }
+            }
+        },
+        onRelease = { webView ->
+            runCatching {
+                webView.stopLoading()
+                webView.webChromeClient = null
+                webView.webViewClient = WebViewClient()
+                webView.removeAllViews()
+                webView.destroy()
+            }
+        }
+    )
+}
+
+@Composable
+private fun RunBuildStdinSection(
+    projectId: String,
+    runtime: ExecutionRuntime,
+    stdinInput: String,
+    isRunning: Boolean,
+    onStdinChanged: (String) -> Unit,
+    onRunWithInput: () -> Unit
+) {
+    val colors = LocalCodeveanColors.current
+    var expanded by rememberSaveable(projectId, runtime.name) {
+        mutableStateOf(stdinInput.isNotEmpty())
+    }
+    val hasInput = stdinInput.isNotBlank()
+    val lineCount = if (stdinInput.isEmpty()) 0 else stdinInput.lines().size
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(10.dp))
+            .background(colors.canvas)
+            .border(1.dp, colors.hairline, RoundedCornerShape(10.dp))
+            .testTag("run_build_stdin_section")
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .defaultMinSize(minHeight = 48.dp)
+                .clickable(role = Role.Button) { expanded = !expanded }
+                .padding(horizontal = 12.dp, vertical = 10.dp)
+                .testTag("run_build_stdin_toggle"),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.Terminal,
+                    contentDescription = null,
+                    tint = colors.textMuted,
+                    modifier = Modifier.size(16.dp)
+                )
+                Text(
+                    text = stringResource(R.string.run_sheet_stdin_title),
+                    style = MaterialTheme.typography.titleSmall,
+                    color = colors.textPrimary
+                )
+                if (hasInput) {
+                    Text(
+                        text = "${lineCount}L",
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontFamily = RobotoMonoFontFamily,
+                            fontSize = 11.sp
+                        ),
+                        color = colors.textSecondary,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(colors.surfaceElevated)
+                            .border(1.dp, colors.hairline, RoundedCornerShape(6.dp))
+                            .padding(horizontal = 6.dp, vertical = 2.dp)
+                    )
+                }
+            }
+            Icon(
+                imageVector = if (expanded) Icons.Rounded.KeyboardArrowUp else Icons.Rounded.KeyboardArrowDown,
+                contentDescription = stringResource(R.string.run_sheet_stdin_toggle_cd),
+                tint = colors.textMuted,
+                modifier = Modifier.size(20.dp)
+            )
+        }
+
+        AnimatedVisibility(visible = expanded) {
+            Column(
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                HairlineDivider()
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(12.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 68.dp, max = 128.dp)
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(colors.surface)
+                            .border(1.dp, colors.hairline, RoundedCornerShape(8.dp))
+                            .padding(horizontal = 10.dp, vertical = 8.dp)
+                    ) {
+                        BasicTextField(
+                            value = stdinInput,
+                            onValueChange = onStdinChanged,
+                            textStyle = MaterialTheme.typography.bodySmall.copy(
+                                fontFamily = RobotoMonoFontFamily,
+                                fontSize = 12.5.sp,
+                                color = colors.textPrimary
+                            ),
+                            cursorBrush = SolidColor(colors.textPrimary),
+                            minLines = 2,
+                            maxLines = 5,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("run_build_stdin_input"),
+                            decorationBox = { innerTextField ->
+                                if (stdinInput.isEmpty()) {
+                                    Text(
+                                        text = stringResource(R.string.run_sheet_stdin_placeholder),
+                                        style = MaterialTheme.typography.bodySmall.copy(
+                                            fontFamily = RobotoMonoFontFamily,
+                                            fontSize = 12.sp
+                                        ),
+                                        color = colors.textMuted
+                                    )
+                                }
+                                innerTextField()
+                            }
+                        )
+                    }
+
+                    Spacer(modifier = Modifier.height(10.dp))
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        if (stdinInput.isNotEmpty()) {
+                            SecondaryPillButton(
+                                text = stringResource(R.string.run_sheet_stdin_clear_cta),
+                                onClick = { onStdinChanged("") },
+                                enabled = !isRunning,
+                                testTag = "run_build_stdin_clear_button"
+                            )
+                        }
+                        PrimaryPillButton(
+                            text = if (hasInput) {
+                                stringResource(R.string.run_sheet_stdin_run_cta)
+                            } else {
+                                stringResource(R.string.run_sheet_stdin_rerun_cta)
+                            },
+                            onClick = onRunWithInput,
+                            leadingIcon = Icons.Rounded.PlayArrow,
+                            enabled = !isRunning,
+                            modifier = Modifier.weight(1f),
+                            testTag = "run_build_run_with_input_button"
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+

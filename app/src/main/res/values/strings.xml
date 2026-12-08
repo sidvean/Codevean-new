@@ -364,12 +364,17 @@
     <string name="tools_issues_field_milestone">MILESTONE</string>
     <string name="tools_issues_save_cta">Save issue</string>
     <string name="tools_issues_jump_cd">Jump to file in Weave</string>
+    <string name="tools_issues_github_section_label">GITHUB ISSUES</string>
+    <string name="tools_issues_sync_cd">Refresh GitHub issues</string>
 
     <!-- Batch 4: GitHub & builds -->
     <string name="tools_github_eyebrow">CONNECTED TOOLS / GITHUB</string>
     <string name="tools_github_title">GitHub &amp; builds</string>
     <string name="tools_github_history_cd">Build history</string>
     <string name="tools_github_switch_branch">Switch branch</string>
+    <string name="tools_github_switching_branch">Checking out…</string>
+    <string name="tools_github_new_branch">New branch</string>
+    <string name="tools_github_create_pr">Create PR</string>
     <string name="tools_github_sync_now">Sync now</string>
     <string name="tools_github_actions_label">GITHUB ACTIONS</string>
     <string name="tools_github_actions_preview_tag">GitHub REST</string>
@@ -381,8 +386,8 @@
     <string name="tools_github_triggering_build">Dispatching…</string>
     <string name="tools_github_syncing">Syncing…</string>
     <string name="tools_github_pushing">Pushing…</string>
-    <string name="tools_github_open_cloud_shell">Open Cloud Shell</string>
-    <string name="tools_github_starting_cloud_shell">Starting Codespace…</string>
+    <string name="tools_github_open_cloud_shell">Open Codespace in Chrome (External)</string>
+    <string name="tools_github_starting_cloud_shell">Preparing Codespace…</string>
     <string name="tools_github_link_repo">Link repo</string>
     <string name="tools_github_change_repo">Change repo</string>
     <string name="tools_github_no_repos_found">No repositories returned yet. Check your GitHub PAT Contents permission and tap Sync now.</string>
@@ -491,4 +496,41 @@
     <string name="workspace_rename_confirm">Save</string>
     <string name="tools_github_create_repo">Create Repo</string>
     <string name="tools_github_pull_preview">Pull &amp; Preview</string>
+
+    <!-- Custom Cloud Code Runner -->
+    <string name="settings_section_cloud_runner">CLOUD CODE RUNNER</string>
+    <string name="settings_cloud_runner_title">Cloud Code Runner</string>
+    <string name="settings_cloud_runner_subtitle">Run .c and .py files on an HTTPS endpoint (falls back to Termux when empty).</string>
+    <string name="settings_cloud_runner_active_badge">ACTIVE</string>
+    <string name="settings_cloud_runner_url_label">Runner URL</string>
+    <string name="settings_cloud_runner_url_placeholder">https://sidvean-codevean-runner.hf.space</string>
+    <string name="settings_cloud_runner_token_label">Bearer Token (optional, encrypted)</string>
+    <string name="settings_cloud_runner_token_placeholder">Optional bearer token</string>
+    <string name="settings_cloud_runner_token_saved_placeholder">Saved in encrypted vault (enter to replace)</string>
+    <string name="settings_cloud_runner_clear_token">Clear token</string>
+    <string name="settings_cloud_runner_toggle_token_cd">Toggle bearer token visibility</string>
+    <string name="settings_cloud_runner_save_cta">Save</string>
+    <string name="settings_cloud_runner_test_cta">Test Health</string>
+    <string name="settings_cloud_runner_testing_cta">Testing…</string>
+    <string name="run_sheet_stdin_title">Program Input (stdin)</string>
+    <string name="run_sheet_stdin_placeholder">Optional stdin (one value per line for scanf / input())</string>
+    <string name="run_sheet_stdin_run_cta">Run with input</string>
+    <string name="run_sheet_stdin_rerun_cta">Re-run</string>
+    <string name="run_sheet_stdin_clear_cta">Clear</string>
+    <string name="run_sheet_stdin_toggle_cd">Toggle program input</string>
+
+    <!-- Phase 5: Background Agent Jobs & Push Notifications -->
+    <string name="bg_jobs_notification_channel_desc">Alerts when cloud background agent jobs complete, fail, or need approval.</string>
+    <string name="bg_jobs_notification_default_title">Background Agent Job</string>
+    <string name="bg_jobs_notification_default_summary">Tap to view background job status in Codevean.</string>
+    <string name="tools_bg_jobs_title">Background Agent Jobs</string>
+    <string name="tools_bg_jobs_subtitle">Cloud worker queue · /jobs</string>
+    <string name="tools_bg_jobs_refresh_cd">Refresh background jobs</string>
+    <string name="tools_bg_jobs_unconfigured">Configure a Cloud Code Runner URL in App settings to dispatch and monitor background agent jobs.</string>
+    <string name="tools_bg_jobs_configure_cta">Configure</string>
+    <string name="tools_bg_jobs_empty">No recent background jobs yet. Ask Core to dispatch a long-running task.</string>
+    <string name="tools_bg_jobs_enable_alerts_hint">Enable notifications to get alerted when background jobs finish or need approval.</string>
+    <string name="tools_bg_jobs_enable_alerts_cta">Enable alerts</string>
+    <string name="tools_bg_jobs_approve_cta">Approve</string>
+    <string name="tools_bg_jobs_reject_cta">Reject</string>
 </resources>

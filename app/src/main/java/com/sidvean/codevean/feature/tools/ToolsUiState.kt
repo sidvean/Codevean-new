@@ -1,0 +1,251 @@
+package com.sidvean.codevean.feature.tools
+
+import com.sidvean.codevean.core.data.preferences.CodeveanSettings
+import com.sidvean.codevean.core.data.remote.AiProvider
+import com.sidvean.codevean.core.data.remote.GitHubRepoDto
+import com.sidvean.codevean.core.data.remote.GitHubWorkflowRunDto
+import com.sidvean.codevean.core.data.runtime.ApkMetadata
+import com.sidvean.codevean.core.data.runtime.BackgroundJobRecord
+import com.sidvean.codevean.core.data.runtime.CodespaceSession
+import com.sidvean.codevean.feature.core.CoreModelOption
+import com.sidvean.codevean.feature.projects.WorkspaceProject
+
+sealed interface ToolsScreenState {
+    data object Loading : ToolsScreenState
+    data object Empty : ToolsScreenState
+    data object Content : ToolsScreenState
+    data class Error(
+        val title: String,
+        val message: String
+    ) : ToolsScreenState
+}
+
+enum class IssueFilter(val label: String) {
+    ALL("All"),
+    OPEN("Open"),
+    CLOSED("Closed")
+}
+
+data class ProjectIssueItem(
+    val id: String,
+    val projectId: String,
+    val title: String,
+    val filePath: String?,
+    val lineNumber: Int?,
+    val milestone: String,
+    val isDone: Boolean,
+    val updatedAt: Long,
+    val remoteNumber: Int? = null,
+    val remoteHtmlUrl: String? = null,
+    val isRemoteGitHubIssue: Boolean = false
+) {
+    val fileLocationLabel: String?
+        get() = filePath?.let { path ->
+            val shortName = path.substringAfterLast('/')
+            if (lineNumber != null && lineNumber > 0) "$shortName:$lineNumber" else shortName
+        }
+}
+
+sealed interface ApiKeyTestState {
+    data object Idle : ApiKeyTestState
+    data object Testing : ApiKeyTestState
+    data class Success(val modelsCount: Int) : ApiKeyTestState
+    data class Failure(val message: String) : ApiKeyTestState
+}
+
+data class GitHubBuildRunSummary(
+    val runId: Long? = null,
+    val runNumber: Int = 0,
+    val workflowTitle: String = "No GitHub Actions runs yet",
+    val taskLabel: String = "assembleDebug",
+    val branch: String = "main",
+    val durationLabel: String = "—",
+    val statusLabel: String = "NOT RUN",
+    val isPassed: Boolean = false,
+    val isRunning: Boolean = false
+)
+
+data class GitModifiedFileItem(
+    val relativePath: String,
+    val fileName: String,
+    val statusBadge: String = "M",
+    val summary: String = "Modified in local workspace",
+    val isSelected: Boolean = true
+)
+
+data class GitHubWorkspaceUiState(
+    val repoSlug: String = "local / workspace",
+    val isLinkedToGitHub: Boolean = false,
+    val hasGitHubToken: Boolean = false,
+    val maskedGitHubToken: String? = null,
+    val gitHubUserLogin: String? = null,
+    val isTokenEditorVisible: Boolean = false,
+    val tokenDraftInput: String = "",
+    val userRepos: List<GitHubRepoDto> = emptyList(),
+    val isRepoPickerVisible: Boolean = false,
+    val currentBranch: String = "main",
+    val availableBranches: List<String> = listOf("main"),
+    val syncStatusLabel: String = "Local workspace · link a GitHub repo to sync",
+    val latestBuild: GitHubBuildRunSummary = GitHubBuildRunSummary(),
+    val workflowRuns: List<GitHubWorkflowRunDto> = emptyList(),
+    val modifiedFiles: List<GitModifiedFileItem> = emptyList(),
+    val commitMessage: String = "Update workspace files from Codevean",
+    val isBranchSheetVisible: Boolean = false,
+    val isLoading: Boolean = false,
+    val isSyncing: Boolean = false,
+    val isPushing: Boolean = false,
+    val isTriggeringBuild: Boolean = false,
+    val isDownloadingApk: Boolean = false,
+    val downloadedApkPath: String? = null,
+    val downloadedApkMeta: ApkMetadata? = null,
+    val errorBanner: String? = null,
+    val isConflictBanner: Boolean = false,
+    val isAuthExpired: Boolean = false,
+    val isReconnectingAuth: Boolean = false,
+    val codespaceSession: CodespaceSession? = null,
+    val activeCodespaceRepoSlug: String? = null,
+    val isStartingCodespace: Boolean = false,
+    val isStoppingCodespace: Boolean = false,
+    val codespacePhaseLabel: String? = null,
+    val codespaceTimedOut: Boolean = false,
+    val codespaceError: String? = null,
+    val isCloudShellSheetVisible: Boolean = false,
+    val launchCloudShellAfterRepoLink: Boolean = false,
+    val isCreateRepoSheetVisible: Boolean = false,
+    val createRepoNameInput: String = "",
+    val createRepoDescriptionInput: String = "",
+    val createRepoIsPrivate: Boolean = true,
+    val isCreatingRepo: Boolean = false,
+    val createRepoError: String? = null,
+    val isPullPreviewSheetVisible: Boolean = false,
+    val isLoadingPullPreview: Boolean = false,
+    val isApplyingPull: Boolean = false,
+    val pullPreviewItems: List<RemotePullPreviewItem> = emptyList(),
+    val pullPreviewError: String? = null,
+    val isSwitchingBranch: Boolean = false,
+    val pendingBranchSwitch: String? = null,
+    val isCreateBranchSheetVisible: Boolean = false,
+    val createBranchNameInput: String = "",
+    val isCreatingBranch: Boolean = false,
+    val createBranchError: String? = null,
+    val isCreatePrSheetVisible: Boolean = false,
+    val createPrTitleInput: String = "",
+    val createPrBodyInput: String = "",
+    val createPrBaseBranch: String = "main",
+    val isCreatingPr: Boolean = false,
+    val createPrError: String? = null,
+    val lastCreatedPrUrl: String? = null,
+    val externalCodespaceUrlToOpen: String? = null
+)
+
+/**
+ * Immutable UDF state for the Tools hub and all Batch 4 sub-screens
+ * (AI Brain & API keys, GitHub & builds, Issues & milestones, App settings,
+ * and Keyboard accessory bar settings).
+ */
+data class ToolsUiState(
+    val screenState: ToolsScreenState = ToolsScreenState.Loading,
+    val activeProject: WorkspaceProject? = null,
+    val workspaceFiles: List<String> = emptyList(),
+    val settings: CodeveanSettings = CodeveanSettings(),
+
+    // AI Brain & API keys (Screen 15 — multi-provider BYOK)
+    val selectedAiProvider: AiProvider = AiProvider.GEMINI,
+    val configuredAiProviders: Set<AiProvider> = emptySet(),
+    val customBaseUrlInput: String = AiProvider.CUSTOM_OPENAI.defaultBaseUrl,
+    val modelSearchQuery: String = "",
+    val availableModels: List<CoreModelOption> = CoreModelOption.FALLBACK_MODELS,
+    val draftSelectedModelId: String = CodeveanSettings.DEFAULT_MODEL_ID,
+    val customModelIdInput: String = "",
+    val isFetchingModels: Boolean = false,
+    val modelsError: String? = null,
+    val hasGeminiApiKey: Boolean = false,
+    val maskedGeminiKeyDisplay: String? = null,
+    val apiKeyEditorVisible: Boolean = false,
+    val apiKeyDraftInput: String = "",
+    val apiKeyTestState: ApiKeyTestState = ApiKeyTestState.Idle,
+
+    // Issues & milestones (Screen 12 — live GitHub Issues when linked, local Room fallback offline)
+    val issues: List<ProjectIssueItem> = emptyList(),
+    val issueFilter: IssueFilter = IssueFilter.OPEN,
+    val isSyncingIssues: Boolean = false,
+    val isShowingGitHubIssues: Boolean = false,
+    val issuesSyncError: String? = null,
+    val isAddIssueSheetVisible: Boolean = false,
+    val newIssueTitle: String = "",
+    val newIssueFilePath: String = "",
+    val newIssueLineNumber: String = "",
+    val newIssueMilestone: String = DEFAULT_MILESTONE_TITLE,
+
+    // GitHub & builds (Screen 11)
+    val github: GitHubWorkspaceUiState = GitHubWorkspaceUiState(),
+
+    // Storage & offline engine (Screen 19)
+    val cacheSizeLabel: String = "Calculating…",
+    val isClearingCache: Boolean = false,
+
+    // Custom Cloud Code Runner (Screen 19)
+    val customRunnerUrlInput: String = "",
+    val customRunnerTokenInput: String = "",
+    val hasCustomRunnerToken: Boolean = false,
+    val isTestingCustomRunner: Boolean = false,
+    val customRunnerHealthMessage: String? = null,
+    val isCustomRunnerHealthError: Boolean = false,
+
+    // Phase 5: Cloud-Agnostic Background Agent Jobs
+    val backgroundJobs: List<BackgroundJobRecord> = emptyList(),
+    val isLoadingBackgroundJobs: Boolean = false,
+    val backgroundJobsError: String? = null,
+    val activeApprovalJobId: String? = null,
+    val hasNotificationPermission: Boolean = true,
+
+    // Runtime info sheet (Screen 10)
+    val isRuntimeInfoSheetVisible: Boolean = false,
+    val isTermuxInstalled: Boolean = false,
+    val hasTermuxPermission: Boolean = false,
+
+    val statusMessage: String? = null
+) {
+    val openIssuesCount: Int
+        get() = issues.count { !it.isDone }
+
+    val doneIssuesCount: Int
+        get() = issues.count { it.isDone }
+
+    val milestoneProgressFraction: Float
+        get() = if (issues.isEmpty()) 0f else doneIssuesCount.toFloat() / issues.size.toFloat()
+
+    val filteredIssues: List<ProjectIssueItem>
+        get() = when (issueFilter) {
+            IssueFilter.ALL -> issues
+            IssueFilter.OPEN -> issues.filter { !it.isDone }
+            IssueFilter.CLOSED -> issues.filter { it.isDone }
+        }
+
+    val filteredAvailableModels: List<CoreModelOption>
+        get() {
+            val q = modelSearchQuery.trim()
+            if (q.isEmpty()) return availableModels
+            return availableModels.filter { model ->
+                model.id.contains(q, ignoreCase = true) ||
+                    model.displayName.contains(q, ignoreCase = true)
+            }
+        }
+
+    val selectedModelDisplayName: String
+        get() {
+            val pool = if (selectedAiProvider == settings.selectedAiProvider) {
+                availableModels
+            } else {
+                settings.selectedAiProvider.fallbackModels()
+            }
+            return pool.firstOrNull { it.id == settings.selectedModelId }?.displayName
+                ?: settings.selectedAiProvider.fallbackModels()
+                    .firstOrNull { it.id == settings.selectedModelId }?.displayName
+                ?: settings.selectedModelId
+        }
+
+    companion object {
+        const val DEFAULT_MILESTONE_TITLE = "Debug build ready"
+    }
+}

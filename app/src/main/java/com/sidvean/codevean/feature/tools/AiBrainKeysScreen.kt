@@ -1,0 +1,665 @@
+package com.sidvean.codevean.feature.tools
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.outlined.Key
+import androidx.compose.material.icons.outlined.Lock
+import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.ErrorOutline
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.sidvean.codevean.R
+import com.sidvean.codevean.core.data.remote.AiProvider
+import com.sidvean.codevean.core.designsystem.CodeveanFieldCard
+import com.sidvean.codevean.core.designsystem.CodeveanSectionLabel
+import com.sidvean.codevean.core.designsystem.HairlineDivider
+import com.sidvean.codevean.core.designsystem.LocalCodeveanColors
+import com.sidvean.codevean.core.designsystem.PrimaryPillButton
+import com.sidvean.codevean.core.designsystem.RedDotIndicator
+import com.sidvean.codevean.core.designsystem.RobotoMonoFontFamily
+import com.sidvean.codevean.core.designsystem.SecondaryPillButton
+import com.sidvean.codevean.feature.core.CoreModelOption
+
+/**
+ * Screen 15 — AI Brain & API keys.
+ * Multi-provider BYOK picker supporting Google Gemini, OpenRouter, Anthropic Claude,
+ * OpenAI, and Custom OpenAI-compatible endpoints (DeepSeek, Groq, Mistral, Ollama, etc.),
+ * backed by Android Keystore AES-256-GCM encryption and live model discovery.
+ */
+@Composable
+fun AiBrainKeysScreen(
+    uiState: ToolsUiState,
+    onNavigateBack: () -> Unit,
+    onSelectProvider: (AiProvider) -> Unit,
+    onCustomBaseUrlChanged: (String) -> Unit,
+    onModelSearchQueryChanged: (String) -> Unit,
+    onRefreshModels: () -> Unit,
+    onSelectModelId: (String) -> Unit,
+    onCustomModelIdChanged: (String) -> Unit,
+    onSaveModelSelection: () -> Unit,
+    onOpenApiKeyEditor: () -> Unit,
+    onCloseApiKeyEditor: () -> Unit,
+    onApiKeyDraftChanged: (String) -> Unit,
+    onSaveApiKey: () -> Unit,
+    onRemoveApiKey: () -> Unit,
+    onTestConnection: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val colors = LocalCodeveanColors.current
+    val workspaceName = uiState.activeProject?.name ?: "Workspace"
+    val activeProvider = uiState.selectedAiProvider
+
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            .background(colors.canvas)
+            .imePadding(),
+        contentAlignment = Alignment.TopCenter
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .widthIn(max = 640.dp)
+        ) {
+            // Top bar with back button & 14dp eyebrow
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 8.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                IconButton(
+                    onClick = onNavigateBack,
+                    modifier = Modifier.testTag("ai_brain_back_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                        contentDescription = stringResource(R.string.core_back_cd),
+                        tint = colors.textPrimary
+                    )
+                }
+                Text(
+                    text = stringResource(R.string.tools_ai_brain_eyebrow),
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontFamily = RobotoMonoFontFamily,
+                        fontSize = 11.sp,
+                        letterSpacing = 1.2.sp
+                    ),
+                    color = colors.textMuted
+                )
+            }
+
+            LazyColumn(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp)
+                    .testTag("ai_brain_scroll_list")
+            ) {
+                // 38dp title + 18dp subtitle
+                item {
+                    Text(
+                        text = stringResource(R.string.tools_row_ai_brain_title),
+                        style = MaterialTheme.typography.displayLarge.copy(fontSize = 28.sp),
+                        color = colors.textPrimary
+                    )
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text(
+                        text = stringResource(R.string.tools_ai_brain_subtitle, workspaceName),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = colors.textMuted
+                    )
+                    Spacer(modifier = Modifier.height(22.dp))
+                }
+
+                // AI PROVIDER selector (Gemini, OpenRouter, Claude, OpenAI, Custom)
+                item(key = "provider_selector") {
+                    CodeveanSectionLabel(text = stringResource(R.string.tools_ai_provider_label))
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        AiProvider.entries.forEach { provider ->
+                            val isSelected = provider == activeProvider
+                            val hasSavedKey = provider in uiState.configuredAiProviders
+                            Row(
+                                modifier = Modifier
+                                    .defaultMinSize(minHeight = 40.dp)
+                                    .clip(CircleShape)
+                                    .background(if (isSelected) colors.primaryButtonBg else colors.surface)
+                                    .border(
+                                        width = 1.dp,
+                                        color = if (isSelected) colors.primaryButtonBg else colors.hairline,
+                                        shape = CircleShape
+                                    )
+                                    .clickable(role = Role.Tab) { onSelectProvider(provider) }
+                                    .padding(horizontal = 14.dp, vertical = 8.dp)
+                                    .testTag("ai_brain_provider_${provider.name.lowercase()}"),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                if (hasSavedKey) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(6.dp)
+                                            .clip(CircleShape)
+                                            .background(colors.success)
+                                    )
+                                }
+                                Text(
+                                    text = provider.shortLabel,
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = if (isSelected) colors.primaryButtonContent else colors.textPrimary,
+                                    maxLines = 1
+                                )
+                            }
+                        }
+                    }
+
+                    if (activeProvider.requiresCustomBaseUrl) {
+                        Spacer(modifier = Modifier.height(14.dp))
+                        CodeveanFieldCard(
+                            label = stringResource(R.string.tools_ai_base_url_label),
+                            value = uiState.customBaseUrlInput,
+                            onValueChange = onCustomBaseUrlChanged,
+                            placeholder = stringResource(R.string.tools_ai_base_url_placeholder),
+                            monospaceValue = true,
+                            testTag = "ai_brain_custom_base_url_input"
+                        )
+                    }
+
+                    Spacer(modifier = Modifier.height(22.dp))
+                }
+
+                // MODEL section header + live refresh button
+                item(key = "model_header") {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        CodeveanSectionLabel(
+                            text = "${stringResource(R.string.core_model_section_label)} · ${activeProvider.shortLabel.uppercase()}"
+                        )
+                        IconButton(
+                            onClick = onRefreshModels,
+                            enabled = !uiState.isFetchingModels,
+                            modifier = Modifier
+                                .size(48.dp)
+                                .testTag("ai_brain_refresh_models_button")
+                        ) {
+                            if (uiState.isFetchingModels) {
+                                CircularProgressIndicator(
+                                    color = colors.textPrimary,
+                                    strokeWidth = 2.dp,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            } else {
+                                Icon(
+                                    imageVector = Icons.Rounded.Refresh,
+                                    contentDescription = stringResource(R.string.core_refresh_models_cd),
+                                    tint = colors.textMuted,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
+                    }
+                    if (uiState.modelsError != null) {
+                        Text(
+                            text = uiState.modelsError,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.textMuted
+                        )
+                        Spacer(modifier = Modifier.height(6.dp))
+                    }
+                    if (uiState.availableModels.size > 10) {
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(colors.surface)
+                                .border(1.dp, colors.hairline, RoundedCornerShape(8.dp))
+                                .padding(horizontal = 12.dp, vertical = 10.dp)
+                        ) {
+                            BasicTextField(
+                                value = uiState.modelSearchQuery,
+                                onValueChange = onModelSearchQueryChanged,
+                                singleLine = true,
+                                textStyle = MaterialTheme.typography.bodyMedium.copy(
+                                    fontFamily = RobotoMonoFontFamily,
+                                    color = colors.textPrimary
+                                ),
+                                cursorBrush = SolidColor(colors.textPrimary),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("ai_brain_model_search_input"),
+                                decorationBox = { inner ->
+                                    if (uiState.modelSearchQuery.isEmpty()) {
+                                        Text(
+                                            text = stringResource(R.string.tools_ai_search_models_placeholder),
+                                            style = MaterialTheme.typography.bodySmall.copy(
+                                                fontFamily = RobotoMonoFontFamily
+                                            ),
+                                            color = colors.textDim
+                                        )
+                                    }
+                                    inner()
+                                }
+                            )
+                        }
+                        Spacer(modifier = Modifier.height(8.dp))
+                    }
+                }
+
+                // Dynamic radio list of provider models
+                items(
+                    items = uiState.filteredAvailableModels,
+                    key = { "${activeProvider.name}_${it.id}" }
+                ) { model ->
+                    val isSelected = uiState.customModelIdInput.isBlank() &&
+                        uiState.draftSelectedModelId == model.id
+                    ModelRadioRow(
+                        model = model,
+                        selected = isSelected,
+                        onClick = { onSelectModelId(model.id) }
+                    )
+                    HairlineDivider()
+                }
+
+                // Custom model ID override input
+                item(key = "custom_model_input") {
+                    Spacer(modifier = Modifier.height(14.dp))
+                    CodeveanFieldCard(
+                        label = stringResource(R.string.tools_ai_custom_model_label),
+                        value = uiState.customModelIdInput,
+                        onValueChange = onCustomModelIdChanged,
+                        placeholder = activeProvider.customModelPlaceholder,
+                        monospaceValue = true,
+                        testTag = "ai_brain_custom_model_input"
+                    )
+                    Spacer(modifier = Modifier.height(26.dp))
+                }
+
+                // BRING YOUR OWN KEY section (240dp+ container)
+                item {
+                    CodeveanSectionLabel(text = stringResource(R.string.tools_byok_section_label))
+                    Spacer(modifier = Modifier.height(10.dp))
+
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(colors.surface)
+                            .border(1.dp, colors.hairline, RoundedCornerShape(10.dp))
+                            .padding(16.dp)
+                            .testTag("ai_brain_byok_card")
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Icon(
+                                    imageVector = Icons.Outlined.Key,
+                                    contentDescription = null,
+                                    tint = colors.textPrimary,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text(
+                                    text = activeProvider.keyTitle,
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = colors.textPrimary
+                                )
+                            }
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(6.dp)
+                                        .clip(CircleShape)
+                                        .background(if (uiState.hasGeminiApiKey) colors.success else colors.textDim)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = if (uiState.hasGeminiApiKey) "Saved" else "Not set",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = if (uiState.hasGeminiApiKey) colors.success else colors.textMuted
+                                )
+                            }
+                        }
+
+                        Spacer(modifier = Modifier.height(12.dp))
+
+                        // Strictly masked saved key box (NEVER raw plaintext)
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(colors.canvas)
+                                .border(1.dp, colors.hairline, RoundedCornerShape(8.dp))
+                                .padding(horizontal = 12.dp, vertical = 10.dp)
+                        ) {
+                            Text(
+                                text = stringResource(R.string.tools_byok_saved_key_label),
+                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                                color = colors.textMuted
+                            )
+                            Spacer(modifier = Modifier.height(4.dp))
+                            Text(
+                                text = uiState.maskedGeminiKeyDisplay
+                                    ?: stringResource(R.string.tools_byok_no_key_placeholder),
+                                style = MaterialTheme.typography.bodyMedium.copy(
+                                    fontFamily = RobotoMonoFontFamily
+                                ),
+                                color = if (uiState.hasGeminiApiKey) colors.textPrimary else colors.textDim,
+                                modifier = Modifier.testTag("ai_brain_masked_key_text")
+                            )
+                        }
+
+                        Spacer(modifier = Modifier.height(10.dp))
+
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(
+                                imageVector = Icons.Outlined.Lock,
+                                contentDescription = null,
+                                tint = colors.textMuted,
+                                modifier = Modifier.size(14.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = stringResource(R.string.tools_byok_privacy_note),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.textMuted
+                            )
+                        }
+
+                        // Inline masked key entry editor when adding or replacing
+                        if (uiState.apiKeyEditorVisible) {
+                            Spacer(modifier = Modifier.height(14.dp))
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(colors.canvas)
+                                    .border(1.dp, colors.textMuted.copy(alpha = 0.45f), RoundedCornerShape(8.dp))
+                                    .padding(horizontal = 12.dp, vertical = 12.dp)
+                            ) {
+                                BasicTextField(
+                                    value = uiState.apiKeyDraftInput,
+                                    onValueChange = onApiKeyDraftChanged,
+                                    singleLine = true,
+                                    visualTransformation = PasswordVisualTransformation(),
+                                    textStyle = MaterialTheme.typography.bodyMedium.copy(
+                                        fontFamily = RobotoMonoFontFamily,
+                                        color = colors.textPrimary
+                                    ),
+                                    cursorBrush = SolidColor(colors.textPrimary),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("ai_brain_key_input"),
+                                    decorationBox = { inner ->
+                                        if (uiState.apiKeyDraftInput.isEmpty()) {
+                                            Text(
+                                                text = activeProvider.keyPlaceholder,
+                                                style = MaterialTheme.typography.bodyMedium.copy(
+                                                    fontFamily = RobotoMonoFontFamily
+                                                ),
+                                                color = colors.textDim
+                                            )
+                                        }
+                                        inner()
+                                    }
+                                )
+                            }
+                            Spacer(modifier = Modifier.height(10.dp))
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                SecondaryPillButton(
+                                    text = stringResource(R.string.workspace_delete_cancel),
+                                    onClick = onCloseApiKeyEditor,
+                                    minHeight = 42.dp,
+                                    modifier = Modifier.weight(1f),
+                                    testTag = "ai_brain_cancel_key_button"
+                                )
+                                PrimaryPillButton(
+                                    text = stringResource(R.string.core_byok_save),
+                                    onClick = onSaveApiKey,
+                                    minHeight = 42.dp,
+                                    modifier = Modifier.weight(1f),
+                                    testTag = "ai_brain_save_key_button"
+                                )
+                            }
+                        } else {
+                            Spacer(modifier = Modifier.height(14.dp))
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                if (uiState.hasGeminiApiKey) {
+                                    SecondaryPillButton(
+                                        text = stringResource(R.string.tools_byok_remove_key),
+                                        onClick = onRemoveApiKey,
+                                        minHeight = 42.dp,
+                                        modifier = Modifier.weight(1f),
+                                        testTag = "ai_brain_remove_key_button"
+                                    )
+                                }
+                                SecondaryPillButton(
+                                    text = if (uiState.hasGeminiApiKey) {
+                                        stringResource(R.string.tools_byok_replace_key)
+                                    } else {
+                                        stringResource(R.string.tools_byok_add_key)
+                                    },
+                                    onClick = onOpenApiKeyEditor,
+                                    minHeight = 42.dp,
+                                    modifier = Modifier.weight(1f),
+                                    testTag = "ai_brain_edit_key_button"
+                                )
+                            }
+                        }
+
+                        // Live Test Connection button + honest inline status
+                        Spacer(modifier = Modifier.height(10.dp))
+                        SecondaryPillButton(
+                            text = if (uiState.apiKeyTestState is ApiKeyTestState.Testing) {
+                                stringResource(R.string.tools_byok_testing)
+                            } else {
+                                stringResource(R.string.tools_byok_test_connection)
+                            },
+                            onClick = onTestConnection,
+                            enabled = uiState.hasGeminiApiKey && uiState.apiKeyTestState !is ApiKeyTestState.Testing,
+                            minHeight = 42.dp,
+                            modifier = Modifier.fillMaxWidth(),
+                            testTag = "ai_brain_test_connection_button"
+                        )
+
+                        when (val test = uiState.apiKeyTestState) {
+                            ApiKeyTestState.Idle -> Unit
+                            ApiKeyTestState.Testing -> {
+                                Spacer(modifier = Modifier.height(10.dp))
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    CircularProgressIndicator(
+                                        color = colors.textPrimary,
+                                        strokeWidth = 2.dp,
+                                        modifier = Modifier.size(14.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Text(
+                                        text = stringResource(
+                                            R.string.tools_byok_testing_hint,
+                                            activeProvider.shortLabel
+                                        ),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = colors.textMuted
+                                    )
+                                }
+                            }
+                            is ApiKeyTestState.Success -> {
+                                Spacer(modifier = Modifier.height(10.dp))
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.CheckCircle,
+                                        contentDescription = null,
+                                        tint = colors.success,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(
+                                        text = stringResource(
+                                            R.string.tools_byok_test_success,
+                                            test.modelsCount,
+                                            activeProvider.shortLabel
+                                        ),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = colors.success
+                                    )
+                                }
+                            }
+                            is ApiKeyTestState.Failure -> {
+                                Spacer(modifier = Modifier.height(10.dp))
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.ErrorOutline,
+                                        contentDescription = null,
+                                        tint = colors.error,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(
+                                        text = test.message,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = colors.error
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(24.dp))
+                }
+            }
+
+            // Bottom sticky primary CTA (44dp+ height)
+            HairlineDivider()
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(colors.canvas)
+                    .padding(horizontal = 16.dp, vertical = 12.dp)
+            ) {
+                PrimaryPillButton(
+                    text = stringResource(R.string.tools_ai_save_selection),
+                    onClick = onSaveModelSelection,
+                    minHeight = 46.dp,
+                    modifier = Modifier.fillMaxWidth(),
+                    testTag = "ai_brain_save_selection_button"
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ModelRadioRow(
+    model: CoreModelOption,
+    selected: Boolean,
+    onClick: () -> Unit
+) {
+    val colors = LocalCodeveanColors.current
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .defaultMinSize(minHeight = 58.dp)
+            .clickable(role = Role.RadioButton, onClick = onClick)
+            .padding(vertical = 10.dp)
+            .testTag("ai_brain_model_${model.id}"),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = model.displayName,
+                style = MaterialTheme.typography.titleMedium.copy(
+                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium
+                ),
+                color = colors.textPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Spacer(modifier = Modifier.height(2.dp))
+            Text(
+                text = model.description.ifBlank { model.id },
+                style = MaterialTheme.typography.bodySmall.copy(
+                    fontFamily = if (model.description.isBlank()) RobotoMonoFontFamily else MaterialTheme.typography.bodySmall.fontFamily
+                ),
+                color = colors.textMuted,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+        Spacer(modifier = Modifier.width(12.dp))
+        // Surgical Red Dot radio indicator
+        Box(
+            modifier = Modifier
+                .size(20.dp)
+                .clip(CircleShape)
+                .border(
+                    width = 1.5.dp,
+                    color = if (selected) colors.redDot else colors.hairline,
+                    shape = CircleShape
+                ),
+            contentAlignment = Alignment.Center
+        ) {
+            if (selected) {
+                RedDotIndicator(size = 8.dp)
+            }
+        }
+    }
+}

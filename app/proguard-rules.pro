@@ -24,12 +24,13 @@
 -keepclasseswithmembers class kotlinx.serialization.json.** {
     kotlinx.serialization.KSerializer serializer(...);
 }
--keep @kotlinx.serialization.Serializable class com.example.** { *; }
--keep,includedescriptorclasses class com.example.**$$serializer { *; }
--keepclassmembers class com.example.** {
+-keep @kotlinx.serialization.Serializable class com.sidvean.codevean.** { *; }
+-keep,includedescriptorclasses class com.sidvean.codevean.**$$serializer { *; }
+-keep class com.sidvean.codevean.core.data.remote.** { *; }
+-keepclassmembers class com.sidvean.codevean.** {
     *** Companion;
 }
--keepclasseswithmembers class com.example.** {
+-keepclasseswithmembers class com.sidvean.codevean.** {
     kotlinx.serialization.KSerializer serializer(...);
 }
 -if @kotlinx.serialization.Serializable class **
@@ -67,7 +68,7 @@
 -keep @androidx.room.Entity class * { *; }
 -keep @androidx.room.Dao class * { *; }
 -keep class **.*_Impl { *; }
--keep class com.example.core.data.local.** { *; }
+-keep class com.sidvean.codevean.core.data.local.** { *; }
 -dontwarn androidx.room.paging.**
 
 # ------------------------------------------------------------------------------

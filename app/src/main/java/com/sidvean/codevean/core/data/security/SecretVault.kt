@@ -1,0 +1,184 @@
+package com.sidvean.codevean.core.data.security
+
+import android.content.Context
+import android.content.SharedPreferences
+import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyProperties
+import android.util.Base64
+import com.sidvean.codevean.core.util.suspendRunCatching
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import java.nio.charset.StandardCharsets
+import java.security.KeyStore
+import javax.crypto.AEADBadTagException
+import javax.crypto.Cipher
+import javax.crypto.KeyGenerator
+import javax.crypto.SecretKey
+import javax.crypto.spec.GCMParameterSpec
+
+/**
+ * Local encrypted secret vault backed directly by native AndroidKeyStore (AES/GCM/NoPadding, 256-bit).
+ * Stores a fresh random 12-byte GCM IV prepended to ciphertext, Base64-encoded in private SharedPreferences.
+ * Never logs or prints secret material.
+ */
+class SecretVault(context: Context) {
+
+    private val prefs: SharedPreferences = context.applicationContext.getSharedPreferences(
+        PREFS_NAME,
+        Context.MODE_PRIVATE
+    )
+
+    suspend fun putSecret(key: String, plaintext: String) = withContext(Dispatchers.IO) {
+        require(key.isNotBlank()) { "Secret key alias must not be blank" }
+        if (plaintext.isBlank()) {
+            prefs.edit().remove(key).commit()
+            return@withContext
+        }
+        val secretKey = getOrCreateAesKey()
+        val cipher = Cipher.getInstance(TRANSFORMATION)
+        cipher.init(Cipher.ENCRYPT_MODE, secretKey)
+
+        val iv = cipher.iv
+        require(iv.size == GCM_IV_LENGTH_BYTES) { "Unexpected GCM IV length" }
+
+        val ciphertext = cipher.doFinal(plaintext.toByteArray(StandardCharsets.UTF_8))
+        val payload = ByteArray(iv.size + ciphertext.size)
+        System.arraycopy(iv, 0, payload, 0, iv.size)
+        System.arraycopy(ciphertext, 0, payload, iv.size, ciphertext.size)
+
+        val encoded = Base64.encodeToString(payload, Base64.NO_WRAP)
+        prefs.edit().putString(key, encoded).commit()
+    }
+
+    suspend fun getSecret(key: String): String? = withContext(Dispatchers.IO) {
+        val encoded = prefs.getString(key, null) ?: return@withContext null
+        if (encoded.isBlank()) {
+            prefs.edit().remove(key).commit()
+            return@withContext null
+        }
+        suspendRunCatching {
+            val payload = Base64.decode(encoded, Base64.NO_WRAP)
+            if (payload.size <= GCM_IV_LENGTH_BYTES) {
+                prefs.edit().remove(key).commit()
+                return@suspendRunCatching null
+            }
+
+            val iv = payload.copyOfRange(0, GCM_IV_LENGTH_BYTES)
+            val ciphertext = payload.copyOfRange(GCM_IV_LENGTH_BYTES, payload.size)
+
+            val secretKey = getOrCreateAesKey()
+            val cipher = Cipher.getInstance(TRANSFORMATION)
+            val spec = GCMParameterSpec(GCM_TAG_LENGTH_BITS, iv)
+            cipher.init(Cipher.DECRYPT_MODE, secretKey, spec)
+
+            val plaintextBytes = cipher.doFinal(ciphertext)
+            String(plaintextBytes, StandardCharsets.UTF_8)
+        }.onFailure { err ->
+            if (err is CancellationException) throw err
+            // Only remove stored entry on deterministic ciphertext/Base64 corruption,
+            // never on transient Keystore state or coroutine cancellation.
+            if (err is AEADBadTagException || err is IllegalArgumentException) {
+                prefs.edit().remove(key).commit()
+            }
+        }.getOrNull()
+    }
+
+    suspend fun removeSecret(key: String) = withContext(Dispatchers.IO) {
+        prefs.edit().remove(key).commit()
+    }
+
+    fun hasSecret(key: String): Boolean = !prefs.getString(key, null).isNullOrBlank()
+
+    suspend fun saveGitHubToken(token: String) {
+        val trimmed = token.trim()
+        if (trimmed.isEmpty()) {
+            removeSecret(KEY_GITHUB_OAUTH_TOKEN)
+        } else {
+            putSecret(KEY_GITHUB_OAUTH_TOKEN, trimmed)
+        }
+    }
+
+    suspend fun getGitHubToken(): String? = getSecret(KEY_GITHUB_OAUTH_TOKEN)
+
+    suspend fun clearGitHubToken() {
+        removeSecret(KEY_GITHUB_OAUTH_TOKEN)
+    }
+
+    fun hasGitHubToken(): Boolean = hasSecret(KEY_GITHUB_OAUTH_TOKEN)
+
+    suspend fun saveCustomRunnerToken(token: String) {
+        val trimmed = token.trim()
+        if (trimmed.isEmpty()) {
+            removeSecret(KEY_CUSTOM_RUNNER_TOKEN)
+        } else {
+            putSecret(KEY_CUSTOM_RUNNER_TOKEN, trimmed)
+        }
+    }
+
+    suspend fun getCustomRunnerToken(): String? = getSecret(KEY_CUSTOM_RUNNER_TOKEN)
+
+    suspend fun clearCustomRunnerToken() {
+        removeSecret(KEY_CUSTOM_RUNNER_TOKEN)
+    }
+
+    fun hasCustomRunnerToken(): Boolean = hasSecret(KEY_CUSTOM_RUNNER_TOKEN)
+
+    /**
+     * Returns only the trailing 4 characters masked for UI display (never exposes full credentials).
+     */
+    suspend fun getMaskedSuffix(key: String): String? {
+        val value = getSecret(key)?.trim().orEmpty()
+        if (value.length < 4) return null
+        return value.takeLast(4)
+    }
+
+    fun hasAnyAiApiKey(): Boolean =
+        hasSecret(KEY_GEMINI_API_KEY) ||
+            hasSecret(KEY_OPENROUTER_API_KEY) ||
+            hasSecret(KEY_ANTHROPIC_API_KEY) ||
+            hasSecret(KEY_OPENAI_API_KEY) ||
+            hasSecret(KEY_CUSTOM_OPENAI_API_KEY)
+
+    private fun getOrCreateAesKey(): SecretKey = synchronized(keyLock) {
+        val keyStore = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
+        val existing = keyStore.getKey(KEY_ALIAS, null) as? SecretKey
+        if (existing != null) return existing
+
+        val keyGenerator = KeyGenerator.getInstance(
+            KeyProperties.KEY_ALGORITHM_AES,
+            ANDROID_KEYSTORE
+        )
+        val spec = KeyGenParameterSpec.Builder(
+            KEY_ALIAS,
+            KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT
+        )
+            .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+            .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+            .setKeySize(AES_KEY_SIZE_BITS)
+            .setRandomizedEncryptionRequired(true)
+            .build()
+
+        keyGenerator.init(spec)
+        return keyGenerator.generateKey()
+    }
+
+    companion object {
+        private val keyLock = Any()
+        private const val ANDROID_KEYSTORE = "AndroidKeyStore"
+        private const val KEY_ALIAS = "codevean_secret_vault_aes_256_gcm"
+        private const val PREFS_NAME = "codevean_secret_vault"
+        private const val TRANSFORMATION = "AES/GCM/NoPadding"
+        private const val AES_KEY_SIZE_BITS = 256
+        private const val GCM_IV_LENGTH_BYTES = 12
+        private const val GCM_TAG_LENGTH_BITS = 128
+
+        const val KEY_GEMINI_API_KEY = "byok_gemini_api_key"
+        const val KEY_OPENROUTER_API_KEY = "byok_openrouter_api_key"
+        const val KEY_ANTHROPIC_API_KEY = "byok_anthropic_api_key"
+        const val KEY_OPENAI_API_KEY = "byok_openai_api_key"
+        const val KEY_CUSTOM_OPENAI_API_KEY = "byok_custom_openai_api_key"
+        const val KEY_GITHUB_OAUTH_TOKEN = "github_oauth_token"
+        const val KEY_CUSTOM_RUNNER_TOKEN = "custom_runner_token"
+    }
+}

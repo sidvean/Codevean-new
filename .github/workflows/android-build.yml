@@ -136,7 +136,7 @@ jobs:
           import base64, json, os, subprocess, sys
 
           path = "app/google-services.json"
-          expected_pkg = "com.aistudio.codevean.xkmrzt"
+          expected_pkg = "com.sidvean.codevean"
           raw = (os.environ.get("GOOGLE_SERVICES_JSON_BASE64") or os.environ.get("GOOGLE_SERVICES_JSON") or "").lstrip("\ufeff").strip()
 
           if raw:
@@ -197,12 +197,8 @@ jobs:
               print(f"::warning::Debug APK signing SHA-1 ({apk_sha1}) is NOT in app/google-services.json. Add it in Firebase Console and update GOOGLE_SERVICES_JSON.")
           PY
 
-      - name: Run authentication unit tests
-        run: |
-          ./gradlew :app:testDebugUnitTest \
-            --tests "com.example.core.data.auth.AuthRepositoryTest" \
-            --tests "com.example.ExampleUnitTest" \
-            --stacktrace
+      - name: Run unit tests
+        run: ./gradlew :app:testDebugUnitTest --stacktrace
 
       - name: Assemble Debug APK
         env:

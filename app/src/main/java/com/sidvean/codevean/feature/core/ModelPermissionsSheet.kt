@@ -1,0 +1,533 @@
+package com.sidvean.codevean.feature.core
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
+import androidx.compose.material3.Text
+import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.sidvean.codevean.R
+import com.sidvean.codevean.core.data.preferences.CorePermissionMode
+import com.sidvean.codevean.core.data.remote.AiProvider
+import com.sidvean.codevean.core.designsystem.CodeveanSectionLabel
+import com.sidvean.codevean.core.designsystem.HairlineDivider
+import com.sidvean.codevean.core.designsystem.LocalCodeveanColors
+import com.sidvean.codevean.core.designsystem.PrimaryPillButton
+import com.sidvean.codevean.core.designsystem.RedDotIndicator
+import com.sidvean.codevean.core.designsystem.RobotoMonoFontFamily
+import com.sidvean.codevean.core.designsystem.SecondaryPillButton
+
+/**
+ * Screen 25: Model & permissions full-width Material 3 ModalBottomSheet.
+ * Features multi-provider switcher (Gemini, OpenRouter, Claude, OpenAI, Custom),
+ * dynamic model picker with surgical red-dot active radio indicators, local Android
+ * Keystore BYOK API key management, permission modes, and Done CTA.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun ModelPermissionsSheet(
+    uiState: CoreUiState,
+    onDismiss: () -> Unit,
+    onSelectProvider: (AiProvider) -> Unit,
+    onSaveCustomBaseUrl: (String) -> Unit,
+    onSelectModel: (CoreModelOption) -> Unit,
+    onRefreshModels: () -> Unit,
+    onSelectPermissionMode: (CorePermissionMode) -> Unit,
+    onToggleShowThinking: (Boolean) -> Unit = {},
+    onSaveLocalApiKey: (String) -> Unit,
+    onClearLocalApiKey: () -> Unit
+) {
+    val colors = LocalCodeveanColors.current
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    var showKeyEditor by rememberSaveable { mutableStateOf(false) }
+    var apiKeyDraft by rememberSaveable { mutableStateOf("") }
+    var customBaseUrlDraft by rememberSaveable(uiState.customBaseUrl) {
+        mutableStateOf(uiState.customBaseUrl)
+    }
+    val activeProvider = uiState.selectedProvider
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = colors.surface,
+        contentColor = colors.textPrimary,
+        tonalElevation = 0.dp,
+        shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp),
+        dragHandle = {
+            Box(
+                modifier = Modifier
+                    .padding(top = 10.dp, bottom = 6.dp)
+                    .width(36.dp)
+                    .height(4.dp)
+                    .clip(CircleShape)
+                    .background(colors.textDim)
+            )
+        }
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp)
+                .navigationBarsPadding()
+                .imePadding()
+                .testTag("model_permissions_sheet")
+        ) {
+            Text(
+                text = stringResource(R.string.core_model_sheet_title),
+                style = MaterialTheme.typography.headlineLarge.copy(fontSize = 28.sp),
+                color = colors.textPrimary
+            )
+            Spacer(modifier = Modifier.height(6.dp))
+            Text(
+                text = stringResource(R.string.core_model_sheet_subtitle, uiState.workspaceName),
+                style = MaterialTheme.typography.bodyMedium,
+                color = colors.textMuted
+            )
+
+            Spacer(modifier = Modifier.height(14.dp))
+            CodeveanSectionLabel(text = stringResource(R.string.core_provider_section_label))
+            Spacer(modifier = Modifier.height(8.dp))
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                AiProvider.entries.forEach { provider ->
+                    val selected = provider == activeProvider
+                    val configured = provider in uiState.configuredProviders
+                    Row(
+                        modifier = Modifier
+                            .defaultMinSize(minHeight = 38.dp)
+                            .clip(CircleShape)
+                            .background(if (selected) colors.primaryButtonBg else colors.canvas)
+                            .border(
+                                width = 1.dp,
+                                color = if (selected) colors.primaryButtonBg else colors.hairline,
+                                shape = CircleShape
+                            )
+                            .clickable(role = Role.Tab) { onSelectProvider(provider) }
+                            .padding(horizontal = 12.dp, vertical = 7.dp)
+                            .testTag("sheet_provider_${provider.name.lowercase()}"),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        if (configured) {
+                            Box(
+                                modifier = Modifier
+                                    .size(6.dp)
+                                    .clip(CircleShape)
+                                    .background(colors.success)
+                            )
+                        }
+                        Text(
+                            text = provider.shortLabel,
+                            style = MaterialTheme.typography.labelMedium.copy(
+                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium
+                            ),
+                            color = if (selected) colors.primaryButtonContent else colors.textPrimary,
+                            maxLines = 1
+                        )
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(14.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                CodeveanSectionLabel(
+                    text = "${stringResource(R.string.core_model_section_label)} · ${activeProvider.shortLabel.uppercase()}"
+                )
+                if (uiState.isFetchingModels) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(16.dp),
+                        strokeWidth = 2.dp,
+                        color = colors.textMuted
+                    )
+                } else if (uiState.hasLocalApiKey) {
+                    IconButton(
+                        onClick = onRefreshModels,
+                        modifier = Modifier
+                            .size(36.dp)
+                            .testTag("model_refresh_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Refresh,
+                            contentDescription = stringResource(R.string.core_refresh_models_cd),
+                            tint = colors.textMuted,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
+            }
+
+            if (!uiState.modelsLoadError.isNullOrBlank()) {
+                Text(
+                    text = uiState.modelsLoadError,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.textMuted,
+                    modifier = Modifier.padding(bottom = 4.dp)
+                )
+            }
+
+            Spacer(modifier = Modifier.height(4.dp))
+
+            uiState.availableModels.take(8).forEach { model ->
+                val selected = model.id == uiState.selectedModel.id
+                CarbonRedDotRadioRow(
+                    title = model.displayName,
+                    subtitle = if (selected) {
+                        stringResource(R.string.core_model_current)
+                    } else {
+                        model.id
+                    },
+                    selected = selected,
+                    onClick = { onSelectModel(model) },
+                    testTag = "model_option_${model.id}"
+                )
+                HairlineDivider()
+            }
+
+            // Manage local API keys (wired to SecretVault)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .defaultMinSize(minHeight = 52.dp)
+                    .clickable(role = Role.Button) { showKeyEditor = !showKeyEditor }
+                    .padding(vertical = 12.dp)
+                    .testTag("manage_local_api_keys_row"),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(
+                    text = "${activeProvider.shortLabel} API key",
+                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                    color = colors.textPrimary
+                )
+                val keyStatusLabel = if (uiState.hasLocalApiKey) {
+                    val suffix = uiState.maskedApiKeySuffix ?: "••••"
+                    stringResource(R.string.core_key_stored_status, suffix)
+                } else {
+                    stringResource(R.string.core_key_not_set_status)
+                }
+                Text(
+                    text = keyStatusLabel,
+                    style = TextStyle(
+                        fontFamily = RobotoMonoFontFamily,
+                        fontSize = 11.5.sp,
+                        color = if (uiState.hasLocalApiKey) colors.success else colors.textMuted
+                    )
+                )
+            }
+
+            if (showKeyEditor) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = 12.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(colors.canvas)
+                        .border(1.dp, colors.hairline, RoundedCornerShape(10.dp))
+                        .padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Text(
+                        text = stringResource(R.string.core_byok_keystore_note, activeProvider.displayName),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.textMuted
+                    )
+                    if (activeProvider.requiresCustomBaseUrl) {
+                        BasicTextField(
+                            value = customBaseUrlDraft,
+                            onValueChange = { customBaseUrlDraft = it },
+                            singleLine = true,
+                            textStyle = TextStyle(
+                                fontFamily = RobotoMonoFontFamily,
+                                fontSize = 13.sp,
+                                color = colors.textPrimary
+                            ),
+                            cursorBrush = SolidColor(colors.redDot),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(colors.surface)
+                                .border(1.dp, colors.hairline, RoundedCornerShape(8.dp))
+                                .padding(horizontal = 12.dp, vertical = 10.dp)
+                                .testTag("byok_custom_base_url_input"),
+                            decorationBox = { innerField ->
+                                Box {
+                                    if (customBaseUrlDraft.isEmpty()) {
+                                        Text(
+                                            text = stringResource(R.string.tools_ai_base_url_placeholder),
+                                            style = TextStyle(
+                                                fontFamily = RobotoMonoFontFamily,
+                                                fontSize = 13.sp,
+                                                color = colors.textDim
+                                            )
+                                        )
+                                    }
+                                    innerField()
+                                }
+                            }
+                        )
+                    }
+                    BasicTextField(
+                        value = apiKeyDraft,
+                        onValueChange = { apiKeyDraft = it },
+                        singleLine = true,
+                        visualTransformation = PasswordVisualTransformation(),
+                        textStyle = TextStyle(
+                            fontFamily = RobotoMonoFontFamily,
+                            fontSize = 13.sp,
+                            color = colors.textPrimary
+                        ),
+                        cursorBrush = SolidColor(colors.redDot),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(colors.surface)
+                            .border(1.dp, colors.hairline, RoundedCornerShape(8.dp))
+                            .padding(horizontal = 12.dp, vertical = 10.dp)
+                            .testTag("byok_api_key_input"),
+                        decorationBox = { innerField ->
+                            Box {
+                                if (apiKeyDraft.isEmpty()) {
+                                    Text(
+                                        text = activeProvider.keyPlaceholder,
+                                        style = TextStyle(
+                                            fontFamily = RobotoMonoFontFamily,
+                                            fontSize = 13.sp,
+                                            color = colors.textDim
+                                        )
+                                    )
+                                }
+                                innerField()
+                            }
+                        }
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        PrimaryPillButton(
+                            text = stringResource(R.string.core_byok_save),
+                            onClick = {
+                                if (activeProvider.requiresCustomBaseUrl && customBaseUrlDraft.isNotBlank()) {
+                                    onSaveCustomBaseUrl(customBaseUrlDraft)
+                                }
+                                onSaveLocalApiKey(apiKeyDraft)
+                                apiKeyDraft = ""
+                                showKeyEditor = false
+                            },
+                            enabled = apiKeyDraft.trim().length >= 8,
+                            minHeight = 44.dp,
+                            modifier = Modifier.weight(1f),
+                            testTag = "byok_save_key_button"
+                        )
+                        if (uiState.hasLocalApiKey) {
+                            SecondaryPillButton(
+                                text = stringResource(R.string.core_byok_clear),
+                                onClick = {
+                                    onClearLocalApiKey()
+                                    showKeyEditor = false
+                                },
+                                minHeight = 44.dp,
+                                modifier = Modifier.weight(1f),
+                                testTag = "byok_clear_key_button"
+                            )
+                        }
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(6.dp))
+            CodeveanSectionLabel(text = stringResource(R.string.core_permission_section_label))
+            Spacer(modifier = Modifier.height(6.dp))
+
+            CarbonRedDotRadioRow(
+                title = stringResource(R.string.core_perm_default_title),
+                subtitle = stringResource(R.string.core_perm_default_subtitle),
+                selected = uiState.permissionMode == CorePermissionMode.DEFAULT,
+                onClick = { onSelectPermissionMode(CorePermissionMode.DEFAULT) },
+                testTag = "permission_mode_default"
+            )
+            HairlineDivider()
+
+            CarbonRedDotRadioRow(
+                title = stringResource(R.string.core_perm_auto_edit_title),
+                subtitle = stringResource(R.string.core_perm_auto_edit_subtitle),
+                selected = uiState.permissionMode == CorePermissionMode.AUTO_EDIT,
+                onClick = { onSelectPermissionMode(CorePermissionMode.AUTO_EDIT) },
+                testTag = "permission_mode_auto_edit"
+            )
+            HairlineDivider()
+
+            CarbonRedDotRadioRow(
+                title = stringResource(R.string.core_perm_read_only_title),
+                subtitle = stringResource(R.string.core_perm_read_only_subtitle),
+                selected = uiState.permissionMode == CorePermissionMode.PLAN_READ_ONLY,
+                onClick = { onSelectPermissionMode(CorePermissionMode.PLAN_READ_ONLY) },
+                testTag = "permission_mode_read_only"
+            )
+            HairlineDivider()
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .defaultMinSize(minHeight = 60.dp)
+                    .clickable(role = Role.Switch) { onToggleShowThinking(!uiState.showThinking) }
+                    .padding(vertical = 10.dp)
+                    .testTag("show_thinking_toggle_row"),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(end = 12.dp)
+                ) {
+                    Text(
+                        text = stringResource(R.string.core_show_thinking_title),
+                        style = MaterialTheme.typography.titleMedium,
+                        color = colors.textPrimary
+                    )
+                    Spacer(modifier = Modifier.height(2.dp))
+                    Text(
+                        text = stringResource(R.string.core_show_thinking_subtitle),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.textMuted
+                    )
+                }
+                Switch(
+                    checked = uiState.showThinking,
+                    onCheckedChange = onToggleShowThinking,
+                    colors = SwitchDefaults.colors(
+                        checkedThumbColor = colors.textPrimary,
+                        checkedTrackColor = colors.redDot,
+                        checkedBorderColor = colors.redDot,
+                        uncheckedThumbColor = colors.textMuted,
+                        uncheckedTrackColor = colors.canvas,
+                        uncheckedBorderColor = colors.hairline
+                    ),
+                    modifier = Modifier.testTag("show_thinking_toggle")
+                )
+            }
+
+            Spacer(modifier = Modifier.height(16.dp))
+
+            PrimaryPillButton(
+                text = stringResource(R.string.core_done_cta),
+                onClick = onDismiss,
+                minHeight = 48.dp,
+                modifier = Modifier.fillMaxWidth(),
+                testTag = "model_permissions_done_button"
+            )
+
+            Spacer(modifier = Modifier.height(16.dp))
+        }
+    }
+}
+
+/**
+ * Carbon radio row matching Screen 25: circular outline with surgical #FF2A3C dot when active.
+ */
+@Composable
+private fun CarbonRedDotRadioRow(
+    title: String,
+    subtitle: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+    testTag: String
+) {
+    val colors = LocalCodeveanColors.current
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .defaultMinSize(minHeight = 60.dp)
+            .clickable(role = Role.RadioButton, onClick = onClick)
+            .padding(vertical = 10.dp)
+            .testTag(testTag),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Box(
+            modifier = Modifier
+                .size(20.dp)
+                .clip(CircleShape)
+                .border(
+                    width = 1.5.dp,
+                    color = if (selected) colors.textMuted else colors.textDim,
+                    shape = CircleShape
+                ),
+            contentAlignment = Alignment.Center
+        ) {
+            if (selected) {
+                RedDotIndicator(size = 9.dp)
+            }
+        }
+
+        Spacer(modifier = Modifier.width(14.dp))
+
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleMedium,
+                color = colors.textPrimary
+            )
+            Spacer(modifier = Modifier.height(2.dp))
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = colors.textMuted
+            )
+        }
+    }
+}

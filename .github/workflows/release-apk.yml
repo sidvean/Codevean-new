@@ -131,7 +131,7 @@ jobs:
           print(f"Release signing certificate SHA-256: {release_sha256}")
 
           path = "app/google-services.json"
-          expected_pkg = "com.aistudio.codevean.xkmrzt"
+          expected_pkg = "com.sidvean.codevean"
           raw_gs = (os.environ.get("GOOGLE_SERVICES_JSON_BASE64") or os.environ.get("GOOGLE_SERVICES_JSON") or "").lstrip("\ufeff").strip()
 
           if raw_gs:
@@ -197,12 +197,8 @@ jobs:
               )
           PY
 
-      - name: Run authentication unit tests
-        run: |
-          ./gradlew :app:testDebugUnitTest \
-            --tests "com.example.core.data.auth.AuthRepositoryTest" \
-            --tests "com.example.ExampleUnitTest" \
-            --stacktrace
+      - name: Run unit tests
+        run: ./gradlew :app:testDebugUnitTest --stacktrace
 
       - name: Assemble signed arm64-v8a Release APK
         env:
