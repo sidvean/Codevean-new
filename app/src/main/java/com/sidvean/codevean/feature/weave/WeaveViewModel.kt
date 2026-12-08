@@ -8,11 +8,19 @@ import androidx.lifecycle.viewModelScope
 import com.sidvean.codevean.core.data.local.TerminalCommandDao
 import com.sidvean.codevean.core.data.local.TerminalCommandEntity
 import com.sidvean.codevean.core.data.preferences.SettingsRepository
+import com.sidvean.codevean.core.data.remote.AiProvider
+import com.sidvean.codevean.core.data.remote.GeminiContent
+import com.sidvean.codevean.core.data.remote.GeminiGenerateRequest
+import com.sidvean.codevean.core.data.remote.GeminiGenerationConfig
+import com.sidvean.codevean.core.data.remote.GeminiPart
+import com.sidvean.codevean.core.data.remote.GeminiStreamEvent
+import com.sidvean.codevean.core.data.remote.MultiProviderAiClient
 import com.sidvean.codevean.core.data.runtime.AndroidBuildOutcome
 import com.sidvean.codevean.core.data.runtime.CustomRunnerResult
 import com.sidvean.codevean.core.data.runtime.ExecutionRuntime
 import com.sidvean.codevean.core.data.runtime.ExecutionRuntimeManager
 import com.sidvean.codevean.core.data.runtime.TermuxExecutionResult
+import com.sidvean.codevean.core.data.security.SecretVault
 import com.sidvean.codevean.core.data.workspace.EditorFileLoadResult
 import com.sidvean.codevean.core.data.workspace.GitLineDiffSummary
 import com.sidvean.codevean.core.data.workspace.GitSyncBaselineStore
@@ -24,6 +32,7 @@ import com.sidvean.codevean.core.util.suspendRunCatching
 import com.sidvean.codevean.feature.projects.LanguageTemplate
 import com.sidvean.codevean.feature.projects.ProjectsRepository
 import com.sidvean.codevean.feature.projects.WorkspaceProject
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -38,6 +47,7 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
@@ -49,7 +59,9 @@ class WeaveViewModel(
     private val settingsRepository: SettingsRepository,
     private val workspaceFileChanges: SharedFlow<WorkspaceFileChangeEvent>,
     private val executionRuntimeManager: ExecutionRuntimeManager,
-    private val terminalCommandDao: TerminalCommandDao
+    private val terminalCommandDao: TerminalCommandDao,
+    private val secretVault: SecretVault? = null,
+    private val multiProviderAiClient: MultiProviderAiClient? = null
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(WeaveUiState())
@@ -63,11 +75,60 @@ class WeaveViewModel(
     private var runBuildJob: Job? = null
     private var workspaceSearchJob: Job? = null
     private var terminalCommandsJob: Job? = null
+    private var aiGhostJob: Job? = null
+    private var userOverrodeAiAutocomplete: Boolean = false
+    private var lastTextEditTimestampMs: Long = 0L
     private var loadedProjectId: String? = null
 
     init {
         observeActiveWorkspace()
         observeExternalWorkspaceChanges()
+        observeSecretVaultForAiAutocomplete()
+    }
+
+    private fun observeSecretVaultForAiAutocomplete() {
+        val vault = secretVault ?: return
+        viewModelScope.launch {
+            refreshAiAutocompleteAvailability(_uiState.value.settings.selectedAiProvider)
+            vault.vaultChanges.collect {
+                refreshAiAutocompleteAvailability(_uiState.value.settings.selectedAiProvider)
+            }
+        }
+    }
+
+    private suspend fun refreshAiAutocompleteAvailability(provider: AiProvider) {
+        val vault = secretVault
+        val client = multiProviderAiClient
+        val configured = if (vault == null || client == null) {
+            false
+        } else if (provider == AiProvider.CUSTOM_OPENAI) {
+            true
+        } else {
+            withContext(Dispatchers.IO) {
+                runCatching { vault.hasSecret(provider.vaultKey) }.getOrDefault(false)
+            }
+        }
+        _uiState.update { state ->
+            val nextEnabled = when {
+                !configured -> false
+                userOverrodeAiAutocomplete -> state.aiAutocompleteEnabled
+                else -> true
+            }
+            if (state.isAiProviderConfigured == configured && state.aiAutocompleteEnabled == nextEnabled) {
+                state
+            } else {
+                state.copy(
+                    isAiProviderConfigured = configured,
+                    aiAutocompleteEnabled = nextEnabled,
+                    ghostSuggestion = if (nextEnabled) state.ghostSuggestion else null,
+                    isFetchingGhostSuggestion = if (nextEnabled) state.isFetchingGhostSuggestion else false
+                )
+            }
+        }
+        if (!configured) {
+            aiGhostJob?.cancel()
+            aiGhostJob = null
+        }
     }
 
     private fun observeExternalWorkspaceChanges() {
@@ -232,6 +293,7 @@ class WeaveViewModel(
                 active to settings
             }.collect { (project, settings) ->
                 _uiState.update { it.copy(settings = settings) }
+                refreshAiAutocompleteAvailability(settings.selectedAiProvider)
 
                 val currentState = _uiState.value
                 val previousProject = currentState.activeProject
@@ -241,6 +303,7 @@ class WeaveViewModel(
                         persistDirtyTabs(previousProject.workspacePath, currentState.openTabs)
                     }
                     cancelAllAutoSaves()
+                    cancelAndClearGhostText()
                     loadedProjectId = null
                     _uiState.update {
                         it.copy(
@@ -427,6 +490,7 @@ class WeaveViewModel(
 
     fun openFile(relativePath: String, targetLine: Int? = null, targetColumn: Int = 1) {
         val project = _uiState.value.activeProject ?: return
+        cancelAndClearGhostText()
         viewModelScope.launch {
             val existing = _uiState.value.openTabs.firstOrNull { it.relativePath == relativePath }
             val jump = targetLine?.let {
@@ -510,6 +574,7 @@ class WeaveViewModel(
     }
 
     fun selectTab(relativePath: String) {
+        cancelAndClearGhostText()
         _uiState.update {
             it.copy(
                 activeTabPath = relativePath,
@@ -645,6 +710,7 @@ class WeaveViewModel(
 
     private fun removeTabImmediate(relativePath: String) {
         autoSaveJobs.remove(relativePath)?.cancel()
+        cancelAndClearGhostText()
         _uiState.update { state ->
             val remaining = state.openTabs.filterNot { it.relativePath == relativePath }
             val nextActive = if (state.activeTabPath == relativePath) {
@@ -664,6 +730,9 @@ class WeaveViewModel(
         val currentTab = _uiState.value.activeTab ?: return
         if (newText == currentTab.content) return
         val activePath = currentTab.relativePath
+
+        lastTextEditTimestampMs = System.currentTimeMillis()
+        cancelAndClearGhostText()
 
         var becameClean = false
         _uiState.update { state ->
@@ -686,6 +755,7 @@ class WeaveViewModel(
 
         scheduleLiveAnalysis(activePath, newText)
         refreshActiveFileGitDiff()
+        scheduleAiGhostCompletion(activePath, newText)
         if (_uiState.value.settings.autoSave && !becameClean) {
             scheduleAutoSave(activePath, newText)
         }
@@ -707,7 +777,19 @@ class WeaveViewModel(
     }
 
     fun onCursorPositionChanged(line: Int, column: Int) {
-        val activePath = _uiState.value.activeTab?.relativePath ?: return
+        val snapshot = _uiState.value
+        val activePath = snapshot.activeTab?.relativePath ?: return
+        val existingGhost = snapshot.ghostSuggestion
+        if (existingGhost != null &&
+            (existingGhost.tabPath != activePath || existingGhost.line != line || existingGhost.column != column)
+        ) {
+            cancelAndClearGhostText()
+        } else if (aiGhostJob?.isActive == true &&
+            (System.currentTimeMillis() - lastTextEditTimestampMs) > 120L
+        ) {
+            cancelAndClearGhostText()
+        }
+
         _uiState.update { state ->
             val current = state.openTabs.firstOrNull { it.relativePath == activePath } ?: return@update state
             if (current.cursorLine == line && current.cursorColumn == column) return@update state
@@ -720,6 +802,164 @@ class WeaveViewModel(
                     }
                 }
             )
+        }
+    }
+
+    fun toggleAiAutocomplete() {
+        cancelAndClearGhostText()
+        val state = _uiState.value
+        if (!state.isAiProviderConfigured) {
+            _uiState.update {
+                it.copy(
+                    aiAutocompleteEnabled = false,
+                    statusMessage = "Configure an AI provider key or custom endpoint in Core/Tools to enable AI suggestions."
+                )
+            }
+            return
+        }
+        userOverrodeAiAutocomplete = true
+        val next = !state.aiAutocompleteEnabled
+        _uiState.update {
+            it.copy(
+                aiAutocompleteEnabled = next,
+                statusMessage = if (next) "AI inline suggestions enabled" else "AI inline suggestions paused"
+            )
+        }
+    }
+
+    fun dismissGhostSuggestion() {
+        cancelAndClearGhostText()
+    }
+
+    fun onGhostSuggestionAccepted() {
+        cancelAndClearGhostText()
+    }
+
+    private fun cancelAndClearGhostText() {
+        aiGhostJob?.cancel()
+        aiGhostJob = null
+        if (_uiState.value.ghostSuggestion != null || _uiState.value.isFetchingGhostSuggestion) {
+            _uiState.update {
+                it.copy(
+                    ghostSuggestion = null,
+                    isFetchingGhostSuggestion = false
+                )
+            }
+        }
+    }
+
+    private fun scheduleAiGhostCompletion(tabPath: String, contentSnapshot: String) {
+        val state = _uiState.value
+        val client = multiProviderAiClient ?: return
+        if (!state.aiAutocompleteEnabled || !state.isAiProviderConfigured) return
+
+        aiGhostJob?.cancel()
+        aiGhostJob = viewModelScope.launch(Dispatchers.IO) {
+            delay(AI_GHOST_DEBOUNCE_MS)
+
+            val latestState = _uiState.value
+            val activeTab = latestState.activeTab ?: return@launch
+            if (!latestState.aiAutocompleteEnabled || !latestState.isAiProviderConfigured) return@launch
+            if (activeTab.relativePath != tabPath || activeTab.content != contentSnapshot) return@launch
+            if (activeTab.language == EditorLanguage.PLAIN || activeTab.language == EditorLanguage.MARKDOWN) {
+                return@launch
+            }
+
+            val reqLine = activeTab.cursorLine
+            val reqColumn = activeTab.cursorColumn
+            if (!WeaveCompletionProvider.shouldTriggerAiGhostCompletion(contentSnapshot, reqLine, reqColumn)) {
+                return@launch
+            }
+
+            val promptPair = WeaveCompletionProvider.buildAiCompletionPrompt(
+                relativePath = tabPath,
+                language = activeTab.language,
+                content = contentSnapshot,
+                line1Based = reqLine,
+                column1Based = reqColumn
+            ) ?: return@launch
+
+            val cursorOffset = WeaveCompletionProvider.lineColumnToOffset(contentSnapshot, reqLine, reqColumn)
+                ?: return@launch
+            val prefixTail = contentSnapshot.substring((cursorOffset - 240).coerceAtLeast(0), cursorOffset)
+            val suffixHead = contentSnapshot.substring(cursorOffset, (cursorOffset + 120).coerceAtMost(contentSnapshot.length))
+
+            val settings = latestState.settings
+            val request = GeminiGenerateRequest(
+                systemInstruction = GeminiContent(parts = listOf(GeminiPart(text = promptPair.first))),
+                contents = listOf(
+                    GeminiContent(
+                        role = "user",
+                        parts = listOf(GeminiPart(text = promptPair.second))
+                    )
+                ),
+                generationConfig = GeminiGenerationConfig(
+                    temperature = 0.1,
+                    maxOutputTokens = AI_GHOST_MAX_TOKENS
+                )
+            )
+
+            _uiState.update { it.copy(isFetchingGhostSuggestion = true) }
+            try {
+                val rawBuffer = StringBuilder()
+                withTimeoutOrNull(AI_GHOST_TIMEOUT_MS) {
+                    client.streamGenerateContent(
+                        provider = settings.selectedAiProvider,
+                        modelId = settings.selectedModelId,
+                        requestPayload = request,
+                        customBaseUrl = settings.customProviderBaseUrl,
+                        enableThinking = false
+                    ).collect { event ->
+                        when (event) {
+                            is GeminiStreamEvent.TextChunk -> {
+                                rawBuffer.append(event.text)
+                            }
+                            else -> Unit
+                        }
+                    }
+                }
+
+                val sanitized = WeaveCompletionProvider.sanitizeAiGhostText(
+                    rawResponse = rawBuffer.toString(),
+                    prefix = prefixTail,
+                    suffix = suffixHead
+                ) ?: return@launch
+
+                _uiState.update { current ->
+                    val currentTabNow = current.activeTab
+                    if (!current.aiAutocompleteEnabled ||
+                        currentTabNow == null ||
+                        currentTabNow.relativePath != tabPath ||
+                        currentTabNow.content != contentSnapshot ||
+                        currentTabNow.cursorLine != reqLine ||
+                        currentTabNow.cursorColumn != reqColumn
+                    ) {
+                        current.copy(isFetchingGhostSuggestion = false)
+                    } else {
+                        current.copy(
+                            isFetchingGhostSuggestion = false,
+                            ghostSuggestion = GhostTextSuggestion(
+                                tabPath = tabPath,
+                                line = reqLine,
+                                column = reqColumn,
+                                text = sanitized
+                            )
+                        )
+                    }
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Throwable) {
+                // Inline autocomplete fails silently to keep typing distraction-free.
+            } finally {
+                _uiState.update { current ->
+                    if (current.isFetchingGhostSuggestion) {
+                        current.copy(isFetchingGhostSuggestion = false)
+                    } else {
+                        current
+                    }
+                }
+            }
         }
     }
 
@@ -852,7 +1092,7 @@ class WeaveViewModel(
         }
     }
 
-    private fun triggerWorkspaceSearch() {
+    private fun triggerWorkspaceSearch(preservedErrorMessage: String? = null) {
         val project = _uiState.value.activeProject ?: return
         val searchState = _uiState.value.workspaceSearch
         val query = searchState.query.trim()
@@ -865,7 +1105,7 @@ class WeaveViewModel(
                         matches = emptyList(),
                         scannedFiles = 0,
                         truncated = false,
-                        errorMessage = null
+                        errorMessage = preservedErrorMessage
                     )
                 )
             }
@@ -890,7 +1130,7 @@ class WeaveViewModel(
                         matches = result.matches,
                         scannedFiles = result.scannedFiles,
                         truncated = result.truncated,
-                        errorMessage = result.errorMessage
+                        errorMessage = result.errorMessage ?: preservedErrorMessage
                     )
                 )
             }
@@ -915,10 +1155,11 @@ class WeaveViewModel(
                 caseSensitive = searchState.caseSensitive,
                 isRegex = searchState.isRegex
             )
-            if (outcome.errorMessage != null) {
+            if (outcome.errorMessage != null && outcome.filesModified.isEmpty()) {
                 _uiState.update { state ->
                     state.copy(
-                        workspaceSearch = state.workspaceSearch.copy(errorMessage = outcome.errorMessage)
+                        workspaceSearch = state.workspaceSearch.copy(errorMessage = outcome.errorMessage),
+                        statusMessage = outcome.errorMessage
                     )
                 }
                 return@launch
@@ -954,13 +1195,15 @@ class WeaveViewModel(
                 state.copy(
                     fileTree = nodes,
                     openTabs = reloadedTabs,
-                    statusMessage = "Replaced ${outcome.totalReplacements} occurrence(s) across ${outcome.filesModified.size} file(s)."
+                    workspaceSearch = state.workspaceSearch.copy(errorMessage = outcome.errorMessage),
+                    statusMessage = outcome.errorMessage
+                        ?: "Replaced ${outcome.totalReplacements} occurrence(s) across ${outcome.filesModified.size} file(s)."
                 )
             }
             outcome.modifiedPaths.forEach { notifyWebPreviewIfRelevant(it) }
             refreshActiveFileGitDiff()
             refreshWorkspaceAnalysis(project.workspacePath, nodes, _uiState.value.openTabs)
-            triggerWorkspaceSearch()
+            triggerWorkspaceSearch(preservedErrorMessage = outcome.errorMessage)
         }
     }
 
@@ -1097,6 +1340,7 @@ class WeaveViewModel(
         val project = snapshot.activeProject
         val dirtyTabs = snapshot.openTabs.filter { it.hasUnsavedChanges }
         cancelAllAutoSaves()
+        aiGhostJob?.cancel()
         if (project != null && snapshot.settings.autoSave && dirtyTabs.isNotEmpty()) {
             persistenceScope.launch {
                 dirtyTabs.forEach { tab ->
@@ -2279,6 +2523,7 @@ class WeaveViewModel(
                             }
                         }
                     }
+                    WeaveCommandAction.TOGGLE_AI_AUTOCOMPLETE -> toggleAiAutocomplete()
                 }
             }
         }
@@ -2366,6 +2611,16 @@ class WeaveViewModel(
                     title = if (state.settings.wordWrap) "Disable word wrap" else "Enable word wrap",
                     subtitle = "Editor · DataStore preference",
                     actionId = WeaveCommandAction.TOGGLE_WORD_WRAP
+                ),
+                QuickAccessItem.ActionItem(
+                    id = "cmd:ai_autocomplete",
+                    title = if (state.aiAutocompleteEnabled) "Disable AI inline suggestions" else "Enable AI inline suggestions",
+                    subtitle = if (state.isAiProviderConfigured) {
+                        "Editor · Debounced ghost-text completion"
+                    } else {
+                        "Editor · Configure an AI key in Core/Tools first"
+                    },
+                    actionId = WeaveCommandAction.TOGGLE_AI_AUTOCOMPLETE
                 )
             )
         }
@@ -2395,7 +2650,9 @@ class WeaveViewModel(
         private val settingsRepository: SettingsRepository,
         private val workspaceFileChanges: SharedFlow<WorkspaceFileChangeEvent>,
         private val executionRuntimeManager: ExecutionRuntimeManager,
-        private val terminalCommandDao: TerminalCommandDao
+        private val terminalCommandDao: TerminalCommandDao,
+        private val secretVault: SecretVault? = null,
+        private val multiProviderAiClient: MultiProviderAiClient? = null
     ) : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")
         override fun <T : ViewModel> create(modelClass: Class<T>): T {
@@ -2407,10 +2664,18 @@ class WeaveViewModel(
                     settingsRepository = settingsRepository,
                     workspaceFileChanges = workspaceFileChanges,
                     executionRuntimeManager = executionRuntimeManager,
-                    terminalCommandDao = terminalCommandDao
+                    terminalCommandDao = terminalCommandDao,
+                    secretVault = secretVault,
+                    multiProviderAiClient = multiProviderAiClient
                 ) as T
             }
             throw IllegalArgumentException("Unknown ViewModel class: ${modelClass.name}")
         }
+    }
+
+    companion object {
+        private const val AI_GHOST_DEBOUNCE_MS = 700L
+        private const val AI_GHOST_TIMEOUT_MS = 8_000L
+        private const val AI_GHOST_MAX_TOKENS = 96
     }
 }

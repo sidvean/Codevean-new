@@ -215,6 +215,7 @@ fun EditorCoreSplitScreen(
                                 }
                             },
                             onCursorChanged = onCursorPositionChanged,
+                            workspaceSymbols = weaveUiState.symbols,
                             modifier = Modifier.fillMaxSize()
                         )
                     }

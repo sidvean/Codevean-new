@@ -2354,6 +2354,9 @@ class AgentEngine(
                 workspaceFileManager = workspaceFileManager
             )
             if (result.error != null) {
+                for (modifiedPath in result.filesModified) {
+                    callbacks.onWorkspaceFilePatched(modifiedPath)
+                }
                 callbacks.onTraceStepAdded(
                     AgentTraceStep.FileOperation(
                         actionLabel = "Workspace replace",
@@ -2373,9 +2376,14 @@ class AgentEngine(
                 } else {
                     callbacks.onWriteResolved(gateId, WriteGateStatus.CONFLICT, null, result.error)
                 }
+                val cappedModified = result.filesModified.take(100)
                 return@suspendRunCatching buildJsonObject {
                     put("status", "error")
                     put("error", result.error)
+                    if (result.filesModified.isNotEmpty()) {
+                        put("filesModifiedCount", result.filesModified.size)
+                        put("filesModified", JsonArray(cappedModified.map { JsonPrimitive(it) }))
+                    }
                 }
             }
 

@@ -158,6 +158,9 @@ fun WeaveScreen(
     onFixProblemWithCore: (CodeDiagnostic) -> Unit = {},
     onAskCoreWithSelection: (String) -> Unit = {},
     onAskCoreToFixBuild: (String) -> Unit = {},
+    onToggleAiAutocomplete: () -> Unit = {},
+    onAcceptGhostSuggestion: () -> Unit = {},
+    onDismissGhostSuggestion: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val project = uiState.activeProject
@@ -233,7 +236,10 @@ fun WeaveScreen(
                     onReloadTabFromDisk = onReloadTabFromDisk,
                     onFormatActiveFile = onFormatActiveFile,
                     onOpenWorkspaceSearch = onOpenWorkspaceSearch,
-                    onAskCoreWithSelection = onAskCoreWithSelection
+                    onAskCoreWithSelection = onAskCoreWithSelection,
+                    onToggleAiAutocomplete = onToggleAiAutocomplete,
+                    onAcceptGhostSuggestion = onAcceptGhostSuggestion,
+                    onDismissGhostSuggestion = onDismissGhostSuggestion
                 )
             }
         }
@@ -363,7 +369,10 @@ private fun WeaveEditorContent(
     onReloadTabFromDisk: (String) -> Unit,
     onFormatActiveFile: () -> Unit,
     onOpenWorkspaceSearch: () -> Unit,
-    onAskCoreWithSelection: (String) -> Unit
+    onAskCoreWithSelection: (String) -> Unit,
+    onToggleAiAutocomplete: () -> Unit,
+    onAcceptGhostSuggestion: () -> Unit,
+    onDismissGhostSuggestion: () -> Unit
 ) {
     val colors = LocalCodeveanColors.current
     val density = LocalDensity.current
@@ -618,6 +627,32 @@ private fun WeaveEditorContent(
                             modifier = Modifier
                                 .padding(end = 4.dp)
                                 .clip(RoundedCornerShape(6.dp))
+                                .background(
+                                    if (uiState.aiAutocompleteEnabled) colors.surfaceElevated else colors.canvas
+                                )
+                                .border(
+                                    width = 1.dp,
+                                    color = if (uiState.aiAutocompleteEnabled) colors.redDot.copy(alpha = 0.65f) else colors.hairline,
+                                    shape = RoundedCornerShape(6.dp)
+                                )
+                                .clickable(role = Role.Switch, onClick = onToggleAiAutocomplete)
+                                .padding(horizontal = 8.dp, vertical = 4.dp)
+                                .testTag("weave_ai_autocomplete_toggle")
+                        ) {
+                            Text(
+                                text = if (uiState.aiAutocompleteEnabled) "▰ AI" else "▱ AI",
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontFamily = RobotoMonoFontFamily,
+                                    fontSize = 10.5.sp,
+                                    fontWeight = if (uiState.aiAutocompleteEnabled) FontWeight.SemiBold else FontWeight.Normal
+                                ),
+                                color = if (uiState.aiAutocompleteEnabled) colors.textPrimary else colors.textMuted
+                            )
+                        }
+                        Box(
+                            modifier = Modifier
+                                .padding(end = 4.dp)
+                                .clip(RoundedCornerShape(6.dp))
                                 .background(colors.canvas)
                                 .border(1.dp, colors.hairline, RoundedCornerShape(6.dp))
                                 .clickable(role = Role.Button, onClick = onFormatActiveFile)
@@ -735,6 +770,8 @@ private fun WeaveEditorContent(
                         initialScrollY = activeTab.scrollY,
                         onScrollChanged = onScrollPositionChanged,
                         onSelectedTextChanged = { selectedEditorText = it },
+                        workspaceSymbols = uiState.symbols,
+                        ghostSuggestion = uiState.ghostSuggestion,
                         modifier = Modifier
                             .weight(1f)
                             .fillMaxWidth()
@@ -818,6 +855,85 @@ private fun WeaveEditorContent(
                                 overflow = TextOverflow.Ellipsis
                             )
                         }
+                    }
+                }
+            }
+
+            // Compact AI ghost-text Accept / Dismiss bar above editor toolbar/keyboard
+            val activeGhost = uiState.ghostSuggestion?.takeIf { it.tabPath == activeTab?.relativePath }
+            AnimatedVisibility(visible = activeTab != null && activeGhost != null) {
+                val suggestion = activeGhost ?: return@AnimatedVisibility
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 4.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(colors.surface)
+                        .border(1.dp, colors.hairline, RoundedCornerShape(8.dp))
+                        .padding(horizontal = 10.dp, vertical = 6.dp)
+                        .testTag("weave_ghost_suggestion_bar"),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(
+                        imageVector = CodeveanIcons.CoreSparkle,
+                        contentDescription = null,
+                        tint = colors.redDot,
+                        modifier = Modifier.size(14.dp)
+                    )
+                    Text(
+                        text = suggestion.text.replace('\n', '↵').trim(),
+                        style = MaterialTheme.typography.bodySmall.copy(
+                            fontFamily = RobotoMonoFontFamily,
+                            fontSize = 11.5.sp
+                        ),
+                        color = colors.textMuted,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Box(
+                        modifier = Modifier
+                            .defaultMinSize(minHeight = 34.dp)
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(colors.canvas)
+                            .border(1.dp, colors.hairline, RoundedCornerShape(6.dp))
+                            .clickable(role = Role.Button, onClick = onDismissGhostSuggestion)
+                            .padding(horizontal = 10.dp, vertical = 6.dp)
+                            .testTag("weave_ghost_dismiss_button"),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = stringResource(R.string.weave_ghost_dismiss),
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontFamily = RobotoMonoFontFamily,
+                                fontSize = 11.sp
+                            ),
+                            color = colors.textSecondary
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .defaultMinSize(minHeight = 34.dp)
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(colors.textPrimary)
+                            .clickable(role = Role.Button) {
+                                editorController.insertGhostText(suggestion.text)
+                                onAcceptGhostSuggestion()
+                            }
+                            .padding(horizontal = 11.dp, vertical = 6.dp)
+                            .testTag("weave_ghost_accept_button"),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = stringResource(R.string.weave_ghost_accept),
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontFamily = RobotoMonoFontFamily,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold
+                            ),
+                            color = colors.canvas
+                        )
                     }
                 }
             }

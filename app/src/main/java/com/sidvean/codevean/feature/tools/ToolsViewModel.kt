@@ -2687,30 +2687,22 @@ class ToolsViewModel(
                     )
                 }
 
-                if (failed.isEmpty()) {
-                    GitSyncBaselineStore.recordWorkspaceBaseline(
-                        context = appContext,
-                        projectId = project.id,
-                        workspaceFileManager = workspaceFileManager,
-                        workspacePath = project.workspacePath,
-                        headSha = fetchedHeadSha
-                    )
-                } else if (succeeded.isNotEmpty()) {
-                    val syncedTextFiles = linkedMapOf<String, String>()
-                    val syncedDeletedPaths = linkedSetOf<String>()
-                    succeeded.forEach { item ->
-                        if (item.kind == RemotePullChangeKind.DELETED) {
-                            syncedDeletedPaths += item.relativePath
-                        } else if (item.remoteContent.length <= GitSyncBaselineStore.MAX_BASELINE_TEXT_CHARS) {
-                            syncedTextFiles[item.relativePath] = item.remoteContent
-                        }
+                val syncedTextFiles = linkedMapOf<String, String>()
+                val syncedDeletedPaths = linkedSetOf<String>()
+                succeeded.forEach { item ->
+                    if (item.kind == RemotePullChangeKind.DELETED) {
+                        syncedDeletedPaths += item.relativePath
+                    } else if (item.remoteContent.length <= GitSyncBaselineStore.MAX_BASELINE_TEXT_CHARS) {
+                        syncedTextFiles[item.relativePath] = item.remoteContent
                     }
+                }
+                if (succeeded.isNotEmpty() || (failed.isEmpty() && !fetchedHeadSha.isNullOrBlank())) {
                     GitSyncBaselineStore.applyCommittedDelta(
                         context = appContext,
                         projectId = project.id,
                         committedTextFiles = syncedTextFiles,
                         deletedPaths = syncedDeletedPaths,
-                        headSha = null
+                        headSha = if (failed.isEmpty()) fetchedHeadSha else null
                     )
                 }
                 succeeded to failed

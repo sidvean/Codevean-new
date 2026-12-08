@@ -138,4 +138,27 @@ class Phase3WebViewNavServerVerificationTest {
             SettingsRepository.isModelCompatibleWithProvider("anthropic/claude-3.5-sonnet", AiProvider.OPENROUTER)
         )
     }
+
+    @Test
+    fun `SettingsRepository sanitizeCustomProviderBaseUrl rejects remote http hosts and allows local http and https`() {
+        assertNull(SettingsRepository.sanitizeCustomProviderBaseUrl("http://192.168.1.50:11434/v1"))
+        assertNull(SettingsRepository.sanitizeCustomProviderBaseUrl("http://api.example.com/v1"))
+
+        assertEquals(
+            "http://127.0.0.1:11434/v1",
+            SettingsRepository.sanitizeCustomProviderBaseUrl("http://127.0.0.1:11434/v1/")
+        )
+        assertEquals(
+            "http://localhost:11434/v1",
+            SettingsRepository.sanitizeCustomProviderBaseUrl("http://localhost:11434/v1")
+        )
+        assertEquals(
+            "http://10.0.2.2:11434/v1",
+            SettingsRepository.sanitizeCustomProviderBaseUrl("http://10.0.2.2:11434/v1/")
+        )
+        assertEquals(
+            "https://openrouter.ai/api/v1",
+            SettingsRepository.sanitizeCustomProviderBaseUrl("https://openrouter.ai/api/v1/")
+        )
+    }
 }

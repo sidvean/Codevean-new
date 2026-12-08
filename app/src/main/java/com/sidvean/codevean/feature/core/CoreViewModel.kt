@@ -307,7 +307,7 @@ class CoreViewModel(
                     maskedApiKeySuffix = suffix
                 )
             }
-            if (fetchModelsIfKeyPresent && hasKey) {
+            if (fetchModelsIfKeyPresent && (hasKey || provider == AiProvider.CUSTOM_OPENAI)) {
                 refreshAvailableModels()
             }
         }
@@ -368,7 +368,7 @@ class CoreViewModel(
         if (validated == null) {
             _uiState.update {
                 it.copy(
-                    statusMessage = "Enter a valid http:// or https:// endpoint base URL."
+                    statusMessage = "Invalid base URL. Use an https:// endpoint (cleartext http:// is only allowed for localhost, 127.0.0.1, or 10.0.2.2)."
                 )
             }
             return

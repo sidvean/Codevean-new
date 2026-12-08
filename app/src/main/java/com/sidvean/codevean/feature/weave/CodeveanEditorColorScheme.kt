@@ -79,11 +79,11 @@ class CodeveanEditorColorScheme : EditorColorScheme(true) {
         setColor(PROBLEM_TYPO, textMuted)
 
         // Floating windows / tooltips
-        setColor(COMPLETION_WND_BACKGROUND, surface)
-        setColor(COMPLETION_WND_CORNER, hairline)
-        setColor(COMPLETION_WND_TEXT_PRIMARY, textPrimary)
-        setColor(COMPLETION_WND_TEXT_SECONDARY, textMuted)
-        setColor(COMPLETION_WND_ITEM_CURRENT, elevated)
+        setColor(COMPLETION_WND_BACKGROUND, Color.parseColor("#0D0D0C"))
+        setColor(COMPLETION_WND_CORNER, Color.parseColor("#2A2825"))
+        setColor(COMPLETION_WND_TEXT_PRIMARY, Color.parseColor("#D7CFC6"))
+        setColor(COMPLETION_WND_TEXT_SECONDARY, Color.parseColor("#7A746D"))
+        setColor(COMPLETION_WND_ITEM_CURRENT, Color.parseColor("#1D1C1A"))
         setColor(DIAGNOSTIC_TOOLTIP_BACKGROUND, surface)
         setColor(DIAGNOSTIC_TOOLTIP_BRIEF_MSG, textPrimary)
         setColor(DIAGNOSTIC_TOOLTIP_DETAILED_MSG, textMuted)

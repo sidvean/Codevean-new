@@ -164,7 +164,9 @@ class AppContainer(context: Context) {
             settingsRepository = settingsRepository,
             workspaceFileChanges = workspaceFileChanges,
             executionRuntimeManager = executionRuntimeManager,
-            terminalCommandDao = database.terminalCommandDao()
+            terminalCommandDao = database.terminalCommandDao(),
+            secretVault = secretVault,
+            multiProviderAiClient = multiProviderAiClient
         )
 
     fun provideCoreViewModelFactory(): CoreViewModel.Factory =

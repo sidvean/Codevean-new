@@ -173,6 +173,9 @@
     <string name="weave_redo_cd">Redo</string>
     <string name="weave_cursor_left_cd">Move cursor left</string>
     <string name="weave_cursor_right_cd">Move cursor right</string>
+    <string name="weave_ai_autocomplete_cd">Toggle AI inline code suggestions</string>
+    <string name="weave_ghost_accept">Accept ↹</string>
+    <string name="weave_ghost_dismiss">Dismiss</string>
 
     <!-- Batch 3: Core AI -->
     <string name="core_open_history_cd">Open chat history</string>

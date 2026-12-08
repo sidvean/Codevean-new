@@ -210,14 +210,19 @@ class SettingsRepository(context: Context) {
     companion object {
         internal fun normalizeTabWidth(width: Int): Int = width.coerceIn(2, 8)
 
+        private val ALLOWED_LOCAL_HTTP_HOSTS = setOf("localhost", "127.0.0.1", "10.0.2.2")
+
         internal fun sanitizeCustomProviderBaseUrl(rawUrl: String): String? {
             val cleaned = rawUrl.trim().trimEnd('/')
             if (cleaned.isEmpty()) return null
             val uri = runCatching { java.net.URI(cleaned) }.getOrNull() ?: return null
-            val scheme = uri.scheme?.lowercase() ?: return null
+            val scheme = uri.scheme?.lowercase(java.util.Locale.US) ?: return null
             if (scheme != "http" && scheme != "https") return null
             val host = uri.host?.trim().orEmpty()
             if (host.isEmpty()) return null
+            if (scheme == "http" && host.lowercase(java.util.Locale.US) !in ALLOWED_LOCAL_HTTP_HOSTS) {
+                return null
+            }
             return cleaned
         }
 

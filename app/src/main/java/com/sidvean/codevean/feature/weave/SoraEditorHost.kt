@@ -1,6 +1,12 @@
 package com.sidvean.codevean.feature.weave
 
+import android.content.Context
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Paint
+import android.graphics.RectF
 import android.graphics.Typeface
+import android.os.Bundle
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -20,14 +26,18 @@ import io.github.rosemoe.sora.lang.EmptyLanguage
 import io.github.rosemoe.sora.lang.Language
 import io.github.rosemoe.sora.lang.analysis.AnalyzeManager
 import io.github.rosemoe.sora.lang.analysis.SimpleAnalyzeManager
+import io.github.rosemoe.sora.lang.completion.CompletionPublisher
 import io.github.rosemoe.sora.lang.diagnostic.DiagnosticRegion
 import io.github.rosemoe.sora.lang.diagnostic.DiagnosticsContainer
 import io.github.rosemoe.sora.lang.styling.MappedSpans
 import io.github.rosemoe.sora.lang.styling.Styles
 import io.github.rosemoe.sora.lang.styling.TextStyle
+import io.github.rosemoe.sora.text.CharPosition
+import io.github.rosemoe.sora.text.ContentReference
 import io.github.rosemoe.sora.widget.CodeEditor
 import io.github.rosemoe.sora.widget.EditorSearcher
 import io.github.rosemoe.sora.widget.SelectionMovement
+import io.github.rosemoe.sora.widget.component.EditorAutoCompletion
 import io.github.rosemoe.sora.widget.schemes.EditorColorScheme
 
 /**
@@ -37,11 +47,12 @@ import io.github.rosemoe.sora.widget.schemes.EditorColorScheme
 @Stable
 class SoraEditorController {
 
-    private var editor: CodeEditor? = null
+    private var editor: CodeveanCodeEditor? = null
     private var activeTabKey: String? = null
     private var activeLanguage: EditorLanguage? = null
     private var isSwappingBuffer: Boolean = false
     internal var lastAppliedFontSizeSp: Int = -1
+    private val completionContextHolder = WeaveCompletionContextHolder()
 
     private val savedScrollByTab = mutableMapOf<String, Pair<Int, Int>>()
     private val savedCursorByTab = mutableMapOf<String, Pair<Int, Int>>()
@@ -51,8 +62,37 @@ class SoraEditorController {
     private var pendingSearchCaseSensitive: Boolean = false
     private var pendingSearchUseRegex: Boolean = false
 
-    internal fun attach(codeEditor: CodeEditor) {
+    internal fun attach(codeEditor: CodeveanCodeEditor) {
         editor = codeEditor
+    }
+
+    internal fun updateCompletionContext(
+        relativePath: String,
+        workspaceSymbols: List<CodeSymbol>,
+        tabWidth: Int
+    ) {
+        completionContextHolder.update(
+            relativePath = relativePath,
+            workspaceSymbols = workspaceSymbols,
+            tabWidth = tabWidth
+        )
+    }
+
+    fun applyGhostSuggestion(suggestion: GhostTextSuggestion?) {
+        val ed = editor ?: return
+        val activeMatch = suggestion?.takeIf { it.tabPath == activeTabKey }
+        ed.setGhostSuggestion(activeMatch)
+    }
+
+    fun insertGhostText(ghostText: String) {
+        val ed = editor ?: return
+        if (ghostText.isEmpty()) return
+        ed.setGhostSuggestion(null)
+        runCatching {
+            ed.getComponent(EditorAutoCompletion::class.java).hide()
+        }
+        ed.insertText(ghostText, ghostText.length)
+        ed.requestFocus()
     }
 
     internal fun isIgnoringContentEvents(): Boolean = isSwappingBuffer
@@ -138,7 +178,7 @@ class SoraEditorController {
 
         if (activeLanguage != language) {
             activeLanguage = language
-            ed.setEditorLanguage(createSoraLanguage(language))
+            ed.setEditorLanguage(createSoraLanguage(language, completionContextHolder))
         }
 
         val currentEditorText = ed.text.toString()
@@ -365,6 +405,8 @@ fun SoraEditorHost(
     initialScrollY: Int = 0,
     onScrollChanged: (tabKey: String, scrollX: Int, scrollY: Int) -> Unit = { _, _, _ -> },
     onSelectedTextChanged: (String) -> Unit = {},
+    workspaceSymbols: List<CodeSymbol> = emptyList(),
+    ghostSuggestion: GhostTextSuggestion? = null,
     modifier: Modifier = Modifier
 ) {
     val latestOnContentChanged = rememberUpdatedState(onContentChanged)
@@ -389,7 +431,7 @@ fun SoraEditorHost(
         factory = { context ->
             val monoTypeface = ResourcesCompat.getFont(context, R.font.roboto_mono)
                 ?: Typeface.MONOSPACE
-            CodeEditor(context).apply {
+            CodeveanCodeEditor(context).apply {
                 colorScheme = CodeveanEditorColorScheme()
                 typefaceText = monoTypeface
                 typefaceLineNumber = monoTypeface
@@ -403,9 +445,18 @@ fun SoraEditorHost(
                 isHighlightBracketPair = true
                 nonPrintablePaintingFlags = 0
                 setLineSpacing(2f, 1.25f)
+                props.autoCompletionOnComposing = true
+
+                runCatching {
+                    val autoCompletion = getComponent(EditorAutoCompletion::class.java)
+                    autoCompletion.isEnabled = true
+                    autoCompletion.setAdapter(WeaveCompletionAdapter())
+                    autoCompletion.setMaxHeight((220 * context.resources.displayMetrics.density).toInt())
+                }
 
                 subscribeEvent(ContentChangeEvent::class.java) { _, _ ->
                     if (!controller.isIgnoringContentEvents()) {
+                        setGhostSuggestion(null)
                         val updatedText = text.toString()
                         controller.recordUserEmittedText(updatedText)
                         latestOnContentChanged.value(updatedText)
@@ -413,6 +464,9 @@ fun SoraEditorHost(
                 }
                 subscribeEvent(SelectionChangeEvent::class.java) { event, _ ->
                     if (!controller.isIgnoringContentEvents()) {
+                        if (event.isSelected || !matchesGhostPosition(event.left.line, event.left.column)) {
+                            setGhostSuggestion(null)
+                        }
                         latestOnCursorChanged.value(
                             event.left.line + 1,
                             event.left.column + 1
@@ -435,6 +489,11 @@ fun SoraEditorHost(
                 }
 
                 controller.attach(this)
+                controller.updateCompletionContext(
+                    relativePath = tabKey,
+                    workspaceSymbols = workspaceSymbols,
+                    tabWidth = settings.tabWidth
+                )
                 controller.bindTabBuffer(
                     tabKey = tabKey,
                     content = content,
@@ -445,6 +504,7 @@ fun SoraEditorHost(
                     initialScrollY = initialScrollY
                 )
                 controller.applyDiagnostics(diagnostics)
+                controller.applyGhostSuggestion(ghostSuggestion)
             }
         },
         update = { editor ->
@@ -458,6 +518,11 @@ fun SoraEditorHost(
             if (editor.isWordwrap != settings.wordWrap) {
                 editor.isWordwrap = settings.wordWrap
             }
+            controller.updateCompletionContext(
+                relativePath = tabKey,
+                workspaceSymbols = workspaceSymbols,
+                tabWidth = settings.tabWidth
+            )
             controller.bindTabBuffer(
                 tabKey = tabKey,
                 content = content,
@@ -468,6 +533,7 @@ fun SoraEditorHost(
                 initialScrollY = initialScrollY
             )
             controller.applyDiagnostics(diagnostics)
+            controller.applyGhostSuggestion(ghostSuggestion)
         }
     )
 
@@ -481,18 +547,127 @@ fun SoraEditorHost(
 }
 
 /**
- * Lightweight, zero-crash Sora [Language] implementation using [SimpleAnalyzeManager].
+ * Sora [CodeEditor] subclass rendering dimmed single/multi-line AI ghost-text previews directly
+ * at the cursor without mutating the document buffer or undo history.
+ */
+internal class CodeveanCodeEditor(context: Context) : CodeEditor(context) {
+
+    private var ghostText: String? = null
+    private var ghostLineZeroBased: Int = -1
+    private var ghostColumnZeroBased: Int = -1
+
+    private val ghostTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = GHOST_TEXT_COLOR
+        textSkewX = -0.10f
+    }
+    private val ghostCardBgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.FILL
+        color = GHOST_CARD_BG_COLOR
+    }
+    private val ghostCardBorderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        color = GHOST_CARD_BORDER_COLOR
+    }
+    private val ghostCardRect = RectF()
+
+    fun setGhostSuggestion(suggestion: GhostTextSuggestion?) {
+        val nextText = suggestion?.text?.takeIf { it.isNotEmpty() }
+        val nextLine = suggestion?.let { (it.line - 1).coerceAtLeast(0) } ?: -1
+        val nextCol = suggestion?.let { (it.column - 1).coerceAtLeast(0) } ?: -1
+        if (ghostText == nextText && ghostLineZeroBased == nextLine && ghostColumnZeroBased == nextCol) {
+            return
+        }
+        ghostText = nextText
+        ghostLineZeroBased = nextLine
+        ghostColumnZeroBased = nextCol
+        invalidate()
+    }
+
+    fun matchesGhostPosition(zeroLine: Int, zeroCol: Int): Boolean =
+        ghostText != null && ghostLineZeroBased == zeroLine && ghostColumnZeroBased == zeroCol
+
+    override fun onDraw(canvas: Canvas) {
+        super.onDraw(canvas)
+        val preview = ghostText ?: return
+        if (cursor.isSelected) return
+        if (cursor.leftLine != ghostLineZeroBased || cursor.leftColumn != ghostColumnZeroBased) return
+        if (ghostLineZeroBased < 0 || ghostLineZeroBased >= text.lineCount) return
+
+        val density = resources.displayMetrics.density
+        val textRegionLeft = measureTextRegionOffset()
+        val cursorX = getCharOffsetX(ghostLineZeroBased, ghostColumnZeroBased)
+        val rowBottom = getCharOffsetY(ghostLineZeroBased, ghostColumnZeroBased)
+        val rowHeightF = rowHeight.toFloat().coerceAtLeast(1f)
+        val rowTop = rowBottom - rowHeightF
+        val baselineOffset = (getRowBaseline(0) - getRowTop(0)).toFloat()
+        val firstBaselineY = rowTop + baselineOffset
+
+        if (rowBottom < 0f || rowTop > height.toFloat()) return
+
+        ghostTextPaint.textSize = textSizePx
+        ghostTextPaint.typeface = textPaint.typeface
+        ghostCardBorderPaint.strokeWidth = density.coerceAtLeast(1f)
+
+        val lines = preview.split('\n')
+        canvas.save()
+        canvas.clipRect(textRegionLeft, 0f, width.toFloat(), height.toFloat())
+
+        val firstLine = lines.firstOrNull().orEmpty()
+        if (firstLine.isNotEmpty() && cursorX < width.toFloat()) {
+            canvas.drawText(firstLine, cursorX + (1.5f * density), firstBaselineY, ghostTextPaint)
+        }
+
+        if (lines.size > 1) {
+            val extraLines = lines.drop(1)
+            val padH = 8f * density
+            val padV = 4f * density
+            val cardLeft = (textRegionLeft + 4f * density).coerceAtLeast(textRegionLeft)
+            val cardRight = (width.toFloat() - 8f * density).coerceAtLeast(cardLeft + 60f * density)
+            val cardTop = rowBottom + 2f * density
+            val cardBottom = cardTop + (extraLines.size * rowHeightF) + (padV * 2f)
+
+            if (cardTop < height.toFloat()) {
+                ghostCardRect.set(cardLeft, cardTop, cardRight, cardBottom)
+                val radius = 4f * density
+                canvas.drawRoundRect(ghostCardRect, radius, radius, ghostCardBgPaint)
+                canvas.drawRoundRect(ghostCardRect, radius, radius, ghostCardBorderPaint)
+                extraLines.forEachIndexed { idx, lineText ->
+                    val y = cardTop + padV + (idx * rowHeightF) + baselineOffset
+                    if (y - rowHeightF < height.toFloat()) {
+                        canvas.drawText(lineText, cardLeft + padH, y, ghostTextPaint)
+                    }
+                }
+            }
+        }
+
+        canvas.restore()
+    }
+
+    companion object {
+        private val GHOST_TEXT_COLOR = Color.parseColor("#8A837B")
+        private val GHOST_CARD_BG_COLOR = Color.parseColor("#F00D0D0C")
+        private val GHOST_CARD_BORDER_COLOR = Color.parseColor("#2E2C29")
+    }
+}
+
+/**
+ * Lightweight, zero-crash Sora [Language] implementation using [SimpleAnalyzeManager]
+ * paired with instant local IntelliSense via [WeaveCompletionProvider].
  * Never depends on external TextMate JSON/tmLanguage asset bundles that could crash at runtime.
  */
-private fun createSoraLanguage(language: EditorLanguage): Language {
+private fun createSoraLanguage(
+    language: EditorLanguage,
+    completionContextHolder: WeaveCompletionContextHolder
+): Language {
     if (language == EditorLanguage.PLAIN || language == EditorLanguage.MARKDOWN) {
         return EmptyLanguage()
     }
-    return CodeveanRegexLanguage(language)
+    return CodeveanRegexLanguage(language, completionContextHolder)
 }
 
 private class CodeveanRegexLanguage(
-    private val language: EditorLanguage
+    private val language: EditorLanguage,
+    private val completionContextHolder: WeaveCompletionContextHolder
 ) : EmptyLanguage() {
 
     private val analyzer = CodeveanSimpleAnalyzeManager(language)
@@ -500,6 +675,21 @@ private class CodeveanRegexLanguage(
     override fun getAnalyzeManager(): AnalyzeManager = analyzer
 
     override fun getInterruptionLevel(): Int = Language.INTERRUPTION_LEVEL_SLIGHT
+
+    override fun requireAutoComplete(
+        content: ContentReference,
+        position: CharPosition,
+        publisher: CompletionPublisher,
+        extraArguments: Bundle
+    ) {
+        WeaveCompletionProvider.publishCompletions(
+            language = language,
+            content = content,
+            position = position,
+            publisher = publisher,
+            contextSnapshot = completionContextHolder.get()
+        )
+    }
 }
 
 private class CodeveanSimpleAnalyzeManager(

@@ -20,7 +20,7 @@ enum class EditorLanguage(val displayName: String) {
         fun fromPath(path: String): EditorLanguage =
             when (path.substringAfterLast('.', "").lowercase()) {
                 "kt", "kts" -> KOTLIN
-                "c", "h" -> C
+                "c", "h", "cpp", "cc", "cxx", "hpp" -> C
                 "py" -> PYTHON
                 "html", "htm" -> HTML
                 "css" -> CSS
@@ -57,6 +57,13 @@ data class JumpToLineRequest(
     val line: Int,
     val column: Int = 1,
     val requestId: Long = System.nanoTime()
+)
+
+data class GhostTextSuggestion(
+    val tabPath: String,
+    val line: Int,
+    val column: Int,
+    val text: String
 )
 
 data class FindReplaceState(
@@ -182,7 +189,8 @@ enum class WeaveCommandAction {
     OPEN_TERMINAL,
     RUN_WORKSPACE_CHECK,
     NEW_FILE,
-    TOGGLE_WORD_WRAP
+    TOGGLE_WORD_WRAP,
+    TOGGLE_AI_AUTOCOMPLETE
 }
 
 sealed interface FilesDialogState {
@@ -248,6 +256,10 @@ data class WeaveUiState(
         "python3 main.py"
     ),
     val activeFileGitDiff: GitLineDiffSummary = GitLineDiffSummary(),
+    val aiAutocompleteEnabled: Boolean = false,
+    val isAiProviderConfigured: Boolean = false,
+    val ghostSuggestion: GhostTextSuggestion? = null,
+    val isFetchingGhostSuggestion: Boolean = false,
     val pendingOpenCloudShell: Boolean = false,
     val statusMessage: String? = null
 ) {

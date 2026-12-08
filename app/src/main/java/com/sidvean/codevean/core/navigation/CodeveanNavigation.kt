@@ -475,7 +475,9 @@ private fun CodeveanNavHost(
                 weaveUiState.commandsFilter,
                 weaveUiState.fileTree,
                 weaveUiState.symbols,
-                weaveUiState.settings.wordWrap
+                weaveUiState.settings.wordWrap,
+                weaveUiState.aiAutocompleteEnabled,
+                weaveUiState.isAiProviderConfigured
             ) {
                 weaveViewModel.buildQuickAccessResults(weaveUiState)
             }
@@ -589,7 +591,10 @@ private fun CodeveanNavHost(
                 onAskCoreToFixBuild = { prompt ->
                     coreViewModel.launchContextualPrompt(prompt)
                     onNavigateToTab(CodeveanTab.CORE)
-                }
+                },
+                onToggleAiAutocomplete = weaveViewModel::toggleAiAutocomplete,
+                onAcceptGhostSuggestion = weaveViewModel::onGhostSuggestionAccepted,
+                onDismissGhostSuggestion = weaveViewModel::dismissGhostSuggestion
             )
         }
 
