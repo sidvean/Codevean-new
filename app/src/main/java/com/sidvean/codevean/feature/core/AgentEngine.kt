@@ -2678,30 +2678,40 @@ class AgentEngine(
                 }
             }
 
-            val jobs = client.listRunJobs(owner, repo, targetRun.id).getOrDefault(emptyList())
-            val failedJobs = jobs.filter { job ->
-                val conclusion = job.conclusion?.lowercase(Locale.US)
-                conclusion == "failure" || conclusion == "timed_out" || conclusion == "cancelled" ||
-                    job.steps.any { it.conclusion.equals("failure", ignoreCase = true) }
-            }
+            val failureReport = client.fetchFailedWorkflowLogs(
+                owner = owner,
+                repo = repo,
+                runId = targetRun.id,
+                maxLines = MAX_BUILD_LOG_LINES,
+                runHint = targetRun
+            ).getOrNull()
 
-            val jobsToInspect = when {
-                failedJobs.isNotEmpty() -> failedJobs.take(2)
-                else -> jobs.take(1)
-            }
-
-            val logSections = mutableListOf<String>()
-            for (job in jobsToInspect) {
-                val rawLog = client.fetchJobLogs(owner, repo, job.id).getOrNull()
-                if (!rawLog.isNullOrBlank()) {
-                    val excerpt = extractBuildLogExcerpt(rawLog)
-                    if (excerpt.isNotBlank()) {
-                        logSections += "=== Job: ${job.name} (${job.conclusion ?: job.status}) ===\n$excerpt"
+            val combinedLogs = if (failureReport != null && failureReport.logExcerpt.isNotBlank()) {
+                scrubSensitiveTokens(failureReport.logExcerpt)
+            } else {
+                val jobs = client.listRunJobs(owner, repo, targetRun.id).getOrDefault(emptyList())
+                val failedJobs = jobs.filter { job ->
+                    val conclusion = job.conclusion?.lowercase(Locale.US)
+                    conclusion == "failure" || conclusion == "timed_out" || conclusion == "cancelled" ||
+                        job.steps.any { it.conclusion.equals("failure", ignoreCase = true) }
+                }
+                val jobsToInspect = when {
+                    failedJobs.isNotEmpty() -> failedJobs.take(2)
+                    else -> jobs.take(1)
+                }
+                val logSections = mutableListOf<String>()
+                for (job in jobsToInspect) {
+                    val rawLog = client.fetchJobLogs(owner, repo, job.id).getOrNull()
+                    if (!rawLog.isNullOrBlank()) {
+                        val excerpt = extractBuildLogExcerpt(rawLog)
+                        if (excerpt.isNotBlank()) {
+                            logSections += "=== Job: ${job.name} (${job.conclusion ?: job.status}) ===\n$excerpt"
+                        }
                     }
                 }
+                scrubSensitiveTokens(logSections.joinToString("\n\n"))
             }
 
-            val combinedLogs = scrubSensitiveTokens(logSections.joinToString("\n\n"))
             val truncatedLogs = CoreContextBudget.truncate(
                 rawText = combinedLogs,
                 maxLines = MAX_BUILD_LOG_LINES,
@@ -2719,6 +2729,9 @@ class AgentEngine(
                 )
             )
 
+            val totalJobCount = failureReport?.totalJobs ?: 0
+            val failedJobSummaries = failureReport?.failedJobs.orEmpty()
+
             buildJsonObject {
                 put("status", "ok")
                 put("repository", "$owner/$repo")
@@ -2726,33 +2739,32 @@ class AgentEngine(
                 put("runNumber", targetRun.runNumber)
                 put("workflowName", targetRun.name)
                 put("branch", targetRun.headBranch)
+                if (targetRun.headSha.isNotBlank()) {
+                    put("headSha", targetRun.headSha)
+                }
                 put("runStatus", targetRun.status)
                 put("conclusion", targetRun.conclusion ?: "pending")
                 put("htmlUrl", targetRun.htmlUrl)
-                put("totalJobs", jobs.size)
+                put("totalJobs", totalJobCount)
                 put(
                     "failedJobs",
                     JsonArray(
-                        failedJobs.map { job ->
+                        failedJobSummaries.map { job ->
                             buildJsonObject {
-                                put("jobId", job.id)
-                                put("name", job.name)
-                                put("status", job.status)
-                                put("conclusion", job.conclusion ?: "unknown")
+                                put("jobId", job.jobId)
+                                put("name", job.jobName)
+                                put("status", "completed")
+                                put("conclusion", job.conclusion ?: "failure")
                                 put(
                                     "failedSteps",
-                                    JsonArray(
-                                        job.steps
-                                            .filter { it.conclusion.equals("failure", ignoreCase = true) }
-                                            .map { JsonPrimitive(it.name) }
-                                    )
+                                    JsonArray(job.failedStepNames.map { JsonPrimitive(it) })
                                 )
                             }
                         }
                     )
                 )
                 put("logExcerpt", truncatedLogs.content)
-                put("logTruncated", truncatedLogs.wasTruncated)
+                put("logTruncated", truncatedLogs.wasTruncated || (failureReport?.wasTruncated == true))
             }
         }.getOrElse { err ->
             buildJsonObject {

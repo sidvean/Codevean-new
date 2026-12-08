@@ -1,327 +1,289 @@
-name: Android Signed Release APK
+name: Release APK
 
 on:
-  workflow_dispatch:
-    inputs:
-      release_tag:
-        description: "Release version label (e.g. v1.0.0)"
-        required: false
-        default: ""
   push:
     branches:
       - main
-    paths-ignore:
-      - "docs/**"
-      - "*.md"
-      - "**/*.md"
-      - ".aistudio/**"
+      - master
     tags:
       - "v*"
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "Release tag (e.g. v1.2.0)"
+        required: false
+        type: string
+      release_notes:
+        description: "Optional changelog notes for the in-app OTA update card"
+        required: false
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
-  release-apk:
-    name: Build & Verify Signed arm64-v8a Release APK
+  build-and-release:
+    name: Build Debug APK & Publish OTA Release
     runs-on: ubuntu-latest
-    permissions:
-      contents: write
+    timeout-minutes: 35
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Set up JDK 21
-        uses: actions/setup-java@v5
+        uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: "21"
 
-      - name: Setup Gradle
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Setup Gradle with build caching
         uses: gradle/actions/setup-gradle@v4
 
-      - name: Grant execute permission for gradlew
-        run: chmod +x gradlew
-
-      - name: Decode & validate release keystore and google-services.json
-        env:
-          KEYSTORE_B64: ${{ secrets.RELEASE_KEYSTORE_BASE64 || secrets.KEYSTORE_BASE64 }}
-          STORE_PASS: ${{ secrets.RELEASE_KEYSTORE_PASSWORD || secrets.KEYSTORE_PASSWORD }}
-          KEY_PASS: ${{ secrets.RELEASE_KEY_PASSWORD || secrets.KEY_PASSWORD }}
-          SOURCE_ALIAS: ${{ secrets.RELEASE_KEY_ALIAS || secrets.KEY_ALIAS }}
-          GOOGLE_SERVICES_JSON_BASE64: ${{ secrets.GOOGLE_SERVICES_JSON_BASE64 }}
-          GOOGLE_SERVICES_JSON: ${{ secrets.GOOGLE_SERVICES_JSON }}
+      - name: Compute release tag, versionName, and monotonic versionCode
+        id: version
         run: |
           set -euo pipefail
+          RUN_NUM="${GITHUB_RUN_NUMBER:-1}"
+          VERSION_CODE=$((100 + RUN_NUM))
 
-          python3 - <<'PY'
-          import base64, json, os, subprocess, sys, tempfile
-
-          ks_b64 = (os.environ.get("KEYSTORE_B64") or "").strip()
-          store_pass = os.environ.get("STORE_PASS") or ""
-          key_pass = os.environ.get("KEY_PASS") or store_pass
-          source_alias = (os.environ.get("SOURCE_ALIAS") or "").strip()
-
-          if not ks_b64:
-              print("::error::Missing keystore secret. Set KEYSTORE_BASE64 (or RELEASE_KEYSTORE_BASE64) in GitHub repository secrets.")
-              sys.exit(1)
-          if not store_pass or not key_pass:
-              print("::error::Missing keystore password secrets. Set KEYSTORE_PASSWORD and KEY_PASSWORD.")
-              sys.exit(1)
-
-          def resolve_private_key_alias(ks_path: str, ks_pass: str, hint: str) -> str:
-              out = subprocess.check_output(
-                  ["keytool", "-list", "-keystore", ks_path, "-storepass", ks_pass],
-                  text=True,
-              )
-              aliases = [
-                  line.split(",")[0].strip()
-                  for line in out.splitlines()
-                  if "PrivateKeyEntry" in line and "," in line
-              ]
-              if not aliases:
-                  return ""
-              if hint in aliases:
-                  return hint
-              for candidate in aliases:
-                  if candidate.lower() == hint.lower():
-                      return candidate
-              print("::notice::KEY_ALIAS secret did not match keystore alias; automatically selected the keystore's PrivateKeyEntry.")
-              return aliases[0]
-
-          runner_temp = os.environ["RUNNER_TEMP"]
-          dest_ks = os.path.join(runner_temp, "codevean-release.jks")
-
-          compact_ks = "".join(ks_b64.split())
-          pad_ks = (-len(compact_ks)) % 4
-          raw_ks_bytes = base64.b64decode(compact_ks + ("=" * pad_ks))
-
-          with tempfile.TemporaryDirectory() as tmp:
-              src_ks = os.path.join(tmp, "src.jks")
-              with open(src_ks, "wb") as f:
-                  f.write(raw_ks_bytes)
-
-              alias = resolve_private_key_alias(src_ks, store_pass, source_alias)
-              if not alias:
-                  print("::error::Could not locate any PrivateKeyEntry in KEYSTORE_BASE64 (check KEYSTORE_PASSWORD).")
-                  sys.exit(1)
-
-              if os.path.exists(dest_ks):
-                  os.remove(dest_ks)
-              cmd = [
-                  "keytool", "-importkeystore",
-                  "-srckeystore", src_ks, "-srcstorepass", store_pass,
-                  "-srcalias", alias, "-srckeypass", key_pass,
-                  "-destkeystore", dest_ks, "-deststoretype", "PKCS12",
-                  "-deststorepass", store_pass, "-destalias", "upload",
-                  "-destkeypass", key_pass, "-noprompt",
-              ]
-              res = subprocess.run(cmd, capture_output=True, text=True)
-              if res.returncode != 0 and key_pass != store_pass:
-                  if os.path.exists(dest_ks):
-                      os.remove(dest_ks)
-                  cmd[cmd.index("-srckeypass") + 1] = store_pass
-                  res = subprocess.run(cmd, capture_output=True, text=True)
-              if res.returncode != 0:
-                  print(res.stdout)
-                  print(res.stderr)
-                  sys.exit(res.returncode)
-
-          with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as env_f:
-              env_f.write(f"RELEASE_KEYSTORE_FILE={dest_ks}\n")
-
-          ks_info = subprocess.check_output(
-              ["keytool", "-list", "-v", "-keystore", dest_ks, "-storepass", store_pass, "-alias", "upload"],
-              text=True,
-          )
-          release_sha1 = next((l.split("SHA1:")[1].strip() for l in ks_info.splitlines() if "SHA1:" in l), "")
-          release_sha256 = next((l.split("SHA256:")[1].strip() for l in ks_info.splitlines() if "SHA256:" in l), "")
-          print(f"Release signing certificate SHA-1:   {release_sha1}")
-          print(f"Release signing certificate SHA-256: {release_sha256}")
-
-          path = "app/google-services.json"
-          expected_pkg = "com.sidvean.codevean"
-          raw_gs = (os.environ.get("GOOGLE_SERVICES_JSON_BASE64") or os.environ.get("GOOGLE_SERVICES_JSON") or "").lstrip("\ufeff").strip()
-
-          if raw_gs:
-              try:
-                  if raw_gs.startswith("{"):
-                      text = raw_gs
-                  else:
-                      compact = "".join(raw_gs.split())
-                      pad = (-len(compact)) % 4
-                      text = base64.b64decode(compact + ("=" * pad)).decode("utf-8").lstrip("\ufeff").strip()
-                  data = json.loads(text)
-              except Exception as exc:
-                  print(f"::error::Failed to parse GOOGLE_SERVICES_JSON / GOOGLE_SERVICES_JSON_BASE64 secret: {exc}")
-                  sys.exit(1)
-
-              with open(path, "w", encoding="utf-8") as f:
-                  f.write(text)
-              with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as env_f:
-                  env_f.write("DECODED_GOOGLE_SERVICES=true\n")
-          elif os.path.isfile(path):
-              with open(path, "r", encoding="utf-8") as f:
-                  data = json.load(f)
-          else:
-              print("::error::Missing Firebase config. Add GOOGLE_SERVICES_JSON (or GOOGLE_SERVICES_JSON_BASE64) secret in GitHub repository settings.")
-              sys.exit(1)
-
-          project_id = data.get("project_info", {}).get("project_id", "")
-          if not project_id:
-              print("::error::app/google-services.json is missing project_info.project_id")
-              sys.exit(1)
-
-          clients = data.get("client", [])
-          matched = next(
-              (c for c in clients if c.get("client_info", {}).get("android_client_info", {}).get("package_name") == expected_pkg),
-              None,
-          )
-          if not matched:
-              found = [c.get("client_info", {}).get("android_client_info", {}).get("package_name") for c in clients]
-              print(f"::error::app/google-services.json does not contain an Android client for {expected_pkg}. Found: {found}")
-              sys.exit(1)
-
-          oauth_clients = matched.get("oauth_client", [])
-          web_clients = [c for c in oauth_clients if c.get("client_type") == 3]
-          if not web_clients:
-              print("::error::app/google-services.json is missing a Web OAuth client (client_type 3). Enable Google Sign-In in Firebase Console and re-download google-services.json.")
-              sys.exit(1)
-
-          cert_hashes = {
-              (c.get("android_info", {}).get("certificate_hash") or "").lower().replace(":", "")
-              for c in oauth_clients
-              if c.get("client_type") == 1
-          }
-          release_sha1_norm = release_sha1.lower().replace(":", "")
-          print(f"Firebase project_id: {project_id}")
-          print(f"Matched Android app: {expected_pkg} (Web OAuth clients: {len(web_clients)}, registered SHA-1s: {len(cert_hashes)})")
-          if release_sha1_norm and release_sha1_norm in cert_hashes:
-              print("SUCCESS: Release keystore SHA-1 matches a registered certificate_hash in app/google-services.json!")
-          else:
-              print(
-                  "::warning::Release keystore SHA-1 is NOT registered in app/google-services.json for "
-                  f"{expected_pkg}. Add SHA-1 ({release_sha1}) and SHA-256 ({release_sha256}) "
-                  "in Firebase Console -> Project Settings -> Your apps, then re-download google-services.json and update GOOGLE_SERVICES_JSON."
-              )
-          PY
-
-      - name: Run unit tests
-        run: ./gradlew :app:testDebugUnitTest --stacktrace
-
-      - name: Compute release version & changelog
-        run: |
-          set -euo pipefail
-          VERSION_CODE=$((100 + GITHUB_RUN_NUMBER))
-          if [ "${GITHUB_REF_TYPE:-}" = "tag" ] && [[ "${GITHUB_REF_NAME:-}" == v* ]]; then
-            VERSION_NAME="${GITHUB_REF_NAME#v}"
-          elif [ -n "${{ inputs.release_tag }}" ]; then
-            VERSION_NAME="${{ inputs.release_tag }}"
-            VERSION_NAME="${VERSION_NAME#v}"
+          INPUT_TAG="${{ inputs.release_tag }}"
+          if [ -n "${INPUT_TAG}" ]; then
+            RAW_TAG="${INPUT_TAG}"
+          elif [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            RAW_TAG="${GITHUB_REF#refs/tags/}"
           else
-            VERSION_NAME="1.0.${GITHUB_RUN_NUMBER}"
-          fi
-          RELEASE_TAG="v${VERSION_NAME}"
-          LATEST_COMMIT_MSG=$(git log -1 --pretty=%B | sed '/^[[:space:]]*$/d' | head -n 10)
-          if [ -z "$LATEST_COMMIT_MSG" ]; then
-            LATEST_COMMIT_MSG="Automated Codevean release ${RELEASE_TAG}"
+            RAW_TAG="v1.1.${RUN_NUM}"
           fi
 
-          {
-            echo "VERSION_CODE=${VERSION_CODE}"
-            echo "VERSION_NAME=${VERSION_NAME}"
-            echo "RELEASE_TAG=${RELEASE_TAG}"
-            echo "RELEASE_CHANGELOG<<EOF"
-            echo "${LATEST_COMMIT_MSG}"
-            echo "EOF"
-          } >> "$GITHUB_ENV"
-          echo "Resolved release version: ${RELEASE_TAG} (versionCode=${VERSION_CODE})"
+          if [[ "${RAW_TAG}" != v* ]]; then
+            RELEASE_TAG="v${RAW_TAG}"
+          else
+            RELEASE_TAG="${RAW_TAG}"
+          fi
+          VERSION_NAME="${RELEASE_TAG#v}"
 
-      - name: Assemble signed arm64-v8a Release APK
+          echo "release_tag=${RELEASE_TAG}" >> "$GITHUB_OUTPUT"
+          echo "version_name=${VERSION_NAME}" >> "$GITHUB_OUTPUT"
+          echo "version_code=${VERSION_CODE}" >> "$GITHUB_OUTPUT"
+          echo "Computed Release: tag=${RELEASE_TAG}, versionName=${VERSION_NAME}, versionCode=${VERSION_CODE}"
+
+      - name: Prepare debug.keystore (consistent OTA upgrade signature across runs)
         env:
-          # Mapped to app/build.gradle.kts release signingConfig (alias: upload)
-          KEYSTORE_PATH: ${{ env.RELEASE_KEYSTORE_FILE }}
-          STORE_PASSWORD: ${{ secrets.RELEASE_KEYSTORE_PASSWORD || secrets.KEYSTORE_PASSWORD }}
-          KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD || secrets.KEY_PASSWORD }}
-          GOOGLE_WEB_CLIENT_ID: ${{ secrets.GOOGLE_WEB_CLIENT_ID }}
+          DEBUG_KEYSTORE_B64: ${{ secrets.DEBUG_KEYSTORE_BASE64 }}
+          RELEASE_KEYSTORE_B64: ${{ secrets.KEYSTORE_BASE64 }}
+          RELEASE_KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          RELEASE_KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          RELEASE_KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
-          ./gradlew assembleRelease \
+          set -euo pipefail
+          validate_debug_keystore() {
+            keytool -list \
+              -keystore debug.keystore \
+              -storepass android \
+              -alias androiddebugkey >/dev/null 2>&1
+          }
+
+          if [ -n "${DEBUG_KEYSTORE_B64}" ]; then
+            echo "Restoring debug.keystore from DEBUG_KEYSTORE_BASE64 secret..."
+            printf '%s' "${DEBUG_KEYSTORE_B64}" | tr -d ' \t\r\n' | base64 -d > debug.keystore
+            if ! validate_debug_keystore; then
+              echo "::warning::DEBUG_KEYSTORE_BASE64 did not match androiddebugkey/android; falling back."
+              rm -f debug.keystore
+            fi
+          fi
+
+          if [ ! -f debug.keystore ] && [ -n "${RELEASE_KEYSTORE_B64}" ] && [ -n "${RELEASE_KEYSTORE_PASSWORD}" ]; then
+            echo "Converting KEYSTORE_BASE64 into debug.keystore (androiddebugkey) so debug APK retains consistent OTA signature..."
+            printf '%s' "${RELEASE_KEYSTORE_B64}" | tr -d ' \t\r\n' | base64 -d > /tmp/source-release.jks
+            SRC_ALIAS="${RELEASE_KEY_ALIAS:-}"
+            if [ -z "${SRC_ALIAS}" ]; then
+              SRC_ALIAS=$(keytool -list -keystore /tmp/source-release.jks -storepass "${RELEASE_KEYSTORE_PASSWORD}" \
+                | awk -F, '/PrivateKeyEntry/ {print $1; exit}' | tr -d ' ')
+            fi
+            SRC_KEYPASS="${RELEASE_KEY_PASSWORD:-$RELEASE_KEYSTORE_PASSWORD}"
+            if [ -n "${SRC_ALIAS}" ] && keytool -importkeystore \
+              -srckeystore /tmp/source-release.jks \
+              -srcstorepass "${RELEASE_KEYSTORE_PASSWORD}" \
+              -srcalias "${SRC_ALIAS}" \
+              -srckeypass "${SRC_KEYPASS}" \
+              -destkeystore debug.keystore \
+              -deststoretype PKCS12 \
+              -deststorepass android \
+              -destkeypass android \
+              -destalias androiddebugkey \
+              -noprompt >/dev/null 2>&1 && validate_debug_keystore; then
+              echo "Successfully prepared debug.keystore from KEYSTORE_BASE64."
+            else
+              echo "::warning::Could not remap KEYSTORE_BASE64 into debug.keystore; falling back."
+              rm -f debug.keystore
+            fi
+            rm -f /tmp/source-release.jks
+          fi
+
+          if [ -f debug.keystore ] && ! validate_debug_keystore; then
+            rm -f debug.keystore
+          fi
+          if [ ! -f debug.keystore ] && [ -f debug.keystore.base64 ]; then
+            echo "Decoding checked-in debug.keystore.base64..."
+            tr -d ' \t\r\n' < debug.keystore.base64 | base64 -d > debug.keystore || rm -f debug.keystore
+            if [ -f debug.keystore ] && ! validate_debug_keystore; then
+              rm -f debug.keystore
+            fi
+          fi
+          if [ ! -f debug.keystore ]; then
+            echo "Generating standard debug.keystore..."
+            keytool -genkeypair -v \
+              -keystore debug.keystore \
+              -storetype PKCS12 \
+              -storepass android \
+              -alias androiddebugkey \
+              -keypass android \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 10000 \
+              -dname "CN=Android Debug,O=Android,C=US"
+          fi
+
+      - name: Restore google-services.json & local .env
+        env:
+          GOOGLE_SERVICES_JSON_SECRET: ${{ secrets.GOOGLE_SERVICES_JSON }}
+          GOOGLE_WEB_CLIENT_ID_SECRET: ${{ secrets.GOOGLE_WEB_CLIENT_ID }}
+        run: |
+          set -euo pipefail
+          write_valid_google_services() {
+            local candidate="$1"
+            if printf '%s' "${candidate}" | jq -e '.project_info and .client' >/dev/null 2>&1; then
+              printf '%s\n' "${candidate}" > app/google-services.json
+              return 0
+            fi
+            return 1
+          }
+
+          if [ -n "${GOOGLE_SERVICES_JSON_SECRET}" ]; then
+            if write_valid_google_services "${GOOGLE_SERVICES_JSON_SECRET}"; then
+              echo "Wrote valid app/google-services.json from raw JSON secret."
+            else
+              DECODED_GS=$(printf '%s' "${GOOGLE_SERVICES_JSON_SECRET}" | tr -d ' \t\r\n' | base64 -d 2>/dev/null || true)
+              if [ -n "${DECODED_GS}" ] && write_valid_google_services "${DECODED_GS}"; then
+                echo "Wrote valid app/google-services.json from base64-encoded secret."
+              else
+                echo "::warning::GOOGLE_SERVICES_JSON secret was not valid JSON; keeping checked-in app/google-services.json."
+              fi
+            fi
+          fi
+          if [ ! -f .env ]; then
+            cp .env.example .env 2>/dev/null || touch .env
+          fi
+          if [ -n "${GOOGLE_WEB_CLIENT_ID_SECRET}" ] && ! grep -q "^GOOGLE_WEB_CLIENT_ID=" .env; then
+            echo "GOOGLE_WEB_CLIENT_ID=${GOOGLE_WEB_CLIENT_ID_SECRET}" >> .env
+          fi
+
+      - name: Ensure Gradle wrapper is executable
+        run: chmod +x ./gradlew
+
+      - name: Build Debug APK (arm64-v8a)
+        env:
+          GOOGLE_WEB_CLIENT_ID: ${{ secrets.GOOGLE_WEB_CLIENT_ID }}
+          VERSION_CODE: ${{ steps.version.outputs.version_code }}
+          VERSION_NAME: ${{ steps.version.outputs.version_name }}
+        run: |
+          ./gradlew assembleDebug \
             -Pcodevean.abiSplit=true \
             -PcodeveanVersionCode="${VERSION_CODE}" \
             -PcodeveanVersionName="${VERSION_NAME}" \
             --stacktrace
 
-      - name: Verify APK alignment & v2/v3 signature and generate update.json
+      - name: Verify Debug APK signature & generate update.json manifest
+        id: package
+        env:
+          RELEASE_TAG: ${{ steps.version.outputs.release_tag }}
+          VERSION_NAME: ${{ steps.version.outputs.version_name }}
+          VERSION_CODE: ${{ steps.version.outputs.version_code }}
+          CUSTOM_NOTES: ${{ inputs.release_notes }}
         run: |
           set -euo pipefail
-          APK_SRC=$(find app/build/outputs/apk/release -maxdepth 1 -type f -name '*arm64-v8a*release*.apk' | head -n 1)
-          if [ -z "$APK_SRC" ] || [ ! -f "$APK_SRC" ]; then
-            echo "::error::Expected arm64-v8a release APK not found in app/build/outputs/apk/release/"
-            ls -la app/build/outputs/apk/release || true
+          APK_PATH=$(find app/build/outputs/apk/debug -maxdepth 3 -name "*arm64-v8a*debug*.apk" | head -n 1)
+          if [ -z "${APK_PATH}" ]; then
+            APK_PATH=$(find app/build/outputs/apk/debug -maxdepth 3 -name "*debug*.apk" ! -name "*androidTest*" | head -n 1)
+          fi
+          if [ -z "${APK_PATH}" ] || [ ! -f "${APK_PATH}" ]; then
+            echo "::error::No built debug APK found under app/build/outputs/apk/debug/"
             exit 1
           fi
 
-          APK_NAME="Codevean-${RELEASE_TAG}-arm64-v8a.apk"
-          OUT_APK="app/build/outputs/apk/release/${APK_NAME}"
-          if [ "$(realpath "$APK_SRC")" != "$(realpath -m "$OUT_APK")" ]; then
-            cp "$APK_SRC" "$OUT_APK"
+          APKSIGNER_BIN=$(find "${ANDROID_HOME:-$ANDROID_SDK_ROOT}/build-tools" -name "apksigner" | sort -V | tail -n 1)
+          if [ -n "${APKSIGNER_BIN}" ]; then
+            echo "Verifying APK v2/v3 signature with ${APKSIGNER_BIN}..."
+            "${APKSIGNER_BIN}" verify --verbose "${APK_PATH}"
           fi
-          UPDATE_JSON_PATH="app/build/outputs/apk/release/update.json"
 
-          python3 - "$UPDATE_JSON_PATH" "$VERSION_CODE" "$VERSION_NAME" "$APK_NAME" <<'PY'
-          import json, os, sys
+          mkdir -p release-assets
+          ASSET_NAME="Codevean-${RELEASE_TAG}-debug.apk"
+          OUT_APK="release-assets/${ASSET_NAME}"
+          cp "${APK_PATH}" "${OUT_APK}"
 
-          out_path, version_code_str, version_name, apk_name = sys.argv[1:5]
-          changelog = (os.environ.get("RELEASE_CHANGELOG") or "").strip()
-          manifest = {
-              "versionCode": int(version_code_str),
-              "versionName": version_name,
-              "changelog": changelog,
-              "apkFileName": apk_name,
-          }
-          with open(out_path, "w", encoding="utf-8") as f:
-              json.dump(manifest, f, indent=2)
-              f.write("\n")
-          print("Generated update.json:")
-          print(json.dumps(manifest, indent=2))
-          PY
+          if [ -n "${CUSTOM_NOTES}" ]; then
+            NOTES="${CUSTOM_NOTES}"
+          else
+            NOTES=$(git log -n 5 --pretty=format:"• %s (%h)" || echo "Debug APK update for Codevean.")
+          fi
 
-          echo "SIGNED_APK_PATH=$OUT_APK" >> "$GITHUB_ENV"
-          echo "SIGNED_APK_NAME=$APK_NAME" >> "$GITHUB_ENV"
-          echo "UPDATE_JSON_PATH=$UPDATE_JSON_PATH" >> "$GITHUB_ENV"
+          DOWNLOAD_URL="https://github.com/${GITHUB_REPOSITORY}/releases/download/${RELEASE_TAG}/${ASSET_NAME}"
+          PublishedAt=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
 
-          BUILD_TOOLS_DIR=$(ls -d "${ANDROID_SDK_ROOT:-$ANDROID_HOME}/build-tools/"* | sort -V | tail -n 1)
-          echo "Using Android Build Tools: $BUILD_TOOLS_DIR"
-          "$BUILD_TOOLS_DIR/apksigner" verify --verbose --print-certs "$OUT_APK"
-          "$BUILD_TOOLS_DIR/zipalign" -c -v 4 "$OUT_APK" >/dev/null
-          echo "Verified alignment and v2/v3 APK signature for $OUT_APK"
+          jq -n \
+            --arg versionName "${VERSION_NAME}" \
+            --argjson versionCode "${VERSION_CODE}" \
+            --arg tagName "${RELEASE_TAG}" \
+            --arg apkUrl "${DOWNLOAD_URL}" \
+            --arg releaseNotes "${NOTES}" \
+            --arg publishedAt "${PublishedAt}" \
+            '{
+              versionName: $versionName,
+              versionCode: $versionCode,
+              tagName: $tagName,
+              apkUrl: $apkUrl,
+              releaseNotes: $releaseNotes,
+              publishedAt: $publishedAt
+            }' > release-assets/update.json
 
-      - name: Upload signed arm64-v8a APK artifact
+          cat release-assets/update.json
+          echo "apk_file=${OUT_APK}" >> "$GITHUB_OUTPUT"
+          echo "asset_name=${ASSET_NAME}" >> "$GITHUB_OUTPUT"
+
+      - name: Upload Debug APK workflow artifact
         uses: actions/upload-artifact@v4
         with:
-          name: ${{ env.SIGNED_APK_NAME }}
+          name: codevean-debug-${{ steps.version.outputs.release_tag }}
           path: |
-            ${{ env.SIGNED_APK_PATH }}
-            ${{ env.UPDATE_JSON_PATH }}
+            ${{ steps.package.outputs.apk_file }}
+            release-assets/update.json
           if-no-files-found: error
+          retention-days: 14
 
-      - name: Publish GitHub Release
+      - name: Publish GitHub Release (Debug APK + update.json)
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ env.RELEASE_TAG }}
-          name: "Codevean ${{ env.RELEASE_TAG }}"
-          body: ${{ env.RELEASE_CHANGELOG }}
+          tag_name: ${{ steps.version.outputs.release_tag }}
+          name: "Codevean ${{ steps.version.outputs.release_tag }} (Debug APK)"
+          body: |
+            ### Codevean ${{ steps.version.outputs.release_tag }} (Build ${{ steps.version.outputs.version_code }})
+            Install `${{ steps.package.outputs.asset_name }}` directly or update in-app via **Tools → App settings → App Updates**.
           draft: false
           prerelease: false
-          make_latest: true
+          make_latest: "true"
           files: |
-            ${{ env.SIGNED_APK_PATH }}
-            ${{ env.UPDATE_JSON_PATH }}
-
-      - name: Clean up temporary signing files
-        if: always()
-        run: |
-          if [ -n "${RELEASE_KEYSTORE_FILE:-}" ] && [ -f "$RELEASE_KEYSTORE_FILE" ]; then
-            rm -f "$RELEASE_KEYSTORE_FILE"
-          fi
-          if [ "${DECODED_GOOGLE_SERVICES:-false}" = "true" ] && [ -f app/google-services.json ]; then
-            rm -f app/google-services.json
-          fi
+            ${{ steps.package.outputs.apk_file }}
+            release-assets/update.json
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

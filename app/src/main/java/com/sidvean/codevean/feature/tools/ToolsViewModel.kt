@@ -20,6 +20,7 @@ import com.sidvean.codevean.core.data.remote.GitHubIssueDto
 import com.sidvean.codevean.core.data.remote.GitHubRepoDto
 import com.sidvean.codevean.core.data.remote.GitHubWorkflowRunDto
 import com.sidvean.codevean.core.data.remote.MultiProviderAiClient
+import com.sidvean.codevean.core.data.remote.WorkflowFailureLogReport
 import com.sidvean.codevean.core.data.runtime.AndroidBuildOutcome
 import com.sidvean.codevean.core.data.runtime.AppUpdateManager
 import com.sidvean.codevean.core.data.runtime.BackgroundJobClient
@@ -42,6 +43,7 @@ import com.sidvean.codevean.feature.projects.ProjectsRepository
 import com.sidvean.codevean.feature.projects.WorkspaceProject
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -95,6 +97,8 @@ class ToolsViewModel(
     private var codespaceStartupJob: Job? = null
     private var customRunnerHealthJob: Job? = null
     private var backgroundJobsRefreshJob: Job? = null
+    private var workflowPollingJob: Job? = null
+    private var workflowFailureFetchJob: Job? = null
     private var lastCodespaceRequest: Pair<String, String>? = null
     private var latestLocalRoomIssues: List<ProjectIssueItem> = emptyList()
 
@@ -1350,6 +1354,19 @@ class ToolsViewModel(
             }
 
             _uiState.update { state ->
+                val cachedReport = latestRun?.id?.let { state.github.failureReportsByRunId[it] }
+                val syncedLiveStatus = when {
+                    workflowPollingJob?.isActive == true && state.github.liveWorkflowStatus != null ->
+                        state.github.liveWorkflowStatus
+                    latestRun != null ->
+                        latestRun.toLiveStatus(
+                            existingElapsedSec = state.github.liveWorkflowStatus
+                                ?.takeIf { it.runId == latestRun.id }
+                                ?.elapsedSeconds ?: 0,
+                            cachedReport = cachedReport
+                        )
+                    else -> null
+                }
                 state.copy(
                     github = state.github.copy(
                         gitHubUserLogin = user.login,
@@ -1362,6 +1379,7 @@ class ToolsViewModel(
                             workflowTitle = "No GitHub Actions runs found",
                             statusLabel = "IDLE"
                         ),
+                        liveWorkflowStatus = syncedLiveStatus,
                         syncStatusLabel = if (isRemoteEmpty) {
                             "Remote repository is empty — ready for initial push"
                         } else {
@@ -1374,6 +1392,18 @@ class ToolsViewModel(
                         isAuthExpired = isAuthExpired
                     )
                 )
+            }
+            if (latestRun != null) {
+                if (!latestRun.status.equals("completed", ignoreCase = true) &&
+                    workflowPollingJob?.isActive != true
+                ) {
+                    watchWorkflowRun(latestRun.id)
+                } else if (latestRun.status.equals("completed", ignoreCase = true) &&
+                    !latestRun.conclusion.equals("success", ignoreCase = true) &&
+                    _uiState.value.github.failureReportsByRunId[latestRun.id] == null
+                ) {
+                    prefetchFailedRunReport(owner, repo, latestRun)
+                }
             }
             refreshGitHubIssues()
         }
@@ -1895,15 +1925,28 @@ class ToolsViewModel(
                 }
                 return@launch
             }
+            val previousMaxRunId = gitHubApiClient.listWorkflowRuns(owner, repo, perPage = 5)
+                .getOrNull()
+                ?.maxOfOrNull { it.id }
+                ?: (_uiState.value.github.workflowRuns.maxOfOrNull { it.id } ?: 0L)
+
             gitHubApiClient.triggerWorkflowDispatch(owner, repo, target.id.toString(), branch)
                 .onSuccess {
                     _uiState.update {
                         it.copy(
                             github = it.github.copy(isTriggeringBuild = false),
-                            statusMessage = "Dispatched '${target.name}' on $branch."
+                            statusMessage = "Dispatched '${target.name}' on $branch · tracking live status…"
                         )
                     }
-                    refreshGitHubData()
+                    startLiveWorkflowPolling(
+                        owner = owner,
+                        repo = repo,
+                        branch = branch,
+                        workflowId = target.id,
+                        workflowName = target.name,
+                        previousMaxRunId = previousMaxRunId,
+                        explicitRunId = null
+                    )
                 }
                 .onFailure { err ->
                     val msg = (err as? GitHubApiException)?.userMessage ?: err.message ?: "Workflow dispatch failed."
@@ -1911,6 +1954,430 @@ class ToolsViewModel(
                         it.copy(github = it.github.copy(isTriggeringBuild = false, errorBanner = msg))
                     }
                 }
+        }
+    }
+
+    /**
+     * Focuses and tracks a specific GitHub Actions workflow run ([runId]), e.g. when opened from
+     * an Android system notification or selected in GitHub & builds.
+     */
+    fun watchWorkflowRun(runId: Long) {
+        if (runId <= 0L) return
+        val slugParts = parseActiveOwnerRepo() ?: return
+        val (owner, repo) = slugParts
+        val branch = _uiState.value.github.currentBranch.ifBlank { "main" }
+        startLiveWorkflowPolling(
+            owner = owner,
+            repo = repo,
+            branch = branch,
+            workflowId = null,
+            workflowName = _uiState.value.github.liveWorkflowStatus?.name
+                ?: _uiState.value.github.latestBuild.workflowTitle.ifBlank { "GitHub Actions" },
+            previousMaxRunId = 0L,
+            explicitRunId = runId
+        )
+    }
+
+    fun stopWorkflowPolling() {
+        workflowPollingJob?.cancel()
+        workflowPollingJob = null
+    }
+
+    private fun startLiveWorkflowPolling(
+        owner: String,
+        repo: String,
+        branch: String,
+        workflowId: Long?,
+        workflowName: String,
+        previousMaxRunId: Long,
+        explicitRunId: Long?
+    ) {
+        workflowPollingJob?.cancel()
+        workflowPollingJob = viewModelScope.launch {
+            val startedMs = System.currentTimeMillis()
+            var latchedRunId: Long? = explicitRunId
+            var lastNotifiedTransitionKey: String? = null
+
+            if (explicitRunId == null) {
+                _uiState.update { state ->
+                    state.copy(
+                        github = state.github.copy(
+                            liveWorkflowStatus = WorkflowLiveStatus(
+                                runId = 0L,
+                                runNumber = 0,
+                                name = workflowName.ifBlank { "GitHub Actions" },
+                                branch = branch,
+                                status = "queued",
+                                conclusion = null,
+                                elapsedSeconds = 0
+                            )
+                        )
+                    )
+                }
+            }
+
+            // Poll on a bounded 6s interval for up to 10 minutes (100 attempts)
+            val maxPollAttempts = 100
+            val pollIntervalMs = 6_000L
+
+            for (attempt in 0 until maxPollAttempts) {
+                val elapsedSec = ((System.currentTimeMillis() - startedMs) / 1000L).toInt().coerceAtLeast(0)
+
+                val runDto: GitHubWorkflowRunDto? = if (latchedRunId != null && latchedRunId > 0L) {
+                    gitHubApiClient.fetchWorkflowRunDetails(
+                        owner = owner,
+                        repo = repo,
+                        branch = branch,
+                        runId = latchedRunId
+                    ).getOrNull()
+                } else {
+                    val recentRuns = gitHubApiClient.listWorkflowRuns(owner, repo, perPage = 10)
+                        .getOrNull()
+                        .orEmpty()
+                    recentRuns.firstOrNull { candidate ->
+                        val isNew = if (previousMaxRunId > 0L) {
+                            candidate.id > previousMaxRunId
+                        } else {
+                            true
+                        }
+                        val branchMatches = branch.isBlank() ||
+                            candidate.headBranch.equals(branch, ignoreCase = true)
+                        val wfMatches = workflowId == null ||
+                            workflowId == 0L ||
+                            candidate.workflowId == 0L ||
+                            candidate.workflowId == workflowId
+                        isNew && branchMatches && wfMatches
+                    }
+                }
+
+                if (runDto == null) {
+                    _uiState.update { state ->
+                        val currentLive = state.github.liveWorkflowStatus
+                        if (currentLive == null) state else state.copy(
+                            github = state.github.copy(
+                                liveWorkflowStatus = currentLive.copy(elapsedSeconds = elapsedSec)
+                            )
+                        )
+                    }
+                    delay(if (attempt < 2) 2_500L else pollIntervalMs)
+                    continue
+                }
+
+                latchedRunId = runDto.id
+                val cachedFailureReport = _uiState.value.github.failureReportsByRunId[runDto.id]
+                val nextLiveStatus = runDto.toLiveStatus(
+                    existingElapsedSec = elapsedSec,
+                    cachedReport = cachedFailureReport
+                )
+
+                _uiState.update { state ->
+                    val updatedRuns = buildList {
+                        add(runDto)
+                        state.github.workflowRuns.forEach { existing ->
+                            if (existing.id != runDto.id) add(existing)
+                        }
+                    }.take(8)
+                    state.copy(
+                        github = state.github.copy(
+                            workflowRuns = updatedRuns,
+                            latestBuild = runDto.toSummary(),
+                            liveWorkflowStatus = nextLiveStatus
+                        )
+                    )
+                }
+
+                val transitionKey = "${runDto.id}:${runDto.status.lowercase(Locale.US)}:${runDto.conclusion?.lowercase(Locale.US).orEmpty()}"
+                val isCompleted = runDto.status.equals("completed", ignoreCase = true)
+                val isFailure = isCompleted && !runDto.conclusion.equals("success", ignoreCase = true)
+
+                if (transitionKey != lastNotifiedTransitionKey && !isFailure) {
+                    lastNotifiedTransitionKey = transitionKey
+                    CodeveanMessagingService.showWorkflowStatusNotification(
+                        context = appContext,
+                        runId = runDto.id,
+                        workflowName = runDto.name.ifBlank { workflowName },
+                        status = runDto.status,
+                        conclusion = runDto.conclusion,
+                        branch = runDto.headBranch.ifBlank { branch },
+                        runNumber = runDto.runNumber
+                    )
+                }
+
+                if (isCompleted) {
+                    if (isFailure) {
+                        _uiState.update { state ->
+                            val live = state.github.liveWorkflowStatus
+                            state.copy(
+                                github = state.github.copy(
+                                    liveWorkflowStatus = live?.copy(isFetchingFailureLogs = true)
+                                )
+                            )
+                        }
+                        val report = gitHubApiClient.fetchFailedWorkflowLogs(
+                            owner = owner,
+                            repo = repo,
+                            runId = runDto.id,
+                            runHint = runDto
+                        ).getOrNull()
+
+                        _uiState.update { state ->
+                            val updatedCache = if (report != null) {
+                                state.github.failureReportsByRunId + (runDto.id to report)
+                            } else {
+                                state.github.failureReportsByRunId
+                            }
+                            state.copy(
+                                github = state.github.copy(
+                                    failureReportsByRunId = updatedCache,
+                                    liveWorkflowStatus = runDto.toLiveStatus(
+                                        existingElapsedSec = elapsedSec,
+                                        cachedReport = report
+                                    )
+                                )
+                            )
+                        }
+
+                        if (transitionKey != lastNotifiedTransitionKey) {
+                            lastNotifiedTransitionKey = transitionKey
+                            CodeveanMessagingService.showWorkflowStatusNotification(
+                                context = appContext,
+                                runId = runDto.id,
+                                workflowName = runDto.name.ifBlank { workflowName },
+                                status = runDto.status,
+                                conclusion = runDto.conclusion,
+                                branch = runDto.headBranch.ifBlank { branch },
+                                runNumber = runDto.runNumber,
+                                failedStepHint = report?.primaryFailedStepName ?: report?.primaryFailedJobName
+                            )
+                        }
+                    }
+                    break
+                }
+
+                delay(pollIntervalMs)
+            }
+        }
+    }
+
+    private fun prefetchFailedRunReport(
+        owner: String,
+        repo: String,
+        runDto: GitHubWorkflowRunDto
+    ) {
+        if (_uiState.value.github.failureReportsByRunId.containsKey(runDto.id)) return
+        viewModelScope.launch {
+            val report = gitHubApiClient.fetchFailedWorkflowLogs(
+                owner = owner,
+                repo = repo,
+                runId = runDto.id,
+                runHint = runDto
+            ).getOrNull() ?: return@launch
+
+            _uiState.update { state ->
+                val currentLive = state.github.liveWorkflowStatus
+                val updatedLive = if (currentLive?.runId == runDto.id) {
+                    runDto.toLiveStatus(
+                        existingElapsedSec = currentLive.elapsedSeconds,
+                        cachedReport = report
+                    )
+                } else {
+                    currentLive
+                }
+                state.copy(
+                    github = state.github.copy(
+                        failureReportsByRunId = state.github.failureReportsByRunId + (runDto.id to report),
+                        liveWorkflowStatus = updatedLive
+                    )
+                )
+            }
+        }
+    }
+
+    /**
+     * Loads the extracted failure log report for [runId] (or the current latest failed run) and
+     * opens the in-app Failure Log inspection sheet.
+     */
+    fun viewWorkflowFailureLogs(runId: Long? = null) {
+        val targetRunId = runId
+            ?: _uiState.value.github.liveWorkflowStatus?.runId?.takeIf { it > 0L }
+            ?: _uiState.value.github.latestBuild.runId
+            ?: return
+
+        val cached = _uiState.value.github.failureReportsByRunId[targetRunId]
+        if (cached != null) {
+            _uiState.update { state ->
+                state.copy(
+                    github = state.github.copy(activeFailureLogSheetReport = cached)
+                )
+            }
+            return
+        }
+
+        val slugParts = parseActiveOwnerRepo() ?: return
+        val (owner, repo) = slugParts
+        val runHint = _uiState.value.github.workflowRuns.firstOrNull { it.id == targetRunId }
+
+        workflowFailureFetchJob?.cancel()
+        workflowFailureFetchJob = viewModelScope.launch {
+            _uiState.update { state ->
+                state.copy(
+                    github = state.github.copy(
+                        isLoadingFailureLogsRunId = targetRunId,
+                        liveWorkflowStatus = state.github.liveWorkflowStatus?.let { live ->
+                            if (live.runId == targetRunId) live.copy(isFetchingFailureLogs = true) else live
+                        }
+                    )
+                )
+            }
+
+            gitHubApiClient.fetchFailedWorkflowLogs(
+                owner = owner,
+                repo = repo,
+                runId = targetRunId,
+                runHint = runHint
+            ).onSuccess { report ->
+                _uiState.update { state ->
+                    val updatedLive = state.github.liveWorkflowStatus?.let { live ->
+                        if (live.runId == targetRunId) {
+                            live.copy(
+                                isFetchingFailureLogs = false,
+                                failedJobName = report.primaryFailedJobName,
+                                failedStepName = report.primaryFailedStepName,
+                                failureLogsPreview = report.logExcerpt.lineSequence().take(6).joinToString("\n"),
+                                failureReport = report
+                            )
+                        } else {
+                            live
+                        }
+                    }
+                    state.copy(
+                        github = state.github.copy(
+                            isLoadingFailureLogsRunId = null,
+                            failureReportsByRunId = state.github.failureReportsByRunId + (targetRunId to report),
+                            activeFailureLogSheetReport = report,
+                            liveWorkflowStatus = updatedLive
+                        )
+                    )
+                }
+            }.onFailure { err ->
+                val msg = (err as? GitHubApiException)?.userMessage
+                    ?: err.message
+                    ?: "Could not fetch failed workflow logs."
+                _uiState.update { state ->
+                    state.copy(
+                        github = state.github.copy(
+                            isLoadingFailureLogsRunId = null,
+                            liveWorkflowStatus = state.github.liveWorkflowStatus?.copy(isFetchingFailureLogs = false),
+                            errorBanner = msg
+                        ),
+                        statusMessage = msg
+                    )
+                }
+            }
+        }
+    }
+
+    fun dismissWorkflowFailureLogSheet() {
+        _uiState.update { state ->
+            state.copy(
+                github = state.github.copy(activeFailureLogSheetReport = null)
+            )
+        }
+    }
+
+    /**
+     * Fetches the [WorkflowFailureLogReport] for [runId] (using cache when available) and invokes
+     * [onReportReady] so the caller can navigate to Core and trigger `coreViewModel.diagnoseWorkflowFailure(report)`.
+     */
+    fun fixWorkflowFailureWithCore(
+        runId: Long? = null,
+        onReportReady: (WorkflowFailureLogReport) -> Unit
+    ) {
+        val targetRunId = runId
+            ?: _uiState.value.github.liveWorkflowStatus?.runId?.takeIf { it > 0L }
+            ?: _uiState.value.github.latestBuild.runId
+            ?: return
+
+        val cached = _uiState.value.github.failureReportsByRunId[targetRunId]
+        if (cached != null) {
+            _uiState.update { state ->
+                state.copy(
+                    github = state.github.copy(activeFailureLogSheetReport = null)
+                )
+            }
+            onReportReady(cached)
+            return
+        }
+
+        val slugParts = parseActiveOwnerRepo()
+        if (slugParts == null) {
+            _uiState.update {
+                it.copy(statusMessage = "Link this workspace to a GitHub repository first.")
+            }
+            return
+        }
+        val (owner, repo) = slugParts
+        val runHint = _uiState.value.github.workflowRuns.firstOrNull { it.id == targetRunId }
+
+        workflowFailureFetchJob?.cancel()
+        workflowFailureFetchJob = viewModelScope.launch {
+            _uiState.update { state ->
+                state.copy(
+                    github = state.github.copy(
+                        isLoadingFailureLogsRunId = targetRunId,
+                        activeFailureLogSheetReport = null,
+                        liveWorkflowStatus = state.github.liveWorkflowStatus?.let { live ->
+                            if (live.runId == targetRunId) live.copy(isFetchingFailureLogs = true) else live
+                        }
+                    ),
+                    statusMessage = "Extracting failed workflow logs for Core…"
+                )
+            }
+
+            gitHubApiClient.fetchFailedWorkflowLogs(
+                owner = owner,
+                repo = repo,
+                runId = targetRunId,
+                runHint = runHint
+            ).onSuccess { report ->
+                _uiState.update { state ->
+                    val updatedLive = state.github.liveWorkflowStatus?.let { live ->
+                        if (live.runId == targetRunId) {
+                            live.copy(
+                                isFetchingFailureLogs = false,
+                                failedJobName = report.primaryFailedJobName,
+                                failedStepName = report.primaryFailedStepName,
+                                failureLogsPreview = report.logExcerpt.lineSequence().take(6).joinToString("\n"),
+                                failureReport = report
+                            )
+                        } else {
+                            live
+                        }
+                    }
+                    state.copy(
+                        github = state.github.copy(
+                            isLoadingFailureLogsRunId = null,
+                            failureReportsByRunId = state.github.failureReportsByRunId + (targetRunId to report),
+                            liveWorkflowStatus = updatedLive
+                        )
+                    )
+                }
+                onReportReady(report)
+            }.onFailure { err ->
+                val msg = (err as? GitHubApiException)?.userMessage
+                    ?: err.message
+                    ?: "Could not fetch workflow logs for Core."
+                _uiState.update { state ->
+                    state.copy(
+                        github = state.github.copy(
+                            isLoadingFailureLogsRunId = null,
+                            liveWorkflowStatus = state.github.liveWorkflowStatus?.copy(isFetchingFailureLogs = false),
+                            errorBanner = msg
+                        ),
+                        statusMessage = msg
+                    )
+                }
+            }
         }
     }
 
@@ -3005,6 +3472,34 @@ class ToolsViewModel(
             statusLabel = normalizedStatus,
             isPassed = status.equals("completed", ignoreCase = true) && conclusion.equals("success", ignoreCase = true),
             isRunning = !status.equals("completed", ignoreCase = true)
+        )
+    }
+
+    private fun GitHubWorkflowRunDto.toLiveStatus(
+        existingElapsedSec: Int = 0,
+        cachedReport: WorkflowFailureLogReport? = null
+    ): WorkflowLiveStatus {
+        val preview = cachedReport?.logExcerpt
+            ?.lineSequence()
+            ?.filter { it.isNotBlank() }
+            ?.take(6)
+            ?.joinToString("\n")
+            ?.takeIf { it.isNotBlank() }
+        return WorkflowLiveStatus(
+            runId = id,
+            runNumber = runNumber,
+            name = name.ifBlank { "GitHub Actions" },
+            branch = headBranch.ifBlank { "main" },
+            headSha = headSha,
+            htmlUrl = htmlUrl,
+            status = status.ifBlank { "queued" },
+            conclusion = conclusion,
+            elapsedSeconds = existingElapsedSec,
+            failedJobName = cachedReport?.primaryFailedJobName,
+            failedStepName = cachedReport?.primaryFailedStepName,
+            failureLogsPreview = preview,
+            failureReport = cachedReport,
+            isFetchingFailureLogs = false
         )
     }
 

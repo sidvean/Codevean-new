@@ -104,6 +104,8 @@ fun ToolsScreen(
     onApproveBackgroundJob: (String) -> Unit = {},
     onRejectBackgroundJob: (String) -> Unit = {},
     onNotificationPermissionChanged: () -> Unit = {},
+    onViewWorkflowFailureLogs: (Long?) -> Unit = {},
+    onFixWorkflowWithCore: (Long?) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val colors = LocalCodeveanColors.current
@@ -359,6 +361,26 @@ fun ToolsScreen(
                             onClick = onOpenGitHubBuilds,
                             testTag = "tools_row_github"
                         )
+                        val liveWorkflow = uiState.github.liveWorkflowStatus
+                        val latestBuild = uiState.github.latestBuild
+                        val showWorkflowCard = liveWorkflow != null ||
+                            (latestBuild.runId != null && (!latestBuild.isPassed || latestBuild.isRunning))
+                        if (showWorkflowCard) {
+                            Spacer(modifier = Modifier.height(8.dp))
+                            LiveWorkflowStatusCard(
+                                liveStatus = liveWorkflow,
+                                latestBuild = latestBuild,
+                                isLoadingLogs = uiState.github.isLoadingFailureLogsRunId != null,
+                                onOpenGitHubBuilds = onOpenGitHubBuilds,
+                                onViewLogs = {
+                                    onViewWorkflowFailureLogs(liveWorkflow?.runId ?: latestBuild.runId)
+                                },
+                                onFixWithCore = {
+                                    onFixWorkflowWithCore(liveWorkflow?.runId ?: latestBuild.runId)
+                                }
+                            )
+                            Spacer(modifier = Modifier.height(8.dp))
+                        }
                         HairlineDivider()
 
                         ToolsNavigationRow(
@@ -1167,4 +1189,123 @@ private fun BackgroundJobItemRow(
         }
     }
 }
+
+@Composable
+private fun LiveWorkflowStatusCard(
+    liveStatus: WorkflowLiveStatus?,
+    latestBuild: GitHubBuildRunSummary,
+    isLoadingLogs: Boolean,
+    onOpenGitHubBuilds: () -> Unit,
+    onViewLogs: () -> Unit,
+    onFixWithCore: () -> Unit
+) {
+    val colors = LocalCodeveanColors.current
+    val runNumber = liveStatus?.runNumber?.takeIf { it > 0 } ?: latestBuild.runNumber
+    val workflowName = liveStatus?.name?.takeIf { it.isNotBlank() } ?: latestBuild.workflowTitle
+    val branch = liveStatus?.branch?.takeIf { it.isNotBlank() } ?: latestBuild.branch
+    val isFailed = liveStatus?.isFailed == true ||
+        (liveStatus == null && latestBuild.runId != null && !latestBuild.isPassed && !latestBuild.isRunning)
+    val isRunning = (liveStatus != null && !liveStatus.isCompleted) || (liveStatus == null && latestBuild.isRunning)
+    val isPassed = liveStatus?.isPassed == true || (liveStatus == null && latestBuild.isPassed)
+    val statusBadgeText = when {
+        liveStatus != null -> when {
+            liveStatus.status.equals("queued", ignoreCase = true) -> "QUEUED"
+            liveStatus.status.equals("in_progress", ignoreCase = true) -> "IN PROGRESS"
+            liveStatus.isPassed -> "PASSED"
+            liveStatus.isFailed -> "FAILED"
+            else -> liveStatus.status.uppercase(Locale.US)
+        }
+        latestBuild.isRunning -> "IN PROGRESS"
+        latestBuild.isPassed -> "PASSED"
+        else -> "FAILED"
+    }
+    val statusAccent = when {
+        isPassed -> colors.success
+        isRunning -> colors.redDot
+        isFailed -> colors.error
+        else -> colors.textMuted
+    }
+    val statusGlyph = when {
+        isPassed -> CodeveanStatusGlyph.ACTIVE
+        isRunning || isFailed -> CodeveanStatusGlyph.ATTENTION
+        else -> CodeveanStatusGlyph.IDLE
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(10.dp))
+            .background(colors.surface)
+            .border(1.dp, colors.hairline, RoundedCornerShape(10.dp))
+            .clickable(role = Role.Button, onClick = onOpenGitHubBuilds)
+            .padding(12.dp)
+            .testTag("tools_live_workflow_card")
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Text(
+                text = if (runNumber > 0) "$workflowName · #$runNumber" else workflowName,
+                style = MaterialTheme.typography.titleSmall,
+                color = colors.textPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
+            )
+            Spacer(modifier = Modifier.width(8.dp))
+            CodeveanStatusBadge(
+                label = statusBadgeText,
+                state = statusGlyph,
+                accentColor = statusAccent
+            )
+        }
+        Spacer(modifier = Modifier.height(4.dp))
+        val detailParts = buildList {
+            add(branch)
+            if (liveStatus != null && liveStatus.elapsedSeconds > 0) {
+                add("${liveStatus.elapsedSeconds}s")
+            }
+            if (!liveStatus?.failedJobName.isNullOrBlank()) {
+                val stepSuffix = liveStatus?.failedStepName?.takeIf { it.isNotBlank() }?.let { " ($it)" }.orEmpty()
+                add("${liveStatus?.failedJobName}$stepSuffix")
+            }
+        }
+        Text(
+            text = detailParts.joinToString(" · "),
+            style = MaterialTheme.typography.bodySmall.copy(fontFamily = RobotoMonoFontFamily),
+            color = if (isFailed) colors.error else colors.textMuted,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis
+        )
+
+        if (isFailed) {
+            Spacer(modifier = Modifier.height(10.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                SecondaryPillButton(
+                    text = if (isLoadingLogs) "Loading Logs…" else "View Logs",
+                    onClick = onViewLogs,
+                    enabled = !isLoadingLogs,
+                    minHeight = 38.dp,
+                    modifier = Modifier.weight(1f),
+                    testTag = "tools_workflow_view_logs_button"
+                )
+                PrimaryPillButton(
+                    text = "Fix with Core",
+                    onClick = onFixWithCore,
+                    leadingIcon = CodeveanIcons.CoreSparkle,
+                    enabled = !isLoadingLogs,
+                    minHeight = 38.dp,
+                    modifier = Modifier.weight(1f),
+                    testTag = "tools_workflow_fix_with_core_button"
+                )
+            }
+        }
+    }
+}
+
 

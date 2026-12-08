@@ -137,7 +137,9 @@ fun CodeveanAppShell(
     appContainer: AppContainer,
     modifier: Modifier = Modifier,
     pendingBackgroundJobId: String? = null,
-    onConsumePendingBackgroundJobId: () -> Unit = {}
+    onConsumePendingBackgroundJobId: () -> Unit = {},
+    pendingWorkflowRunId: Long? = null,
+    onConsumePendingWorkflowRunId: () -> Unit = {}
 ) {
     val navController = rememberNavController()
     val projectsViewModel: ProjectsViewModel = viewModel(
@@ -232,6 +234,14 @@ fun CodeveanAppShell(
         navigateToTab(CodeveanTab.TOOLS)
         toolsViewModel.refreshBackgroundJobs()
         onConsumePendingBackgroundJobId()
+    }
+
+    LaunchedEffect(pendingWorkflowRunId) {
+        val targetRunId = pendingWorkflowRunId ?: return@LaunchedEffect
+        navigateToTab(CodeveanTab.TOOLS)
+        navController.navigate(ROUTE_TOOLS_GITHUB) { launchSingleTop = true }
+        toolsViewModel.watchWorkflowRun(targetRunId)
+        onConsumePendingWorkflowRunId()
     }
 
     val showSnackbar: (String) -> Unit = remember(coroutineScope, snackbarHostState) {
@@ -804,7 +814,17 @@ private fun CodeveanNavHost(
                 onRejectBackgroundJob = { jobId ->
                     toolsViewModel.respondToBackgroundJobApproval(jobId = jobId, approved = false)
                 },
-                onNotificationPermissionChanged = toolsViewModel::refreshNotificationPermissionState
+                onNotificationPermissionChanged = toolsViewModel::refreshNotificationPermissionState,
+                onViewWorkflowFailureLogs = { runId ->
+                    navController.navigate(ROUTE_TOOLS_GITHUB) { launchSingleTop = true }
+                    toolsViewModel.viewWorkflowFailureLogs(runId)
+                },
+                onFixWorkflowWithCore = { runId ->
+                    toolsViewModel.fixWorkflowFailureWithCore(runId) { report ->
+                        coreViewModel.diagnoseWorkflowFailure(report)
+                        onNavigateToTab(CodeveanTab.CORE)
+                    }
+                }
             )
         }
 
@@ -913,7 +933,16 @@ private fun CodeveanNavHost(
                 onCreatePrTitleChanged = toolsViewModel::onCreatePrTitleChanged,
                 onCreatePrBodyChanged = toolsViewModel::onCreatePrBodyChanged,
                 onCreatePrBaseBranchChanged = toolsViewModel::onCreatePrBaseBranchChanged,
-                onSubmitCreatePullRequest = toolsViewModel::submitCreatePullRequest
+                onSubmitCreatePullRequest = toolsViewModel::submitCreatePullRequest,
+                onWatchWorkflowRun = toolsViewModel::watchWorkflowRun,
+                onViewWorkflowFailureLogs = toolsViewModel::viewWorkflowFailureLogs,
+                onDismissWorkflowFailureLogs = toolsViewModel::dismissWorkflowFailureLogSheet,
+                onFixWorkflowWithCore = { runId ->
+                    toolsViewModel.fixWorkflowFailureWithCore(runId) { report ->
+                        coreViewModel.diagnoseWorkflowFailure(report)
+                        onNavigateToTab(CodeveanTab.CORE)
+                    }
+                }
             )
         }
 

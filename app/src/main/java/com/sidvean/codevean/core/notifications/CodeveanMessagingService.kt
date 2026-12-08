@@ -98,7 +98,10 @@ class CodeveanMessagingService : FirebaseMessagingService() {
     companion object {
         const val CHANNEL_ID_BACKGROUND_JOBS = "codevean_background_jobs"
         const val CHANNEL_NAME_BACKGROUND_JOBS = "Background Agent Jobs"
+        const val CHANNEL_ID_WORKFLOW_STATUS = "workflow_status"
+        const val CHANNEL_NAME_WORKFLOW_STATUS = "GitHub Actions Workflows"
         const val EXTRA_BACKGROUND_JOB_ID = "extra_background_job_id"
+        const val EXTRA_WORKFLOW_RUN_ID = "extra_workflow_run_id"
 
         suspend fun fetchFcmTokenOrNull(): String? =
             com.sidvean.codevean.core.notifications.fetchFcmTokenOrNull()
@@ -114,7 +117,15 @@ class CodeveanMessagingService : FirebaseMessagingService() {
             ).apply {
                 description = context.getString(R.string.bg_jobs_notification_channel_desc)
             }
+            val workflowChannel = NotificationChannel(
+                CHANNEL_ID_WORKFLOW_STATUS,
+                CHANNEL_NAME_WORKFLOW_STATUS,
+                NotificationManager.IMPORTANCE_DEFAULT
+            ).apply {
+                description = "Live status updates for queued, running, and completed GitHub Actions builds."
+            }
             manager.createNotificationChannel(channel)
+            manager.createNotificationChannel(workflowChannel)
         }
 
         fun hasPostNotificationsPermission(context: Context): Boolean {
@@ -147,6 +158,105 @@ class CodeveanMessagingService : FirebaseMessagingService() {
                     if (it.isLowerCase()) it.titlecase(Locale.US) else it.toString()
                 }
             }
+
+        internal fun formatWorkflowNotificationCopy(
+            workflowName: String,
+            status: String,
+            conclusion: String?,
+            branch: String,
+            runNumber: Int = 0,
+            failedStepHint: String? = null
+        ): Pair<String, String> {
+            val cleanWorkflow = workflowName.trim().ifEmpty { "GitHub Actions" }
+            val cleanBranch = branch.trim().ifEmpty { "main" }
+            val runPrefix = if (runNumber > 0) "Run #$runNumber · " else ""
+            val normalizedStatus = status.trim().lowercase(Locale.US)
+            val normalizedConclusion = conclusion?.trim()?.lowercase(Locale.US)
+
+            return when {
+                normalizedStatus == "completed" && normalizedConclusion == "success" -> {
+                    "Build succeeded · $cleanWorkflow" to
+                        "${runPrefix}Passed on $cleanBranch. Tap to view or download APK."
+                }
+                normalizedStatus == "completed" && normalizedConclusion == "cancelled" -> {
+                    "Build cancelled · $cleanWorkflow" to
+                        "${runPrefix}Cancelled on $cleanBranch."
+                }
+                normalizedStatus == "completed" -> {
+                    val stepDetail = failedStepHint?.takeIf { it.isNotBlank() }?.let { " ($it)" }.orEmpty()
+                    "Build failed · $cleanWorkflow" to
+                        "${runPrefix}Failed on $cleanBranch$stepDetail. Tap to inspect logs or Fix with Core."
+                }
+                normalizedStatus == "in_progress" -> {
+                    "Building · $cleanWorkflow" to
+                        "${runPrefix}Running on $cleanBranch…"
+                }
+                else -> {
+                    "Queued · $cleanWorkflow" to
+                        "${runPrefix}Waiting for GitHub Actions runner on $cleanBranch…"
+                }
+            }
+        }
+
+        @SuppressLint("MissingPermission")
+        fun showWorkflowStatusNotification(
+            context: Context,
+            runId: Long,
+            workflowName: String,
+            status: String,
+            conclusion: String?,
+            branch: String,
+            runNumber: Int = 0,
+            failedStepHint: String? = null
+        ): Boolean {
+            val appContext = context.applicationContext
+            if (!hasPostNotificationsPermission(appContext)) return false
+            ensureNotificationChannel(appContext)
+
+            val (title, body) = formatWorkflowNotificationCopy(
+                workflowName = workflowName,
+                status = status,
+                conclusion = conclusion,
+                branch = branch,
+                runNumber = runNumber,
+                failedStepHint = failedStepHint
+            )
+            val isCompleted = status.equals("completed", ignoreCase = true)
+
+            val launchIntent = Intent(appContext, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+                putExtra(EXTRA_WORKFLOW_RUN_ID, runId)
+            }
+            val notificationId = ("workflow_run_$runId").hashCode()
+            val pendingIntent = PendingIntent.getActivity(
+                appContext,
+                notificationId,
+                launchIntent,
+                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+            )
+
+            val builder = NotificationCompat.Builder(appContext, CHANNEL_ID_WORKFLOW_STATUS)
+                .setSmallIcon(R.drawable.ic_stat_codevean)
+                .setContentTitle(title)
+                .setContentText(body)
+                .setStyle(NotificationCompat.BigTextStyle().bigText(body))
+                .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+                .setAutoCancel(true)
+                .setOnlyAlertOnce(!isCompleted)
+                .setOngoing(!isCompleted)
+                .setContentIntent(pendingIntent)
+
+            if (!isCompleted) {
+                builder.setProgress(0, 0, true)
+            } else {
+                builder.setProgress(0, 0, false)
+            }
+
+            return runCatching {
+                NotificationManagerCompat.from(appContext).notify(notificationId, builder.build())
+                true
+            }.getOrDefault(false)
+        }
 
         @SuppressLint("MissingPermission")
         internal fun showBackgroundJobNotification(

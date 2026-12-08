@@ -20,6 +20,7 @@ import kotlinx.coroutines.launch
 class MainActivity : ComponentActivity() {
 
     private val pendingBackgroundJobId = MutableStateFlow<String?>(null)
+    private val pendingWorkflowRunId = MutableStateFlow<Long?>(null)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -27,17 +28,22 @@ class MainActivity : ComponentActivity() {
             statusBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
             navigationBarStyle = SystemBarStyle.dark(Color.TRANSPARENT)
         )
+        CodeveanMessagingService.ensureNotificationChannel(this)
         extractBackgroundJobId(intent)
+        extractWorkflowRunId(intent)
         val appContainer = (application as CodeveanApplication).appContainer
         setContent {
             val settings by appContainer.settingsRepository.settingsFlow
                 .collectAsStateWithLifecycle(initialValue = CodeveanSettings())
             val activeBackgroundJobId by pendingBackgroundJobId.collectAsStateWithLifecycle()
+            val activeWorkflowRunId by pendingWorkflowRunId.collectAsStateWithLifecycle()
             CodeveanTheme(themeMode = settings.themeMode) {
                 CodeveanAppShell(
                     appContainer = appContainer,
                     pendingBackgroundJobId = activeBackgroundJobId,
-                    onConsumePendingBackgroundJobId = { pendingBackgroundJobId.value = null }
+                    onConsumePendingBackgroundJobId = { pendingBackgroundJobId.value = null },
+                    pendingWorkflowRunId = activeWorkflowRunId,
+                    onConsumePendingWorkflowRunId = { pendingWorkflowRunId.value = null }
                 )
             }
         }
@@ -47,6 +53,7 @@ class MainActivity : ComponentActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         extractBackgroundJobId(intent)
+        extractWorkflowRunId(intent)
     }
 
     override fun onResume() {
@@ -64,6 +71,24 @@ class MainActivity : ComponentActivity() {
         if (jobId != null) {
             pendingBackgroundJobId.value = jobId
             intent.removeExtra(CodeveanMessagingService.EXTRA_BACKGROUND_JOB_ID)
+        }
+    }
+
+    private fun extractWorkflowRunId(intent: Intent?) {
+        if (intent == null) return
+        val runId = if (intent.hasExtra(CodeveanMessagingService.EXTRA_WORKFLOW_RUN_ID)) {
+            intent.getLongExtra(CodeveanMessagingService.EXTRA_WORKFLOW_RUN_ID, -1L)
+                .takeIf { it > 0L }
+                ?: intent.getStringExtra(CodeveanMessagingService.EXTRA_WORKFLOW_RUN_ID)
+                    ?.trim()
+                    ?.toLongOrNull()
+                    ?.takeIf { it > 0L }
+        } else {
+            null
+        }
+        if (runId != null) {
+            pendingWorkflowRunId.value = runId
+            intent.removeExtra(CodeveanMessagingService.EXTRA_WORKFLOW_RUN_ID)
         }
     }
 }

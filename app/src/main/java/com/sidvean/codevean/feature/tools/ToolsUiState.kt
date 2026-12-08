@@ -4,6 +4,7 @@ import com.sidvean.codevean.core.data.preferences.CodeveanSettings
 import com.sidvean.codevean.core.data.remote.AiProvider
 import com.sidvean.codevean.core.data.remote.GitHubRepoDto
 import com.sidvean.codevean.core.data.remote.GitHubWorkflowRunDto
+import com.sidvean.codevean.core.data.remote.WorkflowFailureLogReport
 import com.sidvean.codevean.core.data.runtime.ApkMetadata
 import com.sidvean.codevean.core.data.runtime.BackgroundJobRecord
 import com.sidvean.codevean.core.data.runtime.CodespaceSession
@@ -136,8 +137,41 @@ data class GitHubWorkspaceUiState(
     val isCreatingPr: Boolean = false,
     val createPrError: String? = null,
     val lastCreatedPrUrl: String? = null,
-    val externalCodespaceUrlToOpen: String? = null
+    val externalCodespaceUrlToOpen: String? = null,
+    val liveWorkflowStatus: WorkflowLiveStatus? = null,
+    val failureReportsByRunId: Map<Long, WorkflowFailureLogReport> = emptyMap(),
+    val activeFailureLogSheetReport: WorkflowFailureLogReport? = null,
+    val isLoadingFailureLogsRunId: Long? = null
 )
+
+data class WorkflowLiveStatus(
+    val runId: Long,
+    val runNumber: Int = 0,
+    val name: String = "GitHub Actions",
+    val branch: String = "main",
+    val headSha: String = "",
+    val htmlUrl: String = "",
+    val status: String = "queued",
+    val conclusion: String? = null,
+    val elapsedSeconds: Int = 0,
+    val failedJobName: String? = null,
+    val failedStepName: String? = null,
+    val failureLogsPreview: String? = null,
+    val failureReport: WorkflowFailureLogReport? = null,
+    val isFetchingFailureLogs: Boolean = false
+) {
+    val isCompleted: Boolean
+        get() = status.equals("completed", ignoreCase = true)
+
+    val isPassed: Boolean
+        get() = isCompleted && conclusion.equals("success", ignoreCase = true)
+
+    val isFailed: Boolean
+        get() = isCompleted && !conclusion.equals("success", ignoreCase = true)
+
+    val isRunningOrQueued: Boolean
+        get() = !isCompleted
+}
 
 /**
  * Immutable UDF state for the Tools hub and all Batch 4 sub-screens

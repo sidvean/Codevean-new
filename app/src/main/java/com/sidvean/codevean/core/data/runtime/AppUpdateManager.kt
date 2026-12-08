@@ -609,15 +609,25 @@ class AppUpdateManager(
 
         internal fun selectApkAsset(
             assets: List<GitHubReleaseAssetDto>,
-            preferredFileName: String?
+            preferredFileName: String? = null
         ): GitHubReleaseAssetDto? {
             if (!preferredFileName.isNullOrBlank()) {
                 assets.firstOrNull { it.name.equals(preferredFileName.trim(), ignoreCase = true) }
                     ?.let { return it }
             }
-            val apkAssets = assets.filter { it.name.endsWith(".apk", ignoreCase = true) }
-            return apkAssets.firstOrNull { it.name.contains("arm64-v8a", ignoreCase = true) }
-                ?: apkAssets.firstOrNull()
+            val apkAssets = assets.filter {
+                it.name.endsWith(".apk", ignoreCase = true) &&
+                    !it.name.contains("unsigned", ignoreCase = true) &&
+                    !it.name.contains("androidTest", ignoreCase = true)
+            }
+            return apkAssets.firstOrNull {
+                it.name.contains("debug", ignoreCase = true) &&
+                    it.name.contains("arm64-v8a", ignoreCase = true)
+            } ?: apkAssets.firstOrNull {
+                it.name.contains("debug", ignoreCase = true)
+            } ?: apkAssets.firstOrNull {
+                it.name.contains("arm64-v8a", ignoreCase = true)
+            } ?: apkAssets.firstOrNull()
         }
 
         internal fun inferVersionCodeFromTag(rawTag: String): Int {

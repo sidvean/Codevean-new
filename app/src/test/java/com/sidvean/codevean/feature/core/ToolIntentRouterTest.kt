@@ -1240,4 +1240,147 @@ class ToolIntentRouterTest {
         assertTrue("Previous latest runId must be queried BEFORE workflow dispatch", preListIdx in 0 until dispatchIdx)
         assertFalse(triggered.toString().contains(testToken))
     }
+
+    @Test
+    fun `fetchFailedWorkflowLogs extracts failed step logs from ZIP archive and strips ANSI codes and tokens`() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val vault = SecretVault(context)
+        val testToken = "ghp_SecretZipLogToken9876543210abcdef"
+
+        val zipBytes = java.io.ByteArrayOutputStream().use { baos ->
+            java.util.zip.ZipOutputStream(baos).use { zos ->
+                zos.putNextEntry(java.util.zip.ZipEntry("build-debug/1_Set up job.txt"))
+                zos.write("2026-12-08T09:00:00.0000000Z Runner starting\n".toByteArray())
+                zos.closeEntry()
+
+                zos.putNextEntry(java.util.zip.ZipEntry("build-debug/4_Assemble Debug APK.txt"))
+                val logContent = buildString {
+                    appendLine("2026-12-08T09:01:00.1234567Z \u001B[32m> Task :app:preBuild UP-TO-DATE\u001B[0m")
+                    appendLine("2026-12-08T09:01:02.1234567Z \u001B[31me: file:///workspace/app/src/main/java/com/sidvean/codevean/Main.kt:44:13 Unresolved reference: brokenSymbol\u001B[0m")
+                    appendLine("2026-12-08T09:01:03.1234567Z Authorization: Bearer $testToken")
+                    appendLine("2026-12-08T09:01:04.1234567Z FAILURE: Build failed with an exception.")
+                    appendLine("2026-12-08T09:01:05.1234567Z * What went wrong:")
+                    appendLine("2026-12-08T09:01:06.1234567Z Execution failed for task ':app:compileDebugKotlin'.")
+                }
+                zos.write(logContent.toByteArray())
+                zos.closeEntry()
+            }
+            baos.toByteArray()
+        }
+
+        val mockClient = OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                val url = chain.request().url.toString()
+                when {
+                    url.endsWith("/actions/runs/9100") -> Response.Builder()
+                        .request(chain.request())
+                        .protocol(Protocol.HTTP_1_1)
+                        .code(200)
+                        .message("OK")
+                        .body(
+                            """
+                            {
+                              "id": 9100,
+                              "name": "Android CI",
+                              "workflow_id": 12,
+                              "run_number": 88,
+                              "status": "completed",
+                              "conclusion": "failure",
+                              "head_branch": "main",
+                              "head_sha": "deadbeef12345678",
+                              "html_url": "https://github.com/sidvean/Codevean-new/actions/runs/9100"
+                            }
+                            """.trimIndent().toResponseBody("application/json".toMediaType())
+                        )
+                        .build()
+
+                    url.endsWith("/actions/runs/9100/jobs") -> Response.Builder()
+                        .request(chain.request())
+                        .protocol(Protocol.HTTP_1_1)
+                        .code(200)
+                        .message("OK")
+                        .body(
+                            """
+                            {
+                              "jobs": [
+                                {
+                                  "id": 8801,
+                                  "name": "build-debug",
+                                  "status": "completed",
+                                  "conclusion": "failure",
+                                  "steps": [
+                                    {"name": "Checkout", "status": "completed", "conclusion": "success", "number": 1},
+                                    {"name": "Assemble Debug APK", "status": "completed", "conclusion": "failure", "number": 4}
+                                  ]
+                                }
+                              ]
+                            }
+                            """.trimIndent().toResponseBody("application/json".toMediaType())
+                        )
+                        .build()
+
+                    url.endsWith("/actions/runs/9100/logs") -> Response.Builder()
+                        .request(chain.request())
+                        .protocol(Protocol.HTTP_1_1)
+                        .code(200)
+                        .message("OK")
+                        .body(zipBytes.toResponseBody("application/zip".toMediaType()))
+                        .build()
+
+                    else -> Response.Builder()
+                        .request(chain.request())
+                        .protocol(Protocol.HTTP_1_1)
+                        .code(404)
+                        .message("Not Found")
+                        .body("""{"message":"Not Found"}""".toResponseBody("application/json".toMediaType()))
+                        .build()
+                }
+            }
+            .build()
+
+        val client = GitHubApiClient(
+            secretVault = vault,
+            okHttpClient = mockClient,
+            tokenProvider = { testToken }
+        )
+
+        val report = client.fetchFailedWorkflowLogs(
+            owner = "sidvean",
+            repo = "Codevean-new",
+            runId = 9100L,
+            token = testToken,
+            maxLines = 60
+        ).getOrThrow()
+
+        assertEquals(9100L, report.runId)
+        assertEquals(88, report.runNumber)
+        assertEquals("Android CI", report.workflowName)
+        assertEquals(1, report.failedJobs.size)
+        assertEquals("build-debug", report.failedJobs.first().jobName)
+        assertEquals(listOf("Assemble Debug APK"), report.failedJobs.first().failedStepNames)
+        assertTrue(report.logExcerpt.contains("Unresolved reference: brokenSymbol"))
+        assertTrue(report.logExcerpt.contains("Execution failed for task ':app:compileDebugKotlin'"))
+        assertFalse("ANSI escape sequences must be stripped", report.logExcerpt.contains("\u001B["))
+        assertFalse("GitHub token must be redacted from log excerpt", report.logExcerpt.contains(testToken))
+
+        val prompt = CoreViewModel.buildWorkflowFailureDiagnosisPrompt(report)
+        assertTrue(prompt.contains("Android CI"))
+        assertTrue(prompt.contains("Assemble Debug APK"))
+        assertTrue(prompt.contains("Unresolved reference: brokenSymbol"))
+        assertFalse("GitHub token must never appear in Core diagnosis prompt", prompt.contains(testToken))
+
+        val (failedTitle, failedBody) = com.sidvean.codevean.core.notifications.CodeveanMessagingService
+            .formatWorkflowNotificationCopy(
+                workflowName = report.workflowName,
+                status = "completed",
+                conclusion = "failure",
+                branch = report.branch,
+                runNumber = report.runNumber,
+                failedStepHint = "build-debug · Assemble Debug APK"
+            )
+        assertTrue(failedTitle.contains("failed", ignoreCase = true))
+        assertTrue(failedBody.contains("build-debug"))
+        assertTrue(failedBody.contains("Assemble Debug APK"))
+    }
 }
+

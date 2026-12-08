@@ -128,6 +128,10 @@ fun GitHubBuildsScreen(
     onCreatePrBodyChanged: (String) -> Unit = {},
     onCreatePrBaseBranchChanged: (String) -> Unit = {},
     onSubmitCreatePullRequest: () -> Unit = {},
+    onWatchWorkflowRun: (Long) -> Unit = {},
+    onViewWorkflowFailureLogs: (Long?) -> Unit = {},
+    onDismissWorkflowFailureLogs: () -> Unit = {},
+    onFixWorkflowWithCore: (Long?) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val colors = LocalCodeveanColors.current
@@ -660,6 +664,74 @@ fun GitHubBuildsScreen(
                             color = colors.textMuted
                         )
 
+                        val liveStatus = github.liveWorkflowStatus
+                        val isLatestFailed = liveStatus?.isFailed == true ||
+                            (build.runId != null && !build.isPassed && !build.isRunning)
+                        val isLoadingLogsForLatest = github.isLoadingFailureLogsRunId != null &&
+                            github.isLoadingFailureLogsRunId == (liveStatus?.runId ?: build.runId)
+
+                        if (liveStatus != null) {
+                            Spacer(modifier = Modifier.height(8.dp))
+                            val liveSummary = buildList {
+                                add("Status: ${liveStatus.status.uppercase()}")
+                                liveStatus.conclusion?.takeIf { it.isNotBlank() }?.let {
+                                    add("Conclusion: ${it.uppercase()}")
+                                }
+                                if (liveStatus.elapsedSeconds > 0) {
+                                    add("${liveStatus.elapsedSeconds}s")
+                                }
+                            }.joinToString(" · ")
+                            Text(
+                                text = liveSummary,
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontFamily = RobotoMonoFontFamily
+                                ),
+                                color = when {
+                                    liveStatus.isPassed -> colors.success
+                                    liveStatus.isFailed -> colors.error
+                                    else -> colors.redDot
+                                },
+                                modifier = Modifier.testTag("github_live_workflow_status_line")
+                            )
+                            if (!liveStatus.failedJobName.isNullOrBlank()) {
+                                Spacer(modifier = Modifier.height(4.dp))
+                                val stepText = liveStatus.failedStepName?.takeIf { it.isNotBlank() }
+                                    ?.let { " · Step: $it" }
+                                    .orEmpty()
+                                Text(
+                                    text = "Failed job: ${liveStatus.failedJobName}$stepText",
+                                    style = MaterialTheme.typography.bodySmall.copy(
+                                        fontFamily = RobotoMonoFontFamily
+                                    ),
+                                    color = colors.error
+                                )
+                            }
+                            if (!liveStatus.failureLogsPreview.isNullOrBlank()) {
+                                Spacer(modifier = Modifier.height(8.dp))
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(colors.canvas)
+                                        .border(1.dp, colors.hairline, RoundedCornerShape(8.dp))
+                                        .padding(10.dp)
+                                        .testTag("github_failure_logs_preview_box")
+                                ) {
+                                    Text(
+                                        text = liveStatus.failureLogsPreview,
+                                        style = MaterialTheme.typography.bodySmall.copy(
+                                            fontFamily = RobotoMonoFontFamily,
+                                            fontSize = 11.sp,
+                                            lineHeight = 15.sp
+                                        ),
+                                        color = colors.textPrimary,
+                                        maxLines = 6,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                        }
+
                         if (github.downloadedApkMeta != null && downloadedApkFile != null) {
                             Spacer(modifier = Modifier.height(8.dp))
                             Text(
@@ -672,6 +744,36 @@ fun GitHubBuildsScreen(
                         }
 
                         Spacer(modifier = Modifier.height(14.dp))
+
+                        if (isLatestFailed) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                SecondaryPillButton(
+                                    text = if (isLoadingLogsForLatest) "Loading Logs…" else "View Logs",
+                                    onClick = {
+                                        onViewWorkflowFailureLogs(liveStatus?.runId ?: build.runId)
+                                    },
+                                    enabled = !isLoadingLogsForLatest,
+                                    minHeight = 42.dp,
+                                    modifier = Modifier.weight(1f),
+                                    testTag = "github_view_failure_logs_button"
+                                )
+                                PrimaryPillButton(
+                                    text = "Fix with Core",
+                                    onClick = {
+                                        onFixWorkflowWithCore(liveStatus?.runId ?: build.runId)
+                                    },
+                                    leadingIcon = CodeveanIcons.CoreSparkle,
+                                    enabled = !isLoadingLogsForLatest,
+                                    minHeight = 42.dp,
+                                    modifier = Modifier.weight(1f),
+                                    testTag = "github_fix_with_core_button"
+                                )
+                            }
+                            Spacer(modifier = Modifier.height(10.dp))
+                        }
 
                         if (downloadedApkFile != null) {
                             PrimaryPillButton(
@@ -753,6 +855,110 @@ fun GitHubBuildsScreen(
                                     minHeight = 42.dp,
                                     testTag = "github_stop_codespace_button"
                                 )
+                            }
+                        }
+
+                        if (github.workflowRuns.size > 1) {
+                            Spacer(modifier = Modifier.height(14.dp))
+                            HairlineDivider()
+                            Spacer(modifier = Modifier.height(10.dp))
+                            Text(
+                                text = "RECENT WORKFLOW RUNS",
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontFamily = RobotoMonoFontFamily
+                                ),
+                                color = colors.textMuted
+                            )
+                            Spacer(modifier = Modifier.height(6.dp))
+                            github.workflowRuns.take(5).forEach { runItem ->
+                                val runCompleted = runItem.status.equals("completed", ignoreCase = true)
+                                val runPassed = runCompleted && runItem.conclusion.equals("success", ignoreCase = true)
+                                val runRunning = !runCompleted
+                                val runFailed = runCompleted && !runPassed
+                                val runStatusLabel = when {
+                                    runPassed -> "PASSED"
+                                    runItem.status.equals("queued", ignoreCase = true) -> "QUEUED"
+                                    runRunning -> "IN PROGRESS"
+                                    else -> (runItem.conclusion ?: "FAILED").uppercase()
+                                }
+                                val runDotColor = when {
+                                    runPassed -> colors.success
+                                    runRunning -> colors.redDot
+                                    else -> colors.error
+                                }
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(vertical = 6.dp)
+                                        .testTag("github_workflow_run_row_${runItem.id}")
+                                ) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween
+                                    ) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            modifier = Modifier.weight(1f)
+                                        ) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(6.dp)
+                                                    .clip(CircleShape)
+                                                    .background(runDotColor)
+                                            )
+                                            Spacer(modifier = Modifier.width(8.dp))
+                                            Text(
+                                                text = "${runItem.name} #${runItem.runNumber} · ${runItem.headBranch}",
+                                                style = MaterialTheme.typography.bodySmall.copy(
+                                                    fontFamily = RobotoMonoFontFamily
+                                                ),
+                                                color = colors.textPrimary,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                        Spacer(modifier = Modifier.width(8.dp))
+                                        Text(
+                                            text = runStatusLabel,
+                                            style = MaterialTheme.typography.labelSmall.copy(
+                                                fontFamily = RobotoMonoFontFamily
+                                            ),
+                                            color = runDotColor
+                                        )
+                                    }
+                                    if (runFailed) {
+                                        Spacer(modifier = Modifier.height(6.dp))
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            SecondaryPillButton(
+                                                text = "View Logs",
+                                                onClick = { onViewWorkflowFailureLogs(runItem.id) },
+                                                minHeight = 34.dp,
+                                                modifier = Modifier.weight(1f),
+                                                testTag = "github_run_view_logs_${runItem.id}"
+                                            )
+                                            PrimaryPillButton(
+                                                text = "Fix with Core",
+                                                onClick = { onFixWorkflowWithCore(runItem.id) },
+                                                leadingIcon = CodeveanIcons.CoreSparkle,
+                                                minHeight = 34.dp,
+                                                modifier = Modifier.weight(1f),
+                                                testTag = "github_run_fix_with_core_${runItem.id}"
+                                            )
+                                        }
+                                    } else if (runRunning) {
+                                        Spacer(modifier = Modifier.height(6.dp))
+                                        SecondaryPillButton(
+                                            text = "Watch Live Status",
+                                            onClick = { onWatchWorkflowRun(runItem.id) },
+                                            minHeight = 34.dp,
+                                            testTag = "github_run_watch_${runItem.id}"
+                                        )
+                                    }
+                                }
                             }
                         }
                     }
@@ -1016,6 +1222,146 @@ fun GitHubBuildsScreen(
             onApplyRemoteChanges = onApplyPulledChanges,
             onDismiss = onDismissPullPreviewSheet
         )
+    }
+
+    val activeFailureReport = github.activeFailureLogSheetReport
+    if (activeFailureReport != null) {
+        WorkflowFailureLogSheet(
+            report = activeFailureReport,
+            onFixWithCore = {
+                onDismissWorkflowFailureLogs()
+                onFixWorkflowWithCore(activeFailureReport.runId)
+            },
+            onDismiss = onDismissWorkflowFailureLogs
+        )
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun WorkflowFailureLogSheet(
+    report: com.sidvean.codevean.core.data.remote.WorkflowFailureLogReport,
+    onFixWithCore: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val colors = LocalCodeveanColors.current
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = colors.surface,
+        contentColor = colors.textPrimary,
+        scrimColor = Color.Black.copy(alpha = 0.72f),
+        shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp),
+        dragHandle = { CodeveanSheetDragHandle() },
+        modifier = Modifier.testTag("github_failure_logs_sheet")
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .padding(horizontal = 20.dp)
+                .padding(bottom = 22.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "${report.workflowName} · #${report.runNumber}",
+                        style = MaterialTheme.typography.titleLarge,
+                        color = colors.textPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = "${report.owner}/${report.repo} · ${report.branch}",
+                        style = MaterialTheme.typography.bodySmall.copy(
+                            fontFamily = RobotoMonoFontFamily
+                        ),
+                        color = colors.textMuted
+                    )
+                }
+                IconButton(onClick = onDismiss) {
+                    Icon(
+                        imageVector = Icons.Rounded.Close,
+                        contentDescription = stringResource(R.string.sheet_close_cd),
+                        tint = colors.textPrimary
+                    )
+                }
+            }
+            if (report.failedJobs.isNotEmpty()) {
+                Spacer(modifier = Modifier.height(8.dp))
+                val failedSummary = report.failedJobs.joinToString(" · ") { job ->
+                    if (job.failedStepNames.isNotEmpty()) {
+                        "${job.jobName} (${job.failedStepNames.joinToString(", ")})"
+                    } else {
+                        job.jobName
+                    }
+                }
+                Text(
+                    text = "Failed: $failedSummary",
+                    style = MaterialTheme.typography.bodySmall.copy(
+                        fontFamily = RobotoMonoFontFamily
+                    ),
+                    color = colors.error
+                )
+            }
+            Spacer(modifier = Modifier.height(12.dp))
+            val logLines = remember(report.logExcerpt) {
+                report.logExcerpt.lines()
+            }
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(320.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(colors.canvas)
+                    .border(1.dp, colors.hairline, RoundedCornerShape(10.dp))
+                    .padding(12.dp)
+                    .testTag("github_failure_logs_sheet_content")
+            ) {
+                items(logLines) { line ->
+                    val isErrorHighlight = line.contains("error:", ignoreCase = true) ||
+                        line.contains("FAILURE:", ignoreCase = true) ||
+                        line.contains("Execution failed", ignoreCase = true) ||
+                        line.contains("Exception", ignoreCase = true)
+                    Text(
+                        text = line.ifEmpty { " " },
+                        style = MaterialTheme.typography.bodySmall.copy(
+                            fontFamily = RobotoMonoFontFamily,
+                            fontSize = 11.sp,
+                            lineHeight = 15.sp
+                        ),
+                        color = if (isErrorHighlight) colors.error else colors.textPrimary
+                    )
+                }
+            }
+            Spacer(modifier = Modifier.height(14.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                SecondaryPillButton(
+                    text = "Close",
+                    onClick = onDismiss,
+                    minHeight = 44.dp,
+                    modifier = Modifier.weight(1f),
+                    testTag = "github_failure_logs_close_button"
+                )
+                PrimaryPillButton(
+                    text = "Fix with Core",
+                    onClick = onFixWithCore,
+                    leadingIcon = CodeveanIcons.CoreSparkle,
+                    minHeight = 44.dp,
+                    modifier = Modifier.weight(1f),
+                    testTag = "github_failure_logs_fix_with_core_button"
+                )
+            }
+        }
     }
 }
 

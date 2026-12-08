@@ -1151,6 +1151,18 @@ class CoreViewModel(
         }
     }
 
+    /**
+     * Pre-populates and submits a structured diagnosis & fix request to Core for a failed
+     * GitHub Actions workflow run ([report]). Never includes raw tokens or credentials.
+     */
+    fun diagnoseWorkflowFailure(
+        report: com.sidvean.codevean.core.data.remote.WorkflowFailureLogReport,
+        autoSend: Boolean = true
+    ) {
+        val prompt = buildWorkflowFailureDiagnosisPrompt(report)
+        launchContextualPrompt(prompt = prompt, autoSend = autoSend)
+    }
+
     fun openCheckpointsSheet() {
         _uiState.update { it.copy(isCheckpointsSheetVisible = true) }
     }
@@ -2383,6 +2395,42 @@ class CoreViewModel(
                 cleaned = "$cleaned\n\n$appendMarker"
             }
             return cleaned
+        }
+
+        internal fun buildWorkflowFailureDiagnosisPrompt(
+            report: com.sidvean.codevean.core.data.remote.WorkflowFailureLogReport
+        ): String {
+            val safeExcerpt = GitHubApiClient.redactSensitiveTokens(report.logExcerpt)
+                .take(6_000)
+                .ifBlank { "No log excerpt available. Call get_build_logs(run_id=${report.runId}) to inspect." }
+            val runLabel = if (report.runNumber > 0) {
+                "Run #${report.runNumber} (ID ${report.runId})"
+            } else {
+                "Run ID ${report.runId}"
+            }
+            val shaSuffix = report.headSha.takeIf { it.isNotBlank() }?.let { " · commit `${it.take(10)}`" }.orEmpty()
+            val failedStepsSummary = if (report.failedJobs.isNotEmpty()) {
+                report.failedJobs.joinToString("; ") { job ->
+                    val steps = job.failedStepNames.joinToString(", ").ifBlank { job.conclusion ?: "failure" }
+                    "${job.jobName} -> [$steps]"
+                }
+            } else {
+                listOfNotNull(report.primaryFailedJobName, report.primaryFailedStepName)
+                    .joinToString(" -> ")
+                    .ifBlank { "conclusion=${report.conclusion ?: "failure"}" }
+            }
+
+            return buildString {
+                appendLine("GitHub Actions workflow **${report.workflowName}** failed on `${report.owner}/${report.repo}` ($runLabel, branch `${report.branch}`$shaSuffix).")
+                appendLine("Failed job / step: **$failedStepsSummary**")
+                appendLine()
+                appendLine("Extracted failure logs:")
+                appendLine("```text")
+                appendLine(safeExcerpt)
+                appendLine("```")
+                appendLine()
+                append("Please inspect the referenced files in this workspace (`read_file` / `search_files`), identify the root cause of the build failure, and propose targeted edits (`propose_edit`) to fix it.")
+            }
         }
     }
 

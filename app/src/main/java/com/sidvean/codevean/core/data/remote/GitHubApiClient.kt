@@ -99,12 +99,41 @@ data class GitHubWorkflowRunDto(
     val conclusion: String? = null,
     @SerialName("head_branch")
     val headBranch: String = "main",
+    @SerialName("head_sha")
+    val headSha: String = "",
     @SerialName("created_at")
     val createdAt: String = "",
     @SerialName("updated_at")
     val updatedAt: String = "",
     @SerialName("html_url")
     val htmlUrl: String = ""
+)
+
+data class FailedJobLogSummary(
+    val jobId: Long,
+    val jobName: String,
+    val conclusion: String?,
+    val failedStepNames: List<String> = emptyList(),
+    val failedStepNumbers: List<Int> = emptyList()
+)
+
+data class WorkflowFailureLogReport(
+    val owner: String,
+    val repo: String,
+    val runId: Long,
+    val runNumber: Int = 0,
+    val workflowName: String = "GitHub Actions",
+    val branch: String = "main",
+    val headSha: String = "",
+    val status: String = "completed",
+    val conclusion: String? = "failure",
+    val htmlUrl: String = "",
+    val totalJobs: Int = 0,
+    val failedJobs: List<FailedJobLogSummary> = emptyList(),
+    val primaryFailedJobName: String? = null,
+    val primaryFailedStepName: String? = null,
+    val logExcerpt: String = "",
+    val wasTruncated: Boolean = false
 )
 
 @Serializable
@@ -1333,6 +1362,223 @@ class GitHubApiClient(
         }
     }
 
+    /**
+     * Fetches details for a specific workflow run ([runId] != null) or the latest workflow run
+     * on [branch] ([runId] == null).
+     */
+    suspend fun fetchWorkflowRunDetails(
+        owner: String,
+        repo: String,
+        branch: String = "main",
+        token: String? = null,
+        runId: Long? = null
+    ): Result<GitHubWorkflowRunDto> = withContext(Dispatchers.IO) {
+        com.sidvean.codevean.core.util.suspendRunCatching {
+            val activeToken = token?.trim()?.takeIf { it.isNotEmpty() } ?: requireToken()
+            if (runId != null) {
+                val body = executeJsonRequest(
+                    method = "GET",
+                    path = "/repos/${encodeSegment(owner)}/${encodeSegment(repo)}/actions/runs/$runId",
+                    token = activeToken
+                )
+                json.decodeFromString<GitHubWorkflowRunDto>(body)
+            } else {
+                val body = executeJsonRequest(
+                    method = "GET",
+                    path = "/repos/${encodeSegment(owner)}/${encodeSegment(repo)}/actions/runs?per_page=10",
+                    token = activeToken
+                )
+                val runs = json.decodeFromString<GitHubWorkflowRunsResponse>(body).workflowRuns
+                val cleanBranch = branch.trim()
+                runs.firstOrNull { cleanBranch.isEmpty() || it.headBranch.equals(cleanBranch, ignoreCase = true) }
+                    ?: runs.firstOrNull()
+                    ?: throw GitHubApiException.NotFound("No GitHub Actions workflow runs found for $owner/$repo.")
+            }
+        }
+    }
+
+    /**
+     * Extracts failed jobs, failed steps, and prioritized error log lines for [runId]:
+     * 1. Queries `/repos/{owner}/{repo}/actions/runs/{runId}/jobs` to locate failed jobs & steps.
+     * 2. Downloads `/repos/{owner}/{repo}/actions/runs/{runId}/logs` (following GitHub's 302 redirect
+     *    to the log ZIP archive via [ZipInputStream] in memory with strict byte caps so large archives
+     *    cannot OOM), with transparent fallback to per-job `/actions/jobs/{jobId}/logs`.
+     * 3. Strips ANSI escape sequences and noisy ISO timestamps, prioritizes compiler/Gradle error lines
+     *    while keeping tail context, redacts any token/bearer patterns, and truncates to [maxLines].
+     */
+    suspend fun fetchFailedWorkflowLogs(
+        owner: String,
+        repo: String,
+        runId: Long,
+        token: String? = null,
+        maxLines: Int = 120,
+        runHint: GitHubWorkflowRunDto? = null
+    ): Result<WorkflowFailureLogReport> = withContext(Dispatchers.IO) {
+        com.sidvean.codevean.core.util.suspendRunCatching {
+            val activeToken = token?.trim()?.takeIf { it.isNotEmpty() } ?: requireToken()
+            val runDto = runHint ?: runCatching {
+                fetchWorkflowRunDetails(
+                    owner = owner,
+                    repo = repo,
+                    token = activeToken,
+                    runId = runId
+                ).getOrNull()
+            }.getOrNull()
+
+            val jobsBody = executeJsonRequest(
+                method = "GET",
+                path = "/repos/${encodeSegment(owner)}/${encodeSegment(repo)}/actions/runs/$runId/jobs",
+                token = activeToken
+            )
+            val allJobs = json.decodeFromString<GitHubWorkflowJobsResponse>(jobsBody).jobs
+            val failedJobDtos = allJobs.filter { job ->
+                job.conclusion.equals("failure", ignoreCase = true) ||
+                    job.conclusion.equals("cancelled", ignoreCase = true) ||
+                    job.conclusion.equals("timed_out", ignoreCase = true) ||
+                    job.steps.any { step -> step.conclusion.equals("failure", ignoreCase = true) }
+            }
+            val targetJobs = failedJobDtos.ifEmpty { allJobs.takeLast(1) }
+
+            val failedSummaries = failedJobDtos.map { job ->
+                val failedSteps = job.steps.filter { it.conclusion.equals("failure", ignoreCase = true) }
+                FailedJobLogSummary(
+                    jobId = job.id,
+                    jobName = job.name,
+                    conclusion = job.conclusion,
+                    failedStepNames = failedSteps.map { it.name },
+                    failedStepNumbers = failedSteps.map { it.number }
+                )
+            }
+
+            val primaryJobName = failedSummaries.firstOrNull()?.jobName ?: targetJobs.firstOrNull()?.name
+            val primaryStepName = failedSummaries.firstOrNull()?.failedStepNames?.firstOrNull()
+
+            // 1. Try run-level ZIP logs archive (/actions/runs/{runId}/logs) in memory with strict byte cap
+            val zipSections = runCatching {
+                downloadAndExtractRunLogsZip(
+                    owner = owner,
+                    repo = repo,
+                    runId = runId,
+                    token = activeToken,
+                    targetJobs = targetJobs
+                )
+            }.getOrDefault(emptyList())
+
+            // 2. Fallback to per-job plain-text logs (/actions/jobs/{jobId}/logs) when ZIP isn't available
+            val logSections = if (zipSections.isNotEmpty()) {
+                zipSections
+            } else {
+                targetJobs.take(2).mapNotNull { job ->
+                    val failedStepLabel = job.steps
+                        .filter { it.conclusion.equals("failure", ignoreCase = true) }
+                        .joinToString(", ") { it.name }
+                        .ifBlank { job.conclusion ?: job.status }
+                    val raw = fetchJobLogsWithToken(
+                        owner = owner,
+                        repo = repo,
+                        jobId = job.id,
+                        token = activeToken
+                    ).getOrNull()?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+                    "=== Job: ${job.name} ($failedStepLabel) ===" to raw
+                }
+            }
+
+            val (formattedExcerpt, wasTruncated) = formatAndPrioritizeWorkflowLogs(
+                sections = logSections,
+                activeToken = activeToken,
+                maxLines = maxLines.coerceIn(20, 500)
+            )
+
+            WorkflowFailureLogReport(
+                owner = owner,
+                repo = repo,
+                runId = runId,
+                runNumber = runDto?.runNumber ?: 0,
+                workflowName = runDto?.name?.ifBlank { "GitHub Actions" } ?: "GitHub Actions",
+                branch = runDto?.headBranch?.ifBlank { "main" } ?: "main",
+                headSha = runDto?.headSha.orEmpty(),
+                status = runDto?.status ?: "completed",
+                conclusion = runDto?.conclusion ?: if (failedSummaries.isNotEmpty()) "failure" else null,
+                htmlUrl = runDto?.htmlUrl.orEmpty(),
+                totalJobs = allJobs.size,
+                failedJobs = failedSummaries,
+                primaryFailedJobName = primaryJobName,
+                primaryFailedStepName = primaryStepName,
+                logExcerpt = formattedExcerpt,
+                wasTruncated = wasTruncated
+            )
+        }
+    }
+
+    private fun fetchJobLogsWithToken(
+        owner: String,
+        repo: String,
+        jobId: Long,
+        token: String,
+        maxTailBytes: Int = MAX_JOB_LOG_TAIL_BYTES
+    ): Result<String> = runCatching {
+        val request = Request.Builder()
+            .url("$API_BASE/repos/${encodeSegment(owner)}/${encodeSegment(repo)}/actions/jobs/$jobId/logs")
+            .header("Authorization", "Bearer $token")
+            .header("Accept", GITHUB_ACCEPT)
+            .header("X-GitHub-Api-Version", GITHUB_API_VERSION)
+            .header("User-Agent", USER_AGENT)
+            .get()
+            .build()
+
+        val response = try {
+            okHttpClient.newCall(request).execute()
+        } catch (io: IOException) {
+            throw GitHubApiException.NetworkFailure(io.message ?: "Unable to fetch job logs.")
+        }
+
+        response.use { res ->
+            if (!res.isSuccessful) {
+                throw mapHttpError(res)
+            }
+            val stream = res.body?.byteStream() ?: return@use ""
+            readTailStringFromStream(
+                stream = stream,
+                maxTailBytes = maxTailBytes,
+                maxTotalBytes = MAX_JOB_LOG_DOWNLOAD_BYTES
+            )
+        }
+    }
+
+    private fun downloadAndExtractRunLogsZip(
+        owner: String,
+        repo: String,
+        runId: Long,
+        token: String,
+        targetJobs: List<GitHubWorkflowJobDto>
+    ): List<Pair<String, String>> {
+        val request = Request.Builder()
+            .url("$API_BASE/repos/${encodeSegment(owner)}/${encodeSegment(repo)}/actions/runs/$runId/logs")
+            .header("Authorization", "Bearer $token")
+            .header("Accept", GITHUB_ACCEPT)
+            .header("X-GitHub-Api-Version", GITHUB_API_VERSION)
+            .header("User-Agent", USER_AGENT)
+            .get()
+            .build()
+
+        val response = try {
+            okHttpClient.newCall(request).execute()
+        } catch (io: IOException) {
+            throw GitHubApiException.NetworkFailure(io.message ?: "Unable to download workflow run logs.")
+        }
+
+        response.use { res ->
+            if (!res.isSuccessful) {
+                throw mapHttpError(res)
+            }
+            val bodyStream = res.body?.byteStream() ?: return emptyList()
+            return extractFailedEntriesFromRunLogZipStream(
+                inputStream = bodyStream,
+                targetJobs = targetJobs
+            )
+        }
+    }
+
     suspend fun triggerWorkflowDispatch(
         owner: String,
         repo: String,
@@ -1702,6 +1948,272 @@ class GitHubApiClient(
         private const val MAX_ARTIFACT_BYTES = 150L * 1024L * 1024L
         private const val MAX_JOB_LOG_TAIL_BYTES = 256 * 1024
         private const val MAX_JOB_LOG_DOWNLOAD_BYTES = 8L * 1024L * 1024L
+        private const val MAX_RUN_LOG_ZIP_ENTRY_TAIL_BYTES = 192 * 1024
+        private const val MAX_RUN_LOG_ZIP_TOTAL_UNCOMPRESSED_BYTES = 4L * 1024L * 1024L
+        private const val MAX_RUN_LOG_ZIP_ENTRIES = 120
+
+        private val ANSI_ESCAPE_REGEX = Regex("""\u001B\[[0-9;?]*[ -/]*[@-~]""")
+        private val ISO_TIMESTAMP_PREFIX_REGEX =
+            Regex("""^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z\s+""")
+        private val GITHUB_TOKEN_PATTERN_REGEX = Regex(
+            """(ghp_[A-Za-z0-9_]{8,}|github_pat_[A-Za-z0-9_]{8,}|gho_[A-Za-z0-9_]{8,}|ghu_[A-Za-z0-9_]{8,}|ghs_[A-Za-z0-9_]{8,}|ghr_[A-Za-z0-9_]{8,}|glpat-[A-Za-z0-9_\-]{8,})"""
+        )
+        private val BEARER_HEADER_REGEX = Regex(
+            """(?i)(Authorization\s*:\s*(?:Bearer|token)\s+)([^\s"']+)"""
+        )
+        private val ACCESS_TOKEN_PARAM_REGEX = Regex(
+            """(?i)((?:access_token|client_secret|password|token)\s*[=:]\s*)([^\s&"']+)"""
+        )
+        private val ERROR_PRIORITY_LINE_REGEX = Regex(
+            """(?i)(\berror:|\be:\s|FAILURE:|Execution failed|Exception\b|FATAL\b|\bFAILED\b|Caused by:|Unresolved reference|Cannot find symbol|SyntaxError|Traceback|::error::|[A-Za-z0-9_./\\-]+\.(?:kt|java|kts|xml|c|cpp|h|py|js|ts|gradle):\d+(?::\d+)?)"""
+        )
+
+        internal fun readTailStringFromStream(
+            stream: java.io.InputStream,
+            maxTailBytes: Int,
+            maxTotalBytes: Long
+        ): String {
+            val safeLimit = maxTailBytes.coerceIn(4_096, 1_024 * 1024)
+            val ring = ByteArray(safeLimit)
+            var writePos = 0
+            var totalRead = 0L
+            val chunk = ByteArray(8192)
+            while (true) {
+                val read = stream.read(chunk)
+                if (read <= 0) break
+                var offset = 0
+                while (offset < read) {
+                    val space = safeLimit - writePos
+                    val toCopy = minOf(read - offset, space)
+                    System.arraycopy(chunk, offset, ring, writePos, toCopy)
+                    writePos = (writePos + toCopy) % safeLimit
+                    offset += toCopy
+                }
+                totalRead += read
+                if (totalRead >= maxTotalBytes) break
+            }
+            val bytes = if (totalRead <= safeLimit) {
+                ring.copyOf(totalRead.toInt())
+            } else {
+                val ordered = ByteArray(safeLimit)
+                val firstLen = safeLimit - writePos
+                System.arraycopy(ring, writePos, ordered, 0, firstLen)
+                System.arraycopy(ring, 0, ordered, firstLen, writePos)
+                ordered
+            }
+            return String(bytes, StandardCharsets.UTF_8)
+        }
+
+        internal fun extractFailedEntriesFromRunLogZipStream(
+            inputStream: java.io.InputStream,
+            targetJobs: List<GitHubWorkflowJobDto>
+        ): List<Pair<String, String>> {
+            data class ZipLogEntry(
+                val entryName: String,
+                val score: Int,
+                val content: String
+            )
+
+            val entries = mutableListOf<ZipLogEntry>()
+            var totalUncompressedRead = 0L
+            var entryCount = 0
+
+            ZipInputStream(BufferedInputStream(inputStream)).use { zipIn ->
+                var entry = zipIn.nextEntry
+                while (entry != null && entryCount < MAX_RUN_LOG_ZIP_ENTRIES) {
+                    val rawName = entry.name.replace('\\', '/').trimStart('/')
+                    if (!entry.isDirectory &&
+                        rawName.endsWith(".txt", ignoreCase = true) &&
+                        !rawName.contains("..")
+                    ) {
+                        entryCount++
+                        val score = scoreRunLogZipEntry(rawName, targetJobs)
+                        if (score > 0) {
+                            val remainingBudget =
+                                (MAX_RUN_LOG_ZIP_TOTAL_UNCOMPRESSED_BYTES - totalUncompressedRead)
+                                    .coerceAtLeast(0L)
+                            if (remainingBudget > 0L) {
+                                val text = readTailStringFromStream(
+                                    stream = zipIn,
+                                    maxTailBytes = MAX_RUN_LOG_ZIP_ENTRY_TAIL_BYTES,
+                                    maxTotalBytes = minOf(remainingBudget, MAX_JOB_LOG_DOWNLOAD_BYTES)
+                                )
+                                totalUncompressedRead += text.length
+                                if (text.isNotBlank()) {
+                                    entries += ZipLogEntry(
+                                        entryName = rawName,
+                                        score = score,
+                                        content = text
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    zipIn.closeEntry()
+                    entry = zipIn.nextEntry
+                }
+            }
+
+            if (entries.isEmpty()) return emptyList()
+            val maxScore = entries.maxOf { it.score }
+            val chosen = entries
+                .filter { it.score >= maxOf(2, maxScore - 1) }
+                .sortedWith(compareByDescending<ZipLogEntry> { it.score }.thenBy { it.entryName })
+                .take(3)
+                .ifEmpty { entries.sortedByDescending { it.score }.take(2) }
+
+            return chosen.map { item ->
+                val cleanHeader = item.entryName.removeSuffix(".txt").replace('/', ' ')
+                "=== $cleanHeader ===" to item.content
+            }
+        }
+
+        private fun scoreRunLogZipEntry(
+            entryName: String,
+            targetJobs: List<GitHubWorkflowJobDto>
+        ): Int {
+            val normalizedEntry = entryName.lowercase()
+            if (targetJobs.isEmpty()) return 1
+            var best = 0
+            for (job in targetJobs) {
+                val jobNameLower = job.name.lowercase()
+                val sanitizedJobName = jobNameLower.replace(Regex("[^a-z0-9._-]"), "_")
+                val matchesJob = normalizedEntry.startsWith("$jobNameLower/") ||
+                    normalizedEntry.startsWith("$sanitizedJobName/") ||
+                    normalizedEntry.contains(jobNameLower) ||
+                    normalizedEntry.contains(sanitizedJobName)
+
+                val failedSteps = job.steps.filter { it.conclusion.equals("failure", ignoreCase = true) }
+                val filePart = normalizedEntry.substringAfterLast('/').removeSuffix(".txt")
+                val matchesFailedStep = failedSteps.any { step ->
+                    val stepNumPrefix = "${step.number}_"
+                    val stepNameLower = step.name.lowercase()
+                    val sanitizedStep = stepNameLower.replace(Regex("[^a-z0-9._-]"), "_")
+                    filePart.startsWith(stepNumPrefix) ||
+                        filePart.contains(stepNameLower) ||
+                        filePart.contains(sanitizedStep)
+                }
+
+                val candidateScore = when {
+                    matchesJob && matchesFailedStep -> 4
+                    matchesFailedStep -> 3
+                    matchesJob && !normalizedEntry.contains("/system") -> 2
+                    else -> 1
+                }
+                if (candidateScore > best) best = candidateScore
+            }
+            return best
+        }
+
+        internal fun sanitizeWorkflowLogLine(
+            rawLine: String,
+            activeToken: String? = null
+        ): String {
+            var line = rawLine.trimEnd('\r')
+            line = ANSI_ESCAPE_REGEX.replace(line, "")
+            line = ISO_TIMESTAMP_PREFIX_REGEX.replace(line, "")
+            if (line.startsWith("##[group]") || line.startsWith("##[endgroup]")) {
+                line = line.removePrefix("##[group]").removePrefix("##[endgroup]").trim()
+            } else if (line.startsWith("##[error]")) {
+                line = "error: " + line.removePrefix("##[error]").trim()
+            } else if (line.startsWith("##[command]")) {
+                line = "$ " + line.removePrefix("##[command]").trim()
+            }
+            return redactSensitiveTokens(line, activeToken)
+        }
+
+        internal fun redactSensitiveTokens(
+            input: String,
+            activeToken: String? = null
+        ): String {
+            var scrubbed = input
+            if (!activeToken.isNullOrBlank()) {
+                scrubbed = scrubbed.replace(activeToken, "[REDACTED_TOKEN]")
+            }
+            scrubbed = BEARER_HEADER_REGEX.replace(scrubbed) { match ->
+                "${match.groupValues[1]}[REDACTED_TOKEN]"
+            }
+            scrubbed = ACCESS_TOKEN_PARAM_REGEX.replace(scrubbed) { match ->
+                "${match.groupValues[1]}[REDACTED_TOKEN]"
+            }
+            scrubbed = GITHUB_TOKEN_PATTERN_REGEX.replace(scrubbed, "[REDACTED_TOKEN]")
+            return scrubbed
+        }
+
+        /**
+         * Strips ANSI codes & noisy ISO timestamps, redacts secrets, prioritizes compiler/Gradle error
+         * lines while preserving tail context at the bottom of the log, and caps output to [maxLines].
+         */
+        internal fun formatAndPrioritizeWorkflowLogs(
+            sections: List<Pair<String, String>>,
+            activeToken: String? = null,
+            maxLines: Int = 120
+        ): Pair<String, Boolean> {
+            if (sections.isEmpty()) {
+                return "No failure log lines returned by GitHub Actions." to false
+            }
+            val safeMaxLines = maxLines.coerceIn(10, 500)
+            val cleanedLines = mutableListOf<String>()
+
+            sections.forEach { (header, rawBody) ->
+                val cleanHeader = redactSensitiveTokens(header.trim(), activeToken)
+                if (cleanHeader.isNotEmpty()) {
+                    cleanedLines += cleanHeader
+                }
+                rawBody.lineSequence().forEach { rawLine ->
+                    val sanitized = sanitizeWorkflowLogLine(rawLine, activeToken)
+                    if (sanitized.isNotBlank()) {
+                        cleanedLines += sanitized
+                    }
+                }
+            }
+
+            if (cleanedLines.size <= safeMaxLines) {
+                return cleanedLines.joinToString("\n") to false
+            }
+
+            // Tail-biased selection: reserve up to ~65% for the bottom tail where the failure summary lives,
+            // and fill the top ~35% with high-priority error/exception/file:line lines (+1 following line)
+            // that occurred earlier in the log.
+            val tailBudget = (safeMaxLines * 65 / 100).coerceIn(10, safeMaxLines - 4)
+            val tailStartIndex = (cleanedLines.size - tailBudget).coerceAtLeast(0)
+            val priorityBudget = (safeMaxLines - tailBudget - 1).coerceAtLeast(0)
+
+            val selectedIndices = sortedSetOf<Int>()
+            for (i in 0 until tailStartIndex) {
+                if (selectedIndices.size >= priorityBudget) break
+                val line = cleanedLines[i]
+                if ( line.startsWith("===") || ERROR_PRIORITY_LINE_REGEX.containsMatchIn(line)) {
+                    selectedIndices += i
+                    if (i + 1 < tailStartIndex && selectedIndices.size < priorityBudget) {
+                        selectedIndices += (i + 1)
+                    }
+                }
+            }
+
+            val resultLines = ArrayList<String>(safeMaxLines)
+            var lastIdx = -1
+            for (idx in selectedIndices) {
+                if (lastIdx >= 0 && idx > lastIdx + 1 && resultLines.size < priorityBudget) {
+                    resultLines += "…"
+                }
+                resultLines += cleanedLines[idx]
+                lastIdx = idx
+            }
+            if (selectedIndices.isNotEmpty() && tailStartIndex > (selectedIndices.last() + 1)) {
+                resultLines += "… (${tailStartIndex - selectedIndices.last() - 1} lines omitted) …"
+            }
+            for (i in tailStartIndex until cleanedLines.size) {
+                resultLines += cleanedLines[i]
+            }
+
+            val finalLines = if (resultLines.size > safeMaxLines) {
+                resultLines.takeLast(safeMaxLines)
+            } else {
+                resultLines
+            }
+            return finalLines.joinToString("\n") to true
+        }
 
         internal fun encodeSegment(raw: String): String =
             URLEncoder.encode(raw.trim(), "UTF-8").replace("+", "%20")
