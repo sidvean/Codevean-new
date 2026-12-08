@@ -540,7 +540,16 @@ object CodeDiagnosticsEngine {
                     }
                 }
                 EditorLanguage.JAVASCRIPT -> {
-                    JS_FUNCTION_REGEX.find(stripped)?.let { m ->
+                    JS_CLASS_REGEX.find(stripped)?.let { m ->
+                        symbols.add(
+                            CodeSymbol(
+                                name = m.groupValues[1],
+                                kind = "class",
+                                filePath = relativePath,
+                                line = lineNum
+                            )
+                        )
+                    } ?: JS_FUNCTION_REGEX.find(stripped)?.let { m ->
                         symbols.add(
                             CodeSymbol(
                                 name = "${m.groupValues[1]}()",
@@ -552,9 +561,18 @@ object CodeDiagnosticsEngine {
                     }
                 }
                 EditorLanguage.C -> {
-                    C_FUNCTION_REGEX.find(stripped)?.let { m ->
+                    C_STRUCT_REGEX.find(stripped)?.let { m ->
+                        symbols.add(
+                            CodeSymbol(
+                                name = m.groupValues[2],
+                                kind = m.groupValues[1],
+                                filePath = relativePath,
+                                line = lineNum
+                            )
+                        )
+                    } ?: C_FUNCTION_REGEX.find(stripped)?.let { m ->
                         val name = m.groupValues[1]
-                        if (name !in setOf("if", "for", "while", "switch")) {
+                        if (name !in setOf("if", "for", "while", "switch", "return", "sizeof")) {
                             symbols.add(
                                 CodeSymbol(
                                     name = "$name()",
@@ -668,6 +686,8 @@ object CodeDiagnosticsEngine {
     )
     private val KOTLIN_SYMBOL_REGEX = Regex("^(?:@\\w+\\s+)*(?:private\\s+|internal\\s+|public\\s+|override\\s+|suspend\\s+|data\\s+|sealed\\s+)*(fun|class|interface|object)\\s+([A-Za-z_][A-Za-z0-9_]*)")
     private val PYTHON_SYMBOL_REGEX = Regex("^(?:async\\s+)?(def|class)\\s+([A-Za-z_][A-Za-z0-9_]*)")
-    private val JS_FUNCTION_REGEX = Regex("^(?:export\\s+)?(?:async\\s+)?function\\s+([A-Za-z_][A-Za-z0-9_]*)")
-    private val C_FUNCTION_REGEX = Regex("^(?:static\\s+)?(?:int|void|char|float|double|long)\\s+([A-Za-z_][A-Za-z0-9_]*)\\s*\\(")
+    private val JS_CLASS_REGEX = Regex("^(?:export\\s+(?:default\\s+)?)?class\\s+([A-Za-z_][A-Za-z0-9_]*)")
+    private val JS_FUNCTION_REGEX = Regex("^(?:export\\s+(?:default\\s+)?)?(?:async\\s+)?function\\s+([A-Za-z_][A-Za-z0-9_]*)")
+    private val C_STRUCT_REGEX = Regex("^(?:typedef\\s+)?(struct|enum|union)\\s+([A-Za-z_][A-Za-z0-9_]*)\\b")
+    private val C_FUNCTION_REGEX = Regex("^(?:static\\s+|inline\\s+|extern\\s+|const\\s+)*(?:unsigned\\s+|signed\\s+)?(?:int|void|char|float|double|long|short|bool|size_t|uint\\d+_t|int\\d+_t|struct\\s+[A-Za-z_][A-Za-z0-9_]*)\\s*\\*?\\s*([A-Za-z_][A-Za-z0-9_]*)\\s*\\(")
 }

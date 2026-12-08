@@ -236,6 +236,8 @@ data class CoreUiState(
     val activeWorkspaceId: String? = null,
     val activeWorkspacePath: String? = null,
     val activeWorkspaceTemplate: String = "Kotlin",
+    val activeWorkspaceRemoteSlug: String? = null,
+    val activeWorkspaceBranch: String = "main",
     val workspaceName: String = "Codevean Workspace",
     val workspacePathLabel: String = "~/Workspace",
     val activeFileName: String = "MainScreen.kt",

@@ -127,7 +127,10 @@ class AppContainer(context: Context) {
             executionRuntimeManager = executionRuntimeManager,
             backgroundJobClient = backgroundJobClient,
             projectsRepository = projectsRepository,
-            workspaceCheckpointManager = workspaceCheckpointManager
+            workspaceCheckpointManager = workspaceCheckpointManager,
+            gitHubApiClient = gitHubApiClient,
+            baselineFilesDir = appContext.filesDir,
+            issueDao = database.issueDao()
         )
     }
 

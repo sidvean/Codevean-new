@@ -63,12 +63,12 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.sidvean.codevean.R
 import com.sidvean.codevean.core.designsystem.CodeveanIcons
-import com.sidvean.codevean.core.designsystem.CodeveanSectionLabel
-import com.sidvean.codevean.core.designsystem.CodeveanStatusPill
+import com.sidvean.codevean.core.designsystem.CodeveanIndexHeader
+import com.sidvean.codevean.core.designsystem.CodeveanStatusBadge
+import com.sidvean.codevean.core.designsystem.CodeveanStatusGlyph
 import com.sidvean.codevean.core.designsystem.HairlineDivider
 import com.sidvean.codevean.core.designsystem.LocalCodeveanColors
 import com.sidvean.codevean.core.designsystem.PrimaryPillButton
-import com.sidvean.codevean.core.designsystem.RedDotIndicator
 import com.sidvean.codevean.core.designsystem.RobotoMonoFontFamily
 import com.sidvean.codevean.core.designsystem.SecondaryPillButton
 
@@ -158,7 +158,7 @@ fun ProjectsScreen(
                                 .fillMaxSize()
                                 .padding(horizontal = 16.dp)
                         ) {
-                            ProjectsOverviewBlock()
+                            ProjectsOverviewBlock(workspaceCount = 0)
                             Box(
                                 modifier = Modifier
                                     .weight(1f)
@@ -188,14 +188,15 @@ fun ProjectsScreen(
                             )
                         ) {
                             item(key = "overview") {
-                                ProjectsOverviewBlock()
+                                ProjectsOverviewBlock(workspaceCount = workspaces.size)
                             }
 
                             if (showRecent && loadState.recentProject != null) {
                                 item(key = "recent_header") {
-                                    CodeveanSectionLabel(
-                                        text = stringResource(R.string.projects_section_recent),
-                                        modifier = Modifier.padding(top = 6.dp, bottom = 6.dp)
+                                    CodeveanIndexHeader(
+                                        index = "01",
+                                        title = stringResource(R.string.projects_section_recent),
+                                        modifier = Modifier.padding(top = 6.dp, bottom = 4.dp)
                                     )
                                 }
                                 item(key = "recent_row") {
@@ -208,11 +209,22 @@ fun ProjectsScreen(
                             }
 
                             item(key = "all_workspaces_header") {
-                                CodeveanSectionLabel(
-                                    text = stringResource(R.string.projects_section_all_workspaces),
+                                CodeveanIndexHeader(
+                                    index = if (showRecent) "02" else "01",
+                                    title = stringResource(R.string.projects_section_all_workspaces),
+                                    trailing = {
+                                        Text(
+                                            text = "${workspaces.size}",
+                                            style = MaterialTheme.typography.labelSmall.copy(
+                                                fontFamily = RobotoMonoFontFamily,
+                                                fontSize = 11.sp
+                                            ),
+                                            color = colors.inkMuted
+                                        )
+                                    },
                                     modifier = Modifier.padding(
                                         top = if (showRecent) 20.dp else 8.dp,
-                                        bottom = 6.dp
+                                        bottom = 4.dp
                                     )
                                 )
                             }
@@ -249,7 +261,9 @@ fun ProjectsScreen(
                 }
             }
 
-            // Bottom pinned actions bar (h >= 44dp)
+            HairlineDivider()
+
+            // Bottom pinned actions bar (48dp touch targets)
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -261,7 +275,7 @@ fun ProjectsScreen(
                     text = stringResource(R.string.projects_action_new),
                     onClick = onOpenCreateSheet,
                     leadingIcon = Icons.Rounded.Add,
-                    minHeight = 46.dp,
+                    minHeight = 48.dp,
                     modifier = Modifier.weight(1f),
                     testTag = "projects_new_button"
                 )
@@ -269,7 +283,7 @@ fun ProjectsScreen(
                     text = stringResource(R.string.projects_action_clone),
                     onClick = onOpenCloneSheet,
                     leadingIcon = CodeveanIcons.GitBranch,
-                    minHeight = 46.dp,
+                    minHeight = 48.dp,
                     modifier = Modifier.weight(1f),
                     testTag = "projects_clone_button"
                 )
@@ -277,7 +291,7 @@ fun ProjectsScreen(
                     text = "Import .zip",
                     onClick = onImportWorkspaceZipClick,
                     leadingIcon = Icons.Outlined.Archive,
-                    minHeight = 46.dp,
+                    minHeight = 48.dp,
                     testTag = "projects_import_zip_button"
                 )
             }
@@ -308,10 +322,10 @@ fun ProjectsScreen(
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(42.dp)
-                            .clip(RoundedCornerShape(10.dp))
+                            .height(44.dp)
+                            .clip(RoundedCornerShape(8.dp))
                             .background(colors.canvas)
-                            .border(1.dp, colors.hairline, RoundedCornerShape(10.dp))
+                            .border(1.dp, colors.hairlineStrong, RoundedCornerShape(8.dp))
                             .padding(horizontal = 12.dp),
                         contentAlignment = Alignment.CenterStart
                     ) {
@@ -474,10 +488,10 @@ private fun ProjectsTopBar(
             Row(
                 modifier = Modifier
                     .weight(1f)
-                    .height(42.dp)
-                    .clip(RoundedCornerShape(10.dp))
+                    .height(44.dp)
+                    .clip(RoundedCornerShape(8.dp))
                     .background(colors.surface)
-                    .border(1.dp, colors.hairline, RoundedCornerShape(10.dp))
+                    .border(1.dp, colors.hairlineStrong, RoundedCornerShape(8.dp))
                     .padding(horizontal = 12.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -564,7 +578,7 @@ private fun ProjectsTopBar(
                     .size(40.dp)
                     .clip(CircleShape)
                     .background(colors.surface)
-                    .border(1.dp, colors.hairline, CircleShape),
+                    .border(1.dp, colors.hairlineStrong, CircleShape),
                 contentAlignment = Alignment.Center
             ) {
                 Icon(
@@ -579,21 +593,29 @@ private fun ProjectsTopBar(
 }
 
 @Composable
-private fun ProjectsOverviewBlock() {
+private fun ProjectsOverviewBlock(
+    workspaceCount: Int = 0
+) {
     val colors = LocalCodeveanColors.current
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .defaultMinSize(minHeight = 85.dp)
             .padding(top = 10.dp, bottom = 14.dp),
         verticalArrangement = Arrangement.Center
     ) {
-        Text(
-            text = stringResource(R.string.projects_title),
-            style = MaterialTheme.typography.displayLarge,
-            color = colors.textPrimary
+        CodeveanIndexHeader(
+            index = "00",
+            title = stringResource(R.string.projects_title),
+            isDisplay = true,
+            trailing = {
+                CodeveanStatusBadge(
+                    label = if (workspaceCount == 1) "1 LOCAL" else "$workspaceCount LOCAL",
+                    state = if (workspaceCount > 0) CodeveanStatusGlyph.ACTIVE else CodeveanStatusGlyph.IDLE,
+                    accentColor = if (workspaceCount > 0) colors.ink else colors.inkMuted
+                )
+            }
         )
-        Spacer(modifier = Modifier.height(6.dp))
+        Spacer(modifier = Modifier.height(8.dp))
         Text(
             text = stringResource(R.string.projects_subtitle),
             style = MaterialTheme.typography.bodyMedium,
@@ -642,16 +664,20 @@ private fun RecentWorkspaceRow(
             )
         }
         Spacer(modifier = Modifier.width(8.dp))
+        if (project.isOfflineReady) {
+            CodeveanStatusBadge(
+                label = stringResource(R.string.projects_badge_offline),
+                state = CodeveanStatusGlyph.ACTIVE,
+                accentColor = colors.ink
+            )
+            Spacer(modifier = Modifier.width(8.dp))
+        }
         Icon(
             imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
             contentDescription = null,
             tint = colors.textMuted,
             modifier = Modifier.size(18.dp)
         )
-        if (project.isOfflineReady) {
-            Spacer(modifier = Modifier.width(8.dp))
-            CodeveanStatusPill(text = stringResource(R.string.projects_badge_offline))
-        }
     }
 }
 
@@ -711,15 +737,10 @@ private fun WorkspaceListRow(
         val gitBadge = project.gitBadge
         if (gitBadge != null) {
             Spacer(modifier = Modifier.width(8.dp))
-            Text(
-                text = gitBadge.symbol,
-                style = MaterialTheme.typography.labelMedium.copy(
-                    fontFamily = RobotoMonoFontFamily,
-                    fontWeight = FontWeight.SemiBold,
-                    fontSize = 12.sp
-                ),
-                color = colors.gitModified,
-                modifier = Modifier.padding(horizontal = 4.dp)
+            CodeveanStatusBadge(
+                label = gitBadge.symbol,
+                state = CodeveanStatusGlyph.ATTENTION,
+                accentColor = colors.gitModified
             )
         }
         Box {
@@ -876,9 +897,9 @@ private fun ProjectsEmptyView(
         Box(
             modifier = Modifier
                 .size(48.dp)
-                .clip(RoundedCornerShape(12.dp))
+                .clip(RoundedCornerShape(8.dp))
                 .background(colors.surface)
-                .border(1.dp, colors.hairline, RoundedCornerShape(12.dp)),
+                .border(1.dp, colors.hairlineStrong, RoundedCornerShape(8.dp)),
             contentAlignment = Alignment.Center
         ) {
             Icon(
@@ -919,21 +940,22 @@ private fun ProjectsErrorView(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(12.dp))
+                .clip(RoundedCornerShape(10.dp))
                 .background(colors.surface)
-                .border(1.dp, colors.hairline, RoundedCornerShape(12.dp))
+                .border(1.dp, colors.hairlineStrong, RoundedCornerShape(10.dp))
                 .padding(20.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                RedDotIndicator(size = 6.dp)
-                Spacer(modifier = Modifier.width(8.dp))
-                Text(
-                    text = stringResource(R.string.projects_error_title),
-                    style = MaterialTheme.typography.titleMedium,
-                    color = colors.textPrimary
-                )
-            }
+            CodeveanStatusBadge(
+                label = "ERROR",
+                state = CodeveanStatusGlyph.ATTENTION
+            )
+            Spacer(modifier = Modifier.height(10.dp))
+            Text(
+                text = stringResource(R.string.projects_error_title),
+                style = MaterialTheme.typography.titleMedium,
+                color = colors.textPrimary
+            )
             Spacer(modifier = Modifier.height(8.dp))
             Text(
                 text = message,

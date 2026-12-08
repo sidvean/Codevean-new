@@ -16,7 +16,7 @@
 }
 
 # ------------------------------------------------------------------------------
-# 1. kotlinx.serialization (Gemini SSE DTOs, GitHub REST DTOs, Checkpoints, Baselines, Navigation)
+# 1. kotlinx.serialization (Gemini SSE DTOs, GitHub REST DTOs, Checkpoints, Baselines, Trace, OTA, Jobs)
 # ------------------------------------------------------------------------------
 -keepclassmembers class kotlinx.serialization.json.** {
     *** Companion;
@@ -26,13 +26,33 @@
 }
 -keep @kotlinx.serialization.Serializable class com.sidvean.codevean.** { *; }
 -keep,includedescriptorclasses class com.sidvean.codevean.**$$serializer { *; }
+-keep class com.sidvean.codevean.**$Companion {
+    kotlinx.serialization.KSerializer serializer(...);
+}
 -keep class com.sidvean.codevean.core.data.remote.** { *; }
 -keep class com.sidvean.codevean.core.data.runtime.*Dto { *; }
+-keep class com.sidvean.codevean.core.data.runtime.*Dto$* { *; }
+-keep class com.sidvean.codevean.core.data.runtime.BackgroundJobRecord { *; }
+-keep class com.sidvean.codevean.core.data.runtime.BackgroundJobRecord$* { *; }
 -keep class com.sidvean.codevean.core.data.runtime.AppUpdateManager$* { *; }
+-keep class com.sidvean.codevean.core.data.workspace.BaselineSnapshotDto { *; }
+-keep class com.sidvean.codevean.core.data.workspace.BaselineSnapshotDto$* { *; }
+-keep class com.sidvean.codevean.core.data.workspace.CheckpointSnapshotPayload { *; }
+-keep class com.sidvean.codevean.core.data.workspace.CheckpointSnapshotPayload$* { *; }
+-keep class com.sidvean.codevean.core.data.workspace.CheckpointFileEntry { *; }
+-keep class com.sidvean.codevean.core.data.workspace.CheckpointFileEntry$* { *; }
+-keep class com.sidvean.codevean.feature.core.PersistedTraceStepDto { *; }
+-keep class com.sidvean.codevean.feature.core.PersistedTraceStepDto$* { *; }
+-keep class com.sidvean.codevean.feature.core.PersistedAttachmentDto { *; }
+-keep class com.sidvean.codevean.feature.core.PersistedAttachmentDto$* { *; }
 -keepclassmembers class com.sidvean.codevean.** {
     *** Companion;
 }
 -keepclasseswithmembers class com.sidvean.codevean.** {
+    kotlinx.serialization.KSerializer serializer(...);
+}
+-if @kotlinx.serialization.Serializable class **
+-keep class <1>$Companion {
     kotlinx.serialization.KSerializer serializer(...);
 }
 -if @kotlinx.serialization.Serializable class **

@@ -3,13 +3,14 @@ package com.sidvean.codevean.core.data.security
 import android.content.Context
 import android.content.SharedPreferences
 import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyPermanentlyInvalidatedException
 import android.security.keystore.KeyProperties
 import android.util.Base64
-import com.sidvean.codevean.core.util.suspendRunCatching
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.nio.charset.StandardCharsets
+import java.security.InvalidKeyException
 import java.security.KeyStore
 import javax.crypto.AEADBadTagException
 import javax.crypto.Cipher
@@ -31,7 +32,8 @@ class SecretVault(context: Context) {
 
     suspend fun putSecret(key: String, plaintext: String) = withContext(Dispatchers.IO) {
         require(key.isNotBlank()) { "Secret key alias must not be blank" }
-        if (plaintext.isBlank()) {
+        val trimmed = plaintext.trim()
+        if (trimmed.isEmpty()) {
             prefs.edit().remove(key).commit()
             return@withContext
         }
@@ -42,7 +44,7 @@ class SecretVault(context: Context) {
         val iv = cipher.iv
         require(iv.size == GCM_IV_LENGTH_BYTES) { "Unexpected GCM IV length" }
 
-        val ciphertext = cipher.doFinal(plaintext.toByteArray(StandardCharsets.UTF_8))
+        val ciphertext = cipher.doFinal(trimmed.toByteArray(StandardCharsets.UTF_8))
         val payload = ByteArray(iv.size + ciphertext.size)
         System.arraycopy(iv, 0, payload, 0, iv.size)
         System.arraycopy(ciphertext, 0, payload, iv.size, ciphertext.size)
@@ -57,11 +59,16 @@ class SecretVault(context: Context) {
             prefs.edit().remove(key).commit()
             return@withContext null
         }
-        suspendRunCatching {
-            val payload = Base64.decode(encoded, Base64.NO_WRAP)
+        try {
+            val payload = try {
+                Base64.decode(encoded, Base64.NO_WRAP)
+            } catch (_: IllegalArgumentException) {
+                prefs.edit().remove(key).commit()
+                return@withContext null
+            }
             if (payload.size <= GCM_IV_LENGTH_BYTES) {
                 prefs.edit().remove(key).commit()
-                return@suspendRunCatching null
+                return@withContext null
             }
 
             val iv = payload.copyOfRange(0, GCM_IV_LENGTH_BYTES)
@@ -74,14 +81,16 @@ class SecretVault(context: Context) {
 
             val plaintextBytes = cipher.doFinal(ciphertext)
             String(plaintextBytes, StandardCharsets.UTF_8)
-        }.onFailure { err ->
-            if (err is CancellationException) throw err
-            // Only remove stored entry on deterministic ciphertext/Base64 corruption,
-            // never on transient Keystore state or coroutine cancellation.
-            if (err is AEADBadTagException || err is IllegalArgumentException) {
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (err: Throwable) {
+            // Only remove stored ciphertext on deterministic decryption failure,
+            // never on transient Keystore errors or coroutine cancellation.
+            if (isDeterministicDecryptionFailure(err)) {
                 prefs.edit().remove(key).commit()
             }
-        }.getOrNull()
+            null
+        }
     }
 
     suspend fun removeSecret(key: String) = withContext(Dispatchers.IO) {
@@ -180,5 +189,10 @@ class SecretVault(context: Context) {
         const val KEY_CUSTOM_OPENAI_API_KEY = "byok_custom_openai_api_key"
         const val KEY_GITHUB_OAUTH_TOKEN = "github_oauth_token"
         const val KEY_CUSTOM_RUNNER_TOKEN = "custom_runner_token"
+
+        internal fun isDeterministicDecryptionFailure(err: Throwable): Boolean =
+            err is AEADBadTagException ||
+                err is KeyPermanentlyInvalidatedException ||
+                err is InvalidKeyException
     }
 }

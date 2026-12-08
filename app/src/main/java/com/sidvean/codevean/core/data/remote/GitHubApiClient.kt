@@ -28,6 +28,7 @@ import java.io.FileOutputStream
 import java.io.IOException
 import java.net.URI
 import java.net.URLEncoder
+import java.nio.charset.StandardCharsets
 import java.util.concurrent.TimeUnit
 import java.util.zip.ZipInputStream
 
@@ -404,7 +405,8 @@ sealed class GitHubApiException(
  */
 class GitHubApiClient(
     private val secretVault: SecretVault,
-    private val okHttpClient: OkHttpClient = defaultOkHttpClient()
+    private val okHttpClient: OkHttpClient = defaultOkHttpClient(),
+    private val tokenProvider: (suspend () -> String?)? = null
 ) {
 
     private val json = Json {
@@ -1234,6 +1236,22 @@ class GitHubApiClient(
         }
     }
 
+    suspend fun getWorkflowRun(
+        owner: String,
+        repo: String,
+        runId: Long
+    ): Result<GitHubWorkflowRunDto> = withContext(Dispatchers.IO) {
+        com.sidvean.codevean.core.util.suspendRunCatching {
+            val token = requireToken()
+            val body = executeJsonRequest(
+                method = "GET",
+                path = "/repos/${encodeSegment(owner)}/${encodeSegment(repo)}/actions/runs/$runId",
+                token = token
+            )
+            json.decodeFromString<GitHubWorkflowRunDto>(body)
+        }
+    }
+
     suspend fun listRunJobs(
         owner: String,
         repo: String,
@@ -1247,6 +1265,71 @@ class GitHubApiClient(
                 token = token
             )
             json.decodeFromString<GitHubWorkflowJobsResponse>(body).jobs
+        }
+    }
+
+    /**
+     * Fetches plain-text logs for a GitHub Actions job, keeping at most the trailing [maxTailBytes]
+     * in memory so large CI build logs never cause OOM and never leaking the auth token.
+     */
+    suspend fun fetchJobLogs(
+        owner: String,
+        repo: String,
+        jobId: Long,
+        maxTailBytes: Int = MAX_JOB_LOG_TAIL_BYTES
+    ): Result<String> = withContext(Dispatchers.IO) {
+        com.sidvean.codevean.core.util.suspendRunCatching {
+            val token = requireToken()
+            val request = Request.Builder()
+                .url("$API_BASE/repos/${encodeSegment(owner)}/${encodeSegment(repo)}/actions/jobs/$jobId/logs")
+                .header("Authorization", "Bearer $token")
+                .header("Accept", GITHUB_ACCEPT)
+                .header("X-GitHub-Api-Version", GITHUB_API_VERSION)
+                .header("User-Agent", USER_AGENT)
+                .get()
+                .build()
+
+            val response = try {
+                okHttpClient.newCall(request).execute()
+            } catch (io: IOException) {
+                throw GitHubApiException.NetworkFailure(io.message ?: "Unable to fetch job logs.")
+            }
+
+            response.use { res ->
+                if (!res.isSuccessful) {
+                    throw mapHttpError(res)
+                }
+                val stream = res.body?.byteStream() ?: return@use ""
+                val safeLimit = maxTailBytes.coerceIn(4_096, 1_024 * 1024)
+                val ring = ByteArray(safeLimit)
+                var writePos = 0
+                var totalRead = 0L
+                val chunk = ByteArray(8192)
+                while (true) {
+                    val read = stream.read(chunk)
+                    if (read <= 0) break
+                    var offset = 0
+                    while (offset < read) {
+                        val space = safeLimit - writePos
+                        val toCopy = minOf(read - offset, space)
+                        System.arraycopy(chunk, offset, ring, writePos, toCopy)
+                        writePos = (writePos + toCopy) % safeLimit
+                        offset += toCopy
+                    }
+                    totalRead += read
+                    if (totalRead >= MAX_JOB_LOG_DOWNLOAD_BYTES) break
+                }
+                val bytes = if (totalRead <= safeLimit) {
+                    ring.copyOf(totalRead.toInt())
+                } else {
+                    val ordered = ByteArray(safeLimit)
+                    val firstLen = safeLimit - writePos
+                    System.arraycopy(ring, writePos, ordered, 0, firstLen)
+                    System.arraycopy(ring, 0, ordered, firstLen, writePos)
+                    ordered
+                }
+                String(bytes, StandardCharsets.UTF_8)
+            }
         }
     }
 
@@ -1502,7 +1585,7 @@ class GitHubApiClient(
     // -------------------------------------------------------------------------
 
     private suspend fun requireToken(): String {
-        val token = secretVault.getGitHubToken()?.trim().orEmpty()
+        val token = (tokenProvider?.invoke() ?: secretVault.getGitHubToken())?.trim().orEmpty()
         if (token.isEmpty()) throw GitHubApiException.MissingToken
         return token
     }
@@ -1617,6 +1700,8 @@ class GitHubApiClient(
         private const val MAX_CLONE_FILES = 2_500
         private const val MAX_CLONE_TOTAL_BYTES = 64L * 1024L * 1024L
         private const val MAX_ARTIFACT_BYTES = 150L * 1024L * 1024L
+        private const val MAX_JOB_LOG_TAIL_BYTES = 256 * 1024
+        private const val MAX_JOB_LOG_DOWNLOAD_BYTES = 8L * 1024L * 1024L
 
         internal fun encodeSegment(raw: String): String =
             URLEncoder.encode(raw.trim(), "UTF-8").replace("+", "%20")

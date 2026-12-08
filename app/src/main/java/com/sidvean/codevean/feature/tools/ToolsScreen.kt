@@ -69,11 +69,12 @@ import com.sidvean.codevean.core.data.runtime.BackgroundJobRecord
 import com.sidvean.codevean.core.data.runtime.ExecutionRuntimeManager
 import java.util.Locale
 import com.sidvean.codevean.core.designsystem.CodeveanIcons
-import com.sidvean.codevean.core.designsystem.CodeveanSectionLabel
+import com.sidvean.codevean.core.designsystem.CodeveanIndexHeader
+import com.sidvean.codevean.core.designsystem.CodeveanStatusBadge
+import com.sidvean.codevean.core.designsystem.CodeveanStatusGlyph
 import com.sidvean.codevean.core.designsystem.HairlineDivider
 import com.sidvean.codevean.core.designsystem.LocalCodeveanColors
 import com.sidvean.codevean.core.designsystem.PrimaryPillButton
-import com.sidvean.codevean.core.designsystem.RedDotIndicator
 import com.sidvean.codevean.core.designsystem.RobotoMonoFontFamily
 import com.sidvean.codevean.core.designsystem.SecondaryPillButton
 import com.sidvean.codevean.feature.projects.CodeveanSheetDragHandle
@@ -152,7 +153,10 @@ fun ToolsScreen(
                         .padding(horizontal = 24.dp),
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
-                    RedDotIndicator(size = 8.dp)
+                    CodeveanStatusBadge(
+                        label = "ERROR",
+                        state = CodeveanStatusGlyph.ATTENTION
+                    )
                     Spacer(modifier = Modifier.height(12.dp))
                     Text(
                         text = state.title,
@@ -187,9 +191,9 @@ fun ToolsScreen(
                     Box(
                         modifier = Modifier
                             .size(56.dp)
-                            .clip(RoundedCornerShape(14.dp))
+                            .clip(RoundedCornerShape(10.dp))
                             .background(colors.surface)
-                            .border(1.dp, colors.hairline, RoundedCornerShape(14.dp)),
+                            .border(1.dp, colors.hairlineStrong, RoundedCornerShape(10.dp)),
                         contentAlignment = Alignment.Center
                     ) {
                         Icon(
@@ -261,6 +265,33 @@ fun ToolsScreen(
                         "Offline local · Connect GitHub for Cloud Shell"
                 }
 
+                val aiStatusLabel = if (uiState.hasGeminiApiKey) "READY" else "KEY"
+                val aiStatusGlyph = if (uiState.hasGeminiApiKey) CodeveanStatusGlyph.ACTIVE else CodeveanStatusGlyph.ATTENTION
+                val githubStatusLabel = when {
+                    uiState.github.isLinkedToGitHub && uiState.github.hasGitHubToken -> "SYNCED"
+                    uiState.github.hasGitHubToken -> "LINK"
+                    else -> "LOCAL"
+                }
+                val githubStatusGlyph = when {
+                    uiState.github.isLinkedToGitHub && uiState.github.hasGitHubToken -> CodeveanStatusGlyph.ACTIVE
+                    uiState.github.hasGitHubToken -> CodeveanStatusGlyph.ATTENTION
+                    else -> CodeveanStatusGlyph.IDLE
+                }
+                val runtimeStatusLabel = when {
+                    uiState.github.hasGitHubToken && uiState.github.isLinkedToGitHub -> "CLOUD"
+                    uiState.isTermuxInstalled && uiState.hasTermuxPermission -> "TERMUX"
+                    uiState.isTermuxInstalled -> "SETUP"
+                    else -> "LOCAL"
+                }
+                val runtimeStatusGlyph = when {
+                    (uiState.github.hasGitHubToken && uiState.github.isLinkedToGitHub) ||
+                        (uiState.isTermuxInstalled && uiState.hasTermuxPermission) -> CodeveanStatusGlyph.ACTIVE
+                    uiState.isTermuxInstalled -> CodeveanStatusGlyph.ATTENTION
+                    else -> CodeveanStatusGlyph.IDLE
+                }
+                val issuesStatusLabel = if (uiState.openIssuesCount > 0) "${uiState.openIssuesCount} OPEN" else "CLEAR"
+                val issuesStatusGlyph = if (uiState.openIssuesCount > 0) CodeveanStatusGlyph.ATTENTION else CodeveanStatusGlyph.IDLE
+
                 LazyColumn(
                     modifier = Modifier
                         .fillMaxSize()
@@ -268,33 +299,28 @@ fun ToolsScreen(
                         .padding(horizontal = 16.dp)
                         .testTag("tools_hub_list")
                 ) {
-                    // Header (44dp proportion)
+                    // 00 // Tools Hub Header
                     item {
-                        Spacer(modifier = Modifier.height(8.dp))
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .defaultMinSize(minHeight = 48.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Text(
-                                text = stringResource(R.string.tools_title),
-                                style = MaterialTheme.typography.displayLarge.copy(fontSize = 30.sp),
-                                color = colors.textPrimary
-                            )
-                            IconButton(
-                                onClick = onOpenAppSettings,
-                                modifier = Modifier.testTag("tools_header_settings_button")
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Outlined.Tune,
-                                    contentDescription = stringResource(R.string.account_app_settings),
-                                    tint = colors.textPrimary,
-                                    modifier = Modifier.size(22.dp)
-                                )
+                        Spacer(modifier = Modifier.height(10.dp))
+                        CodeveanIndexHeader(
+                            index = "00",
+                            title = stringResource(R.string.tools_title),
+                            isDisplay = true,
+                            trailing = {
+                                IconButton(
+                                    onClick = onOpenAppSettings,
+                                    modifier = Modifier.testTag("tools_header_settings_button")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.Tune,
+                                        contentDescription = stringResource(R.string.account_app_settings),
+                                        tint = colors.textPrimary,
+                                        modifier = Modifier.size(22.dp)
+                                    )
+                                }
                             }
-                        }
+                        )
+                        Spacer(modifier = Modifier.height(8.dp))
                         Text(
                             text = stringResource(R.string.tools_subtitle_format, projectName),
                             style = MaterialTheme.typography.bodyMedium,
@@ -303,16 +329,21 @@ fun ToolsScreen(
                         Spacer(modifier = Modifier.height(22.dp))
                     }
 
-                    // WORKSPACE section
+                    // 01 // WORKSPACE section
                     item {
-                        CodeveanSectionLabel(text = stringResource(R.string.tools_section_workspace))
-                        Spacer(modifier = Modifier.height(10.dp))
+                        CodeveanIndexHeader(
+                            index = "01",
+                            title = stringResource(R.string.tools_section_workspace)
+                        )
+                        Spacer(modifier = Modifier.height(4.dp))
 
                         ToolsNavigationRow(
                             icon = CodeveanIcons.CoreSparkle,
                             iconTint = colors.redDot,
                             title = stringResource(R.string.tools_row_ai_brain_title),
                             subtitle = aiSubtitle,
+                            statusLabel = aiStatusLabel,
+                            statusGlyph = aiStatusGlyph,
                             onClick = onOpenAiBrain,
                             testTag = "tools_row_ai_brain"
                         )
@@ -323,6 +354,8 @@ fun ToolsScreen(
                             iconTint = colors.textPrimary,
                             title = stringResource(R.string.tools_row_github_title),
                             subtitle = githubSubtitle,
+                            statusLabel = githubStatusLabel,
+                            statusGlyph = githubStatusGlyph,
                             onClick = onOpenGitHubBuilds,
                             testTag = "tools_row_github"
                         )
@@ -333,7 +366,8 @@ fun ToolsScreen(
                             iconTint = colors.textPrimary,
                             title = stringResource(R.string.tools_row_runtime_title),
                             subtitle = runtimeSubtitle,
-                            trailingStatusDot = colors.redDot,
+                            statusLabel = runtimeStatusLabel,
+                            statusGlyph = runtimeStatusGlyph,
                             onClick = onOpenExecutionRuntime,
                             testTag = "tools_row_runtime"
                         )
@@ -344,6 +378,8 @@ fun ToolsScreen(
                             iconTint = colors.textPrimary,
                             title = stringResource(R.string.tools_row_issues_title),
                             subtitle = issuesSubtitle,
+                            statusLabel = issuesStatusLabel,
+                            statusGlyph = issuesStatusGlyph,
                             onClick = onOpenIssuesMilestones,
                             testTag = "tools_row_issues"
                         )
@@ -369,11 +405,20 @@ fun ToolsScreen(
                         )
                     }
 
-                    // EXPERIMENTAL section — strictly quarantined disabled "Coming in v2" rows
+                    // 02 // EXPERIMENTAL section — strictly quarantined disabled "Coming in v2" rows
                     item {
                         Spacer(modifier = Modifier.height(26.dp))
-                        CodeveanSectionLabel(text = stringResource(R.string.tools_section_experimental))
-                        Spacer(modifier = Modifier.height(10.dp))
+                        CodeveanIndexHeader(
+                            index = "02",
+                            title = stringResource(R.string.tools_section_experimental),
+                            trailing = {
+                                CodeveanStatusBadge(
+                                    label = "V2",
+                                    state = CodeveanStatusGlyph.IDLE
+                                )
+                            }
+                        )
+                        Spacer(modifier = Modifier.height(4.dp))
 
                         QuarantinedExperimentalRow(
                             icon = Icons.Outlined.Videocam,
@@ -403,11 +448,14 @@ fun ToolsScreen(
                         HairlineDivider()
                     }
 
-                    // APP section
+                    // 03 // APP section
                     item {
                         Spacer(modifier = Modifier.height(26.dp))
-                        CodeveanSectionLabel(text = stringResource(R.string.tools_section_app))
-                        Spacer(modifier = Modifier.height(10.dp))
+                        CodeveanIndexHeader(
+                            index = "03",
+                            title = stringResource(R.string.tools_section_app)
+                        )
+                        Spacer(modifier = Modifier.height(4.dp))
 
                         ToolsNavigationRow(
                             icon = Icons.Outlined.Settings,
@@ -466,7 +514,8 @@ private fun ToolsNavigationRow(
     subtitle: String,
     onClick: () -> Unit,
     testTag: String,
-    trailingStatusDot: Color? = null
+    statusLabel: String? = null,
+    statusGlyph: CodeveanStatusGlyph? = null
 ) {
     val colors = LocalCodeveanColors.current
     Row(
@@ -502,14 +551,13 @@ private fun ToolsNavigationRow(
                 overflow = TextOverflow.Ellipsis
             )
         }
-        if (trailingStatusDot != null) {
-            Box(
-                modifier = Modifier
-                    .size(6.dp)
-                    .clip(CircleShape)
-                    .background(trailingStatusDot)
-            )
+        if (statusLabel != null && statusGlyph != null) {
             Spacer(modifier = Modifier.width(8.dp))
+            CodeveanStatusBadge(
+                label = statusLabel,
+                state = statusGlyph
+            )
+            Spacer(modifier = Modifier.width(6.dp))
         }
         Icon(
             imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
@@ -566,23 +614,10 @@ private fun QuarantinedExperimentalRow(
             )
         }
         Spacer(modifier = Modifier.width(10.dp))
-        Box(
-            modifier = Modifier
-                .clip(CircleShape)
-                .background(colors.surface)
-                .border(1.dp, colors.hairline, CircleShape)
-                .padding(horizontal = 9.dp, vertical = 3.dp)
-        ) {
-            Text(
-                text = stringResource(R.string.tools_coming_in_v2_badge),
-                style = MaterialTheme.typography.labelSmall.copy(
-                    fontFamily = RobotoMonoFontFamily,
-                    fontSize = 10.sp,
-                    letterSpacing = 0.3.sp
-                ),
-                color = colors.textMuted
-            )
-        }
+        CodeveanStatusBadge(
+            label = stringResource(R.string.tools_coming_in_v2_badge),
+            state = CodeveanStatusGlyph.IDLE
+        )
         if (showDisabledSwitch) {
             Spacer(modifier = Modifier.width(8.dp))
             CarbonWhiteSwitch(
@@ -813,12 +848,18 @@ private fun RuntimeModeInfoCard(
     description: String
 ) {
     val colors = LocalCodeveanColors.current
+    val badgeState = when {
+        isActive -> CodeveanStatusGlyph.ACTIVE
+        badge.contains("SETUP", ignoreCase = true) || badge.contains("SIGN", ignoreCase = true) ->
+            CodeveanStatusGlyph.ATTENTION
+        else -> CodeveanStatusGlyph.IDLE
+    }
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(10.dp))
+            .clip(RoundedCornerShape(8.dp))
             .background(colors.canvas)
-            .border(1.dp, colors.hairline, RoundedCornerShape(10.dp))
+            .border(1.dp, colors.hairlineStrong, RoundedCornerShape(8.dp))
             .padding(14.dp)
     ) {
         Row(
@@ -826,24 +867,16 @@ private fun RuntimeModeInfoCard(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                if (isActive) {
-                    RedDotIndicator(size = 6.dp)
-                    Spacer(modifier = Modifier.width(8.dp))
-                }
-                Text(
-                    text = title,
-                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
-                    color = colors.textPrimary
-                )
-            }
             Text(
-                text = badge,
-                style = MaterialTheme.typography.labelSmall.copy(
-                    fontFamily = RobotoMonoFontFamily,
-                    fontSize = 10.sp
-                ),
-                color = if (isActive) colors.textPrimary else colors.textMuted
+                text = title,
+                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                color = colors.textPrimary,
+                modifier = Modifier.weight(1f)
+            )
+            Spacer(modifier = Modifier.width(8.dp))
+            CodeveanStatusBadge(
+                label = badge,
+                state = badgeState
             )
         }
         Spacer(modifier = Modifier.height(6.dp))
@@ -870,17 +903,26 @@ private fun BackgroundAgentJobsCard(
     onReject: (String) -> Unit
 ) {
     val colors = LocalCodeveanColors.current
-    val hasActiveOrPendingJob = jobs.any { job ->
-        val normalized = job.status.trim().lowercase(Locale.US)
-        normalized == "running" || normalized == "needs_approval"
+    val hasNeedsApproval = jobs.any { it.status.trim().equals("needs_approval", ignoreCase = true) }
+    val hasRunning = jobs.any { it.status.trim().equals("running", ignoreCase = true) }
+    val headerBadgeLabel = when {
+        hasNeedsApproval -> "APPROVAL"
+        hasRunning -> "LIVE"
+        isRunnerConfigured -> "IDLE"
+        else -> "OFF"
+    }
+    val headerBadgeState = when {
+        hasNeedsApproval -> CodeveanStatusGlyph.ATTENTION
+        hasRunning -> CodeveanStatusGlyph.ACTIVE
+        else -> CodeveanStatusGlyph.IDLE
     }
 
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(12.dp))
+            .clip(RoundedCornerShape(10.dp))
             .background(colors.surface)
-            .border(1.dp, colors.hairline, RoundedCornerShape(12.dp))
+            .border(1.dp, colors.hairlineStrong, RoundedCornerShape(10.dp))
             .padding(14.dp)
             .testTag("tools_bg_jobs_card")
     ) {
@@ -899,9 +941,10 @@ private fun BackgroundAgentJobsCard(
                         style = MaterialTheme.typography.titleMedium,
                         color = colors.textPrimary
                     )
-                    if (hasActiveOrPendingJob) {
-                        RedDotIndicator(size = 6.dp)
-                    }
+                    CodeveanStatusBadge(
+                        label = headerBadgeLabel,
+                        state = headerBadgeState
+                    )
                 }
                 Spacer(modifier = Modifier.height(2.dp))
                 Text(
@@ -940,9 +983,9 @@ private fun BackgroundAgentJobsCard(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(10.dp))
+                    .clip(RoundedCornerShape(8.dp))
                     .background(colors.canvas)
-                    .border(1.dp, colors.hairline, RoundedCornerShape(10.dp))
+                    .border(1.dp, colors.hairlineStrong, RoundedCornerShape(8.dp))
                     .padding(horizontal = 12.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -988,12 +1031,12 @@ private fun BackgroundAgentJobsCard(
 
             !errorMessage.isNullOrBlank() -> {
                 Row(
-                    verticalAlignment = Alignment.Top,
+                    verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    RedDotIndicator(
-                        size = 6.dp,
-                        modifier = Modifier.padding(top = 6.dp)
+                    CodeveanStatusBadge(
+                        label = "ERR",
+                        state = CodeveanStatusGlyph.ATTENTION
                     )
                     Text(
                         text = errorMessage,
@@ -1041,12 +1084,22 @@ private fun BackgroundJobItemRow(
     val colors = LocalCodeveanColors.current
     val normalizedStatus = job.status.trim().lowercase(Locale.US)
     val needsApproval = normalizedStatus == "needs_approval"
-    val isLive = normalizedStatus == "running" || needsApproval
-    val statusColor = when (normalizedStatus) {
+    val statusGlyph = when (normalizedStatus) {
+        "done", "completed", "running" -> CodeveanStatusGlyph.ACTIVE
+        "failed", "error", "needs_approval" -> CodeveanStatusGlyph.ATTENTION
+        else -> CodeveanStatusGlyph.IDLE
+    }
+    val statusAccent = when (normalizedStatus) {
         "done", "completed" -> colors.success
-        "failed", "error" -> colors.error
-        "needs_approval", "running" -> colors.textPrimary
-        else -> colors.textMuted
+        "failed", "error" -> colors.alert
+        "needs_approval" -> colors.alert
+        "running" -> colors.sun
+        else -> null
+    }
+    val statusLabel = when (normalizedStatus) {
+        "needs_approval" -> "APPROVAL"
+        "" -> "QUEUED"
+        else -> normalizedStatus.uppercase(Locale.US)
     }
     val detailText = job.error?.takeIf { it.isNotBlank() }
         ?: job.resultSummary?.takeIf { it.isNotBlank() }
@@ -1072,27 +1125,11 @@ private fun BackgroundJobItemRow(
                 modifier = Modifier.weight(1f)
             )
             Spacer(modifier = Modifier.width(8.dp))
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(5.dp),
-                modifier = Modifier
-                    .clip(RoundedCornerShape(6.dp))
-                    .background(colors.canvas)
-                    .border(1.dp, colors.hairline, RoundedCornerShape(6.dp))
-                    .padding(horizontal = 7.dp, vertical = 3.dp)
-            ) {
-                if (isLive) {
-                    RedDotIndicator(size = 5.dp)
-                }
-                Text(
-                    text = normalizedStatus.ifEmpty { "queued" },
-                    style = MaterialTheme.typography.labelSmall.copy(
-                        fontFamily = RobotoMonoFontFamily,
-                        fontSize = 10.5.sp
-                    ),
-                    color = statusColor
-                )
-            }
+            CodeveanStatusBadge(
+                label = statusLabel,
+                state = statusGlyph,
+                accentColor = statusAccent
+            )
         }
 
         if (!detailText.isNullOrBlank()) {

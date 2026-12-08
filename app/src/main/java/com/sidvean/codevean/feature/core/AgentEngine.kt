@@ -1,5 +1,7 @@
 package com.sidvean.codevean.feature.core
 
+import com.sidvean.codevean.core.data.local.IssueDao
+import com.sidvean.codevean.core.data.local.IssueEntity
 import com.sidvean.codevean.core.data.preferences.CorePermissionMode
 import com.sidvean.codevean.core.data.remote.AiProvider
 import com.sidvean.codevean.core.data.remote.GeminiContent
@@ -11,6 +13,7 @@ import com.sidvean.codevean.core.data.remote.GeminiGenerationConfig
 import com.sidvean.codevean.core.data.remote.GeminiPart
 import com.sidvean.codevean.core.data.remote.GeminiStreamEvent
 import com.sidvean.codevean.core.data.remote.GeminiTool
+import com.sidvean.codevean.core.data.remote.GitHubApiClient
 import com.sidvean.codevean.core.data.remote.MultiProviderAiClient
 import com.sidvean.codevean.core.data.runtime.BackgroundJobClient
 import com.sidvean.codevean.core.data.runtime.CustomRunnerResult
@@ -18,6 +21,9 @@ import com.sidvean.codevean.core.data.runtime.ExecutionRuntime
 import com.sidvean.codevean.core.data.runtime.ExecutionRuntimeManager
 import com.sidvean.codevean.core.data.runtime.TermuxExecutionResult
 import com.sidvean.codevean.core.data.workspace.EditorFileLoadResult
+import com.sidvean.codevean.core.data.workspace.GitSyncBaselineStore
+import com.sidvean.codevean.core.data.workspace.WorkingTreeChangeKind
+import com.sidvean.codevean.core.data.workspace.WorkingTreeFileChange
 import com.sidvean.codevean.core.data.workspace.WorkspaceCheckpointManager
 import com.sidvean.codevean.core.data.workspace.WorkspaceFileManager
 import com.sidvean.codevean.core.data.workspace.WorkspaceSearchEngine
@@ -25,8 +31,12 @@ import com.sidvean.codevean.core.util.suspendRunCatching
 import com.sidvean.codevean.feature.projects.ProjectsRepository
 import com.sidvean.codevean.feature.weave.CodeDiagnosticsEngine
 import com.sidvean.codevean.feature.weave.DiagnosticSeverity
+import com.sidvean.codevean.feature.weave.EditorLanguage
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
@@ -35,11 +45,14 @@ import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
 import java.io.File
 import java.util.Base64
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicLong
 
 data class ContextTruncationResult(
     val content: String,
@@ -160,6 +173,246 @@ data class AgentRunResult(
     val totalTokens: Int
 )
 
+enum class ToolIntent {
+    RENAME_PROJECT,
+    CREATE_DIRECTORY,
+    DIAGNOSTICS_FIX,
+    SEARCH_CODE,
+    CHECKPOINT_OP,
+    GIT_OPS,
+    BUILD_LOGS,
+    RUN_CODE,
+    GENERAL
+}
+
+data class ShellCommandInterception(
+    val recommendedTool: String,
+    val errorMessage: String
+)
+
+/**
+ * Deterministic pre-LLM intent classifier and wrong-tool interceptor.
+ * Classifies user prompts into focused native tool intents so the model is strongly guided
+ * toward Codevean's native Kotlin engines instead of falling back to raw shell commands.
+ */
+object ToolIntentRouter {
+
+    private val ATTACHED_BLOCK_REGEX = Regex(
+        "<attached_[a-z_]+[^>]*>[\\s\\S]*?</attached_[a-z_]+>\\s*",
+        RegexOption.IGNORE_CASE
+    )
+    private val ATTACHED_SELF_CLOSING_REGEX = Regex(
+        "<attached_[a-z_]+[^>]*/>\\s*",
+        RegexOption.IGNORE_CASE
+    )
+
+    private val RENAME_PROJECT_PATTERNS = listOf(
+        Regex("\\brename\\s+(?:this|the|my|current)?\\s*(?:project|workspace|app)\\b", RegexOption.IGNORE_CASE),
+        Regex("\\bname\\s+(?:this|the|my|current)\\s+(?:project|workspace|app)\\b", RegexOption.IGNORE_CASE),
+        Regex("\\b(?:change|update|set)\\s+(?:the\\s+)?(?:project|workspace|app)\\s+name\\b", RegexOption.IGNORE_CASE),
+        Regex("\\bcall\\s+(?:this|the|my)\\s+(?:project|workspace|app)\\b", RegexOption.IGNORE_CASE)
+    )
+
+    private val CHECKPOINT_PATTERNS = listOf(
+        Regex("\\b(?:checkpoints?|snapshots?)\\b", RegexOption.IGNORE_CASE),
+        Regex("\\b(?:undo|revert|roll\\s*back)\\s+(?:the\\s+)?(?:last|previous|recent|my)?\\s*(?:changes?|edits?|files?|workspace)\\b", RegexOption.IGNORE_CASE),
+        Regex("\\brestore\\s+(?:a\\s+|the\\s+|an\\s+)?(?:previous|earlier|last|saved|backup)\\s*(?:state|version|snapshot|checkpoint|files?)\\b", RegexOption.IGNORE_CASE)
+    )
+
+    private val CREATE_DIRECTORY_PATTERNS = listOf(
+        Regex("\\b(?:create|make|add|new)\\s+(?:a\\s+|an\\s+|the\\s+)?(?:new\\s+)?(?:folder|directory|dir|subfolder|subdirectory)\\b", RegexOption.IGNORE_CASE),
+        Regex("\\bmkdir\\b", RegexOption.IGNORE_CASE)
+    )
+    private val ALSO_WRITES_FILE_PATTERN = Regex(
+        "\\b(?:and\\s+(?:create|write|add|put)|with\\s+a?\\s*file|write\\s+\\S+\\.[a-z0-9]+|create\\s+\\S+\\.[a-z0-9]+)\\b",
+        RegexOption.IGNORE_CASE
+    )
+
+    private val DIAGNOSTICS_PATTERNS = listOf(
+        Regex("\\b(?:diagnostics?|lint(?:er)?|syntax\\s+errors?|compile\\s+errors?|compiler\\s+errors?|static\\s+analysis)\\b", RegexOption.IGNORE_CASE),
+        Regex("\\b(?:check|scan|inspect|find|show|list)\\s+(?:for\\s+)?(?:all\\s+)?(?:errors?|warnings?|diagnostics?|problems?|issues?)\\b", RegexOption.IGNORE_CASE),
+        Regex("\\bfix\\s+(?:the\\s+|all\\s+|this\\s+)?(?:compile|syntax|type|build)?\\s*(?:errors?|warnings?|diagnostics?|problems?)\\b", RegexOption.IGNORE_CASE)
+    )
+
+    private val SEARCH_PATTERNS = listOf(
+        Regex("\\b(?:search|grep|find|locate|look\\s+up)\\b", RegexOption.IGNORE_CASE),
+        Regex("\\bwhere\\s+(?:is|are)\\b", RegexOption.IGNORE_CASE),
+        Regex("\\b(?:all\\s+)?(?:references?|usages?|occurrences?)\\s+(?:of|to)\\b", RegexOption.IGNORE_CASE)
+    )
+    private val MUTATION_OR_RUN_VERB_PATTERN = Regex(
+        "\\b(?:edit|modify|change|replace|refactor|rewrite|delete|remove|rename|create|write|add|fix|run|execute|build|compile)\\b",
+        RegexOption.IGNORE_CASE
+    )
+
+    private val GIT_OPS_PATTERNS = listOf(
+        Regex("\\bgit\\s+(?:status|diff|commit|push)\\b", RegexOption.IGNORE_CASE),
+        Regex("\\bcommit\\s+(?:and\\s+push|my\\s+changes|these\\s+changes|the\\s+changes|changes)\\b", RegexOption.IGNORE_CASE),
+        Regex("\\bpush\\s+(?:my\\s+|these\\s+|the\\s+)?(?:changes|code|commits?|workspace)?\\s*to\\s+github\\b", RegexOption.IGNORE_CASE),
+        Regex("\\b(?:uncommitted|staged|unstaged|working\\s+tree|local)\\s+(?:changes?|files?|diffs?|edits?)\\b", RegexOption.IGNORE_CASE),
+        Regex("\\b(?:show|check|view|inspect|list|what)\\b[^\\n]*\\b(?:git\\s+)?(?:status|diff|diffs|changed\\s+files|modified\\s+files)\\b", RegexOption.IGNORE_CASE),
+        Regex("\\b(?:prepare|prep|draft|write|generate)\\s+(?:a\\s+)?commit(?:\\s+message)?\\b", RegexOption.IGNORE_CASE),
+        Regex("\\bwhat(?:'s|\\s+has|\\s+have|\\s+did\\s+i)?\\s+(?:changed|modified)\\b", RegexOption.IGNORE_CASE)
+    )
+
+    private val BUILD_LOGS_PATTERNS = listOf(
+        Regex("\\b(?:github\\s+actions?|actions?\\s+(?:run|log|logs|build|workflow|failure|status)|ci\\s+(?:log|logs|build|failure|status|run)|workflow\\s+(?:run|log|logs|failure|status)|build\\s+(?:log|logs|failure|failures|status|errors?))\\b", RegexOption.IGNORE_CASE),
+        Regex("\\bwhy\\s+did\\s+(?:the\\s+)?(?:ci|build|workflow|actions?|apk\\s+build|release\\s+build)\\s+fail\\b", RegexOption.IGNORE_CASE),
+        Regex("\\bgradle\\s+(?:build\\s+)?(?:errors?|failures?|logs?)\\b", RegexOption.IGNORE_CASE),
+        Regex("\\b(?:trigger|start|run|dispatch|kick\\s+off)\\s+(?:an?\\s+|the\\s+)?(?:apk\\s+build|release\\s+apk|android\\s+apk\\s+build|github\\s+actions?\\s+(?:apk\\s+)?build|build\\s+workflow)\\b", RegexOption.IGNORE_CASE),
+        Regex("\\bbuild\\s+(?:an?\\s+|the\\s+)?(?:release\\s+)?apk\\b", RegexOption.IGNORE_CASE)
+    )
+
+    private val RUN_CODE_PATTERNS = listOf(
+        Regex("\\b(?:run|execute|compile\\s+and\\s+run|test\\s+run)\\s+(?:this|it|the\\s+)?(?:code|program|script|file|project|app|preview|[\\w./-]+\\.(?:c|py|html|htm))\\b", RegexOption.IGNORE_CASE),
+        Regex("\\b(?:open|show|start|launch)\\s+(?:the\\s+|a\\s+)?(?:(?:live|web|local)\\s+){0,2}preview\\b", RegexOption.IGNORE_CASE),
+        Regex("\\brun\\s+[\\w./-]+\\.(?:c|py|html|htm)\\b", RegexOption.IGNORE_CASE)
+    )
+
+    private val EXPLICIT_SHELL_REQUEST_PATTERN = Regex(
+        "(?:\\b(?:termux|shell|bash|terminal|cli\\s+command|run\\s+(?:a\\s+)?(?:shell\\s+)?command|gradlew|gradle|npm|npx|pip|python3|gcc|clang|git\\s+(?:status|log|diff|branch|checkout|rebase|stash|reset)|apt|pkg|curl)\\b|`\\./[^`]+`)",
+        RegexOption.IGNORE_CASE
+    )
+
+    private val SHELL_MKDIR_PATTERN = Regex("(^|[;&|]\\s*)mkdir\\b", RegexOption.IGNORE_CASE)
+    private val SHELL_MV_PATTERN = Regex("(^|[;&|]\\s*)mv\\s+(.+)", RegexOption.IGNORE_CASE)
+    private val SHELL_CAT_WRITE_PATTERN = Regex("(^|[;&|]\\s*)cat\\b[^\\n]*(?:<<[^>\\n]*>{1,2}|>{1,2})\\s*\\S+", RegexOption.IGNORE_CASE)
+    private val SHELL_HEREDOC_WRITE_PATTERN = Regex("<<\\s*['\"]?[A-Za-z0-9_]+['\"]?\\s*>{1,2}\\s*\\S+|>{1,2}\\s*\\S+\\s*<<\\s*['\"]?[A-Za-z0-9_]+['\"]?", RegexOption.IGNORE_CASE)
+    private val SHELL_ECHO_PRINTF_REDIRECT_PATTERN = Regex("(^|[;&|]\\s*)(?:echo|printf)\\b[^\\n]*>{1,2}\\s*(?!/dev/null\\b)(?!&[12]\\b)\\S+", RegexOption.IGNORE_CASE)
+    private val SHELL_TEE_PATTERN = Regex("(^|[;&|]\\s*|\\|\\s*)tee\\b", RegexOption.IGNORE_CASE)
+    private val SHELL_TOUCH_PATTERN = Regex("(^|[;&|]\\s*)touch\\s+\\S+", RegexOption.IGNORE_CASE)
+    private val SHELL_RM_PATTERN = Regex("(^|[;&|]\\s*)rm\\s+\\S+", RegexOption.IGNORE_CASE)
+
+    fun extractLatestUserPrompt(conversationHistory: List<GeminiContent>): String {
+        val raw = conversationHistory
+            .lastOrNull { it.role.equals("user", ignoreCase = true) && it.parts.any { p -> !p.text.isNullOrBlank() && p.thought != true } }
+            ?.parts
+            ?.filter { it.thought != true }
+            ?.mapNotNull { it.text }
+            ?.joinToString("\n")
+            .orEmpty()
+        if (raw.isBlank()) return ""
+        return raw
+            .replace(ATTACHED_BLOCK_REGEX, "")
+            .replace(ATTACHED_SELF_CLOSING_REGEX, "")
+            .trim()
+    }
+
+    fun classify(prompt: String): ToolIntent {
+        val cleaned = prompt.trim()
+        if (cleaned.isEmpty()) return ToolIntent.GENERAL
+
+        if (RENAME_PROJECT_PATTERNS.any { it.containsMatchIn(cleaned) }) {
+            return ToolIntent.RENAME_PROJECT
+        }
+        if (CHECKPOINT_PATTERNS.any { it.containsMatchIn(cleaned) }) {
+            return ToolIntent.CHECKPOINT_OP
+        }
+        if (CREATE_DIRECTORY_PATTERNS.any { it.containsMatchIn(cleaned) } &&
+            !ALSO_WRITES_FILE_PATTERN.containsMatchIn(cleaned)
+        ) {
+            return ToolIntent.CREATE_DIRECTORY
+        }
+        if (BUILD_LOGS_PATTERNS.any { it.containsMatchIn(cleaned) }) {
+            return ToolIntent.BUILD_LOGS
+        }
+        if (GIT_OPS_PATTERNS.any { it.containsMatchIn(cleaned) }) {
+            return ToolIntent.GIT_OPS
+        }
+        if (DIAGNOSTICS_PATTERNS.any { it.containsMatchIn(cleaned) }) {
+            return ToolIntent.DIAGNOSTICS_FIX
+        }
+        if (SEARCH_PATTERNS.any { it.containsMatchIn(cleaned) } &&
+            !MUTATION_OR_RUN_VERB_PATTERN.containsMatchIn(cleaned)
+        ) {
+            return ToolIntent.SEARCH_CODE
+        }
+        if (RUN_CODE_PATTERNS.any { it.containsMatchIn(cleaned) }) {
+            return ToolIntent.RUN_CODE
+        }
+        return ToolIntent.GENERAL
+    }
+
+    fun requestsRawShellExecution(prompt: String): Boolean {
+        val cleaned = prompt.trim()
+        if (cleaned.isEmpty()) return false
+        return EXPLICIT_SHELL_REQUEST_PATTERN.containsMatchIn(cleaned)
+    }
+
+    /**
+     * Inspects a raw `run_command` call before execution and intercepts shell commands
+     * that duplicate native Codevean workspace tools (`rename_project`, `create_directory`,
+     * `propose_edit`, `rename_file`, `delete_file`).
+     */
+    fun interceptShellCommand(
+        command: String,
+        workspaceName: String = "",
+        workspacePath: String = "",
+        reason: String = ""
+    ): ShellCommandInterception? {
+        val trimmed = command.trim()
+        if (trimmed.isEmpty()) return null
+
+        // 1. Project rename or file rename via `mv`
+        val mvMatch = SHELL_MV_PATTERN.find(trimmed)
+        if (mvMatch != null) {
+            val mvArgs = mvMatch.groupValues.getOrElse(2) { "" }
+            val workspaceDirName = File(workspacePath).name.takeIf { it.isNotBlank() }.orEmpty()
+            val sanitizedWorkspace = workspaceName.replace(" ", "")
+            val reasonMentionsProjectRename = reason.contains("project", ignoreCase = true) &&
+                reason.contains("rename", ignoreCase = true)
+            val targetsWorkspaceFolder = reasonMentionsProjectRename ||
+                mvArgs.contains("..") ||
+                mvArgs.contains("/workspaces/", ignoreCase = true) ||
+                (workspaceDirName.isNotEmpty() && mvArgs.contains(workspaceDirName, ignoreCase = true)) ||
+                (sanitizedWorkspace.isNotEmpty() && mvArgs.contains(sanitizedWorkspace, ignoreCase = true)) ||
+                Regex("^\\s*(?:-[a-zA-Z]+\\s+)*\\.(?:/|\\s)").containsMatchIn(mvArgs)
+
+            return if (targetsWorkspaceFolder) {
+                ShellCommandInterception(
+                    recommendedTool = AgentEngine.TOOL_RENAME_PROJECT,
+                    errorMessage = "Blocked shell command '$trimmed': never use `mv` to rename a project or workspace folder. Call the native `${AgentEngine.TOOL_RENAME_PROJECT}(new_name=...)` tool instead to update the project name cleanly in Room without moving files on disk."
+                )
+            } else {
+                ShellCommandInterception(
+                    recommendedTool = AgentEngine.TOOL_RENAME_FILE,
+                    errorMessage = "Blocked shell command '$trimmed': never use `mv` via shell to move or rename files. Call the native `${AgentEngine.TOOL_RENAME_FILE}(oldPath=..., newPath=...)` tool instead."
+                )
+            }
+        }
+
+        // 2. Directory creation via `mkdir`
+        if (SHELL_MKDIR_PATTERN.containsMatchIn(trimmed)) {
+            return ShellCommandInterception(
+                recommendedTool = AgentEngine.TOOL_CREATE_DIRECTORY,
+                errorMessage = "Blocked shell command '$trimmed': never use `mkdir` via shell. Call the native `${AgentEngine.TOOL_CREATE_DIRECTORY}(path=...)` tool instead."
+            )
+        }
+
+        // 3. Writing or creating files via redirection (`echo ... >`, `cat <<EOF >`, `tee`, `touch`)
+        if (SHELL_CAT_WRITE_PATTERN.containsMatchIn(trimmed) ||
+            SHELL_HEREDOC_WRITE_PATTERN.containsMatchIn(trimmed) ||
+            SHELL_ECHO_PRINTF_REDIRECT_PATTERN.containsMatchIn(trimmed) ||
+            SHELL_TEE_PATTERN.containsMatchIn(trimmed) ||
+            SHELL_TOUCH_PATTERN.containsMatchIn(trimmed)
+        ) {
+            return ShellCommandInterception(
+                recommendedTool = AgentEngine.TOOL_PROPOSE_EDIT,
+                errorMessage = "Blocked shell command '$trimmed': never write or create files with shell redirection (`echo >`, `cat >`, `tee`, `touch`). Call the native `${AgentEngine.TOOL_PROPOSE_EDIT}(relativePath=..., proposedContent=..., explanation=...)` tool instead."
+            )
+        }
+
+        // 4. Deleting files via `rm`
+        if (SHELL_RM_PATTERN.containsMatchIn(trimmed)) {
+            return ShellCommandInterception(
+                recommendedTool = AgentEngine.TOOL_DELETE_FILE,
+                errorMessage = "Blocked shell command '$trimmed': never use `rm` via shell. Call the native `${AgentEngine.TOOL_DELETE_FILE}(relativePath=..., reason=...)` tool instead."
+            )
+        }
+
+        return null
+    }
+}
+
 /**
  * Callbacks bridging [AgentEngine]'s multi-step tool loop to [CoreViewModel]'s UI state
  * and human-in-the-loop permission gates.
@@ -192,7 +445,10 @@ class AgentEngine(
     private val executionRuntimeManager: ExecutionRuntimeManager,
     private val backgroundJobClient: BackgroundJobClient? = null,
     private val projectsRepository: ProjectsRepository? = null,
-    private val workspaceCheckpointManager: WorkspaceCheckpointManager? = null
+    private val workspaceCheckpointManager: WorkspaceCheckpointManager? = null,
+    private val gitHubApiClient: GitHubApiClient? = null,
+    private val baselineFilesDir: File? = null,
+    private val issueDao: IssueDao? = null
 ) {
 
     suspend fun runAgentTurn(
@@ -211,13 +467,19 @@ class AgentEngine(
         activeFilePath: String? = null,
         workspaceFilesPreview: List<String>? = null,
         executionBackend: String? = null,
-        allowRawShellCommand: Boolean? = null
+        allowRawShellCommand: Boolean? = null,
+        remoteSlug: String? = null,
+        branch: String? = null
     ): AgentRunResult {
         val workingContents = conversationHistory.toMutableList()
-        val effectiveAllowRawShell = allowRawShellCommand ?: runCatching {
+        val latestUserPrompt = ToolIntentRouter.extractLatestUserPrompt(conversationHistory)
+        val detectedIntent = ToolIntentRouter.classify(latestUserPrompt)
+        val userRequestedShell = ToolIntentRouter.requestsRawShellExecution(latestUserPrompt)
+        val termuxReady = allowRawShellCommand ?: runCatching {
             executionRuntimeManager.isTermuxInstalled() &&
                 executionRuntimeManager.hasTermuxRunCommandPermission()
         }.getOrDefault(false)
+        val effectiveAllowRawShell = termuxReady && (allowRawShellCommand == true || userRequestedShell)
         val topWorkspaceFiles = (workspaceFilesPreview ?: collectTopWorkspaceFiles(workspacePath))
             .take(MAX_PROMPT_WORKSPACE_FILES)
         val effectiveBackend = executionBackend?.takeIf { it.isNotBlank() }
@@ -225,13 +487,16 @@ class AgentEngine(
                 workspacePath = workspacePath,
                 activeFilePath = activeFilePath,
                 projectTemplate = projectTemplate,
-                termuxReady = effectiveAllowRawShell
+                termuxReady = termuxReady
             )
         var currentWorkspaceName = workspaceName
 
-        val tools = listOf(
-            GeminiTool(functionDeclarations = declaredTools(includeRunCommand = effectiveAllowRawShell))
+        val turnTools = declaredTools(
+            includeRunCommand = effectiveAllowRawShell,
+            intent = detectedIntent
         )
+        val hasRawShellInTurn = turnTools.any { it.name == TOOL_RUN_COMMAND }
+        val tools = listOf(GeminiTool(functionDeclarations = turnTools))
         val systemInstruction = GeminiContent(
             parts = listOf(
                 GeminiPart(
@@ -242,7 +507,7 @@ class AgentEngine(
                         topWorkspaceFiles = topWorkspaceFiles,
                         activeFilePath = activeFilePath,
                         executionBackend = effectiveBackend,
-                        hasRawShellTool = effectiveAllowRawShell
+                        hasRawShellTool = hasRawShellInTurn
                     )
                 )
             )
@@ -396,7 +661,9 @@ class AgentEngine(
                         sessionAllowedCommands = sessionAllowedCommands,
                         inspectedPaths = inspectedPaths,
                         callbacks = callbacks,
-                        onWorkspaceNameUpdated = { updated -> currentWorkspaceName = updated }
+                        onWorkspaceNameUpdated = { updated -> currentWorkspaceName = updated },
+                        remoteSlug = remoteSlug,
+                        branch = branch
                     )
                     responseParts += GeminiPart(
                         functionResponse = GeminiFunctionResponse(
@@ -440,7 +707,9 @@ class AgentEngine(
         sessionAllowedCommands: MutableSet<String>,
         inspectedPaths: MutableSet<String>,
         callbacks: AgentGateCallbacks,
-        onWorkspaceNameUpdated: (String) -> Unit = {}
+        onWorkspaceNameUpdated: (String) -> Unit = {},
+        remoteSlug: String? = null,
+        branch: String? = null
     ): JsonObject {
         if (call.name == TOOL_DISPATCH_BACKGROUND_JOB) {
             return handleDispatchBackgroundJob(
@@ -467,6 +736,34 @@ class AgentEngine(
                 callbacks = callbacks
             )
         }
+        if (call.name == TOOL_GET_BUILD_LOGS) {
+            return handleGetBuildLogs(
+                args = call.args,
+                remoteSlug = remoteSlug,
+                inspectedPaths = inspectedPaths,
+                callbacks = callbacks
+            )
+        }
+        if (call.name == TOOL_MANAGE_ISSUES) {
+            return handleManageIssues(
+                args = call.args,
+                projectId = projectId,
+                permissionMode = permissionMode,
+                inspectedPaths = inspectedPaths,
+                callbacks = callbacks
+            )
+        }
+        if (call.name == TOOL_TRIGGER_APK_BUILD) {
+            return handleTriggerApkBuild(
+                args = call.args,
+                workspaceName = workspaceName,
+                remoteSlug = remoteSlug,
+                defaultBranch = branch,
+                permissionMode = permissionMode,
+                sessionAllowedCommands = sessionAllowedCommands,
+                callbacks = callbacks
+            )
+        }
 
         if (workspacePath.isNullOrBlank()) {
             return buildJsonObject {
@@ -488,10 +785,56 @@ class AgentEngine(
                 inspectedPaths = inspectedPaths,
                 callbacks = callbacks
             )
+            TOOL_GET_FILE_SYMBOLS -> handleGetFileSymbols(
+                args = call.args,
+                workspacePath = workspacePath,
+                activeFilePath = activeFilePath,
+                inspectedPaths = inspectedPaths,
+                callbacks = callbacks
+            )
             TOOL_SEARCH_FILES -> handleSearchFiles(
                 args = call.args,
                 workspacePath = workspacePath,
                 inspectedPaths = inspectedPaths,
+                callbacks = callbacks
+            )
+            TOOL_REPLACE_IN_WORKSPACE -> handleReplaceInWorkspace(
+                args = call.args,
+                workspacePath = workspacePath,
+                permissionMode = permissionMode,
+                callbacks = callbacks
+            )
+            TOOL_GIT_STATUS -> handleGitStatus(
+                projectId = projectId,
+                workspacePath = workspacePath,
+                inspectedPaths = inspectedPaths,
+                callbacks = callbacks
+            )
+            TOOL_GIT_DIFF -> handleGitDiff(
+                args = call.args,
+                projectId = projectId,
+                workspacePath = workspacePath,
+                inspectedPaths = inspectedPaths,
+                callbacks = callbacks
+            )
+            TOOL_GIT_COMMIT_AND_PUSH -> handleGitCommitAndPush(
+                args = call.args,
+                projectId = projectId,
+                workspaceName = workspaceName,
+                workspacePath = workspacePath,
+                remoteSlug = remoteSlug,
+                defaultBranch = branch,
+                permissionMode = permissionMode,
+                sessionAllowedCommands = sessionAllowedCommands,
+                callbacks = callbacks
+            )
+            TOOL_START_WEB_PREVIEW -> handleStartWebPreview(
+                args = call.args,
+                workspaceName = workspaceName,
+                workspacePath = workspacePath,
+                activeFilePath = activeFilePath,
+                permissionMode = permissionMode,
+                sessionAllowedCommands = sessionAllowedCommands,
                 callbacks = callbacks
             )
             TOOL_PROPOSE_EDIT -> handleProposeEdit(
@@ -1756,6 +2099,1603 @@ class AgentEngine(
         return ordered.toList()
     }
 
+    private suspend fun handleGetFileSymbols(
+        args: JsonObject,
+        workspacePath: String,
+        activeFilePath: String?,
+        inspectedPaths: MutableSet<String>,
+        callbacks: AgentGateCallbacks
+    ): JsonObject {
+        val rawPath = args["path"]?.jsonPrimitive?.contentOrNull?.trim()
+            ?.takeIf { it.isNotEmpty() }
+            ?: args["relativePath"]?.jsonPrimitive?.contentOrNull?.trim()
+                ?.takeIf { it.isNotEmpty() }
+            ?: activeFilePath?.trim()?.takeIf { it.isNotEmpty() }
+        if (rawPath.isNullOrBlank()) {
+            return buildJsonObject {
+                put("status", "error")
+                put("error", "path is required.")
+            }
+        }
+
+        val normalizedPath = rawPath.replace('\\', '/').trimStart('/')
+        return suspendRunCatching {
+            when (val load = workspaceFileManager.readEditorFileSafe(workspacePath, normalizedPath)) {
+                is EditorFileLoadResult.Success -> {
+                    val symbols = CodeDiagnosticsEngine.extractSymbols(normalizedPath, load.text)
+                    val totalLines = if (load.text.isEmpty()) 0 else load.text.count { it == '\n' } + 1
+                    val language = EditorLanguage.fromPath(normalizedPath).displayName
+                    inspectedPaths += "symbols:$normalizedPath"
+                    callbacks.onReadActivity(inspectedPaths.toList())
+                    callbacks.onTraceStepAdded(
+                        AgentTraceStep.FileOperation(
+                            actionLabel = "Inspected symbols",
+                            path = "$normalizedPath (${symbols.size} symbol(s))",
+                            success = true
+                        )
+                    )
+                    val capped = symbols.take(MAX_SYMBOLS_RETURNED)
+                    buildJsonObject {
+                        put("status", "ok")
+                        put("path", normalizedPath)
+                        put("language", language)
+                        put("totalLines", totalLines)
+                        put("symbolCount", symbols.size)
+                        put("truncated", symbols.size > capped.size)
+                        put(
+                            "symbols",
+                            JsonArray(
+                                capped.map { sym ->
+                                    buildJsonObject {
+                                        put("name", sym.name)
+                                        put("kind", sym.kind)
+                                        put("line", sym.line)
+                                    }
+                                }
+                            )
+                        )
+                    }
+                }
+                is EditorFileLoadResult.BinaryOrInvalidUtf8 -> buildJsonObject {
+                    put("status", "error")
+                    put("error", "File '$normalizedPath' is binary or invalid UTF-8 and cannot be parsed for symbols.")
+                }
+                is EditorFileLoadResult.TooLarge -> buildJsonObject {
+                    put("status", "error")
+                    put("error", "File '$normalizedPath' is too large (${load.sizeBytes} bytes) to parse safely.")
+                }
+                is EditorFileLoadResult.Error -> buildJsonObject {
+                    put("status", "error")
+                    put("error", load.message)
+                }
+            }
+        }.getOrElse { err ->
+            buildJsonObject {
+                put("status", "error")
+                put("error", err.message ?: "Unable to extract symbols for '$normalizedPath'.")
+            }
+        }
+    }
+
+    private suspend fun handleReplaceInWorkspace(
+        args: JsonObject,
+        workspacePath: String,
+        permissionMode: CorePermissionMode,
+        callbacks: AgentGateCallbacks
+    ): JsonObject {
+        val query = args["query"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+        val replacement = args["replacement"]?.jsonPrimitive?.contentOrNull
+        val isRegex = args["is_regex"]?.jsonPrimitive?.booleanOrNull
+            ?: args["use_regex"]?.jsonPrimitive?.booleanOrNull
+            ?: false
+        val caseSensitive = args["case_sensitive"]?.jsonPrimitive?.booleanOrNull ?: false
+        val subDir = args["sub_dir"]?.jsonPrimitive?.contentOrNull?.trim()
+            ?.takeIf { it.isNotEmpty() }
+            ?: args["subDirectory"]?.jsonPrimitive?.contentOrNull?.trim()
+                ?.takeIf { it.isNotEmpty() }
+        val explanation = args["explanation"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+
+        if (query.isEmpty()) {
+            return buildJsonObject {
+                put("status", "error")
+                put("error", "query is required.")
+            }
+        }
+        if (replacement == null) {
+            return buildJsonObject {
+                put("status", "error")
+                put("error", "replacement is required.")
+            }
+        }
+        if (permissionMode == CorePermissionMode.PLAN_READ_ONLY) {
+            return buildJsonObject {
+                put("status", "blocked")
+                put("query", query)
+                put("reason", "Plan / Read-Only mode prohibits workspace replacements.")
+            }
+        }
+
+        // Validate confinement, regex syntax, and build preview before asking for Write approval
+        val preview = WorkspaceSearchEngine.search(
+            workspacePath = workspacePath,
+            query = query,
+            isRegex = isRegex,
+            caseSensitive = caseSensitive,
+            subDirectory = subDir,
+            maxMatches = MAX_REPLACE_PREVIEW_MATCHES,
+            workspaceFileManager = workspaceFileManager
+        )
+        if (preview.error != null) {
+            return buildJsonObject {
+                put("status", "error")
+                put("error", preview.error)
+            }
+        }
+        if (preview.matches.isEmpty()) {
+            return buildJsonObject {
+                put("status", "no_op")
+                put("query", query)
+                put("filesModifiedCount", 0)
+                put("totalReplacements", 0)
+                put("filesModified", JsonArray(emptyList()))
+                put("message", "No matches found for '$query'${subDir?.let { " in '$it'" }.orEmpty()}.")
+            }
+        }
+
+        val regex = runCatching {
+            val options = if (caseSensitive) emptySet() else setOf(RegexOption.IGNORE_CASE)
+            if (isRegex) Regex(query, options) else Regex(Regex.escape(query), options)
+        }.getOrElse { err ->
+            return buildJsonObject {
+                put("status", "error")
+                put("error", "Invalid pattern: ${err.message}")
+            }
+        }
+        val effectiveReplacement = if (isRegex) replacement else Regex.escapeReplacement(replacement)
+
+        val affectedFiles = preview.matches.map { it.relativePath }.distinct()
+        val previewSlice = preview.matches.take(20)
+        val beforeLines = mutableListOf<String>()
+        val proposedLines = mutableListOf<String>()
+        val unifiedLines = mutableListOf<DiffLine>()
+        for (match in previewSlice) {
+            val replacedSnippet = runCatching {
+                regex.replace(match.lineText, effectiveReplacement)
+            }.getOrElse { err ->
+                return buildJsonObject {
+                    put("status", "error")
+                    put("error", "Invalid replacement pattern: ${err.message}")
+                }
+            }
+            val beforeEntry = "${match.relativePath}:${match.lineNumber}  ${match.lineText}"
+            val afterEntry = "${match.relativePath}:${match.lineNumber}  $replacedSnippet"
+            beforeLines += beforeEntry
+            proposedLines += afterEntry
+            unifiedLines += DiffLine(
+                kind = DiffLineKind.REMOVED,
+                text = beforeEntry,
+                oldLineNumber = match.lineNumber,
+                newLineNumber = null
+            )
+            unifiedLines += DiffLine(
+                kind = DiffLineKind.ADDED,
+                text = afterEntry,
+                oldLineNumber = null,
+                newLineNumber = match.lineNumber
+            )
+        }
+
+        val scopeLabel = subDir ?: "."
+        val gateId = "write_replace_${System.nanoTime()}"
+        val summaryText = explanation.ifBlank {
+            "Replace '$query' -> '$replacement' across ${affectedFiles.size} file(s)"
+        }
+        val writeApproval = WriteApprovalData(
+            id = gateId,
+            filePath = scopeLabel,
+            fileName = "${affectedFiles.size} file(s)",
+            shortSummary = summaryText,
+            hunkLabel = "${preview.matches.size}${if (preview.truncated) "+" else ""} match(es) in ${affectedFiles.size} file(s)",
+            beforeLines = beforeLines,
+            proposedLines = proposedLines,
+            unifiedLines = unifiedLines,
+            originalContent = beforeLines.joinToString("\n"),
+            proposedContent = proposedLines.joinToString("\n"),
+            originalFileExisted = true,
+            explanation = summaryText,
+            status = WriteGateStatus.PENDING
+        )
+
+        val approved = if (permissionMode == CorePermissionMode.AUTO_EDIT) {
+            true
+        } else {
+            callbacks.awaitWriteApproval(writeApproval) is WriteGateDecision.Accept
+        }
+        if (!approved) {
+            callbacks.onTraceStepAdded(
+                AgentTraceStep.FileOperation(
+                    actionLabel = "Workspace replace",
+                    path = "$scopeLabel (rejected)",
+                    success = false
+                )
+            )
+            callbacks.onWriteResolved(
+                gateId,
+                WriteGateStatus.REJECTED,
+                null,
+                "Rejected workspace replacement for '$query'."
+            )
+            return buildJsonObject {
+                put("status", "rejected")
+                put("query", query)
+            }
+        }
+
+        return suspendRunCatching {
+            callbacks.onBeforeWorkspaceWrite(
+                relativePaths = affectedFiles,
+                label = "Replace '$query' -> '$replacement'"
+            )
+            val result = WorkspaceSearchEngine.replaceAllInWorkspace(
+                workspacePath = workspacePath,
+                query = query,
+                replacement = replacement,
+                isRegex = isRegex,
+                caseSensitive = caseSensitive,
+                subDirectory = subDir,
+                workspaceFileManager = workspaceFileManager
+            )
+            if (result.error != null) {
+                callbacks.onTraceStepAdded(
+                    AgentTraceStep.FileOperation(
+                        actionLabel = "Workspace replace",
+                        path = scopeLabel,
+                        success = false
+                    )
+                )
+                if (permissionMode == CorePermissionMode.AUTO_EDIT) {
+                    callbacks.onWriteAutoApplied(
+                        writeApproval.copy(
+                            status = WriteGateStatus.CONFLICT,
+                            conflictMessage = result.error,
+                            isExpandedInline = true
+                        ),
+                        result.error
+                    )
+                } else {
+                    callbacks.onWriteResolved(gateId, WriteGateStatus.CONFLICT, null, result.error)
+                }
+                return@suspendRunCatching buildJsonObject {
+                    put("status", "error")
+                    put("error", result.error)
+                }
+            }
+
+            for (modifiedPath in result.filesModified) {
+                callbacks.onWorkspaceFilePatched(modifiedPath)
+            }
+
+            val doneMsg = "Replaced ${result.totalReplacements} occurrence(s) across ${result.filesModified.size} file(s)."
+            callbacks.onTraceStepAdded(
+                AgentTraceStep.FileOperation(
+                    actionLabel = "Workspace replace",
+                    path = "${result.filesModified.size} file(s), ${result.totalReplacements} hit(s)",
+                    success = true
+                )
+            )
+            if (permissionMode == CorePermissionMode.AUTO_EDIT) {
+                callbacks.onWriteAutoApplied(
+                    writeApproval.copy(status = WriteGateStatus.ACCEPTED),
+                    doneMsg
+                )
+            } else {
+                callbacks.onWriteResolved(gateId, WriteGateStatus.ACCEPTED, null, doneMsg)
+            }
+
+            val cappedModified = result.filesModified.take(100)
+            buildJsonObject {
+                put("status", "applied")
+                put("query", query)
+                put("replacement", replacement)
+                put("isRegex", isRegex)
+                put("totalReplacements", result.totalReplacements)
+                put("filesModifiedCount", result.filesModified.size)
+                put("truncated", result.filesModified.size > cappedModified.size)
+                put("filesModified", JsonArray(cappedModified.map { JsonPrimitive(it) }))
+            }
+        }.getOrElse { err ->
+            val errMsg = err.message ?: "Workspace replacement failed."
+            buildJsonObject {
+                put("status", "error")
+                put("error", errMsg)
+            }
+        }
+    }
+
+    private suspend fun handleGitStatus(
+        projectId: String?,
+        workspacePath: String,
+        inspectedPaths: MutableSet<String>,
+        callbacks: AgentGateCallbacks
+    ): JsonObject {
+        return suspendRunCatching {
+            val filesDir = resolveBaselineFilesDir()
+            val baselineMap = if (!projectId.isNullOrBlank() && filesDir != null) {
+                GitSyncBaselineStore.loadBaselineMap(filesDir, projectId)
+            } else {
+                null
+            }
+            val headSha = if (!projectId.isNullOrBlank() && filesDir != null) {
+                GitSyncBaselineStore.loadHeadSha(filesDir, projectId)
+            } else {
+                null
+            }
+            val currentFiles = collectCurrentWorkspaceTextMap(workspacePath)
+            val changes = GitSyncBaselineStore.computeWorkingTreeChanges(
+                baselineFiles = baselineMap,
+                currentFiles = currentFiles
+            )
+
+            val added = changes.filter { it.kind == WorkingTreeChangeKind.ADDED }.map { it.relativePath }
+            val modified = changes.filter { it.kind == WorkingTreeChangeKind.MODIFIED }.map { it.relativePath }
+            val deleted = changes.filter { it.kind == WorkingTreeChangeKind.DELETED }.map { it.relativePath }
+
+            inspectedPaths += "git:status"
+            callbacks.onReadActivity(inspectedPaths.toList())
+            callbacks.onTraceStepAdded(
+                AgentTraceStep.FileOperation(
+                    actionLabel = "Checked Git status",
+                    path = "${changes.size} change(s)",
+                    success = true
+                )
+            )
+
+            buildJsonObject {
+                put("status", "ok")
+                put("hasBaseline", baselineMap != null)
+                if (!headSha.isNullOrBlank()) {
+                    put("headSha", headSha.take(12))
+                }
+                put("isClean", changes.isEmpty())
+                put("totalChanges", changes.size)
+                put("added", JsonArray(added.take(MAX_GIT_STATUS_ENTRIES).map { JsonPrimitive(it) }))
+                put("modified", JsonArray(modified.take(MAX_GIT_STATUS_ENTRIES).map { JsonPrimitive(it) }))
+                put("deleted", JsonArray(deleted.take(MAX_GIT_STATUS_ENTRIES).map { JsonPrimitive(it) }))
+                put(
+                    "truncated",
+                    added.size > MAX_GIT_STATUS_ENTRIES ||
+                        modified.size > MAX_GIT_STATUS_ENTRIES ||
+                        deleted.size > MAX_GIT_STATUS_ENTRIES
+                )
+            }
+        }.getOrElse { err ->
+            buildJsonObject {
+                put("status", "error")
+                put("error", err.message ?: "Unable to compute Git working-tree status.")
+            }
+        }
+    }
+
+    private suspend fun handleGitDiff(
+        args: JsonObject,
+        projectId: String?,
+        workspacePath: String,
+        inspectedPaths: MutableSet<String>,
+        callbacks: AgentGateCallbacks
+    ): JsonObject {
+        val rawPath = args["path"]?.jsonPrimitive?.contentOrNull?.trim()
+            ?.takeIf { it.isNotEmpty() }
+            ?: args["relativePath"]?.jsonPrimitive?.contentOrNull?.trim()
+                ?.takeIf { it.isNotEmpty() }
+
+        return suspendRunCatching {
+            val filesDir = resolveBaselineFilesDir()
+            val baselineMap = if (!projectId.isNullOrBlank() && filesDir != null) {
+                GitSyncBaselineStore.loadBaselineMap(filesDir, projectId)
+            } else {
+                null
+            }
+
+            val changes: List<WorkingTreeFileChange> = if (rawPath != null) {
+                val normalizedPath = rawPath.replace('\\', '/').trimStart('/')
+                // Validate confinement before inspecting file or baseline
+                workspaceFileManager.resolveConfinedFile(workspacePath, normalizedPath)
+                val baseText = baselineMap?.get(normalizedPath)
+                val currentText = when (val load = workspaceFileManager.readEditorFileSafe(workspacePath, normalizedPath)) {
+                    is EditorFileLoadResult.Success -> load.text
+                    else -> null
+                }
+                when {
+                    baseText == null && currentText == null -> {
+                        return@suspendRunCatching buildJsonObject {
+                            put("status", "error")
+                            put("error", "File '$normalizedPath' was not found in the workspace or Git baseline.")
+                        }
+                    }
+                    baseText == null && currentText != null -> listOf(
+                        WorkingTreeFileChange(normalizedPath, WorkingTreeChangeKind.ADDED, "", currentText)
+                    )
+                    baseText != null && currentText == null -> listOf(
+                        WorkingTreeFileChange(normalizedPath, WorkingTreeChangeKind.DELETED, baseText, "")
+                    )
+                    baseText != null && currentText != null && baseText != currentText -> listOf(
+                        WorkingTreeFileChange(normalizedPath, WorkingTreeChangeKind.MODIFIED, baseText, currentText)
+                    )
+                    else -> emptyList()
+                }
+            } else {
+                val currentFiles = collectCurrentWorkspaceTextMap(workspacePath)
+                GitSyncBaselineStore.computeWorkingTreeChanges(
+                    baselineFiles = baselineMap,
+                    currentFiles = currentFiles
+                )
+            }
+
+            val targetLabel = rawPath ?: "workspace"
+            inspectedPaths += "git:diff:$targetLabel"
+            callbacks.onReadActivity(inspectedPaths.toList())
+            callbacks.onTraceStepAdded(
+                AgentTraceStep.FileOperation(
+                    actionLabel = "Inspected Git diff",
+                    path = "$targetLabel (${changes.size} file(s))",
+                    success = true
+                )
+            )
+
+            if (changes.isEmpty()) {
+                return@suspendRunCatching buildJsonObject {
+                    put("status", "ok")
+                    put("hasBaseline", baselineMap != null)
+                    put("filesChanged", 0)
+                    put("addedLines", 0)
+                    put("removedLines", 0)
+                    put("truncated", false)
+                    put("files", JsonArray(emptyList()))
+                    put("diff", "")
+                }
+            }
+
+            var totalAdded = 0
+            var totalRemoved = 0
+            val diffBuilder = StringBuilder()
+            val fileSummaries = mutableListOf<JsonObject>()
+
+            for (change in changes.take(MAX_GIT_DIFF_FILES)) {
+                val diffResult = UnifiedDiffEngine.generateDiff(
+                    beforeContent = change.beforeText,
+                    proposedContent = change.afterText,
+                    contextLines = 3
+                )
+                totalAdded += diffResult.addedCount
+                totalRemoved += diffResult.removedCount
+                fileSummaries += buildJsonObject {
+                    put("path", change.relativePath)
+                    put("change", change.kind.name)
+                    put("addedLines", diffResult.addedCount)
+                    put("removedLines", diffResult.removedCount)
+                }
+                if (diffBuilder.isNotEmpty()) diffBuilder.append('\n')
+                diffBuilder.append(formatUnifiedDiffForFile(change, diffResult))
+            }
+
+            val truncatedDiff = CoreContextBudget.truncate(
+                rawText = diffBuilder.toString(),
+                maxLines = MAX_GIT_DIFF_LINES,
+                maxChars = MAX_GIT_DIFF_CHARS,
+                unitLabel = "diff lines"
+            )
+            val wasTruncated = truncatedDiff.wasTruncated || changes.size > MAX_GIT_DIFF_FILES
+
+            buildJsonObject {
+                put("status", "ok")
+                put("hasBaseline", baselineMap != null)
+                put("filesChanged", changes.size)
+                put("addedLines", totalAdded)
+                put("removedLines", totalRemoved)
+                put("truncated", wasTruncated)
+                put("files", JsonArray(fileSummaries))
+                put("diff", truncatedDiff.content)
+            }
+        }.getOrElse { err ->
+            buildJsonObject {
+                put("status", "error")
+                put("error", err.message ?: "Unable to compute Git diff.")
+            }
+        }
+    }
+
+    private suspend fun handleGetBuildLogs(
+        args: JsonObject,
+        remoteSlug: String?,
+        inspectedPaths: MutableSet<String>,
+        callbacks: AgentGateCallbacks
+    ): JsonObject {
+        val client = gitHubApiClient
+        if (client == null) {
+            return buildJsonObject {
+                put("status", "error")
+                put("error", "GitHub API client is not configured for this session.")
+            }
+        }
+        val parsedSlug = parseGitHubSlug(remoteSlug)
+        if (parsedSlug == null) {
+            return buildJsonObject {
+                put("status", "error")
+                put("error", "No GitHub repository is linked to this workspace. Link a GitHub repo in Projects or Tools to inspect GitHub Actions build logs.")
+            }
+        }
+        val (owner, repo) = parsedSlug
+        val requestedRunId = args["run_id"]?.jsonPrimitive?.longOrNull
+            ?: args["runId"]?.jsonPrimitive?.longOrNull
+
+        return suspendRunCatching {
+            val targetRun = if (requestedRunId != null) {
+                client.getWorkflowRun(owner, repo, requestedRunId).getOrElse { err ->
+                    return@suspendRunCatching buildJsonObject {
+                        put("status", "error")
+                        put("error", scrubSensitiveTokens(err.message ?: "Unable to fetch workflow run #$requestedRunId."))
+                    }
+                }
+            } else {
+                val runs = client.listWorkflowRuns(owner, repo, perPage = 5).getOrElse { err ->
+                    return@suspendRunCatching buildJsonObject {
+                        put("status", "error")
+                        put("error", scrubSensitiveTokens(err.message ?: "Unable to list GitHub Actions workflow runs."))
+                    }
+                }
+                runs.firstOrNull() ?: return@suspendRunCatching buildJsonObject {
+                    put("status", "no_runs")
+                    put("repository", "$owner/$repo")
+                    put("message", "No GitHub Actions workflow runs found for $owner/$repo.")
+                }
+            }
+
+            val jobs = client.listRunJobs(owner, repo, targetRun.id).getOrDefault(emptyList())
+            val failedJobs = jobs.filter { job ->
+                val conclusion = job.conclusion?.lowercase(Locale.US)
+                conclusion == "failure" || conclusion == "timed_out" || conclusion == "cancelled" ||
+                    job.steps.any { it.conclusion.equals("failure", ignoreCase = true) }
+            }
+
+            val jobsToInspect = when {
+                failedJobs.isNotEmpty() -> failedJobs.take(2)
+                else -> jobs.take(1)
+            }
+
+            val logSections = mutableListOf<String>()
+            for (job in jobsToInspect) {
+                val rawLog = client.fetchJobLogs(owner, repo, job.id).getOrNull()
+                if (!rawLog.isNullOrBlank()) {
+                    val excerpt = extractBuildLogExcerpt(rawLog)
+                    if (excerpt.isNotBlank()) {
+                        logSections += "=== Job: ${job.name} (${job.conclusion ?: job.status}) ===\n$excerpt"
+                    }
+                }
+            }
+
+            val combinedLogs = scrubSensitiveTokens(logSections.joinToString("\n\n"))
+            val truncatedLogs = CoreContextBudget.truncate(
+                rawText = combinedLogs,
+                maxLines = MAX_BUILD_LOG_LINES,
+                maxChars = MAX_BUILD_LOG_CHARS,
+                unitLabel = "log lines"
+            )
+
+            inspectedPaths += "ci:run#${targetRun.runNumber}"
+            callbacks.onReadActivity(inspectedPaths.toList())
+            callbacks.onTraceStepAdded(
+                AgentTraceStep.FileOperation(
+                    actionLabel = "Fetched build logs",
+                    path = "${targetRun.name} #${targetRun.runNumber} (${targetRun.conclusion ?: targetRun.status})",
+                    success = true
+                )
+            )
+
+            buildJsonObject {
+                put("status", "ok")
+                put("repository", "$owner/$repo")
+                put("runId", targetRun.id)
+                put("runNumber", targetRun.runNumber)
+                put("workflowName", targetRun.name)
+                put("branch", targetRun.headBranch)
+                put("runStatus", targetRun.status)
+                put("conclusion", targetRun.conclusion ?: "pending")
+                put("htmlUrl", targetRun.htmlUrl)
+                put("totalJobs", jobs.size)
+                put(
+                    "failedJobs",
+                    JsonArray(
+                        failedJobs.map { job ->
+                            buildJsonObject {
+                                put("jobId", job.id)
+                                put("name", job.name)
+                                put("status", job.status)
+                                put("conclusion", job.conclusion ?: "unknown")
+                                put(
+                                    "failedSteps",
+                                    JsonArray(
+                                        job.steps
+                                            .filter { it.conclusion.equals("failure", ignoreCase = true) }
+                                            .map { JsonPrimitive(it.name) }
+                                    )
+                                )
+                            }
+                        }
+                    )
+                )
+                put("logExcerpt", truncatedLogs.content)
+                put("logTruncated", truncatedLogs.wasTruncated)
+            }
+        }.getOrElse { err ->
+            buildJsonObject {
+                put("status", "error")
+                put("error", scrubSensitiveTokens(err.message ?: "Unable to fetch GitHub Actions build logs."))
+            }
+        }
+    }
+
+    private suspend fun handleGitCommitAndPush(
+        args: JsonObject,
+        projectId: String?,
+        workspaceName: String,
+        workspacePath: String,
+        remoteSlug: String?,
+        defaultBranch: String?,
+        permissionMode: CorePermissionMode,
+        sessionAllowedCommands: MutableSet<String>,
+        callbacks: AgentGateCallbacks
+    ): JsonObject {
+        val message = args["message"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+        if (message.isEmpty()) {
+            return buildJsonObject {
+                put("status", "error")
+                put("error", "Commit message is required.")
+            }
+        }
+        if (permissionMode == CorePermissionMode.PLAN_READ_ONLY) {
+            return buildJsonObject {
+                put("status", "blocked")
+                put("reason", "Plan / Read-Only mode prohibits committing and pushing changes to GitHub.")
+            }
+        }
+        val client = gitHubApiClient
+        if (client == null) {
+            return buildJsonObject {
+                put("status", "error")
+                put("error", "GitHub client is unavailable in this session.")
+            }
+        }
+        val slugParts = parseGitHubSlug(remoteSlug)
+        if (slugParts == null) {
+            return buildJsonObject {
+                put("status", "error")
+                put("error", "This workspace is not linked to a GitHub repository (owner/repo).")
+            }
+        }
+        val (owner, repo) = slugParts
+        val targetBranch = defaultBranch?.trim()?.takeIf { it.isNotEmpty() } ?: "main"
+
+        val requestedFiles: List<String>? = runCatching {
+            args["files"]?.jsonArray
+                ?.mapNotNull { it.jsonPrimitive.contentOrNull?.trim()?.replace('\\', '/')?.trimStart('/') }
+                ?.filter { it.isNotEmpty() }
+                ?.distinct()
+                ?.takeIf { it.isNotEmpty() }
+        }.getOrNull()
+
+        return suspendRunCatching {
+            val filesDir = resolveBaselineFilesDir()
+            val baselineMap = if (!projectId.isNullOrBlank() && filesDir != null) {
+                GitSyncBaselineStore.loadBaselineMap(filesDir, projectId)
+            } else {
+                null
+            }
+
+            val changedBytes = linkedMapOf<String, ByteArray>()
+            val deletedPaths = linkedSetOf<String>()
+
+            if (requestedFiles != null) {
+                var totalBytes = 0L
+                for (path in requestedFiles) {
+                    val confined = workspaceFileManager.resolveConfinedFile(workspacePath, path)
+                    if (confined.exists() && confined.isFile) {
+                        val size = confined.length()
+                        require(size <= MAX_GIT_PUSH_FILE_BYTES) {
+                            "File '$path' exceeds the ${MAX_GIT_PUSH_FILE_BYTES / (1024 * 1024)} MB per-file push limit."
+                        }
+                        totalBytes += size
+                        require(totalBytes <= MAX_GIT_PUSH_TOTAL_BYTES) {
+                            "Total push payload exceeds the ${MAX_GIT_PUSH_TOTAL_BYTES / (1024 * 1024)} MB limit."
+                        }
+                        changedBytes[path] = withContext(Dispatchers.IO) { confined.readBytes() }
+                    } else if (baselineMap != null && path in baselineMap) {
+                        deletedPaths += path
+                    } else {
+                        return@suspendRunCatching buildJsonObject {
+                            put("status", "error")
+                            put("error", "Requested file '$path' does not exist in the workspace or Git baseline.")
+                        }
+                    }
+                }
+            } else {
+                val currentTextMap = collectCurrentWorkspaceTextMap(workspacePath)
+                val textChanges = GitSyncBaselineStore.computeWorkingTreeChanges(
+                    baselineFiles = baselineMap,
+                    currentFiles = currentTextMap
+                )
+                val changedCandidatePaths = linkedSetOf<String>()
+                for (change in textChanges) {
+                    when (change.kind) {
+                        WorkingTreeChangeKind.ADDED, WorkingTreeChangeKind.MODIFIED -> {
+                            changedCandidatePaths += change.relativePath
+                        }
+                        WorkingTreeChangeKind.DELETED -> {
+                            deletedPaths += change.relativePath
+                        }
+                    }
+                }
+
+                // Also detect non-text/binary files on disk that are not represented in the text baseline map
+                val tree = workspaceFileManager.listWorkspaceTree(workspacePath)
+                for (node in tree) {
+                    if (node.isDirectory) continue
+                    val normalizedKey = node.relativePath.replace('\\', '/').trimStart('/')
+                    if (isIgnoredWorkspacePath(normalizedKey)) continue
+                    if (normalizedKey !in currentTextMap && (baselineMap == null || normalizedKey !in baselineMap)) {
+                        changedCandidatePaths += normalizedKey
+                    }
+                }
+
+                var totalBytes = 0L
+                for (path in changedCandidatePaths.take(MAX_GIT_PUSH_FILES)) {
+                    val confined = workspaceFileManager.resolveConfinedFile(workspacePath, path)
+                    if (!confined.exists() || !confined.isFile) continue
+                    val size = confined.length()
+                    if (size > MAX_GIT_PUSH_FILE_BYTES) continue
+                    if (totalBytes + size > MAX_GIT_PUSH_TOTAL_BYTES) break
+                    changedBytes[path] = withContext(Dispatchers.IO) { confined.readBytes() }
+                    totalBytes += size
+                }
+            }
+
+            if (changedBytes.isEmpty() && deletedPaths.isEmpty()) {
+                return@suspendRunCatching buildJsonObject {
+                    put("status", "clean")
+                    put("repository", "$owner/$repo")
+                    put("branch", targetBranch)
+                    put("filesCommitted", 0)
+                    put("message", "No workspace changes detected against Git sync baseline.")
+                }
+            }
+
+            val totalChanges = changedBytes.size + deletedPaths.size
+            val commandLabel = "git_commit_and_push($owner/$repo@$targetBranch, $totalChanges file(s))"
+            val gateId = "exec_git_push_${System.nanoTime()}"
+            val sessionKey = "$TOOL_GIT_COMMIT_AND_PUSH:$owner/$repo:$targetBranch"
+            val executeCard = ExecuteApprovalData(
+                id = gateId,
+                command = commandLabel,
+                workingDirectoryLabel = "~/${workspaceName.replace(" ", "")}",
+                safetyNote = "Commits and pushes ${changedBytes.size} modified/added and ${deletedPaths.size} deleted file(s) to $owner/$repo ($targetBranch): \"$message\"",
+                status = ExecuteGateStatus.PENDING
+            )
+
+            val decision = if (sessionKey in sessionAllowedCommands) {
+                ExecuteGateDecision.ALLOW_FOR_SESSION
+            } else {
+                callbacks.awaitExecuteApproval(executeCard)
+            }
+
+            if (decision == ExecuteGateDecision.DENY) {
+                callbacks.onTraceStepAdded(AgentTraceStep.ExecutedCommand(cmd = commandLabel, success = false))
+                callbacks.onExecuteResolved(
+                    executeGateId = gateId,
+                    status = ExecuteGateStatus.DENIED,
+                    outputMessage = "GitHub commit and push denied by user."
+                )
+                return@suspendRunCatching buildJsonObject {
+                    put("status", "denied")
+                    put("executed", false)
+                    put("message", "User denied committing and pushing changes to GitHub.")
+                }
+            }
+
+            val commitResult = client.commitAndPushFiles(
+                owner = owner,
+                repo = repo,
+                branch = targetBranch,
+                message = message,
+                changedFiles = changedBytes,
+                deletedFiles = deletedPaths
+            ).getOrThrow()
+
+            if (!projectId.isNullOrBlank() && filesDir != null) {
+                GitSyncBaselineStore.recordWorkspaceBaseline(
+                    filesDir = filesDir,
+                    projectId = projectId,
+                    workspacePath = workspacePath,
+                    workspaceFileManager = workspaceFileManager,
+                    headSha = commitResult.commitSha
+                )
+            }
+
+            if (decision == ExecuteGateDecision.ALLOW_FOR_SESSION) {
+                sessionAllowedCommands += sessionKey
+            }
+            val successStatus = if (decision == ExecuteGateDecision.ALLOW_FOR_SESSION) {
+                ExecuteGateStatus.ALLOWED_FOR_SESSION
+            } else {
+                ExecuteGateStatus.RAN_ONCE
+            }
+            val shortSha = commitResult.commitSha.take(12)
+            val summary = "Pushed ${commitResult.filesCommitted} file(s) to $owner/$repo@$targetBranch ($shortSha)."
+            callbacks.onTraceStepAdded(AgentTraceStep.ExecutedCommand(cmd = commandLabel, success = true))
+            callbacks.onExecuteResolved(
+                executeGateId = gateId,
+                status = successStatus,
+                outputMessage = summary
+            )
+
+            buildJsonObject {
+                put("status", "pushed")
+                put("executed", true)
+                put("repository", "$owner/$repo")
+                put("branch", targetBranch)
+                put("commitSha", commitResult.commitSha)
+                put("shortSha", shortSha)
+                put("filesCommitted", commitResult.filesCommitted)
+                put("changedCount", changedBytes.size)
+                put("deletedCount", deletedPaths.size)
+                put("message", message)
+            }
+        }.getOrElse { err ->
+            val sanitized = scrubSensitiveTokens(err.message ?: "Failed to commit and push changes to GitHub.")
+            callbacks.onTraceStepAdded(
+                AgentTraceStep.ExecutedCommand(cmd = "git_commit_and_push($owner/$repo@$targetBranch)", success = false)
+            )
+            buildJsonObject {
+                put("status", "error")
+                put("error", sanitized)
+            }
+        }
+    }
+
+    private suspend fun handleManageIssues(
+        args: JsonObject,
+        projectId: String?,
+        permissionMode: CorePermissionMode,
+        inspectedPaths: MutableSet<String>,
+        callbacks: AgentGateCallbacks
+    ): JsonObject {
+        val dao = issueDao
+        if (dao == null || projectId.isNullOrBlank()) {
+            return buildJsonObject {
+                put("status", "error")
+                put("error", "Project issue tracker is unavailable in this session.")
+            }
+        }
+
+        val action = args["action"]?.jsonPrimitive?.contentOrNull?.trim()?.lowercase(Locale.ROOT).orEmpty()
+        if (action.isEmpty()) {
+            return buildJsonObject {
+                put("status", "error")
+                put("error", "action is required (list, create, update_status, or delete).")
+            }
+        }
+
+        return suspendRunCatching {
+            val currentIssues = dao.observeByProject(projectId).first()
+            when (action) {
+                "list" -> {
+                    inspectedPaths += "issues:list (${currentIssues.size})"
+                    callbacks.onReadActivity(inspectedPaths.toList())
+                    callbacks.onTraceStepAdded(
+                        AgentTraceStep.FileOperation(
+                            actionLabel = "Listed project issues",
+                            path = "${currentIssues.size} issue(s)",
+                            success = true
+                        )
+                    )
+                    val openCount = currentIssues.count { !it.isDone }
+                    val closedCount = currentIssues.size - openCount
+                    buildJsonObject {
+                        put("status", "ok")
+                        put("action", "list")
+                        put("projectId", projectId)
+                        put("total", currentIssues.size)
+                        put("openCount", openCount)
+                        put("closedCount", closedCount)
+                        put(
+                            "issues",
+                            JsonArray(
+                                currentIssues.mapIndexed { idx, issue ->
+                                    val numericId = issue.id.toLongOrNull() ?: (idx + 1).toLong()
+                                    buildJsonObject {
+                                        put("id", numericId)
+                                        put("entityId", issue.id)
+                                        put("index", idx + 1)
+                                        put("title", issue.title)
+                                        put("status", if (issue.isDone) "closed" else "open")
+                                        put("isDone", issue.isDone)
+                                        if (!issue.filePath.isNullOrBlank()) {
+                                            put("filePath", issue.filePath)
+                                        }
+                                        if (issue.lineNumber != null) {
+                                            put("lineNumber", issue.lineNumber)
+                                        }
+                                        put("updatedAt", issue.updatedAt)
+                                    }
+                                }
+                            )
+                        )
+                    }
+                }
+
+                "create" -> {
+                    if (permissionMode == CorePermissionMode.PLAN_READ_ONLY) {
+                        return@suspendRunCatching buildJsonObject {
+                            put("status", "blocked")
+                            put("action", "create")
+                            put("reason", "Plan / Read-Only mode prohibits creating project issues.")
+                        }
+                    }
+                    val title = args["title"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                    if (title.isEmpty()) {
+                        return@suspendRunCatching buildJsonObject {
+                            put("status", "error")
+                            put("error", "title is required when action is 'create'.")
+                        }
+                    }
+                    val statusArg = args["status"]?.jsonPrimitive?.contentOrNull?.trim()?.lowercase(Locale.ROOT)
+                    val isDone = statusArg != null && statusArg in CLOSED_ISSUE_STATUSES
+                    val filePath = args["file_path"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
+                    val lineNumber = args["line_number"]?.jsonPrimitive?.intOrNull
+                    val milestone = args["milestone"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
+
+                    val gateId = "write_issue_create_${System.nanoTime()}"
+                    val statusLabel = if (isDone) "closed" else "open"
+                    val writeApproval = WriteApprovalData(
+                        id = gateId,
+                        filePath = "issues/new",
+                        fileName = "Issues",
+                        shortSummary = "Create issue: $title",
+                        hunkLabel = "Create issue ($statusLabel)",
+                        beforeLines = emptyList(),
+                        proposedLines = listOf("[$statusLabel] $title"),
+                        unifiedLines = listOf(
+                            DiffLine(kind = DiffLineKind.ADDED, text = "[$statusLabel] $title", oldLineNumber = null, newLineNumber = 1)
+                        ),
+                        originalContent = "",
+                        proposedContent = title,
+                        explanation = "Log a new project issue in Codevean's local issue tracker.",
+                        status = WriteGateStatus.PENDING
+                    )
+
+                    val approved = if (permissionMode == CorePermissionMode.AUTO_EDIT) {
+                        true
+                    } else {
+                        callbacks.awaitWriteApproval(writeApproval) is WriteGateDecision.Accept
+                    }
+                    if (!approved) {
+                        callbacks.onTraceStepAdded(
+                            AgentTraceStep.FileOperation(actionLabel = "Create issue", path = title, success = false)
+                        )
+                        callbacks.onWriteResolved(gateId, WriteGateStatus.REJECTED, null, "Rejected issue creation.")
+                        return@suspendRunCatching buildJsonObject {
+                            put("status", "rejected")
+                            put("action", "create")
+                        }
+                    }
+
+                    val now = System.currentTimeMillis()
+                    val numericId = issueIdSequence.incrementAndGet()
+                    val entity = IssueEntity(
+                        id = numericId.toString(),
+                        projectId = projectId,
+                        title = title,
+                        filePath = filePath,
+                        lineNumber = lineNumber,
+                        milestone = milestone,
+                        isDone = isDone,
+                        createdAt = now,
+                        updatedAt = now
+                    )
+                    dao.insert(entity)
+
+                    callbacks.onTraceStepAdded(
+                        AgentTraceStep.FileOperation(actionLabel = "Created issue #$numericId", path = title, success = true)
+                    )
+                    if (permissionMode == CorePermissionMode.AUTO_EDIT) {
+                        callbacks.onWriteAutoApplied(
+                            writeApproval.copy(status = WriteGateStatus.ACCEPTED),
+                            "Created issue #$numericId."
+                        )
+                    } else {
+                        callbacks.onWriteResolved(gateId, WriteGateStatus.ACCEPTED, title, "Created issue #$numericId.")
+                    }
+
+                    buildJsonObject {
+                        put("status", "created")
+                        put("action", "create")
+                        put("id", numericId)
+                        put("entityId", entity.id)
+                        put("title", entity.title)
+                        put("issueStatus", statusLabel)
+                        put("isDone", entity.isDone)
+                    }
+                }
+
+                "update_status" -> {
+                    if (permissionMode == CorePermissionMode.PLAN_READ_ONLY) {
+                        return@suspendRunCatching buildJsonObject {
+                            put("status", "blocked")
+                            put("action", "update_status")
+                            put("reason", "Plan / Read-Only mode prohibits updating project issues.")
+                        }
+                    }
+                    val targetIssue = resolveIssueByArg(args, currentIssues)
+                        ?: return@suspendRunCatching buildJsonObject {
+                            put("status", "error")
+                            put("error", "Issue not found. Provide a valid id from manage_issues(action=\"list\").")
+                        }
+                    val statusArg = args["status"]?.jsonPrimitive?.contentOrNull?.trim()?.lowercase(Locale.ROOT).orEmpty()
+                    val targetDone = when (statusArg) {
+                        in CLOSED_ISSUE_STATUSES -> true
+                        in OPEN_ISSUE_STATUSES -> false
+                        else -> {
+                            return@suspendRunCatching buildJsonObject {
+                                put("status", "error")
+                                put("error", "status must be 'open' or 'closed' (also accepts 'done'/'resolved').")
+                            }
+                        }
+                    }
+                    val oldStatus = if (targetIssue.isDone) "closed" else "open"
+                    val newStatus = if (targetDone) "closed" else "open"
+                    val displayId = targetIssue.id.toLongOrNull() ?: (currentIssues.indexOf(targetIssue) + 1).toLong()
+
+                    val gateId = "write_issue_status_${System.nanoTime()}"
+                    val writeApproval = WriteApprovalData(
+                        id = gateId,
+                        filePath = "issues/#$displayId",
+                        fileName = "Issues",
+                        shortSummary = "Set issue #$displayId to $newStatus",
+                        hunkLabel = "Update issue status",
+                        beforeLines = listOf("[$oldStatus] ${targetIssue.title}"),
+                        proposedLines = listOf("[$newStatus] ${targetIssue.title}"),
+                        unifiedLines = listOf(
+                            DiffLine(kind = DiffLineKind.REMOVED, text = "[$oldStatus] ${targetIssue.title}", oldLineNumber = 1, newLineNumber = null),
+                            DiffLine(kind = DiffLineKind.ADDED, text = "[$newStatus] ${targetIssue.title}", oldLineNumber = null, newLineNumber = 1)
+                        ),
+                        originalContent = oldStatus,
+                        proposedContent = newStatus,
+                        explanation = "Update issue #$displayId ('${targetIssue.title}') from $oldStatus to $newStatus.",
+                        status = WriteGateStatus.PENDING
+                    )
+
+                    val approved = if (permissionMode == CorePermissionMode.AUTO_EDIT) {
+                        true
+                    } else {
+                        callbacks.awaitWriteApproval(writeApproval) is WriteGateDecision.Accept
+                    }
+                    if (!approved) {
+                        callbacks.onTraceStepAdded(
+                            AgentTraceStep.FileOperation(actionLabel = "Update issue #$displayId", path = "$oldStatus -> $newStatus", success = false)
+                        )
+                        callbacks.onWriteResolved(gateId, WriteGateStatus.REJECTED, null, "Rejected issue status update.")
+                        return@suspendRunCatching buildJsonObject {
+                            put("status", "rejected")
+                            put("action", "update_status")
+                            put("id", displayId)
+                        }
+                    }
+
+                    val now = System.currentTimeMillis()
+                    dao.setDone(issueId = targetIssue.id, isDone = targetDone, updatedAt = now)
+
+                    callbacks.onTraceStepAdded(
+                        AgentTraceStep.FileOperation(actionLabel = "Updated issue #$displayId", path = "$oldStatus -> $newStatus", success = true)
+                    )
+                    if (permissionMode == CorePermissionMode.AUTO_EDIT) {
+                        callbacks.onWriteAutoApplied(
+                            writeApproval.copy(status = WriteGateStatus.ACCEPTED),
+                            "Issue #$displayId marked $newStatus."
+                        )
+                    } else {
+                        callbacks.onWriteResolved(gateId, WriteGateStatus.ACCEPTED, newStatus, "Issue #$displayId marked $newStatus.")
+                    }
+
+                    buildJsonObject {
+                        put("status", "updated")
+                        put("action", "update_status")
+                        put("id", displayId)
+                        put("entityId", targetIssue.id)
+                        put("title", targetIssue.title)
+                        put("issueStatus", newStatus)
+                        put("isDone", targetDone)
+                    }
+                }
+
+                "delete" -> {
+                    if (permissionMode == CorePermissionMode.PLAN_READ_ONLY) {
+                        return@suspendRunCatching buildJsonObject {
+                            put("status", "blocked")
+                            put("action", "delete")
+                            put("reason", "Plan / Read-Only mode prohibits deleting project issues.")
+                        }
+                    }
+                    val targetIssue = resolveIssueByArg(args, currentIssues)
+                        ?: return@suspendRunCatching buildJsonObject {
+                            put("status", "error")
+                            put("error", "Issue not found. Provide a valid id from manage_issues(action=\"list\").")
+                        }
+                    val displayId = targetIssue.id.toLongOrNull() ?: (currentIssues.indexOf(targetIssue) + 1).toLong()
+
+                    val gateId = "write_issue_delete_${System.nanoTime()}"
+                    val writeApproval = WriteApprovalData(
+                        id = gateId,
+                        filePath = "issues/#$displayId",
+                        fileName = "Issues",
+                        shortSummary = "Delete issue #$displayId: ${targetIssue.title}",
+                        hunkLabel = "Delete issue",
+                        beforeLines = listOf(targetIssue.title),
+                        proposedLines = emptyList(),
+                        unifiedLines = listOf(
+                            DiffLine(kind = DiffLineKind.REMOVED, text = targetIssue.title, oldLineNumber = 1, newLineNumber = null)
+                        ),
+                        originalContent = targetIssue.title,
+                        proposedContent = "",
+                        explanation = "Remove issue #$displayId ('${targetIssue.title}') from the local issue tracker.",
+                        status = WriteGateStatus.PENDING
+                    )
+
+                    val approved = if (permissionMode == CorePermissionMode.AUTO_EDIT) {
+                        true
+                    } else {
+                        callbacks.awaitWriteApproval(writeApproval) is WriteGateDecision.Accept
+                    }
+                    if (!approved) {
+                        callbacks.onTraceStepAdded(
+                            AgentTraceStep.FileOperation(actionLabel = "Delete issue #$displayId", path = targetIssue.title, success = false)
+                        )
+                        callbacks.onWriteResolved(gateId, WriteGateStatus.REJECTED, null, "Rejected issue deletion.")
+                        return@suspendRunCatching buildJsonObject {
+                            put("status", "rejected")
+                            put("action", "delete")
+                            put("id", displayId)
+                        }
+                    }
+
+                    dao.deleteById(targetIssue.id)
+
+                    callbacks.onTraceStepAdded(
+                        AgentTraceStep.FileOperation(actionLabel = "Deleted issue #$displayId", path = targetIssue.title, success = true)
+                    )
+                    if (permissionMode == CorePermissionMode.AUTO_EDIT) {
+                        callbacks.onWriteAutoApplied(
+                            writeApproval.copy(status = WriteGateStatus.ACCEPTED),
+                            "Deleted issue #$displayId."
+                        )
+                    } else {
+                        callbacks.onWriteResolved(gateId, WriteGateStatus.ACCEPTED, null, "Deleted issue #$displayId.")
+                    }
+
+                    buildJsonObject {
+                        put("status", "deleted")
+                        put("action", "delete")
+                        put("id", displayId)
+                        put("entityId", targetIssue.id)
+                        put("title", targetIssue.title)
+                    }
+                }
+
+                else -> buildJsonObject {
+                    put("status", "error")
+                    put("error", "Unsupported action '$action'. Use 'list', 'create', 'update_status', or 'delete'.")
+                }
+            }
+        }.getOrElse { err ->
+            buildJsonObject {
+                put("status", "error")
+                put("error", err.message ?: "Unable to manage project issues.")
+            }
+        }
+    }
+
+    private fun resolveIssueByArg(args: JsonObject, issues: List<IssueEntity>): IssueEntity? {
+        val idPrimitive = args["id"]?.jsonPrimitive ?: return null
+        val rawIdString = idPrimitive.contentOrNull?.trim().orEmpty()
+        val numericId = idPrimitive.longOrNull
+        if (rawIdString.isNotEmpty()) {
+            issues.firstOrNull { it.id == rawIdString }?.let { return it }
+        }
+        if (numericId != null) {
+            issues.firstOrNull { it.id.toLongOrNull() == numericId }?.let { return it }
+            val index = (numericId - 1L).toInt()
+            if (index in issues.indices) {
+                return issues[index]
+            }
+        }
+        return null
+    }
+
+    private suspend fun handleStartWebPreview(
+        args: JsonObject,
+        workspaceName: String,
+        workspacePath: String,
+        activeFilePath: String?,
+        permissionMode: CorePermissionMode,
+        sessionAllowedCommands: MutableSet<String>,
+        callbacks: AgentGateCallbacks
+    ): JsonObject {
+        if (permissionMode == CorePermissionMode.PLAN_READ_ONLY) {
+            return buildJsonObject {
+                put("status", "blocked")
+                put("reason", "Plan / Read-Only mode prohibits starting the local web preview server.")
+            }
+        }
+
+        val rawEntry = args["entry_html"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
+        val normalizedEntry = rawEntry?.replace('\\', '/')?.trimStart('/')
+        if (normalizedEntry != null) {
+            val targetFile = runCatching {
+                workspaceFileManager.resolveConfinedFile(workspacePath, normalizedEntry)
+            }.getOrElse { err ->
+                return buildJsonObject {
+                    put("status", "error")
+                    put("error", err.message ?: "Invalid entry_html path '$rawEntry'.")
+                }
+            }
+            if (!targetFile.exists() || !targetFile.isFile) {
+                return buildJsonObject {
+                    put("status", "error")
+                    put("error", "HTML entry file '$normalizedEntry' does not exist in the workspace.")
+                }
+            }
+        }
+
+        val entryLabel = normalizedEntry ?: activeFilePath ?: "auto (index.html)"
+        val commandLabel = "start_web_preview($entryLabel)"
+        val gateId = "exec_web_preview_${System.nanoTime()}"
+        val sessionKey = "$TOOL_START_WEB_PREVIEW:${normalizedEntry ?: "auto"}"
+        val executeCard = ExecuteApprovalData(
+            id = gateId,
+            command = commandLabel,
+            workingDirectoryLabel = "~/${workspaceName.replace(" ", "")}",
+            safetyNote = "Starts Codevean's loopback LocalWebPreviewServer on 127.0.0.1 for this workspace.",
+            status = ExecuteGateStatus.PENDING
+        )
+
+        val decision = if (sessionKey in sessionAllowedCommands) {
+            ExecuteGateDecision.ALLOW_FOR_SESSION
+        } else {
+            callbacks.awaitExecuteApproval(executeCard)
+        }
+
+        if (decision == ExecuteGateDecision.DENY) {
+            callbacks.onTraceStepAdded(AgentTraceStep.ExecutedCommand(cmd = commandLabel, success = false))
+            callbacks.onExecuteResolved(
+                executeGateId = gateId,
+                status = ExecuteGateStatus.DENIED,
+                outputMessage = "Web preview start denied by user."
+            )
+            return buildJsonObject {
+                put("status", "denied")
+                put("executed", false)
+                put("message", "User denied starting local web preview.")
+            }
+        }
+
+        return suspendRunCatching {
+            val handle = executionRuntimeManager.resolveWebPreviewForWorkspace(
+                workspacePath = workspacePath,
+                activeFilePath = normalizedEntry ?: activeFilePath
+            )
+            if (handle == null) {
+                val errMsg = "No HTML entry file was found in the active workspace to serve."
+                callbacks.onTraceStepAdded(AgentTraceStep.ExecutedCommand(cmd = commandLabel, success = false))
+                callbacks.onExecuteResolved(
+                    executeGateId = gateId,
+                    status = ExecuteGateStatus.FAILED,
+                    outputMessage = errMsg
+                )
+                return@suspendRunCatching buildJsonObject {
+                    put("status", "error")
+                    put("executed", false)
+                    put("error", errMsg)
+                }
+            }
+
+            val liveUrl = handle.serverUrl ?: handle.baseUrl
+            if (decision == ExecuteGateDecision.ALLOW_FOR_SESSION) {
+                sessionAllowedCommands += sessionKey
+            }
+            val successStatus = if (decision == ExecuteGateDecision.ALLOW_FOR_SESSION) {
+                ExecuteGateStatus.ALLOWED_FOR_SESSION
+            } else {
+                ExecuteGateStatus.RAN_ONCE
+            }
+            val summary = "Live local web preview running at $liveUrl (${handle.entryPath})."
+            callbacks.onTraceStepAdded(AgentTraceStep.ExecutedCommand(cmd = commandLabel, success = true))
+            callbacks.onExecuteResolved(
+                executeGateId = gateId,
+                status = successStatus,
+                outputMessage = summary
+            )
+
+            buildJsonObject {
+                put("status", "preview_ready")
+                put("executed", true)
+                put("url", liveUrl)
+                put("previewUrl", liveUrl)
+                put("entryPath", handle.entryPath)
+                put("host", "127.0.0.1")
+                put("message", summary)
+            }
+        }.getOrElse { err ->
+            val errMsg = err.message ?: "Failed to start LocalWebPreviewServer."
+            callbacks.onTraceStepAdded(AgentTraceStep.ExecutedCommand(cmd = commandLabel, success = false))
+            callbacks.onExecuteResolved(
+                executeGateId = gateId,
+                status = ExecuteGateStatus.FAILED,
+                outputMessage = errMsg
+            )
+            buildJsonObject {
+                put("status", "error")
+                put("executed", false)
+                put("error", errMsg)
+            }
+        }
+    }
+
+    private suspend fun handleTriggerApkBuild(
+        args: JsonObject,
+        workspaceName: String,
+        remoteSlug: String?,
+        defaultBranch: String?,
+        permissionMode: CorePermissionMode,
+        sessionAllowedCommands: MutableSet<String>,
+        callbacks: AgentGateCallbacks
+    ): JsonObject {
+        if (permissionMode == CorePermissionMode.PLAN_READ_ONLY) {
+            return buildJsonObject {
+                put("status", "blocked")
+                put("reason", "Plan / Read-Only mode prohibits dispatching GitHub Actions APK builds.")
+            }
+        }
+        val client = gitHubApiClient
+        if (client == null) {
+            return buildJsonObject {
+                put("status", "error")
+                put("error", "GitHub client is unavailable in this session.")
+            }
+        }
+        val slugParts = parseGitHubSlug(remoteSlug)
+        if (slugParts == null) {
+            return buildJsonObject {
+                put("status", "error")
+                put("error", "This workspace is not linked to a GitHub repository (owner/repo).")
+            }
+        }
+        val (owner, repo) = slugParts
+        val targetBranch = args["branch"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
+            ?: defaultBranch?.trim()?.takeIf { it.isNotEmpty() }
+            ?: "main"
+
+        val commandLabel = "trigger_apk_build($owner/$repo@$targetBranch)"
+        val gateId = "exec_apk_build_${System.nanoTime()}"
+        val sessionKey = "$TOOL_TRIGGER_APK_BUILD:$owner/$repo:$targetBranch"
+        val executeCard = ExecuteApprovalData(
+            id = gateId,
+            command = commandLabel,
+            workingDirectoryLabel = "~/${workspaceName.replace(" ", "")}",
+            safetyNote = "Dispatches the GitHub Actions Android APK build workflow on $owner/$repo ($targetBranch).",
+            status = ExecuteGateStatus.PENDING
+        )
+
+        val decision = if (sessionKey in sessionAllowedCommands) {
+            ExecuteGateDecision.ALLOW_FOR_SESSION
+        } else {
+            callbacks.awaitExecuteApproval(executeCard)
+        }
+
+        if (decision == ExecuteGateDecision.DENY) {
+            callbacks.onTraceStepAdded(AgentTraceStep.ExecutedCommand(cmd = commandLabel, success = false))
+            callbacks.onExecuteResolved(
+                executeGateId = gateId,
+                status = ExecuteGateStatus.DENIED,
+                outputMessage = "APK build dispatch denied by user."
+            )
+            return buildJsonObject {
+                put("status", "denied")
+                put("executed", false)
+                put("message", "User denied triggering GitHub Actions APK build.")
+            }
+        }
+
+        return suspendRunCatching {
+            val workflows = client.listWorkflows(owner, repo).getOrThrow()
+            if (workflows.isEmpty()) {
+                val errMsg = "No GitHub Actions workflows found in $owner/$repo."
+                callbacks.onTraceStepAdded(AgentTraceStep.ExecutedCommand(cmd = commandLabel, success = false))
+                callbacks.onExecuteResolved(gateId, ExecuteGateStatus.FAILED, errMsg)
+                return@suspendRunCatching buildJsonObject {
+                    put("status", "error")
+                    put("executed", false)
+                    put("error", errMsg)
+                }
+            }
+
+            val activeWorkflows = workflows.filter { it.state.equals("active", ignoreCase = true) }
+                .ifEmpty { workflows }
+            val selectedWorkflow = activeWorkflows.firstOrNull { wf ->
+                val haystack = "${wf.name} ${wf.path}".lowercase(Locale.ROOT)
+                "apk" in haystack || "android" in haystack || "release" in haystack
+            } ?: activeWorkflows.firstOrNull { wf ->
+                val haystack = "${wf.name} ${wf.path}".lowercase(Locale.ROOT)
+                "build" in haystack || "ci" in haystack
+            } ?: activeWorkflows.first()
+
+            // Record previous latest runId BEFORE dispatching so polling reliably tracks only the new run
+            val existingRuns = client.listWorkflowRuns(owner, repo, perPage = 8).getOrDefault(emptyList())
+            val previousLatestRunId = existingRuns.maxOfOrNull { it.id } ?: 0L
+
+            client.triggerWorkflowDispatch(
+                owner = owner,
+                repo = repo,
+                workflowId = selectedWorkflow.id.toString(),
+                ref = targetBranch
+            ).getOrThrow()
+
+            val postRuns = client.listWorkflowRuns(owner, repo, perPage = 5).getOrDefault(emptyList())
+            val matchedNewRun = postRuns
+                .filter { it.id > previousLatestRunId }
+                .sortedByDescending { it.id }
+                .firstOrNull { it.workflowId == selectedWorkflow.id || it.headBranch == targetBranch }
+                ?: postRuns.filter { it.id > previousLatestRunId }.maxByOrNull { it.id }
+
+            if (decision == ExecuteGateDecision.ALLOW_FOR_SESSION) {
+                sessionAllowedCommands += sessionKey
+            }
+            val successStatus = if (decision == ExecuteGateDecision.ALLOW_FOR_SESSION) {
+                ExecuteGateStatus.ALLOWED_FOR_SESSION
+            } else {
+                ExecuteGateStatus.RAN_ONCE
+            }
+            val runStatusLabel = matchedNewRun?.status ?: "queued"
+            val summary = if (matchedNewRun != null) {
+                "Triggered '${selectedWorkflow.name}' on $owner/$repo@$targetBranch (run #${matchedNewRun.runNumber}, $runStatusLabel)."
+            } else {
+                "Triggered '${selectedWorkflow.name}' on $owner/$repo@$targetBranch (queued; tracking runs after #$previousLatestRunId)."
+            }
+            callbacks.onTraceStepAdded(AgentTraceStep.ExecutedCommand(cmd = commandLabel, success = true))
+            callbacks.onExecuteResolved(
+                executeGateId = gateId,
+                status = successStatus,
+                outputMessage = summary
+            )
+
+            buildJsonObject {
+                put("status", "triggered")
+                put("executed", true)
+                put("repository", "$owner/$repo")
+                put("branch", targetBranch)
+                put("workflowId", selectedWorkflow.id)
+                put("workflowName", selectedWorkflow.name)
+                put("workflowPath", selectedWorkflow.path)
+                put("previousLatestRunId", previousLatestRunId)
+                put("runStatus", runStatusLabel)
+                if (matchedNewRun != null) {
+                    put("runId", matchedNewRun.id)
+                    put("runNumber", matchedNewRun.runNumber)
+                    put("htmlUrl", matchedNewRun.htmlUrl)
+                }
+                put("message", summary)
+            }
+        }.getOrElse { err ->
+            val sanitized = scrubSensitiveTokens(err.message ?: "Failed to trigger GitHub Actions APK build.")
+            callbacks.onTraceStepAdded(AgentTraceStep.ExecutedCommand(cmd = commandLabel, success = false))
+            callbacks.onExecuteResolved(
+                executeGateId = gateId,
+                status = ExecuteGateStatus.FAILED,
+                outputMessage = sanitized
+            )
+            buildJsonObject {
+                put("status", "error")
+                put("executed", false)
+                put("error", sanitized)
+            }
+        }
+    }
+
+    private fun resolveBaselineFilesDir(): File? =
+        baselineFilesDir ?: workspaceFileManager.workspacesRoot.parentFile
+
+    private suspend fun collectCurrentWorkspaceTextMap(workspacePath: String): Map<String, String> {
+        val tree = workspaceFileManager.listWorkspaceTree(workspacePath)
+        val result = linkedMapOf<String, String>()
+        tree.filterNot { it.isDirectory }
+            .filterNot { isIgnoredWorkspacePath(it.relativePath) }
+            .take(MAX_GIT_SCAN_FILES)
+            .forEach { node ->
+                val normalizedKey = node.relativePath.replace('\\', '/').trimStart('/')
+                val load = workspaceFileManager.readEditorFileSafe(workspacePath, normalizedKey)
+                if (load is EditorFileLoadResult.Success && load.text.length <= MAX_GIT_FILE_CHARS) {
+                    result[normalizedKey] = load.text
+                }
+            }
+        return result
+    }
+
+    private fun formatUnifiedDiffForFile(
+        change: WorkingTreeFileChange,
+        diffResult: UnifiedDiffResult
+    ): String {
+        val sb = StringBuilder()
+        val oldLabel = if (change.kind == WorkingTreeChangeKind.ADDED) "/dev/null" else "a/${change.relativePath}"
+        val newLabel = if (change.kind == WorkingTreeChangeKind.DELETED) "/dev/null" else "b/${change.relativePath}"
+        sb.append("--- ").append(oldLabel).append('\n')
+        sb.append("+++ ").append(newLabel).append('\n')
+        for (hunk in diffResult.hunks) {
+            sb.append(hunk.header).append('\n')
+            for (line in hunk.lines) {
+                val prefix = when (line.kind) {
+                    DiffLineKind.ADDED -> "+"
+                    DiffLineKind.REMOVED -> "-"
+                    DiffLineKind.CONTEXT -> " "
+                }
+                sb.append(prefix).append(line.text).append('\n')
+            }
+        }
+        return sb.toString().trimEnd('\n')
+    }
+
+    private fun parseGitHubSlug(rawSlug: String?): Pair<String, String>? {
+        val cleaned = rawSlug?.trim()?.trim('/')?.takeIf { it.isNotEmpty() } ?: return null
+        val parts = cleaned.split('/').filter { it.isNotBlank() }
+        if (parts.size != 2) return null
+        return parts[0] to parts[1]
+    }
+
+    private fun extractBuildLogExcerpt(rawLog: String): String {
+        val normalized = rawLog
+            .replace("\r\n", "\n")
+            .replace(ANSI_ESCAPE_REGEX, "")
+        val lines = normalized.split('\n')
+            .map { it.replace(ISO_LOG_TIMESTAMP_REGEX, "") }
+        if (lines.size <= 140) {
+            return lines.joinToString("\n").trim()
+        }
+
+        val selectedIndices = sortedSetOf<Int>()
+        for (i in lines.indices) {
+            if (BUILD_ERROR_LINE_REGEX.containsMatchIn(lines[i])) {
+                val start = (i - 2).coerceAtLeast(0)
+                val end = (i + 4).coerceAtMost(lines.lastIndex)
+                for (k in start..end) selectedIndices += k
+            }
+        }
+        // Always include the final 70 lines for build summary / stacktrace tail
+        val tailStart = (lines.size - 70).coerceAtLeast(0)
+        for (k in tailStart until lines.size) selectedIndices += k
+
+        val sb = StringBuilder()
+        var prev = -1
+        for (idx in selectedIndices) {
+            if (prev >= 0 && idx > prev + 1) {
+                sb.append("...\n")
+            }
+            sb.append(lines[idx]).append('\n')
+            prev = idx
+        }
+        return sb.toString().trim()
+    }
+
+    private fun scrubSensitiveTokens(text: String): String {
+        return text
+            .replace(GITHUB_TOKEN_PATTERN, "[REDACTED_TOKEN]")
+            .replace(BEARER_HEADER_PATTERN, "Bearer [REDACTED]")
+    }
+
     private suspend fun handleListCheckpoints(
         projectId: String?,
         inspectedPaths: MutableSet<String>,
@@ -2088,7 +4028,6 @@ class AgentEngine(
                         is EditorFileLoadResult.TooLarge -> "File '$normalizedPath' exceeds safe size limit."
                         is EditorFileLoadResult.BinaryOrInvalidUtf8 -> "File '$normalizedPath' is binary or invalid UTF-8."
                         is EditorFileLoadResult.Error -> loaded.message
-                        else -> "Unable to read '$normalizedPath'."
                     }
                     callbacks.onTraceStepAdded(AgentTraceStep.ExecutedCommand(cmd = commandLabel, success = false))
                     callbacks.onExecuteResolved(
@@ -2341,6 +4280,30 @@ class AgentEngine(
                 put("status", "blocked")
                 put("command", command)
                 put("reason", "Plan / Read-Only mode prohibits command execution.")
+            }
+        }
+
+        // Pre-execution guard: intercept shell commands that duplicate native Kotlin workspace tools
+        val interception = ToolIntentRouter.interceptShellCommand(
+            command = command,
+            workspaceName = workspaceName,
+            workspacePath = workspacePath,
+            reason = reason
+        )
+        if (interception != null) {
+            callbacks.onTraceStepAdded(
+                AgentTraceStep.FileOperation(
+                    actionLabel = "Rerouted shell call",
+                    path = "Use ${interception.recommendedTool}",
+                    success = false
+                )
+            )
+            return buildJsonObject {
+                put("status", "reroute_required")
+                put("executed", false)
+                put("command", command)
+                put("recommendedTool", interception.recommendedTool)
+                put("error", interception.errorMessage)
             }
         }
 
@@ -2730,8 +4693,9 @@ class AgentEngine(
             </active_workspace_context>
 
             Native workspace rules:
-            - NEVER use shell commands (`mv`, `echo >`, `cat >`, `rm`, `mkdir`) for project or file management—always use native workspace tools (`rename_project`, `create_directory`, `propose_edit`, `rename_file`, `delete_file`, `list_files`, `read_file`, `search_files`, `get_diagnostics`, `list_checkpoints`, `restore_checkpoint`, `run_code`).
-            - To run `.c`, `.py`, or `.html` files, always call `run_code` rather than shell commands.
+            - NEVER use shell commands (`mv`, `echo >`, `cat >`, `rm`, `mkdir`) for project or file management—always use native workspace tools (`rename_project`, `create_directory`, `propose_edit`, `replace_in_workspace`, `rename_file`, `delete_file`, `list_files`, `read_file`, `get_file_symbols`, `search_files`, `get_diagnostics`, `git_status`, `git_diff`, `git_commit_and_push`, `get_build_logs`, `trigger_apk_build`, `manage_issues`, `start_web_preview`, `list_checkpoints`, `restore_checkpoint`, `run_code`).
+            - Use `get_file_symbols` to inspect large files' classes, structs, and functions before reading full files, `replace_in_workspace` for bulk refactoring, `git_status` / `git_diff` / `git_commit_and_push` for GitHub sync, `manage_issues` for project bug tracking, `start_web_preview` for live HTML previews, and `get_build_logs` / `trigger_apk_build` for GitHub Actions CI & APK builds.
+            - To run `.c`, `.py`, or `.html` files, always call `run_code` or `start_web_preview` rather than shell commands.
             - $shellAvailabilityNote
 
             Formatting rules:
@@ -2746,7 +4710,62 @@ class AgentEngine(
         """.trimIndent()
     }
 
-    internal fun declaredTools(includeRunCommand: Boolean = true): List<GeminiFunctionDeclaration> = buildList {
+    internal fun declaredTools(
+        includeRunCommand: Boolean = true,
+        intent: ToolIntent = ToolIntent.GENERAL
+    ): List<GeminiFunctionDeclaration> {
+        val all = buildAllDeclaredTools(includeRunCommand = includeRunCommand)
+        val allowedNames: Set<String> = when (intent) {
+            ToolIntent.RENAME_PROJECT -> setOf(TOOL_RENAME_PROJECT)
+            ToolIntent.CREATE_DIRECTORY -> setOf(TOOL_CREATE_DIRECTORY, TOOL_LIST_FILES)
+            ToolIntent.SEARCH_CODE -> setOf(TOOL_SEARCH_FILES, TOOL_LIST_FILES, TOOL_READ_FILE)
+            ToolIntent.CHECKPOINT_OP -> setOf(TOOL_LIST_CHECKPOINTS, TOOL_RESTORE_CHECKPOINT)
+            ToolIntent.GIT_OPS -> setOf(
+                TOOL_GIT_STATUS,
+                TOOL_GIT_DIFF,
+                TOOL_GIT_COMMIT_AND_PUSH,
+                TOOL_READ_FILE,
+                TOOL_LIST_FILES,
+                TOOL_GET_FILE_SYMBOLS
+            )
+            ToolIntent.BUILD_LOGS -> setOf(
+                TOOL_GET_BUILD_LOGS,
+                TOOL_TRIGGER_APK_BUILD,
+                TOOL_GET_DIAGNOSTICS,
+                TOOL_GET_FILE_SYMBOLS,
+                TOOL_READ_FILE,
+                TOOL_LIST_FILES,
+                TOOL_SEARCH_FILES,
+                TOOL_PROPOSE_EDIT,
+                TOOL_REPLACE_IN_WORKSPACE
+            )
+            ToolIntent.DIAGNOSTICS_FIX -> setOf(
+                TOOL_GET_DIAGNOSTICS,
+                TOOL_GET_FILE_SYMBOLS,
+                TOOL_READ_FILE,
+                TOOL_LIST_FILES,
+                TOOL_SEARCH_FILES,
+                TOOL_PROPOSE_EDIT,
+                TOOL_REPLACE_IN_WORKSPACE,
+                TOOL_RUN_CODE,
+                TOOL_LIST_CHECKPOINTS,
+                TOOL_RESTORE_CHECKPOINT
+            )
+            ToolIntent.RUN_CODE -> setOf(
+                TOOL_RUN_CODE,
+                TOOL_START_WEB_PREVIEW,
+                TOOL_READ_FILE,
+                TOOL_LIST_FILES,
+                TOOL_GET_DIAGNOSTICS,
+                TOOL_GET_FILE_SYMBOLS,
+                TOOL_DISPATCH_BACKGROUND_JOB
+            )
+            ToolIntent.GENERAL -> return all
+        }
+        return all.filter { it.name in allowedNames }
+    }
+
+    private fun buildAllDeclaredTools(includeRunCommand: Boolean = true): List<GeminiFunctionDeclaration> = buildList {
         add(
             GeminiFunctionDeclaration(
                 name = TOOL_LIST_FILES,
@@ -3179,15 +5198,261 @@ class AgentEngine(
                 }
             )
         )
+        add(
+            GeminiFunctionDeclaration(
+                name = TOOL_GET_FILE_SYMBOLS,
+                description = "Extract functions, classes, interfaces, objects, and C structs/enums with line numbers from a workspace source file without reading the entire file (Read-gated).",
+                parameters = buildJsonObject {
+                    put("type", "OBJECT")
+                    put(
+                        "properties",
+                        buildJsonObject {
+                            put(
+                                "path",
+                                buildJsonObject {
+                                    put("type", "STRING")
+                                    put("description", "Workspace-relative path to the source file, e.g. app/src/main/Main.kt")
+                                }
+                            )
+                        }
+                    )
+                    put("required", JsonArray(listOf(JsonPrimitive("path"))))
+                }
+            )
+        )
+        add(
+            GeminiFunctionDeclaration(
+                name = TOOL_REPLACE_IN_WORKSPACE,
+                description = "Preview and apply a workspace-wide literal or regex search-and-replace across confined project files with Write approval and automatic Weave editor refresh (Write-gated).",
+                parameters = buildJsonObject {
+                    put("type", "OBJECT")
+                    put(
+                        "properties",
+                        buildJsonObject {
+                            put(
+                                "query",
+                                buildJsonObject {
+                                    put("type", "STRING")
+                                    put("description", "Text or regex pattern to find across workspace files.")
+                                }
+                            )
+                            put(
+                                "replacement",
+                                buildJsonObject {
+                                    put("type", "STRING")
+                                    put("description", "Replacement text (supports regex capture groups when is_regex is true).")
+                                }
+                            )
+                            put(
+                                "is_regex",
+                                buildJsonObject {
+                                    put("type", "BOOLEAN")
+                                    put("description", "Set true to treat query as a regular expression. Defaults to false.")
+                                }
+                            )
+                            put(
+                                "sub_dir",
+                                buildJsonObject {
+                                    put("type", "STRING")
+                                    put("description", "Optional workspace-relative subdirectory to confine replacements to.")
+                                }
+                            )
+                        }
+                    )
+                    put("required", JsonArray(listOf(JsonPrimitive("query"), JsonPrimitive("replacement"))))
+                }
+            )
+        )
+        add(
+            GeminiFunctionDeclaration(
+                name = TOOL_GIT_STATUS,
+                description = "Compare current workspace files against the local Git sync baseline and return Added, Modified, and Deleted relative paths (Read-gated).",
+                parameters = buildJsonObject {
+                    put("type", "OBJECT")
+                    put("properties", buildJsonObject {})
+                }
+            )
+        )
+        add(
+            GeminiFunctionDeclaration(
+                name = TOOL_GIT_DIFF,
+                description = "Return unified diffs between the local Git sync baseline and current workspace files for a specific path or all changed files, safely truncated for context (Read-gated).",
+                parameters = buildJsonObject {
+                    put("type", "OBJECT")
+                    put(
+                        "properties",
+                        buildJsonObject {
+                            put(
+                                "path",
+                                buildJsonObject {
+                                    put("type", "STRING")
+                                    put("description", "Optional workspace-relative path to diff. Omit to diff all changed files.")
+                                }
+                            )
+                        }
+                    )
+                }
+            )
+        )
+        add(
+            GeminiFunctionDeclaration(
+                name = TOOL_GET_BUILD_LOGS,
+                description = "Fetch the latest or specified GitHub Actions workflow run status, failed job names, and truncated error log lines for the linked GitHub repository (Read-gated).",
+                parameters = buildJsonObject {
+                    put("type", "OBJECT")
+                    put(
+                        "properties",
+                        buildJsonObject {
+                            put(
+                                "run_id",
+                                buildJsonObject {
+                                    put("type", "INTEGER")
+                                    put("description", "Optional GitHub Actions workflow run ID. Omit to inspect the latest run.")
+                                }
+                            )
+                        }
+                    )
+                }
+            )
+        )
+        add(
+            GeminiFunctionDeclaration(
+                name = TOOL_GIT_COMMIT_AND_PUSH,
+                description = "Compute workspace diffs against the Git sync baseline, read raw file bytes (binary-safe), commit and push changes to the linked GitHub repository, and update the local baseline (Execute-gated).",
+                parameters = buildJsonObject {
+                    put("type", "OBJECT")
+                    put(
+                        "properties",
+                        buildJsonObject {
+                            put(
+                                "message",
+                                buildJsonObject {
+                                    put("type", "STRING")
+                                    put("description", "Commit message describing the changes.")
+                                }
+                            )
+                            put(
+                                "files",
+                                buildJsonObject {
+                                    put("type", "ARRAY")
+                                    put(
+                                        "items",
+                                        buildJsonObject {
+                                            put("type", "STRING")
+                                        }
+                                    )
+                                    put("description", "Optional list of workspace-relative file paths to commit. Omit to commit all working-tree changes.")
+                                }
+                            )
+                        }
+                    )
+                    put("required", JsonArray(listOf(JsonPrimitive("message"))))
+                }
+            )
+        )
+        add(
+            GeminiFunctionDeclaration(
+                name = TOOL_MANAGE_ISSUES,
+                description = "Read or update project-scoped issues in Codevean's local issue tracker. Action 'list' is Read-gated; 'create', 'update_status', and 'delete' are Write-gated.",
+                parameters = buildJsonObject {
+                    put("type", "OBJECT")
+                    put(
+                        "properties",
+                        buildJsonObject {
+                            put(
+                                "action",
+                                buildJsonObject {
+                                    put("type", "STRING")
+                                    put("description", "Operation to perform: 'list', 'create', 'update_status', or 'delete'.")
+                                }
+                            )
+                            put(
+                                "title",
+                                buildJsonObject {
+                                    put("type", "STRING")
+                                    put("description", "Issue title (required when action is 'create').")
+                                }
+                            )
+                            put(
+                                "status",
+                                buildJsonObject {
+                                    put("type", "STRING")
+                                    put("description", "Target issue status: 'open' or 'closed' (required for 'update_status'; optional for 'create').")
+                                }
+                            )
+                            put(
+                                "id",
+                                buildJsonObject {
+                                    put("type", "INTEGER")
+                                    put("description", "Issue numeric ID from manage_issues(action='list') (required for 'update_status' and 'delete').")
+                                }
+                            )
+                        }
+                    )
+                    put("required", JsonArray(listOf(JsonPrimitive("action"))))
+                }
+            )
+        )
+        add(
+            GeminiFunctionDeclaration(
+                name = TOOL_START_WEB_PREVIEW,
+                description = "Start Codevean's loopback LocalWebPreviewServer on 127.0.0.1 for the active workspace and return the live local preview URL (Execute-gated).",
+                parameters = buildJsonObject {
+                    put("type", "OBJECT")
+                    put(
+                        "properties",
+                        buildJsonObject {
+                            put(
+                                "entry_html",
+                                buildJsonObject {
+                                    put("type", "STRING")
+                                    put("description", "Optional workspace-relative HTML file path to serve (defaults to active HTML file or index.html).")
+                                }
+                            )
+                        }
+                    )
+                }
+            )
+        )
+        add(
+            GeminiFunctionDeclaration(
+                name = TOOL_TRIGGER_APK_BUILD,
+                description = "Dispatch the GitHub Actions Android APK build workflow for the linked repository, record the previous latest run ID for accurate polling, and return the triggered run status (Execute-gated).",
+                parameters = buildJsonObject {
+                    put("type", "OBJECT")
+                    put(
+                        "properties",
+                        buildJsonObject {
+                            put(
+                                "branch",
+                                buildJsonObject {
+                                    put("type", "STRING")
+                                    put("description", "Optional Git branch ref to build (defaults to the project's active branch or 'main').")
+                                }
+                            )
+                        }
+                    )
+                }
+            )
+        )
     }
 
     companion object {
         private const val TOOL_LIST_FILES = "list_files"
         private const val TOOL_READ_FILE = "read_file"
         private const val TOOL_SEARCH_FILES = "search_files"
-        private const val TOOL_PROPOSE_EDIT = "propose_edit"
-        private const val TOOL_DELETE_FILE = "delete_file"
-        private const val TOOL_RENAME_FILE = "rename_file"
+        internal const val TOOL_GET_FILE_SYMBOLS = "get_file_symbols"
+        internal const val TOOL_REPLACE_IN_WORKSPACE = "replace_in_workspace"
+        internal const val TOOL_GIT_STATUS = "git_status"
+        internal const val TOOL_GIT_DIFF = "git_diff"
+        internal const val TOOL_GIT_COMMIT_AND_PUSH = "git_commit_and_push"
+        internal const val TOOL_GET_BUILD_LOGS = "get_build_logs"
+        internal const val TOOL_MANAGE_ISSUES = "manage_issues"
+        internal const val TOOL_START_WEB_PREVIEW = "start_web_preview"
+        internal const val TOOL_TRIGGER_APK_BUILD = "trigger_apk_build"
+        internal const val TOOL_PROPOSE_EDIT = "propose_edit"
+        internal const val TOOL_DELETE_FILE = "delete_file"
+        internal const val TOOL_RENAME_FILE = "rename_file"
         internal const val TOOL_RENAME_PROJECT = "rename_project"
         internal const val TOOL_CREATE_DIRECTORY = "create_directory"
         internal const val TOOL_GET_DIAGNOSTICS = "get_diagnostics"
@@ -3201,5 +5466,29 @@ class AgentEngine(
         private const val MAX_PROMPT_WORKSPACE_FILES = 25
         private const val MAX_DIAGNOSTIC_SCAN_FILES = 15
         private const val MAX_DIAGNOSTICS_RETURNED = 80
+        private const val MAX_SYMBOLS_RETURNED = 200
+        private const val MAX_REPLACE_PREVIEW_MATCHES = 200
+        private const val MAX_GIT_SCAN_FILES = 1_500
+        private const val MAX_GIT_FILE_CHARS = 250_000
+        private const val MAX_GIT_STATUS_ENTRIES = 150
+        private const val MAX_GIT_DIFF_FILES = 25
+        private const val MAX_GIT_DIFF_LINES = 350
+        private const val MAX_GIT_DIFF_CHARS = 18_000
+        private const val MAX_GIT_PUSH_FILES = 200
+        private const val MAX_GIT_PUSH_FILE_BYTES = 10L * 1024L * 1024L
+        private const val MAX_GIT_PUSH_TOTAL_BYTES = 25L * 1024L * 1024L
+        private const val MAX_BUILD_LOG_LINES = 220
+        private const val MAX_BUILD_LOG_CHARS = 12_000
+        private val CLOSED_ISSUE_STATUSES = setOf("closed", "done", "resolved", "completed")
+        private val OPEN_ISSUE_STATUSES = setOf("open", "reopened", "todo", "in_progress")
+        private val issueIdSequence = AtomicLong(System.currentTimeMillis())
+        private val ANSI_ESCAPE_REGEX = Regex("\\u001B\\[[;\\d]*[ -/]*[@-~]")
+        private val ISO_LOG_TIMESTAMP_REGEX = Regex("^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d+Z\\s+")
+        private val BUILD_ERROR_LINE_REGEX = Regex(
+            "(?:\\berror:|\\be:\\s|FAILURE:|Exception|FATAL|FAILED|AssertionError|Unresolved reference|cannot find symbol|Compilation error|Execution failed for task|##\\[error\\])",
+            RegexOption.IGNORE_CASE
+        )
+        private val GITHUB_TOKEN_PATTERN = Regex("\\b(?:gh[pousr]_[A-Za-z0-9_]{16,}|github_pat_[A-Za-z0-9_]{16,})\\b")
+        private val BEARER_HEADER_PATTERN = Regex("Bearer\\s+[A-Za-z0-9._\\-]{12,}", RegexOption.IGNORE_CASE)
     }
 }

@@ -43,7 +43,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
 /**
- * Standard 1dp hairline divider (#1E1E1E) used across all Codevean surfaces and lists.
+ * Standard 1dp ink-alpha hairline divider used across all Codevean surfaces and lists.
  */
 @Composable
 fun HairlineDivider(
@@ -58,8 +58,8 @@ fun HairlineDivider(
 }
 
 /**
- * Primary CTA pill button: solid #FFFFFF fill with #0A0A0A text and optional leading icon.
- * Red accents are strictly prohibited on primary CTA buttons.
+ * Primary CTA button: solid Bone (#D7CFC6) fill with Ink-on-Bone (#090807) text and optional leading icon.
+ * Zero elevation; red accents are strictly prohibited on primary CTA buttons.
  */
 @Composable
 fun PrimaryPillButton(
@@ -75,12 +75,12 @@ fun PrimaryPillButton(
     Button(
         onClick = onClick,
         enabled = enabled,
-        shape = CircleShape,
+        shape = RoundedCornerShape(8.dp),
         colors = ButtonDefaults.buttonColors(
             containerColor = colors.primaryButtonBg,
             contentColor = colors.primaryButtonContent,
-            disabledContainerColor = colors.surfaceElevated,
-            disabledContentColor = colors.textMuted
+            disabledContainerColor = colors.stoneRaised,
+            disabledContentColor = colors.inkMuted
         ),
         elevation = ButtonDefaults.buttonElevation(
             defaultElevation = 0.dp,
@@ -88,7 +88,7 @@ fun PrimaryPillButton(
             focusedElevation = 0.dp,
             hoveredElevation = 0.dp
         ),
-        contentPadding = PaddingValues(horizontal = 20.dp, vertical = 10.dp),
+        contentPadding = PaddingValues(horizontal = 18.dp, vertical = 10.dp),
         modifier = modifier
             .defaultMinSize(minHeight = minHeight)
             .let { if (testTag != null) it.testTag(testTag) else it }
@@ -111,7 +111,7 @@ fun PrimaryPillButton(
 }
 
 /**
- * Secondary pill button: #141414 fill, 1dp #1E1E1E hairline border, #FFFFFF text/icon.
+ * Secondary button: warm Obsidian (#0D0D0C) fill, 1dp ink-alpha hairline border, Bone ink text/icon.
  */
 @Composable
 fun SecondaryPillButton(
@@ -127,15 +127,15 @@ fun SecondaryPillButton(
     OutlinedButton(
         onClick = onClick,
         enabled = enabled,
-        shape = CircleShape,
+        shape = RoundedCornerShape(8.dp),
         border = BorderStroke(1.dp, colors.secondaryButtonBorder),
         colors = ButtonDefaults.outlinedButtonColors(
             containerColor = colors.secondaryButtonBg,
             contentColor = colors.secondaryButtonContent,
-            disabledContainerColor = colors.canvas,
+            disabledContainerColor = colors.paper,
             disabledContentColor = colors.textDim
         ),
-        contentPadding = PaddingValues(horizontal = 20.dp, vertical = 10.dp),
+        contentPadding = PaddingValues(horizontal = 18.dp, vertical = 10.dp),
         modifier = modifier
             .defaultMinSize(minHeight = minHeight)
             .let { if (testTag != null) it.testTag(testTag) else it }
@@ -153,6 +153,145 @@ fun SecondaryPillButton(
             style = MaterialTheme.typography.labelLarge,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis
+        )
+    }
+}
+
+/**
+ * Architectural Ryoku section header pairing a monospace numbered index prefix (`00 //`, `01 //`, ...)
+ * with a crisp display heading, optional trailing slot, and a 1dp ink-alpha hairline divider.
+ */
+@Composable
+fun CodeveanIndexHeader(
+    index: String,
+    title: String,
+    modifier: Modifier = Modifier,
+    isDisplay: Boolean = false,
+    trailing: (@Composable () -> Unit)? = null
+) {
+    val colors = LocalCodeveanColors.current
+    val formattedIndex = index.trim().let { raw ->
+        if (raw.contains("//")) raw else "$raw //"
+    }
+    Column(modifier = modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.weight(1f)
+            ) {
+                Text(
+                    text = formattedIndex,
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontFamily = RobotoMonoFontFamily,
+                        fontWeight = FontWeight.Medium,
+                        fontSize = 11.sp,
+                        letterSpacing = 1.2.sp
+                    ),
+                    color = colors.inkMuted,
+                    maxLines = 1
+                )
+                Text(
+                    text = if (isDisplay) title else title.uppercase(),
+                    style = if (isDisplay) {
+                        MaterialTheme.typography.headlineLarge.copy(
+                            fontSize = 28.sp,
+                            letterSpacing = (-0.5).sp
+                        )
+                    } else {
+                        MaterialTheme.typography.labelMedium.copy(
+                            fontFamily = InterFontFamily,
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 12.sp,
+                            letterSpacing = 0.8.sp
+                        )
+                    },
+                    color = colors.ink,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            if (trailing != null) {
+                Spacer(modifier = Modifier.width(8.dp))
+                trailing()
+            }
+        }
+        Spacer(modifier = Modifier.height(if (isDisplay) 10.dp else 8.dp))
+        HairlineDivider(color = colors.hairlineStrong)
+    }
+}
+
+/**
+ * Dual-state geometric status glyphs paired with short text labels (never color-only dots).
+ */
+enum class CodeveanStatusGlyph(val glyph: String) {
+    ACTIVE("▰"),
+    IDLE("▱"),
+    ATTENTION("◤")
+}
+
+/**
+ * Compact Ryoku architectural status badge combining a geometric glyph (`▰` / `▱` / `◤`)
+ * and short monospace label inside a 1dp ink-alpha hairline border.
+ */
+@Composable
+fun CodeveanStatusBadge(
+    label: String,
+    state: CodeveanStatusGlyph,
+    modifier: Modifier = Modifier,
+    accentColor: Color? = null
+) {
+    val colors = LocalCodeveanColors.current
+    val shape = RoundedCornerShape(4.dp)
+    val glyphColor = accentColor ?: when (state) {
+        CodeveanStatusGlyph.ACTIVE -> colors.sun
+        CodeveanStatusGlyph.IDLE -> colors.inkMuted
+        CodeveanStatusGlyph.ATTENTION -> colors.alert
+    }
+    val textColor = when (state) {
+        CodeveanStatusGlyph.ACTIVE -> colors.ink
+        CodeveanStatusGlyph.IDLE -> colors.inkMuted
+        CodeveanStatusGlyph.ATTENTION -> colors.ink
+    }
+    val borderColor = when (state) {
+        CodeveanStatusGlyph.ATTENTION -> colors.alert.copy(alpha = 0.40f)
+        CodeveanStatusGlyph.ACTIVE -> colors.hairlineStrong
+        CodeveanStatusGlyph.IDLE -> colors.hairline
+    }
+
+    Row(
+        modifier = modifier
+            .clip(shape)
+            .background(colors.paperLift)
+            .border(1.dp, borderColor, shape)
+            .padding(horizontal = 7.dp, vertical = 3.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(5.dp)
+    ) {
+        Text(
+            text = state.glyph,
+            style = MaterialTheme.typography.labelSmall.copy(
+                fontFamily = RobotoMonoFontFamily,
+                fontSize = 9.5.sp,
+                letterSpacing = 0.sp
+            ),
+            color = glyphColor,
+            maxLines = 1
+        )
+        Text(
+            text = label.uppercase(),
+            style = MaterialTheme.typography.labelSmall.copy(
+                fontFamily = RobotoMonoFontFamily,
+                fontWeight = FontWeight.Medium,
+                fontSize = 10.sp,
+                letterSpacing = 0.5.sp
+            ),
+            color = textColor,
+            maxLines = 1
         )
     }
 }
@@ -190,26 +329,40 @@ fun RedDotIndicator(
 }
 
 /**
- * Compact dark pill badge (e.g., "Offline" badge on recent project row).
+ * Compact dark status badge with 1dp ink-alpha hairline border.
  */
 @Composable
 fun CodeveanStatusPill(
     text: String,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    glyph: CodeveanStatusGlyph? = null
 ) {
+    if (glyph != null) {
+        CodeveanStatusBadge(
+            label = text,
+            state = glyph,
+            modifier = modifier
+        )
+        return
+    }
     val colors = LocalCodeveanColors.current
+    val shape = RoundedCornerShape(4.dp)
     Box(
         modifier = modifier
-            .clip(CircleShape)
-            .background(colors.surface)
-            .border(1.dp, colors.hairline, CircleShape)
-            .padding(horizontal = 10.dp, vertical = 4.dp),
+            .clip(shape)
+            .background(colors.paperLift)
+            .border(1.dp, colors.hairlineStrong, shape)
+            .padding(horizontal = 8.dp, vertical = 3.dp),
         contentAlignment = Alignment.Center
     ) {
         Text(
             text = text,
-            style = MaterialTheme.typography.labelMedium,
-            color = colors.textMuted,
+            style = MaterialTheme.typography.labelSmall.copy(
+                fontFamily = RobotoMonoFontFamily,
+                fontSize = 10.sp,
+                letterSpacing = 0.5.sp
+            ),
+            color = colors.inkMuted,
             maxLines = 1
         )
     }
@@ -233,7 +386,7 @@ fun CodeveanFieldCard(
     testTag: String? = null
 ) {
     val colors = LocalCodeveanColors.current
-    val shape = RoundedCornerShape(10.dp)
+    val shape = RoundedCornerShape(8.dp)
     val valueStyle = if (monospaceValue) {
         TextStyle(
             fontFamily = RobotoMonoFontFamily,
@@ -251,7 +404,7 @@ fun CodeveanFieldCard(
             .fillMaxWidth()
             .clip(shape)
             .background(colors.canvas)
-            .border(1.dp, colors.hairline, shape)
+            .border(1.dp, colors.hairlineStrong, shape)
             .let { base ->
                 if (onClick != null) {
                     base.clickable(role = Role.Button, onClick = onClick)

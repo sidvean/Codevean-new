@@ -131,6 +131,8 @@ class CoreViewModel(
                         activeWorkspaceId = project?.id,
                         activeWorkspacePath = project?.workspacePath,
                         activeWorkspaceTemplate = project?.template?.label ?: "Local",
+                        activeWorkspaceRemoteSlug = project?.remoteSlug,
+                        activeWorkspaceBranch = project?.branch?.ifBlank { "main" } ?: "main",
                         workspaceName = name,
                         workspacePathLabel = sanitizedPath,
                         selectedProvider = settings.selectedAiProvider,
@@ -1536,7 +1538,9 @@ class CoreViewModel(
                     callbacks = callbacks,
                     projectId = _uiState.value.activeWorkspaceId,
                     projectTemplate = _uiState.value.activeWorkspaceTemplate,
-                    activeFilePath = _uiState.value.activeFilePath
+                    activeFilePath = _uiState.value.activeFilePath,
+                    remoteSlug = _uiState.value.activeWorkspaceRemoteSlug,
+                    branch = _uiState.value.activeWorkspaceBranch
                 )
 
                 if (activeStreamToken != streamToken) return@launch
