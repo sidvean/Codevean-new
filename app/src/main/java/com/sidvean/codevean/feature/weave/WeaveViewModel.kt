@@ -1,6 +1,7 @@
 package com.sidvean.codevean.feature.weave
 
 import android.content.Context
+import android.util.Base64
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
@@ -79,19 +80,45 @@ class WeaveViewModel(
                     workspaceFileManager.listWorkspaceTree(project.workspacePath)
                 }.getOrDefault(_uiState.value.fileTree)
 
-                val reloadedContent = when (
-                    val res = workspaceFileManager.readEditorFileSafe(project.workspacePath, event.relativePath)
-                ) {
-                    is EditorFileLoadResult.Success -> res.text
-                    else -> null
+                val fileExistsOnDisk = withContext(Dispatchers.IO) {
+                    runCatching {
+                        workspaceFileManager.resolveConfinedFile(project.workspacePath, event.relativePath).exists()
+                    }.getOrDefault(false)
+                }
+
+                val reloadedContent = if (fileExistsOnDisk) {
+                    when (
+                        val res = workspaceFileManager.readEditorFileSafe(project.workspacePath, event.relativePath)
+                    ) {
+                        is EditorFileLoadResult.Success -> res.text
+                        else -> null
+                    }
+                } else {
+                    null
                 }
 
                 if (_uiState.value.activeProject?.workspacePath != event.workspacePath) return@collect
 
+                val shortName = event.relativePath.substringAfterLast('/')
                 _uiState.update { state ->
                     if (state.activeProject?.workspacePath != event.workspacePath) return@update state
                     var skippedDirtyReload = false
-                    val updatedTabs = if (reloadedContent != null) {
+                    var closedDeletedTab = false
+                    val updatedTabs = if (!fileExistsOnDisk) {
+                        state.openTabs.mapNotNull { tab ->
+                            if (tab.relativePath == event.relativePath) {
+                                if (tab.hasUnsavedChanges) {
+                                    skippedDirtyReload = true
+                                    tab
+                                } else {
+                                    closedDeletedTab = true
+                                    null
+                                }
+                            } else {
+                                tab
+                            }
+                        }
+                    } else if (reloadedContent != null) {
                         state.openTabs.map { tab ->
                             if (tab.relativePath == event.relativePath) {
                                 if (tab.hasUnsavedChanges) {
@@ -111,20 +138,30 @@ class WeaveViewModel(
                     } else {
                         state.openTabs
                     }
+                    val updatedActiveTabPath = if (closedDeletedTab && state.activeTabPath == event.relativePath) {
+                        updatedTabs.firstOrNull()?.relativePath
+                    } else {
+                        state.activeTabPath
+                    }
                     val updatedPendingReloads = if (skippedDirtyReload) {
                         state.pendingExternalReloadPaths + event.relativePath
                     } else {
                         state.pendingExternalReloadPaths - event.relativePath
                     }
+                    val nextStatus = when {
+                        !fileExistsOnDisk && closedDeletedTab -> "Closed deleted file $shortName"
+                        !fileExistsOnDisk && skippedDirtyReload -> "$shortName deleted on disk; kept local unsaved edits"
+                        !fileExistsOnDisk -> state.statusMessage
+                        skippedDirtyReload -> "$shortName changed on disk; kept local unsaved edits"
+                        reloadedContent != null -> "Reloaded $shortName from Core patch"
+                        else -> state.statusMessage
+                    }
                     state.copy(
                         fileTree = updatedNodes,
                         openTabs = updatedTabs,
+                        activeTabPath = updatedActiveTabPath,
                         pendingExternalReloadPaths = updatedPendingReloads,
-                        statusMessage = if (skippedDirtyReload) {
-                            "${event.relativePath.substringAfterLast('/')} changed on disk; kept local unsaved edits"
-                        } else {
-                            "Reloaded ${event.relativePath.substringAfterLast('/')} from Core patch"
-                        }
+                        statusMessage = nextStatus
                     )
                 }
 
@@ -917,7 +954,7 @@ class WeaveViewModel(
                 state.copy(
                     fileTree = nodes,
                     openTabs = reloadedTabs,
-                    statusMessage = "Replaced ${outcome.totalReplacements} occurrence(s) across ${outcome.filesModified} file(s)."
+                    statusMessage = "Replaced ${outcome.totalReplacements} occurrence(s) across ${outcome.filesModified.size} file(s)."
                 )
             }
             outcome.modifiedPaths.forEach { notifyWebPreviewIfRelevant(it) }
@@ -2055,14 +2092,21 @@ class WeaveViewModel(
                         }
                     } else {
                         val displayCmd = if (isC) {
-                            """clang "$targetFile" -o /tmp/a.out && /tmp/a.out"""
+                            """clang "$targetFile" -o ${'$'}TMPDIR/a.out && ${'$'}TMPDIR/a.out"""
                         } else {
                             """python3 "$targetFile""""
                         }
-                        val execCmd = if (isC) {
+                        val baseExecCmd = if (isC) {
                             ExecutionRuntimeManager.buildTermuxCRunCommand(targetFile)
                         } else {
                             ExecutionRuntimeManager.buildTermuxPythonRunCommand(targetFile)
+                        }
+                        val stdinPayload = _uiState.value.runBuild.stdinInput
+                        val execCmd = if (stdinPayload.isNotEmpty()) {
+                            val b64 = Base64.encodeToString(stdinPayload.toByteArray(Charsets.UTF_8), Base64.NO_WRAP)
+                            "printf '%s' '$b64' | base64 -d | { $baseExecCmd; }"
+                        } else {
+                            baseExecCmd
                         }
 
                         _uiState.update { state ->

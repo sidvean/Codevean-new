@@ -16,8 +16,8 @@ import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
+import android.util.Base64
 import java.nio.charset.StandardCharsets
-import java.util.Base64
 import java.util.UUID
 
 data class WorkspaceCheckpointItem(
@@ -125,7 +125,7 @@ class WorkspaceCheckpointManager(
                         relativePath = relPath,
                         existedBefore = true,
                         previousContent = null,
-                        previousBytesBase64 = Base64.getEncoder().encodeToString(bytes)
+                        previousBytesBase64 = Base64.encodeToString(bytes, Base64.NO_WRAP)
                     )
                 } else {
                     CheckpointFileEntry(
@@ -212,7 +212,7 @@ class WorkspaceCheckpointManager(
                     }
                     val restoredBytes = when {
                         entry.previousBytesBase64 != null ->
-                            Base64.getDecoder().decode(entry.previousBytesBase64)
+                            Base64.decode(entry.previousBytesBase64, Base64.DEFAULT)
                         entry.previousContent != null ->
                             entry.previousContent.toByteArray(StandardCharsets.UTF_8)
                         else -> ByteArray(0)
@@ -241,6 +241,18 @@ class WorkspaceCheckpointManager(
                 }
             }
             checkpointDao.deleteById(checkpointId)
+        }
+    }
+
+    suspend fun deleteProjectCheckpoints(projectId: String) = withContext(Dispatchers.IO) {
+        suspendRunCatching {
+            val safeProjectId = sanitizeProjectId(projectId)
+            val canonicalRoot = snapshotsRoot.canonicalFile
+            val projectDir = File(canonicalRoot, safeProjectId).canonicalFile
+            val rootPrefix = canonicalRoot.path.trimEnd(File.separatorChar) + File.separator
+            if (projectDir.path.startsWith(rootPrefix) && projectDir.exists()) {
+                projectDir.deleteRecursively()
+            }
         }
     }
 

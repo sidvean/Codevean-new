@@ -64,6 +64,7 @@ import com.sidvean.codevean.feature.projects.CodeveanSheetDragHandle
 enum class RemotePullChangeKind(val badge: String) {
     ADDED("A"),
     MODIFIED("M"),
+    DELETED("D"),
     UNCHANGED("=")
 }
 
@@ -446,7 +447,11 @@ fun PullPreviewSheet(
                                         fontFamily = RobotoMonoFontFamily,
                                         fontWeight = FontWeight.Bold
                                     ),
-                                    color = if (item.kind == RemotePullChangeKind.ADDED) colors.success else colors.codeBlue
+                                    color = when (item.kind) {
+                                        RemotePullChangeKind.ADDED -> colors.success
+                                        RemotePullChangeKind.DELETED -> colors.error
+                                        else -> colors.codeBlue
+                                    }
                                 )
                                 Text(
                                     text = item.relativePath,

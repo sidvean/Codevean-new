@@ -135,7 +135,9 @@ enum class CodeveanTab(
 @Composable
 fun CodeveanAppShell(
     appContainer: AppContainer,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    pendingBackgroundJobId: String? = null,
+    onConsumePendingBackgroundJobId: () -> Unit = {}
 ) {
     val navController = rememberNavController()
     val projectsViewModel: ProjectsViewModel = viewModel(
@@ -225,6 +227,13 @@ fun CodeveanAppShell(
         }
     }
 
+    LaunchedEffect(pendingBackgroundJobId) {
+        if (pendingBackgroundJobId.isNullOrBlank()) return@LaunchedEffect
+        navigateToTab(CodeveanTab.TOOLS)
+        toolsViewModel.refreshBackgroundJobs()
+        onConsumePendingBackgroundJobId()
+    }
+
     val showSnackbar: (String) -> Unit = remember(coroutineScope, snackbarHostState) {
         { message ->
             coroutineScope.launch { snackbarHostState.showSnackbar(message) }
@@ -305,9 +314,7 @@ fun CodeveanAppShell(
                 state = updateUiState,
                 onDismiss = appUpdateManager::dismissUpdatePrompt,
                 onStartUpdate = {
-                    coroutineScope.launch {
-                        appUpdateManager.downloadAndInstallUpdate(shellContext.findActivity() ?: shellContext)
-                    }
+                    appUpdateManager.startDownloadAndInstallUpdate(shellContext.findActivity() ?: shellContext)
                 },
                 onInstallDownloaded = {
                     appUpdateManager.installDownloadedUpdate(shellContext.findActivity() ?: shellContext)
@@ -800,30 +807,18 @@ private fun CodeveanNavHost(
             AiBrainKeysScreen(
                 uiState = toolsUiState,
                 onNavigateBack = { navController.popBackStack() },
-                onSelectProvider = { provider ->
-                    toolsViewModel.selectAiProvider(provider)
-                    coreViewModel.refreshLocalApiKeyStatus(fetchModelsIfKeyPresent = true)
-                },
+                onSelectProvider = toolsViewModel::selectAiProvider,
                 onCustomBaseUrlChanged = toolsViewModel::onCustomBaseUrlChanged,
                 onModelSearchQueryChanged = toolsViewModel::onModelSearchQueryChanged,
                 onRefreshModels = toolsViewModel::fetchAvailableModels,
                 onSelectModelId = toolsViewModel::selectDraftModel,
                 onCustomModelIdChanged = toolsViewModel::onCustomModelIdChanged,
-                onSaveModelSelection = {
-                    toolsViewModel.saveSelectedModel()
-                    coreViewModel.refreshLocalApiKeyStatus(fetchModelsIfKeyPresent = false)
-                },
+                onSaveModelSelection = toolsViewModel::saveSelectedModel,
                 onOpenApiKeyEditor = toolsViewModel::openApiKeyEditor,
                 onCloseApiKeyEditor = toolsViewModel::closeApiKeyEditor,
                 onApiKeyDraftChanged = toolsViewModel::onApiKeyDraftChanged,
-                onSaveApiKey = {
-                    toolsViewModel.saveGeminiApiKey()
-                    coreViewModel.refreshLocalApiKeyStatus(fetchModelsIfKeyPresent = true)
-                },
-                onRemoveApiKey = {
-                    toolsViewModel.removeGeminiApiKey()
-                    coreViewModel.refreshLocalApiKeyStatus(fetchModelsIfKeyPresent = false)
-                },
+                onSaveApiKey = toolsViewModel::saveGeminiApiKey,
+                onRemoveApiKey = toolsViewModel::removeGeminiApiKey,
                 onTestConnection = toolsViewModel::testApiKeyConnection
             )
         }

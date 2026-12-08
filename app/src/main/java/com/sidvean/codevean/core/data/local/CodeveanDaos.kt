@@ -101,6 +101,9 @@ interface ChatMessageDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insert(message: ChatMessageEntity)
 
+    @Query("DELETE FROM chat_messages WHERE id = :messageId")
+    suspend fun deleteById(messageId: String)
+
     @Query("DELETE FROM chat_messages WHERE session_id = :sessionId")
     suspend fun clearSession(sessionId: String)
 }
@@ -153,6 +156,9 @@ interface TerminalCommandDao {
 
     @Query("DELETE FROM terminal_commands WHERE id = :id")
     suspend fun deleteById(id: String)
+
+    @Query("DELETE FROM terminal_commands WHERE project_id = :projectId")
+    suspend fun deleteByProject(projectId: String)
 }
 
 @Dao

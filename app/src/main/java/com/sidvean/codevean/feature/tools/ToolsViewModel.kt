@@ -21,6 +21,7 @@ import com.sidvean.codevean.core.data.remote.GitHubRepoDto
 import com.sidvean.codevean.core.data.remote.GitHubWorkflowRunDto
 import com.sidvean.codevean.core.data.remote.MultiProviderAiClient
 import com.sidvean.codevean.core.data.runtime.AndroidBuildOutcome
+import com.sidvean.codevean.core.data.runtime.AppUpdateManager
 import com.sidvean.codevean.core.data.runtime.BackgroundJobClient
 import com.sidvean.codevean.core.data.runtime.CodespaceStartOutcome
 import com.sidvean.codevean.core.data.runtime.ExecutionRuntimeManager
@@ -73,7 +74,8 @@ class ToolsViewModel(
     private val issueDao: IssueDao,
     private val workspaceFileManager: WorkspaceFileManager,
     private val workspaceCheckpointManager: WorkspaceCheckpointManager,
-    private val workspaceFileChanges: MutableSharedFlow<WorkspaceFileChangeEvent>
+    private val workspaceFileChanges: MutableSharedFlow<WorkspaceFileChangeEvent>,
+    private val appUpdateManager: AppUpdateManager? = null
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(ToolsUiState(screenState = ToolsScreenState.Loading))
@@ -100,12 +102,33 @@ class ToolsViewModel(
         observeWorkspaceAndSettings()
         observeWorkspaceFileMutations()
         observeUnifiedAuthState()
+        observeSecretVaultChanges()
         refreshApiKeyState(fetchModelsIfKeyPresent = true)
         refreshGitHubTokenState()
         refreshCustomRunnerTokenState()
         refreshRuntimeCapabilities()
         refreshNotificationPermissionState()
         refreshOfflineCacheSize()
+    }
+
+    private fun observeSecretVaultChanges() {
+        viewModelScope.launch {
+            secretVault.vaultChanges.collect { changedKey ->
+                when {
+                    changedKey == SecretVault.KEY_GITHUB_OAUTH_TOKEN -> {
+                        refreshGitHubTokenState()
+                    }
+                    changedKey == SecretVault.KEY_CUSTOM_RUNNER_TOKEN -> {
+                        refreshCustomRunnerTokenState()
+                    }
+                    AiProvider.entries.any { it.vaultKey == changedKey } -> {
+                        val activeProvider = _uiState.value.selectedAiProvider
+                        val fetchModels = changedKey == activeProvider.vaultKey && secretVault.hasSecret(changedKey)
+                        refreshApiKeyState(fetchModelsIfKeyPresent = fetchModels)
+                    }
+                }
+            }
+        }
     }
 
     private fun observeWorkspaceFileMutations() {
@@ -294,16 +317,11 @@ class ToolsViewModel(
                 val currentFilesMap = linkedMapOf<String, String>()
                 allFiles.forEach { relPath ->
                     val normalizedKey = relPath.replace('\\', '/').trimStart('/')
-                    val currentText = when (
-                        val load = workspaceFileManager.readEditorFileSafe(project.workspacePath, relPath)
+                    val load = workspaceFileManager.readEditorFileSafe(project.workspacePath, relPath)
+                    if (load is EditorFileLoadResult.Success &&
+                        load.text.length <= GitSyncBaselineStore.MAX_BASELINE_TEXT_CHARS
                     ) {
-                        is EditorFileLoadResult.Success -> load.text
-                        else -> suspendRunCatching {
-                            workspaceFileManager.readFileText(project.workspacePath, relPath)
-                        }.getOrNull()
-                    }
-                    if (currentText != null) {
-                        currentFilesMap[normalizedKey] = currentText
+                        currentFilesMap[normalizedKey] = load.text
                     }
                 }
 
@@ -2065,11 +2083,20 @@ class ToolsViewModel(
                 deletedFiles = deletedPaths
             ).onSuccess { result ->
                 withContext(Dispatchers.IO) {
-                    GitSyncBaselineStore.recordWorkspaceBaseline(
+                    val committedTextFiles = linkedMapOf<String, String>()
+                    payloadMap.keys.forEach { relPath ->
+                        val load = workspaceFileManager.readEditorFileSafe(project.workspacePath, relPath)
+                        if (load is EditorFileLoadResult.Success &&
+                            load.text.length <= GitSyncBaselineStore.MAX_BASELINE_TEXT_CHARS
+                        ) {
+                            committedTextFiles[relPath] = load.text
+                        }
+                    }
+                    GitSyncBaselineStore.applyCommittedDelta(
                         context = appContext,
                         projectId = project.id,
-                        workspaceFileManager = workspaceFileManager,
-                        workspacePath = project.workspacePath,
+                        committedTextFiles = committedTextFiles,
+                        deletedPaths = deletedPaths,
                         headSha = result.commitSha
                     )
                 }
@@ -2277,19 +2304,41 @@ class ToolsViewModel(
                 )
             }
 
+            val ignoredPushDirs = setOf(
+                ".git",
+                ".gradle",
+                "build",
+                "node_modules",
+                ".idea",
+                "__pycache__",
+                ".cxx",
+                "dist",
+                ".next"
+            )
             val payloadMap = withContext(Dispatchers.IO) {
                 val allPaths = runCatching {
                     workspaceFileManager.listWorkspaceTree(project.workspacePath)
                         .filterNot { it.isDirectory }
-                        .map { it.relativePath }
+                        .map { it.relativePath.replace('\\', '/').trimStart('/') }
+                        .filter { rel ->
+                            rel.isNotEmpty() &&
+                                rel.split('/').dropLast(1).none { seg ->
+                                    seg.lowercase(Locale.US) in ignoredPushDirs
+                                } &&
+                                rel != ".git"
+                        }
                 }.getOrDefault(emptyList())
                 buildMap<String, ByteArray> {
                     allPaths.forEach { relPath ->
-                        val text = runCatching {
-                            workspaceFileManager.readFileText(project.workspacePath, relPath)
+                        val bytes = suspendRunCatching {
+                            val confined = workspaceFileManager.resolveConfinedFile(
+                                projectPath = project.workspacePath,
+                                relativePath = relPath
+                            )
+                            if (confined.isFile) confined.readBytes() else null
                         }.getOrNull()
-                        if (text != null) {
-                            put(relPath, text.toByteArray(Charsets.UTF_8))
+                        if (bytes != null) {
+                            put(relPath, bytes)
                         }
                     }
                 }
@@ -2387,6 +2436,7 @@ class ToolsViewModel(
                         isPullPreviewSheetVisible = true,
                         isLoadingPullPreview = true,
                         pullPreviewItems = emptyList(),
+                        pullPreviewHeadSha = null,
                         pullPreviewError = null
                     )
                 )
@@ -2398,8 +2448,9 @@ class ToolsViewModel(
                     repo = repo,
                     branch = branch
                 )
-                if (headShaResult.isSuccess && headShaResult.getOrNull() == null) {
-                    return@withContext Result.failure<List<RemotePullPreviewItem>>(
+                val fetchedHeadSha = headShaResult.getOrNull()
+                if (headShaResult.isSuccess && fetchedHeadSha == null) {
+                    return@withContext Result.failure<Pair<String?, List<RemotePullPreviewItem>>>(
                         GitHubApiException.EmptyRepository()
                     )
                 }
@@ -2413,7 +2464,7 @@ class ToolsViewModel(
                         destDir = tempDir
                     )
                     if (cloneOutcome.isFailure) {
-                        return@withContext Result.failure<List<RemotePullPreviewItem>>(
+                        return@withContext Result.failure<Pair<String?, List<RemotePullPreviewItem>>>(
                             cloneOutcome.exceptionOrNull() ?: IllegalStateException("Failed to fetch remote branch.")
                         )
                     }
@@ -2421,16 +2472,19 @@ class ToolsViewModel(
                     val canonicalTemp = tempDir.canonicalFile
                     val prefix = canonicalTemp.path + File.separator
                     val remoteItems = mutableListOf<RemotePullPreviewItem>()
+                    val remoteRelativePaths = mutableSetOf<String>()
 
                     canonicalTemp.walkTopDown()
-                        .filter { it.isFile && it.length() <= 1_024 * 1_024L }
+                        .filter { it.isFile }
                         .forEach { remoteFile ->
                             val relPath = remoteFile.canonicalFile.path
                                 .removePrefix(prefix)
                                 .replace('\\', '/')
                                 .trimStart('/')
-                            if (relPath.isBlank() || relPath.startsWith(".git/")) return@forEach
+                            if (relPath.isBlank() || relPath.startsWith(".git/") || relPath == ".git") return@forEach
+                            remoteRelativePaths += relPath
 
+                            if (remoteFile.length() > 1_024 * 1_024L) return@forEach
                             val remoteBytes = runCatching { remoteFile.readBytes() }.getOrNull() ?: return@forEach
                             if (remoteBytes.take(4096).any { it == 0.toByte() }) return@forEach
                             val remoteText = remoteBytes.toString(Charsets.UTF_8)
@@ -2467,8 +2521,35 @@ class ToolsViewModel(
                             )
                         }
 
+                    val baselineMap = GitSyncBaselineStore.loadBaselineMap(appContext, project.id)
+                    baselineMap.orEmpty().forEach { (rawBasePath, baseText) ->
+                        val basePath = rawBasePath.replace('\\', '/').trimStart('/')
+                        if (basePath.isBlank() || basePath.startsWith(".git/") || basePath == ".git") return@forEach
+                        if (basePath !in remoteRelativePaths) {
+                            val localFile = runCatching {
+                                workspaceFileManager.resolveConfinedFile(project.workspacePath, basePath)
+                            }.getOrNull()
+                            if (localFile != null && localFile.exists() && localFile.isFile) {
+                                val localText = runCatching {
+                                    workspaceFileManager.readFileText(project.workspacePath, basePath)
+                                }.getOrNull()
+                                val removedLines = (localText ?: baseText).let { text ->
+                                    if (text.isEmpty()) 0 else text.lines().size
+                                }
+                                remoteItems += RemotePullPreviewItem(
+                                    relativePath = basePath,
+                                    kind = RemotePullChangeKind.DELETED,
+                                    remoteContent = "",
+                                    localContent = localText,
+                                    addedLines = 0,
+                                    removedLines = removedLines
+                                )
+                            }
+                        }
+                    }
+
                     Result.success(
-                        remoteItems.sortedWith(
+                        fetchedHeadSha to remoteItems.sortedWith(
                             compareBy<RemotePullPreviewItem> { it.kind == RemotePullChangeKind.UNCHANGED }
                                 .thenBy { it.relativePath.lowercase(Locale.US) }
                         )
@@ -2478,12 +2559,13 @@ class ToolsViewModel(
                 }
             }
 
-            previewResult.onSuccess { items ->
+            previewResult.onSuccess { (fetchedHeadSha, items) ->
                 _uiState.update {
                     it.copy(
                         github = it.github.copy(
                             isLoadingPullPreview = false,
                             pullPreviewItems = items,
+                            pullPreviewHeadSha = fetchedHeadSha,
                             pullPreviewError = null
                         )
                     )
@@ -2496,6 +2578,7 @@ class ToolsViewModel(
                                 isPullPreviewSheetVisible = false,
                                 isLoadingPullPreview = false,
                                 pullPreviewItems = emptyList(),
+                                pullPreviewHeadSha = null,
                                 pullPreviewError = null,
                                 errorBanner = null,
                                 isConflictBanner = false,
@@ -2513,6 +2596,7 @@ class ToolsViewModel(
                     it.copy(
                         github = it.github.copy(
                             isLoadingPullPreview = false,
+                            pullPreviewHeadSha = null,
                             pullPreviewError = msg
                         )
                     )
@@ -2528,6 +2612,7 @@ class ToolsViewModel(
                     isPullPreviewSheetVisible = false,
                     isLoadingPullPreview = false,
                     isApplyingPull = false,
+                    pullPreviewHeadSha = null,
                     pullPreviewError = null
                 )
             )
@@ -2545,6 +2630,7 @@ class ToolsViewModel(
             dismissPullPreviewSheet()
             return
         }
+        val fetchedHeadSha = state.github.pullPreviewHeadSha
 
         viewModelScope.launch {
             _uiState.update {
@@ -2565,25 +2651,72 @@ class ToolsViewModel(
                 )
             }
 
-            withContext(Dispatchers.IO) {
+            val (succeededItems, failedItems) = withContext(Dispatchers.IO) {
+                val succeeded = mutableListOf<RemotePullPreviewItem>()
+                val failed = mutableListOf<Pair<RemotePullPreviewItem, String>>()
+
                 changedItems.forEach { item ->
-                    runCatching {
-                        workspaceFileManager.writeFileText(
-                            projectPath = project.workspacePath,
-                            relativePath = item.relativePath,
-                            content = item.remoteContent
-                        )
+                    val opResult = suspendRunCatching {
+                        if (item.kind == RemotePullChangeKind.DELETED) {
+                            val deleted = workspaceFileManager.deleteWorkspaceEntry(
+                                projectPath = project.workspacePath,
+                                relativePath = item.relativePath
+                            )
+                            val stillExists = runCatching {
+                                workspaceFileManager.resolveConfinedFile(
+                                    projectPath = project.workspacePath,
+                                    relativePath = item.relativePath
+                                ).exists()
+                            }.getOrDefault(false)
+                            if (!deleted || stillExists) {
+                                error("Could not delete '${item.relativePath}'.")
+                            }
+                        } else {
+                            workspaceFileManager.writeFileText(
+                                projectPath = project.workspacePath,
+                                relativePath = item.relativePath,
+                                content = item.remoteContent
+                            )
+                        }
                     }
+                    opResult.fold(
+                        onSuccess = { succeeded += item },
+                        onFailure = { err ->
+                            failed += item to (err.message ?: "I/O error")
+                        }
+                    )
                 }
-                GitSyncBaselineStore.recordWorkspaceBaseline(
-                    context = appContext,
-                    projectId = project.id,
-                    workspaceFileManager = workspaceFileManager,
-                    workspacePath = project.workspacePath
-                )
+
+                if (failed.isEmpty()) {
+                    GitSyncBaselineStore.recordWorkspaceBaseline(
+                        context = appContext,
+                        projectId = project.id,
+                        workspaceFileManager = workspaceFileManager,
+                        workspacePath = project.workspacePath,
+                        headSha = fetchedHeadSha
+                    )
+                } else if (succeeded.isNotEmpty()) {
+                    val syncedTextFiles = linkedMapOf<String, String>()
+                    val syncedDeletedPaths = linkedSetOf<String>()
+                    succeeded.forEach { item ->
+                        if (item.kind == RemotePullChangeKind.DELETED) {
+                            syncedDeletedPaths += item.relativePath
+                        } else if (item.remoteContent.length <= GitSyncBaselineStore.MAX_BASELINE_TEXT_CHARS) {
+                            syncedTextFiles[item.relativePath] = item.remoteContent
+                        }
+                    }
+                    GitSyncBaselineStore.applyCommittedDelta(
+                        context = appContext,
+                        projectId = project.id,
+                        committedTextFiles = syncedTextFiles,
+                        deletedPaths = syncedDeletedPaths,
+                        headSha = null
+                    )
+                }
+                succeeded to failed
             }
 
-            changedItems.forEach { item ->
+            succeededItems.forEach { item ->
                 workspaceFileChanges.tryEmit(
                     WorkspaceFileChangeEvent(
                         workspacePath = project.workspacePath,
@@ -2593,18 +2726,37 @@ class ToolsViewModel(
             }
 
             loadWorkspaceFilesForTools(project, triggerRemoteRefresh = false)
-            _uiState.update { current ->
-                current.copy(
-                    github = current.github.copy(
-                        isApplyingPull = false,
-                        isPullPreviewSheetVisible = false,
-                        pullPreviewItems = emptyList(),
-                        errorBanner = null,
-                        isConflictBanner = false,
-                        syncStatusLabel = "Pulled ${changedItems.size} file(s) from ${current.github.currentBranch}"
-                    ),
-                    statusMessage = "Pulled ${changedItems.size} file(s) · pre-pull checkpoint saved"
-                )
+            if (failedItems.isEmpty()) {
+                _uiState.update { current ->
+                    current.copy(
+                        github = current.github.copy(
+                            isApplyingPull = false,
+                            isPullPreviewSheetVisible = false,
+                            pullPreviewItems = emptyList(),
+                            pullPreviewHeadSha = null,
+                            pullPreviewError = null,
+                            errorBanner = null,
+                            isConflictBanner = false,
+                            syncStatusLabel = "Pulled ${succeededItems.size} file(s) from ${current.github.currentBranch}"
+                        ),
+                        statusMessage = "Pulled ${succeededItems.size} file(s) · pre-pull checkpoint saved"
+                    )
+                }
+            } else {
+                val failedSummary = failedItems.take(3).joinToString(", ") { (item, _) -> item.relativePath }
+                val moreSuffix = if (failedItems.size > 3) " (+${failedItems.size - 3} more)" else ""
+                val errorMsg = "Failed to apply ${failedItems.size} file(s): $failedSummary$moreSuffix. Failed files were not marked as synced."
+                _uiState.update { current ->
+                    current.copy(
+                        github = current.github.copy(
+                            isApplyingPull = false,
+                            pullPreviewItems = failedItems.map { it.first },
+                            pullPreviewError = errorMsg,
+                            errorBanner = errorMsg
+                        ),
+                        statusMessage = errorMsg
+                    )
+                }
             }
         }
     }
@@ -3207,10 +3359,15 @@ class ToolsViewModel(
             val remaining = withContext(Dispatchers.IO) {
                 computeDirectoryBytes(appContext.cacheDir)
             }
+            appUpdateManager?.clearCachedUpdateState()
             _uiState.update {
                 it.copy(
                     isClearingCache = false,
                     cacheSizeLabel = formatBytes(remaining),
+                    github = it.github.copy(
+                        downloadedApkPath = null,
+                        downloadedApkMeta = null
+                    ),
                     statusMessage = "Cleared ${formatBytes(freedBytes)} from cache. Project files preserved."
                 )
             }
@@ -3262,7 +3419,8 @@ class ToolsViewModel(
         private val issueDao: IssueDao,
         private val workspaceFileManager: WorkspaceFileManager,
         private val workspaceCheckpointManager: WorkspaceCheckpointManager,
-        private val workspaceFileChanges: MutableSharedFlow<WorkspaceFileChangeEvent>
+        private val workspaceFileChanges: MutableSharedFlow<WorkspaceFileChangeEvent>,
+        private val appUpdateManager: AppUpdateManager? = null
     ) : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")
         override fun <T : ViewModel> create(modelClass: Class<T>): T {
@@ -3279,7 +3437,8 @@ class ToolsViewModel(
                 issueDao = issueDao,
                 workspaceFileManager = workspaceFileManager,
                 workspaceCheckpointManager = workspaceCheckpointManager,
-                workspaceFileChanges = workspaceFileChanges
+                workspaceFileChanges = workspaceFileChanges,
+                appUpdateManager = appUpdateManager
             ) as T
         }
     }

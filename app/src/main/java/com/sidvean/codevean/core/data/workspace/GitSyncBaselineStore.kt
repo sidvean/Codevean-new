@@ -61,6 +61,7 @@ object GitSyncBaselineStore {
     private const val BASELINES_DIR_NAME = "codevean_git_baselines"
     private const val UNSET_SENTINEL = "\u0000__UNSET_BASELINE_CURRENT__\u0000"
     private const val MAX_LCS_CELLS = 250_000L
+    const val MAX_BASELINE_TEXT_CHARS = 250_000
 
     private val json = Json {
         ignoreUnknownKeys = true
@@ -151,6 +152,69 @@ object GitSyncBaselineStore {
                 }
             val effectiveSha = headSha ?: loadHeadSha(filesDir, projectId)
             saveBaselineMap(filesDir, projectId, map, effectiveSha).getOrThrow()
+        }
+    }
+
+    suspend fun applyCommittedDelta(
+        context: Context,
+        projectId: String,
+        committedTextFiles: Map<String, String>,
+        deletedPaths: Set<String>,
+        headSha: String? = null
+    ) = applyCommittedDelta(
+        filesDir = context.applicationContext.filesDir,
+        projectId = projectId,
+        committedTextFiles = committedTextFiles,
+        deletedPaths = deletedPaths,
+        headSha = headSha
+    )
+
+    suspend fun applyCommittedDelta(
+        filesDir: File,
+        projectId: String,
+        committedTextFiles: Map<String, String>,
+        deletedPaths: Set<String>,
+        headSha: String? = null
+    ) = withContext(Dispatchers.IO) {
+        suspendRunCatching {
+            val (safeId, file) = resolveConfinedBaselineFile(filesDir, projectId)
+            val normalizedDeleted = deletedPaths
+                .map { it.replace('\\', '/').trimStart('/') }
+                .filter { it.isNotEmpty() }
+                .toSet()
+            val normalizedCommitted = linkedMapOf<String, String>()
+            committedTextFiles.forEach { (rawPath, content) ->
+                val normalizedKey = rawPath.replace('\\', '/').trimStart('/')
+                if (normalizedKey.isNotEmpty() &&
+                    !normalizedKey.startsWith(".git/") &&
+                    normalizedKey != ".git" &&
+                    content.length <= MAX_BASELINE_TEXT_CHARS
+                ) {
+                    normalizedCommitted[normalizedKey] = content
+                }
+            }
+            mutexForProject(safeId).withLock {
+                val existing = if (file.exists()) {
+                    runCatching {
+                        json.decodeFromString<BaselineSnapshotDto>(file.readText(StandardCharsets.UTF_8))
+                    }.getOrDefault(BaselineSnapshotDto())
+                } else {
+                    BaselineSnapshotDto()
+                }
+                val merged = existing.files.toMutableMap()
+                normalizedDeleted.forEach { merged.remove(it) }
+                normalizedCommitted.forEach { (k, v) -> merged[k] = v }
+                val effectiveSha = headSha ?: existing.headSha
+                writeAtomically(
+                    targetFile = file,
+                    content = json.encodeToString(
+                        BaselineSnapshotDto(
+                            headSha = effectiveSha,
+                            files = merged
+                        )
+                    )
+                )
+            }
         }
     }
 
@@ -286,6 +350,35 @@ object GitSyncBaselineStore {
                 dto.files
             }
         }.getOrNull()
+    }
+
+    suspend fun deleteBaseline(
+        context: Context,
+        projectId: String
+    ) = deleteBaseline(
+        filesDir = context.applicationContext.filesDir,
+        projectId = projectId
+    )
+
+    suspend fun deleteBaseline(
+        filesDir: File,
+        projectId: String
+    ) = withContext(Dispatchers.IO) {
+        suspendRunCatching {
+            val safeId = sanitizeProjectId(projectId)
+            val baseDir = File(filesDir, BASELINES_DIR_NAME).canonicalFile
+            if (!baseDir.exists()) return@suspendRunCatching
+            val file = File(baseDir, "$safeId.json").canonicalFile
+            val basePrefix = baseDir.path.trimEnd(File.separatorChar) + File.separator
+            require(file.path.startsWith(basePrefix)) {
+                "Baseline file path escapes confinement directory"
+            }
+            mutexForProject(safeId).withLock {
+                if (file.exists()) {
+                    file.delete()
+                }
+            }
+        }
     }
 
     /**

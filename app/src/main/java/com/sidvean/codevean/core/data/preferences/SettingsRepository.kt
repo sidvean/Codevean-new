@@ -225,12 +225,18 @@ class SettingsRepository(context: Context) {
             val cleaned = modelId.trim()
             if (cleaned.isEmpty()) return false
             return when (provider) {
-                AiProvider.GEMINI -> !cleaned.contains('/') && (
-                    cleaned.startsWith("gemini-", ignoreCase = true) ||
-                        cleaned.startsWith("gemma-", ignoreCase = true) ||
-                        cleaned.startsWith("learnlm-", ignoreCase = true) ||
-                        cleaned.startsWith("models/", ignoreCase = true)
-                    )
+                AiProvider.GEMINI -> {
+                    val bare = if (cleaned.startsWith("models/", ignoreCase = true)) {
+                        cleaned.substring("models/".length)
+                    } else {
+                        cleaned
+                    }
+                    bare.isNotEmpty() && !bare.contains('/') && (
+                        bare.startsWith("gemini-", ignoreCase = true) ||
+                            bare.startsWith("gemma-", ignoreCase = true) ||
+                            bare.startsWith("learnlm-", ignoreCase = true)
+                        )
+                }
                 else -> true
             }
         }

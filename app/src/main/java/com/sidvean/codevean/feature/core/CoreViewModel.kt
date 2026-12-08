@@ -96,7 +96,20 @@ class CoreViewModel(
 
     init {
         observeWorkspaceAndSettings()
+        observeSecretVaultChanges()
         refreshLocalApiKeyStatus(fetchModelsIfKeyPresent = true)
+    }
+
+    private fun observeSecretVaultChanges() {
+        viewModelScope.launch {
+            secretVault.vaultChanges.collect { changedKey ->
+                if (AiProvider.entries.any { it.vaultKey == changedKey }) {
+                    val activeProvider = _uiState.value.selectedProvider
+                    val fetchModels = changedKey == activeProvider.vaultKey && secretVault.hasSecret(changedKey)
+                    refreshLocalApiKeyStatus(fetchModelsIfKeyPresent = fetchModels)
+                }
+            }
+        }
     }
 
     private fun observeWorkspaceAndSettings() {
@@ -351,18 +364,24 @@ class CoreViewModel(
 
     fun saveCustomBaseUrl(baseUrl: String) {
         val cleaned = baseUrl.trim().trimEnd('/')
-        if (cleaned.isEmpty()) return
-        viewModelScope.launch {
-            settingsRepository.setCustomProviderBaseUrl(cleaned)
+        val validated = SettingsRepository.sanitizeCustomProviderBaseUrl(cleaned)
+        if (validated == null) {
             _uiState.update {
                 it.copy(
-                    customBaseUrl = cleaned,
+                    statusMessage = "Enter a valid http:// or https:// endpoint base URL."
+                )
+            }
+            return
+        }
+        viewModelScope.launch {
+            settingsRepository.setCustomProviderBaseUrl(validated)
+            _uiState.update {
+                it.copy(
+                    customBaseUrl = validated,
                     statusMessage = "Saved custom endpoint base URL."
                 )
             }
-            if (secretVault.hasSecret(AiProvider.CUSTOM_OPENAI.vaultKey)) {
-                refreshAvailableModels()
-            }
+            refreshAvailableModels()
         }
     }
 
@@ -1202,7 +1221,7 @@ class CoreViewModel(
 
         // Check active provider BYOK API key upfront without losing the user's draft prompt or attachments
         val activeProvider = stateSnapshot.selectedProvider
-        if (!secretVault.hasSecret(activeProvider.vaultKey)) {
+        if (activeProvider != AiProvider.CUSTOM_OPENAI && !secretVault.hasSecret(activeProvider.vaultKey)) {
             val missing = GeminiApiException.MissingProviderApiKey(activeProvider.displayName)
             showRecoverableError(
                 title = missing.userTitle,
@@ -1223,6 +1242,7 @@ class CoreViewModel(
         streamingJob = viewModelScope.launch {
             var sessionId: String? = stateSnapshot.activeThreadId
             var assistantMsgId: String? = null
+            var createdUserMsgId: String? = null
             try {
                 sessionId = ensureActiveSessionPersisted(rawPrompt, stateSnapshot)
                 currentCoroutineContext().ensureActive()
@@ -1238,6 +1258,7 @@ class CoreViewModel(
                 currentCoroutineContext().ensureActive()
 
                 val userMsgId = "user_${UUID.randomUUID()}"
+                createdUserMsgId = userMsgId
                 val nowMs = System.currentTimeMillis()
                 val userMessage = CoreMessage(
                     id = userMsgId,
@@ -1571,6 +1592,7 @@ class CoreViewModel(
             } catch (apiErr: GeminiApiException) {
                 if (activeStreamToken == streamToken) {
                     handleStreamFailure(
+                        userMsgId = createdUserMsgId,
                         assistantMsgId = assistantMsgId,
                         sessionId = sessionId,
                         title = apiErr.userTitle,
@@ -1583,6 +1605,7 @@ class CoreViewModel(
             } catch (err: Exception) {
                 if (activeStreamToken == streamToken) {
                     handleStreamFailure(
+                        userMsgId = createdUserMsgId,
                         assistantMsgId = assistantMsgId,
                         sessionId = sessionId,
                         title = "Core request interrupted",
@@ -1749,6 +1772,7 @@ class CoreViewModel(
     }
 
     private suspend fun handleStreamFailure(
+        userMsgId: String? = null,
         assistantMsgId: String?,
         sessionId: String?,
         title: String,
@@ -1810,6 +1834,14 @@ class CoreViewModel(
         } else {
             if (assistantMsgId != null) {
                 removeEmptyStreamingPlaceholder(assistantMsgId)
+            }
+            if (userMsgId != null) {
+                _uiState.update { state ->
+                    state.copy(activeMessages = state.activeMessages.filterNot { it.id == userMsgId })
+                }
+                if (sessionId != null) {
+                    runCatching { chatMessageDao.deleteById(userMsgId) }
+                }
             }
             showRecoverableError(
                 title = title,

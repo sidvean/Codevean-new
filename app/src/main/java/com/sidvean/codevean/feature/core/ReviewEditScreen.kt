@@ -191,6 +191,7 @@ fun ReviewEditScreen(
                     )
                 }
 
+                val isPending = writeApproval.status == WriteGateStatus.PENDING
                 // Main Diff Container (#141414 with 1dp hairline border)
                 Column(
                     modifier = Modifier
@@ -201,7 +202,7 @@ fun ReviewEditScreen(
                         .background(colors.surface)
                         .border(1.dp, colors.hairline, RoundedCornerShape(10.dp))
                 ) {
-                    if (isEditingProposed) {
+                    if (isEditingProposed && isPending) {
                         Column(
                             modifier = Modifier
                                 .weight(1f)
@@ -397,75 +398,110 @@ fun ReviewEditScreen(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Button(
-                            onClick = {
-                                val edited = if (isEditingProposed || editableProposedText != initialProposedText) {
-                                    editableProposedText.split("\n")
-                                } else {
-                                    null
-                                }
-                                onAccept(edited)
-                            },
-                            shape = CircleShape,
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = colors.primaryButtonBg,
-                                contentColor = colors.primaryButtonContent
-                            ),
-                            elevation = ButtonDefaults.buttonElevation(0.dp, 0.dp, 0.dp, 0.dp),
-                            contentPadding = PaddingValues(horizontal = 20.dp, vertical = 10.dp),
-                            modifier = Modifier
-                                .defaultMinSize(minHeight = 44.dp)
-                                .testTag("review_edit_accept_button")
-                        ) {
-                            Text(
-                                text = stringResource(R.string.core_action_accept),
-                                style = MaterialTheme.typography.labelLarge
-                            )
-                        }
-
-                        OutlinedButton(
-                            onClick = onReject,
-                            shape = CircleShape,
-                            border = BorderStroke(1.dp, colors.hairline),
-                            colors = ButtonDefaults.outlinedButtonColors(
-                                containerColor = colors.canvas,
-                                contentColor = colors.textPrimary
-                            ),
-                            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
-                            modifier = Modifier
-                                .defaultMinSize(minHeight = 44.dp)
-                                .testTag("review_edit_reject_button")
-                        ) {
-                            Text(
-                                text = stringResource(R.string.core_action_reject),
-                                style = MaterialTheme.typography.labelLarge
-                            )
-                        }
-
-                        OutlinedButton(
-                            onClick = { isEditingProposed = !isEditingProposed },
-                            shape = CircleShape,
-                            border = BorderStroke(
-                                1.dp,
-                                if (isEditingProposed) colors.textPrimary else colors.hairline
-                            ),
-                            colors = ButtonDefaults.outlinedButtonColors(
-                                containerColor = if (isEditingProposed) colors.surfaceElevated else colors.canvas,
-                                contentColor = colors.textPrimary
-                            ),
-                            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
-                            modifier = Modifier
-                                .defaultMinSize(minHeight = 44.dp)
-                                .testTag("review_edit_toggle_edit_button")
-                        ) {
-                            Text(
-                                text = if (isEditingProposed) {
-                                    stringResource(R.string.core_action_preview)
-                                } else {
-                                    stringResource(R.string.core_action_edit)
+                        if (isPending) {
+                            Button(
+                                onClick = {
+                                    val edited = if (isEditingProposed || editableProposedText != initialProposedText) {
+                                        editableProposedText.split("\n")
+                                    } else {
+                                        null
+                                    }
+                                    onAccept(edited)
                                 },
-                                style = MaterialTheme.typography.labelLarge
-                            )
+                                shape = CircleShape,
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = colors.primaryButtonBg,
+                                    contentColor = colors.primaryButtonContent
+                                ),
+                                elevation = ButtonDefaults.buttonElevation(0.dp, 0.dp, 0.dp, 0.dp),
+                                contentPadding = PaddingValues(horizontal = 20.dp, vertical = 10.dp),
+                                modifier = Modifier
+                                    .defaultMinSize(minHeight = 44.dp)
+                                    .testTag("review_edit_accept_button")
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.core_action_accept),
+                                    style = MaterialTheme.typography.labelLarge
+                                )
+                            }
+
+                            OutlinedButton(
+                                onClick = onReject,
+                                shape = CircleShape,
+                                border = BorderStroke(1.dp, colors.hairline),
+                                colors = ButtonDefaults.outlinedButtonColors(
+                                    containerColor = colors.canvas,
+                                    contentColor = colors.textPrimary
+                                ),
+                                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
+                                modifier = Modifier
+                                    .defaultMinSize(minHeight = 44.dp)
+                                    .testTag("review_edit_reject_button")
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.core_action_reject),
+                                    style = MaterialTheme.typography.labelLarge
+                                )
+                            }
+
+                            OutlinedButton(
+                                onClick = { isEditingProposed = !isEditingProposed },
+                                shape = CircleShape,
+                                border = BorderStroke(
+                                    1.dp,
+                                    if (isEditingProposed) colors.textPrimary else colors.hairline
+                                ),
+                                colors = ButtonDefaults.outlinedButtonColors(
+                                    containerColor = if (isEditingProposed) colors.surfaceElevated else colors.canvas,
+                                    contentColor = colors.textPrimary
+                                ),
+                                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
+                                modifier = Modifier
+                                    .defaultMinSize(minHeight = 44.dp)
+                                    .testTag("review_edit_toggle_edit_button")
+                            ) {
+                                Text(
+                                    text = if (isEditingProposed) {
+                                        stringResource(R.string.core_action_preview)
+                                    } else {
+                                        stringResource(R.string.core_action_edit)
+                                    },
+                                    style = MaterialTheme.typography.labelLarge
+                                )
+                            }
+                        } else {
+                            val badgeLabel = when (writeApproval.status) {
+                                WriteGateStatus.ACCEPTED -> if (writeApproval.id.startsWith("git_diff_")) {
+                                    "Read-only diff preview"
+                                } else {
+                                    "Read-only · Accepted"
+                                }
+                                WriteGateStatus.REJECTED -> "Read-only · Rejected"
+                                WriteGateStatus.CONFLICT -> "Read-only · Conflict"
+                                WriteGateStatus.PENDING -> "Read-only"
+                            }
+                            val badgeColor = when (writeApproval.status) {
+                                WriteGateStatus.ACCEPTED -> colors.success
+                                WriteGateStatus.REJECTED, WriteGateStatus.CONFLICT -> colors.error
+                                WriteGateStatus.PENDING -> colors.textMuted
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .clip(CircleShape)
+                                    .background(colors.canvas)
+                                    .border(1.dp, badgeColor.copy(alpha = 0.45f), CircleShape)
+                                    .padding(horizontal = 14.dp, vertical = 8.dp)
+                                    .testTag("review_edit_readonly_badge")
+                            ) {
+                                Text(
+                                    text = badgeLabel,
+                                    style = MaterialTheme.typography.labelMedium.copy(
+                                        fontFamily = RobotoMonoFontFamily,
+                                        fontWeight = FontWeight.SemiBold
+                                    ),
+                                    color = badgeColor
+                                )
+                            }
                         }
 
                         if (isWideViewport) {

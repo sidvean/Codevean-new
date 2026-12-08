@@ -1226,7 +1226,7 @@ class ExecutionRuntimeManager(
             }
 
             if (workspaceDir.exists() && workspaceDir.isDirectory) {
-                val rootPath = workspaceDir.toPath().toAbsolutePath().normalize()
+                val canonicalRoot = workspaceDir.canonicalFile
                 workspaceDir.walkTopDown()
                     .onEnter { dir ->
                         dir == workspaceDir || dir.name.lowercase(Locale.US) !in RUNNER_SKIP_DIRS
@@ -1234,7 +1234,7 @@ class ExecutionRuntimeManager(
                     .forEach { file ->
                         if (!file.isFile) return@forEach
                         val relRaw = runCatching {
-                            rootPath.relativize(file.toPath().toAbsolutePath().normalize()).toString()
+                            file.canonicalFile.relativeTo(canonicalRoot).invariantSeparatorsPath
                         }.getOrNull() ?: return@forEach
                         val relPath = normalizeRunnerRelativePath(relRaw) ?: return@forEach
                         if (relPath in collected) return@forEach

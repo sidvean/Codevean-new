@@ -10,8 +10,8 @@ import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.InputStream
 import java.io.OutputStream
-import java.nio.file.Files
 import java.util.Locale
+import java.util.UUID
 import java.util.zip.ZipEntry
 import java.util.zip.ZipInputStream
 import java.util.zip.ZipOutputStream
@@ -81,7 +81,10 @@ object ZipArchiveManager {
                 if (it.endsWith(File.separator)) it else "$it${File.separator}"
             }
 
-            val stagingDir = Files.createTempDirectory("codevean_zip_stage_").toFile().canonicalFile
+            val stagingDir = File(
+                rootCanonical.parentFile ?: rootCanonical,
+                ".zip_stage_${UUID.randomUUID()}"
+            ).apply { mkdirs() }.canonicalFile
             val stagingPrefix = stagingDir.path.let {
                 if (it.endsWith(File.separator)) it else "$it${File.separator}"
             }

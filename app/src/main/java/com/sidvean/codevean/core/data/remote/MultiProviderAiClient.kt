@@ -116,7 +116,7 @@ class MultiProviderAiClient(
                 close(
                     GeminiApiException.ServerError(
                         httpCode = 0,
-                        detail = "Invalid base URL. Use an https:// endpoint (or http://localhost for local servers)."
+                        detail = "Invalid base URL. Use an https:// endpoint (cleartext http:// is only allowed for localhost, 127.0.0.1, or 10.0.2.2)."
                     )
                 )
                 return@callbackFlow
@@ -388,7 +388,7 @@ class MultiProviderAiClient(
             ?: return@withContext Result.failure(
                 GeminiApiException.ServerError(
                     httpCode = 0,
-                    detail = "Invalid base URL. Enter an https:// API endpoint (or http://localhost for local servers)."
+                    detail = "Invalid base URL. Use an https:// endpoint (cleartext http:// is only allowed for localhost, 127.0.0.1, or 10.0.2.2)."
                 )
             )
 
@@ -509,6 +509,7 @@ class MultiProviderAiClient(
             .build()
 
         val activeToolBlocks = mutableMapOf<Int, MutableAnthropicToolBlock>()
+        val activeThinkingBlocks = mutableMapOf<Int, MutableAnthropicThinkingBlock>()
         var inputTokens = 0
         var outputTokens = 0
         var lastStopReason: String? = null
@@ -561,18 +562,42 @@ class MultiProviderAiClient(
                             val block = root["content_block"]
                                 ?.let { runCatching { it.jsonObject }.getOrNull() } ?: return
                             val blockType = (block["type"] as? JsonPrimitive)?.contentOrNull
-                            if (blockType == "tool_use") {
-                                val toolId = (block["id"] as? JsonPrimitive)?.contentOrNull
-                                    .orEmpty()
-                                    .ifBlank { "toolu_$index" }
-                                val toolName = (block["name"] as? JsonPrimitive)?.contentOrNull.orEmpty()
-                                val initialInput = block["input"]
-                                    ?.let { runCatching { it.jsonObject }.getOrNull() }
-                                activeToolBlocks[index] = MutableAnthropicToolBlock(
-                                    id = toolId,
-                                    name = toolName,
-                                    initialInput = initialInput
-                                )
+                            when (blockType) {
+                                "thinking" -> {
+                                    val initialThinking = (block["thinking"] as? JsonPrimitive)?.contentOrNull.orEmpty()
+                                    val initialSig = (block["signature"] as? JsonPrimitive)?.contentOrNull.orEmpty()
+                                    val acc = MutableAnthropicThinkingBlock(isRedacted = false)
+                                    if (initialThinking.isNotEmpty()) {
+                                        acc.thinkingBuffer.append(initialThinking)
+                                        if (enableThinking) {
+                                            trySend(GeminiStreamEvent.ThoughtChunk(initialThinking))
+                                        }
+                                    }
+                                    if (initialSig.isNotEmpty()) {
+                                        acc.signatureBuffer.append(initialSig)
+                                    }
+                                    activeThinkingBlocks[index] = acc
+                                }
+                                "redacted_thinking" -> {
+                                    val redacted = (block["data"] as? JsonPrimitive)?.contentOrNull.orEmpty()
+                                    activeThinkingBlocks[index] = MutableAnthropicThinkingBlock(
+                                        isRedacted = true,
+                                        redactedData = redacted
+                                    )
+                                }
+                                "tool_use" -> {
+                                    val toolId = (block["id"] as? JsonPrimitive)?.contentOrNull
+                                        .orEmpty()
+                                        .ifBlank { "toolu_$index" }
+                                    val toolName = (block["name"] as? JsonPrimitive)?.contentOrNull.orEmpty()
+                                    val initialInput = block["input"]
+                                        ?.let { runCatching { it.jsonObject }.getOrNull() }
+                                    activeToolBlocks[index] = MutableAnthropicToolBlock(
+                                        id = toolId,
+                                        name = toolName,
+                                        initialInput = initialInput
+                                    )
+                                }
                             }
                         }
 
@@ -582,11 +607,26 @@ class MultiProviderAiClient(
                                 ?.let { runCatching { it.jsonObject }.getOrNull() } ?: return
                             when ((delta["type"] as? JsonPrimitive)?.contentOrNull) {
                                 "thinking_delta" -> {
-                                    if (enableThinking) {
-                                        val thinking = (delta["thinking"] as? JsonPrimitive)?.contentOrNull
-                                        if (!thinking.isNullOrEmpty()) {
+                                    val thinking = (delta["thinking"] as? JsonPrimitive)?.contentOrNull
+                                    if (!thinking.isNullOrEmpty()) {
+                                        if (index != null) {
+                                            activeThinkingBlocks
+                                                .getOrPut(index) { MutableAnthropicThinkingBlock(isRedacted = false) }
+                                                .thinkingBuffer
+                                                .append(thinking)
+                                        }
+                                        if (enableThinking) {
                                             trySend(GeminiStreamEvent.ThoughtChunk(thinking))
                                         }
+                                    }
+                                }
+                                "signature_delta" -> {
+                                    val sig = (delta["signature"] as? JsonPrimitive)?.contentOrNull
+                                    if (index != null && !sig.isNullOrEmpty()) {
+                                        activeThinkingBlocks
+                                            .getOrPut(index) { MutableAnthropicThinkingBlock(isRedacted = false) }
+                                            .signatureBuffer
+                                            .append(sig)
                                     }
                                 }
                                 "text_delta" -> {
@@ -606,6 +646,36 @@ class MultiProviderAiClient(
 
                         "content_block_stop" -> {
                             val index = (root["index"] as? JsonPrimitive)?.intOrNull ?: return
+                            val thinkingBlock = activeThinkingBlocks.remove(index)
+                            if (thinkingBlock != null) {
+                                val blockJson = if (thinkingBlock.isRedacted) {
+                                    thinkingBlock.redactedData.takeIf { it.isNotEmpty() }?.let { dataVal ->
+                                        buildJsonObject {
+                                            put("type", "redacted_thinking")
+                                            put("data", dataVal)
+                                        }
+                                    }
+                                } else {
+                                    val thinkingText = thinkingBlock.thinkingBuffer.toString()
+                                    val signatureText = thinkingBlock.signatureBuffer.toString()
+                                    if (thinkingText.isNotEmpty() || signatureText.isNotEmpty()) {
+                                        buildJsonObject {
+                                            put("type", "thinking")
+                                            put("thinking", thinkingText)
+                                            if (signatureText.isNotEmpty()) {
+                                                put("signature", signatureText)
+                                            }
+                                        }
+                                    } else {
+                                        null
+                                    }
+                                }
+                                if (blockJson != null) {
+                                    trySend(GeminiStreamEvent.ReasoningDetailsReceived(listOf(blockJson)))
+                                }
+                                return
+                            }
+
                             val toolBlock = activeToolBlocks.remove(index) ?: return
                             if (toolBlock.name.isNotBlank()) {
                                 val rawArgs = toolBlock.jsonBuffer.toString().trim()
@@ -1036,172 +1106,221 @@ class MultiProviderAiClient(
             ?.trim()
             .orEmpty()
 
-        val messages = buildJsonArray {
-            requestPayload.contents.forEach { content ->
-                val nonThoughtText = content.parts
-                    .filter { it.thought != true }
-                    .mapNotNull { it.text }
-                    .joinToString("\n")
-                    .trim()
-                val unsupportedAttachments = content.parts
-                    .mapNotNull { it.inlineData }
-                    .filterNot {
-                        it.mimeType.startsWith("image/", ignoreCase = true) ||
-                            it.mimeType.equals("application/pdf", ignoreCase = true)
-                    }
-                val unsupportedNotice = if (unsupportedAttachments.isNotEmpty()) {
-                    unsupportedAttachments.joinToString("\n") { att ->
-                        "[Binary attachment (${att.mimeType}) omitted: Anthropic supports image and PDF attachments.]"
-                    }
-                } else {
-                    ""
+        val coalescedMessages = mutableListOf<Pair<String, MutableList<JsonObject>>>()
+
+        fun appendMessageBlocks(role: String, newBlocks: List<JsonObject>) {
+            if (newBlocks.isEmpty()) return
+            val last = coalescedMessages.lastOrNull()
+            if (last != null && last.first == role) {
+                last.second.addAll(newBlocks)
+            } else {
+                coalescedMessages += role to newBlocks.toMutableList()
+            }
+        }
+
+        requestPayload.contents.forEach { content ->
+            val nonThoughtText = content.parts
+                .filter { it.thought != true }
+                .mapNotNull { it.text }
+                .joinToString("\n")
+                .trim()
+            val unsupportedAttachments = content.parts
+                .mapNotNull { it.inlineData }
+                .filterNot {
+                    it.mimeType.startsWith("image/", ignoreCase = true) ||
+                        it.mimeType.equals("application/pdf", ignoreCase = true)
                 }
-                val textBody = listOf(nonThoughtText, unsupportedNotice)
-                    .filter { it.isNotEmpty() }
-                    .joinToString("\n\n")
+            val unsupportedNotice = if (unsupportedAttachments.isNotEmpty()) {
+                unsupportedAttachments.joinToString("\n") { att ->
+                    "[Binary attachment (${att.mimeType}) omitted: Anthropic supports image and PDF attachments.]"
+                }
+            } else {
+                ""
+            }
+            val textBody = listOf(nonThoughtText, unsupportedNotice)
+                .filter { it.isNotEmpty() }
+                .joinToString("\n\n")
 
-                val functionCalls = content.parts.mapNotNull { it.functionCall }
-                val functionResponses = content.parts.mapNotNull { it.functionResponse }
+            val functionCalls = content.parts.mapNotNull { it.functionCall }
+            val functionResponses = content.parts.mapNotNull { it.functionResponse }
 
-                when {
-                    functionResponses.isNotEmpty() -> {
-                        add(
-                            buildJsonObject {
-                                put("role", "user")
-                                put(
-                                    "content",
-                                    buildJsonArray {
-                                        functionResponses.forEach { resp ->
-                                            val explicitId = resp.callId?.takeIf { it.isNotBlank() }
-                                            val resolvedId = if (explicitId != null) {
-                                                toolUseIdQueue.remove(explicitId)
-                                                explicitId
-                                            } else {
-                                                toolUseIdQueue.removeFirstOrNull()
-                                                    ?: "toolu_resp_${syntheticCounter++}"
-                                            }
-                                            add(
-                                                buildJsonObject {
-                                                    put("type", "tool_result")
-                                                    put("tool_use_id", resolvedId)
-                                                    put("content", resp.response.toString())
-                                                }
-                                            )
-                                        }
-                                        if (textBody.isNotEmpty()) {
-                                            add(
-                                                buildJsonObject {
-                                                    put("type", "text")
-                                                    put("text", textBody)
-                                                }
-                                            )
-                                        }
-                                    }
-                                )
+            when {
+                functionResponses.isNotEmpty() -> {
+                    val blocks = buildList {
+                        functionResponses.forEach { resp ->
+                            val explicitId = resp.callId?.takeIf { it.isNotBlank() }
+                            val resolvedId = if (explicitId != null) {
+                                toolUseIdQueue.remove(explicitId)
+                                explicitId
+                            } else {
+                                toolUseIdQueue.removeFirstOrNull()
+                                    ?: "toolu_resp_${syntheticCounter++}"
                             }
-                        )
-                    }
-
-                    content.role == "model" -> {
-                        val blocks = buildJsonArray {
-                            if (textBody.isNotEmpty()) {
-                                add(
-                                    buildJsonObject {
-                                        put("type", "text")
-                                        put("text", textBody)
-                                    }
-                                )
-                            }
-                            functionCalls.forEach { fc ->
-                                val tid = fc.callId
-                                    ?.takeIf { it.isNotBlank() }
-                                    ?: "toolu_${syntheticCounter++}"
-                                toolUseIdQueue.addLast(tid)
-                                add(
-                                    buildJsonObject {
-                                        put("type", "tool_use")
-                                        put("id", tid)
-                                        put("name", fc.name)
-                                        put("input", fc.args)
-                                    }
-                                )
-                            }
-                        }
-                        if (blocks.isNotEmpty()) {
                             add(
                                 buildJsonObject {
-                                    put("role", "assistant")
-                                    put("content", blocks)
+                                    put("type", "tool_result")
+                                    put("tool_use_id", resolvedId)
+                                    put("content", resp.response.toString())
+                                }
+                            )
+                        }
+                        if (textBody.isNotEmpty()) {
+                            add(
+                                buildJsonObject {
+                                    put("type", "text")
+                                    put("text", textBody)
                                 }
                             )
                         }
                     }
+                    appendMessageBlocks("user", blocks)
+                }
 
-                    else -> {
-                        val inlineImages = content.parts
-                            .mapNotNull { it.inlineData }
-                            .filter { it.mimeType.startsWith("image/", ignoreCase = true) }
-                        val inlinePdfs = content.parts
-                            .mapNotNull { it.inlineData }
-                            .filter { it.mimeType.equals("application/pdf", ignoreCase = true) }
-                        if (inlineImages.isNotEmpty() || inlinePdfs.isNotEmpty()) {
+                content.role == "model" -> {
+                    val blocks = buildList {
+                        var emittedAnyThinking = false
+                        content.reasoningDetails.forEach { detail ->
+                            val obj = runCatching { detail.jsonObject }.getOrNull() ?: return@forEach
+                            when ((obj["type"] as? JsonPrimitive)?.contentOrNull) {
+                                "thinking" -> {
+                                    val thinkingText = (obj["thinking"] as? JsonPrimitive)?.contentOrNull.orEmpty()
+                                    val signature = (obj["signature"] as? JsonPrimitive)?.contentOrNull.orEmpty()
+                                    if (signature.isNotEmpty()) {
+                                        emittedAnyThinking = true
+                                        add(
+                                            buildJsonObject {
+                                                put("type", "thinking")
+                                                put("thinking", thinkingText)
+                                                put("signature", signature)
+                                            }
+                                        )
+                                    }
+                                }
+                                "redacted_thinking" -> {
+                                    val redactedData = (obj["data"] as? JsonPrimitive)?.contentOrNull.orEmpty()
+                                    if (redactedData.isNotEmpty()) {
+                                        emittedAnyThinking = true
+                                        add(
+                                            buildJsonObject {
+                                                put("type", "redacted_thinking")
+                                                put("data", redactedData)
+                                            }
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                        if (!emittedAnyThinking) {
+                            content.parts
+                                .filter { it.thought == true && !it.thoughtSignature.isNullOrBlank() }
+                                .forEach { part ->
+                                    add(
+                                        buildJsonObject {
+                                            put("type", "thinking")
+                                            put("thinking", part.text.orEmpty())
+                                            put("signature", part.thoughtSignature.orEmpty())
+                                        }
+                                    )
+                                }
+                        }
+                        if (textBody.isNotEmpty()) {
                             add(
                                 buildJsonObject {
-                                    put("role", "user")
+                                    put("type", "text")
+                                    put("text", textBody)
+                                }
+                            )
+                        }
+                        functionCalls.forEach { fc ->
+                            val tid = fc.callId
+                                ?.takeIf { it.isNotBlank() }
+                                ?: "toolu_${syntheticCounter++}"
+                            toolUseIdQueue.addLast(tid)
+                            add(
+                                buildJsonObject {
+                                    put("type", "tool_use")
+                                    put("id", tid)
+                                    put("name", fc.name)
+                                    put("input", fc.args)
+                                }
+                            )
+                        }
+                    }
+                    appendMessageBlocks("assistant", blocks)
+                }
+
+                else -> {
+                    val inlineImages = content.parts
+                        .mapNotNull { it.inlineData }
+                        .filter { it.mimeType.startsWith("image/", ignoreCase = true) }
+                    val inlinePdfs = content.parts
+                        .mapNotNull { it.inlineData }
+                        .filter { it.mimeType.equals("application/pdf", ignoreCase = true) }
+                    val blocks = buildList {
+                        inlineImages.forEach { img ->
+                            add(
+                                buildJsonObject {
+                                    put("type", "image")
                                     put(
-                                        "content",
-                                        buildJsonArray {
-                                            inlineImages.forEach { img ->
-                                                add(
-                                                    buildJsonObject {
-                                                        put("type", "image")
-                                                        put(
-                                                            "source",
-                                                            buildJsonObject {
-                                                                put("type", "base64")
-                                                                put("media_type", img.mimeType)
-                                                                put("data", img.data)
-                                                            }
-                                                        )
-                                                    }
-                                                )
-                                            }
-                                            inlinePdfs.forEach { pdf ->
-                                                add(
-                                                    buildJsonObject {
-                                                        put("type", "document")
-                                                        put(
-                                                            "source",
-                                                            buildJsonObject {
-                                                                put("type", "base64")
-                                                                put("media_type", "application/pdf")
-                                                                put("data", pdf.data)
-                                                            }
-                                                        )
-                                                    }
-                                                )
-                                            }
-                                            if (textBody.isNotEmpty()) {
-                                                add(
-                                                    buildJsonObject {
-                                                        put("type", "text")
-                                                        put("text", textBody)
-                                                    }
-                                                )
-                                            }
+                                        "source",
+                                        buildJsonObject {
+                                            put("type", "base64")
+                                            put("media_type", img.mimeType)
+                                            put("data", img.data)
                                         }
                                     )
                                 }
                             )
-                        } else if (textBody.isNotEmpty()) {
+                        }
+                        inlinePdfs.forEach { pdf ->
                             add(
                                 buildJsonObject {
-                                    put("role", "user")
-                                    put("content", textBody)
+                                    put("type", "document")
+                                    put(
+                                        "source",
+                                        buildJsonObject {
+                                            put("type", "base64")
+                                            put("media_type", "application/pdf")
+                                            put("data", pdf.data)
+                                        }
+                                    )
+                                }
+                            )
+                        }
+                        if (textBody.isNotEmpty()) {
+                            add(
+                                buildJsonObject {
+                                    put("type", "text")
+                                    put("text", textBody)
                                 }
                             )
                         }
                     }
+                    appendMessageBlocks("user", blocks)
+                }
+            }
+        }
+
+        val messages = buildJsonArray {
+            coalescedMessages.forEach { (role, blocks) ->
+                if (role == "user" &&
+                    blocks.size == 1 &&
+                    (blocks[0]["type"] as? JsonPrimitive)?.contentOrNull == "text"
+                ) {
+                    val plainText = (blocks[0]["text"] as? JsonPrimitive)?.contentOrNull.orEmpty()
+                    add(
+                        buildJsonObject {
+                            put("role", role)
+                            put("content", plainText)
+                        }
+                    )
+                } else {
+                    add(
+                        buildJsonObject {
+                            put("role", role)
+                            put("content", JsonArray(blocks))
+                        }
+                    )
                 }
             }
         }
@@ -1285,22 +1404,8 @@ class MultiProviderAiClient(
         }
     }
 
-    private fun isAllowedLocalHttpHost(host: String): Boolean {
-        if (host == "localhost" || host == "127.0.0.1" || host == "10.0.2.2") return true
-        val octets = host.split('.')
-        if (octets.size != 4) return false
-        val nums = octets.map { part ->
-            if (part.isEmpty() || part.length > 3 || (part.length > 1 && part.startsWith('0'))) return false
-            part.toIntOrNull()?.takeIf { it in 0..255 } ?: return false
-        }
-        return when (nums[0]) {
-            10 -> true
-            127 -> true
-            192 -> nums[1] == 168
-            172 -> nums[1] in 16..31
-            else -> false
-        }
-    }
+    private fun isAllowedLocalHttpHost(host: String): Boolean =
+        host == "localhost" || host == "127.0.0.1" || host == "10.0.2.2"
 
     private fun normalizeJsonSchemaForStandardApi(element: JsonElement): JsonElement = when (element) {
         is JsonObject -> buildJsonObject {
@@ -1537,6 +1642,13 @@ class MultiProviderAiClient(
         val name: String,
         val initialInput: JsonObject? = null,
         val jsonBuffer: StringBuilder = StringBuilder()
+    )
+
+    private class MutableAnthropicThinkingBlock(
+        val isRedacted: Boolean,
+        val redactedData: String = "",
+        val thinkingBuffer: StringBuilder = StringBuilder(),
+        val signatureBuffer: StringBuilder = StringBuilder()
     )
 
     companion object {

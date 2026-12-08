@@ -49,6 +49,9 @@ class WorkspaceFileManager(context: Context) {
 
     private val appContext = context.applicationContext
 
+    val appFilesDir: File
+        get() = appContext.filesDir
+
     val workspacesRoot: File
         get() {
             val base = appContext.getExternalFilesDir("workspaces")

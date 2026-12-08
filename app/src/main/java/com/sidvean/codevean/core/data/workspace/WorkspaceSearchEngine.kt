@@ -61,8 +61,7 @@ object WorkspaceSearchEngine {
         workspaceFileManager: WorkspaceFileManager? = null
     ): WorkspaceSearchResult = withContext(Dispatchers.IO) {
         val effectiveRegex = useRegex || isRegex
-        val trimmed = query.trim()
-        if (trimmed.isEmpty()) {
+        if (query.isEmpty()) {
             return@withContext WorkspaceSearchResult(
                 query = "",
                 matches = emptyList(),
@@ -74,7 +73,7 @@ object WorkspaceSearchEngine {
         val rootDir = File(workspacePath).canonicalFile
         if (!rootDir.exists() || !rootDir.isDirectory) {
             return@withContext WorkspaceSearchResult(
-                query = trimmed,
+                query = query,
                 matches = emptyList(),
                 filesSearched = 0,
                 truncated = false,
@@ -86,7 +85,7 @@ object WorkspaceSearchEngine {
             val candidate = File(rootDir, subDirectory.trim().replace('\\', '/').trimStart('/')).canonicalFile
             if (candidate != rootDir && !isStrictlyInside(rootDir, candidate)) {
                 return@withContext WorkspaceSearchResult(
-                    query = trimmed,
+                    query = query,
                     matches = emptyList(),
                     filesSearched = 0,
                     truncated = false,
@@ -95,7 +94,7 @@ object WorkspaceSearchEngine {
             }
             if (!candidate.exists()) {
                 return@withContext WorkspaceSearchResult(
-                    query = trimmed,
+                    query = query,
                     matches = emptyList(),
                     filesSearched = 0,
                     truncated = false,
@@ -110,10 +109,10 @@ object WorkspaceSearchEngine {
         val regex = if (effectiveRegex) {
             runCatching {
                 val options = if (caseSensitive) emptySet() else setOf(RegexOption.IGNORE_CASE)
-                Regex(trimmed, options)
+                Regex(query, options)
             }.getOrElse { err ->
                 return@withContext WorkspaceSearchResult(
-                    query = trimmed,
+                    query = query,
                     matches = emptyList(),
                     filesSearched = 0,
                     truncated = false,
@@ -150,7 +149,7 @@ object WorkspaceSearchEngine {
                 val matchCol = if (regex != null) {
                     regex.find(line)?.range?.first
                 } else {
-                    line.indexOf(trimmed, ignoreCase = !caseSensitive).takeIf { it >= 0 }
+                    line.indexOf(query, ignoreCase = !caseSensitive).takeIf { it >= 0 }
                 }
                 if (matchCol != null) {
                     val snippet = if (line.length > MAX_SNIPPET_CHARS) {
@@ -175,11 +174,56 @@ object WorkspaceSearchEngine {
         }
 
         WorkspaceSearchResult(
-            query = trimmed,
+            query = query,
             matches = matches,
             filesSearched = filesSearched,
             truncated = truncated
         )
+    }
+
+    /**
+     * Collects the complete list of relative file paths matching [query] within the workspace
+     * (without preview match-count truncation) so pre-replace checkpoints cover every modified file.
+     */
+    suspend fun findMatchingFiles(
+        workspacePath: String,
+        query: String,
+        useRegex: Boolean = false,
+        isRegex: Boolean = useRegex,
+        caseSensitive: Boolean = false,
+        subDirectory: String? = null,
+        workspaceFileManager: WorkspaceFileManager? = null
+    ): List<String> = withContext(Dispatchers.IO) {
+        val effectiveRegex = useRegex || isRegex
+        if (query.isEmpty()) return@withContext emptyList()
+
+        val rootDir = File(workspacePath).canonicalFile
+        if (!rootDir.exists() || !rootDir.isDirectory) return@withContext emptyList()
+
+        val startDir = if (!subDirectory.isNullOrBlank() && subDirectory.trim() != ".") {
+            val candidate = File(rootDir, subDirectory.trim().replace('\\', '/').trimStart('/')).canonicalFile
+            if ((candidate != rootDir && !isStrictlyInside(rootDir, candidate)) || !candidate.exists()) {
+                return@withContext emptyList()
+            }
+            candidate
+        } else {
+            rootDir
+        }
+
+        val regex = runCatching {
+            val options = if (caseSensitive) emptySet() else setOf(RegexOption.IGNORE_CASE)
+            if (effectiveRegex) Regex(query, options) else Regex(Regex.escape(query), options)
+        }.getOrNull() ?: return@withContext emptyList()
+
+        val matchingPaths = mutableListOf<String>()
+        for (file in collectSearchableFiles(startDir, rootDir).take(MAX_FILES_SCANNED)) {
+            currentCoroutineContext().ensureActive()
+            val original = readSmallUtf8FileOrNull(file) ?: continue
+            if (regex.containsMatchIn(original)) {
+                matchingPaths.add(file.relativeTo(rootDir).path.replace('\\', '/'))
+            }
+        }
+        matchingPaths
     }
 
     suspend fun replaceAllInWorkspace(
@@ -193,8 +237,7 @@ object WorkspaceSearchEngine {
         workspaceFileManager: WorkspaceFileManager? = null
     ): WorkspaceBatchReplaceResult = withContext(Dispatchers.IO) {
         val effectiveRegex = useRegex || isRegex
-        val trimmed = query.trim()
-        if (trimmed.isEmpty()) {
+        if (query.isEmpty()) {
             return@withContext WorkspaceBatchReplaceResult(emptyList(), 0, "Search query is empty.")
         }
 
@@ -226,7 +269,7 @@ object WorkspaceSearchEngine {
 
         val regex = runCatching {
             val options = if (caseSensitive) emptySet() else setOf(RegexOption.IGNORE_CASE)
-            if (effectiveRegex) Regex(trimmed, options) else Regex(Regex.escape(trimmed), options)
+            if (effectiveRegex) Regex(query, options) else Regex(Regex.escape(query), options)
         }.getOrElse { err ->
             return@withContext WorkspaceBatchReplaceResult(emptyList(), 0, "Invalid pattern: ${err.message}")
         }
@@ -238,6 +281,7 @@ object WorkspaceSearchEngine {
         }
 
         val modifiedFiles = mutableListOf<String>()
+        val failedFiles = mutableListOf<String>()
         var totalReplacements = 0
 
         for (file in collectSearchableFiles(startDir, rootDir).take(MAX_FILES_SCANNED)) {
@@ -256,17 +300,27 @@ object WorkspaceSearchEngine {
                 )
             }
             if (updated != original) {
+                val relPath = file.relativeTo(rootDir).path.replace('\\', '/')
                 runCatching {
                     file.writeText(updated, StandardCharsets.UTF_8)
-                    modifiedFiles.add(file.relativeTo(rootDir).path.replace('\\', '/'))
+                    modifiedFiles.add(relPath)
                     totalReplacements += fileCount
+                }.onFailure { err ->
+                    failedFiles.add("$relPath (${err.message ?: "write failed"})")
                 }
             }
         }
 
+        val writeError = if (failedFiles.isNotEmpty()) {
+            "Failed to write ${failedFiles.size} file(s): ${failedFiles.take(3).joinToString(", ")}"
+        } else {
+            null
+        }
+
         WorkspaceBatchReplaceResult(
             filesModified = modifiedFiles,
-            totalReplacements = totalReplacements
+            totalReplacements = totalReplacements,
+            error = writeError
         )
     }
 

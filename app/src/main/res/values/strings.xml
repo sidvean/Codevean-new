@@ -52,7 +52,8 @@
     <string name="account_disconnect">Disconnect</string>
     <string name="account_connect">Connect</string>
     <string name="account_firebase_sync">Google / Firebase sync</string>
-    <string name="account_firebase_sync_subtitle">Sync settings and cloud quotas</string>
+    <string name="account_firebase_sync_subtitle">Coming soon — projects and settings stay on device</string>
+    <string name="account_firebase_sync_coming_soon">Coming soon</string>
     <string name="account_section_local_security">LOCAL SECURITY</string>
     <string name="account_byok_title">BYOK API keys</string>
     <string name="account_byok_subtitle">Stored locally in Android Keystore (encrypted)</string>

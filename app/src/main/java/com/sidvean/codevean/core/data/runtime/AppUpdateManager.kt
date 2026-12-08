@@ -1,17 +1,22 @@
 package com.sidvean.codevean.core.data.runtime
 
+import android.app.Activity
 import android.content.Context
 import android.content.SharedPreferences
 import com.sidvean.codevean.BuildConfig
 import com.sidvean.codevean.core.data.security.SecretVault
 import com.sidvean.codevean.core.util.suspendRunCatching
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
@@ -24,6 +29,7 @@ import okhttp3.Response
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
+import java.lang.ref.WeakReference
 import java.net.SocketTimeoutException
 import java.net.UnknownHostException
 import java.util.concurrent.TimeUnit
@@ -127,6 +133,7 @@ class AppUpdateManager(
         coerceInputValues = true
     }
     private val operationMutex = Mutex()
+    private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     private val _uiState = MutableStateFlow<UpdateUiState>(UpdateUiState.Idle)
     val uiState: StateFlow<UpdateUiState> = _uiState.asStateFlow()
@@ -225,52 +232,80 @@ class AppUpdateManager(
     }
 
     /**
+     * Resets [UpdateUiState.ReadyToInstall] back to [UpdateUiState.Idle] when cached APK files
+     * have been cleared from `cacheDir`.
+     */
+    fun clearCachedUpdateState() {
+        if (_uiState.value is UpdateUiState.ReadyToInstall) {
+            _uiState.value = UpdateUiState.Idle
+        }
+    }
+
+    /**
+     * Starts downloading the pending release APK on the manager's application-owned scope so
+     * Activity recreation or sheet dismissal does not cancel the download or strand [uiState].
+     */
+    fun startDownloadAndInstallUpdate(activityContext: Context? = null): Job {
+        val activityRef = WeakReference(activityContext)
+        return appScope.launch {
+            val targetInfo = when (val state = _uiState.value) {
+                is UpdateUiState.UpdateAvailable -> state.info
+                is UpdateUiState.ReadyToInstall -> state.info
+                is UpdateUiState.Error -> state.info
+                else -> null
+            } ?: return@launch
+
+            if (!operationMutex.tryLock()) return@launch
+            try {
+                val expectedTotal = targetInfo.apkSizeBytes.coerceAtLeast(0L)
+                _uiState.value = UpdateUiState.Downloading(
+                    info = targetInfo,
+                    progress = if (expectedTotal > 0L) 0f else -1f,
+                    downloadedBytes = 0L,
+                    totalBytes = expectedTotal
+                )
+
+                val downloadResult = suspendRunCatching {
+                    streamApkToCache(targetInfo)
+                }
+
+                downloadResult.fold(
+                    onSuccess = { apkFile ->
+                        val liveContext = activityRef.get()?.takeUnless { ctx ->
+                            ctx is Activity && (ctx.isFinishing || ctx.isDestroyed)
+                        }
+                        triggerInstall(
+                            installContext = liveContext ?: appContext,
+                            info = targetInfo,
+                            apkFile = apkFile
+                        )
+                    },
+                    onFailure = { err ->
+                        if (err is CancellationException) throw err
+                        _uiState.value = UpdateUiState.Error(
+                            message = formatFriendlyError(err),
+                            info = targetInfo
+                        )
+                    }
+                )
+            } catch (ce: CancellationException) {
+                _uiState.value = UpdateUiState.UpdateAvailable(
+                    info = targetInfo,
+                    isDismissed = false
+                )
+                throw ce
+            } finally {
+                operationMutex.unlock()
+            }
+        }
+    }
+
+    /**
      * Downloads the pending release APK into `cacheDir/updates/codevean-update.apk` with live
      * progress updates and invokes [ApkInstaller.installApk].
      */
     suspend fun downloadAndInstallUpdate(activityContext: Context? = null) {
-        val targetInfo = when (val state = _uiState.value) {
-            is UpdateUiState.UpdateAvailable -> state.info
-            is UpdateUiState.ReadyToInstall -> state.info
-            is UpdateUiState.Error -> state.info
-            else -> null
-        } ?: return
-
-        if (!operationMutex.tryLock()) return
-        try {
-            val expectedTotal = targetInfo.apkSizeBytes.coerceAtLeast(0L)
-            _uiState.value = UpdateUiState.Downloading(
-                info = targetInfo,
-                progress = if (expectedTotal > 0L) 0f else -1f,
-                downloadedBytes = 0L,
-                totalBytes = expectedTotal
-            )
-
-            val downloadResult = withContext(Dispatchers.IO) {
-                suspendRunCatching {
-                    streamApkToCache(targetInfo)
-                }
-            }
-
-            downloadResult.fold(
-                onSuccess = { apkFile ->
-                    triggerInstall(
-                        installContext = activityContext ?: appContext,
-                        info = targetInfo,
-                        apkFile = apkFile
-                    )
-                },
-                onFailure = { err ->
-                    if (err is CancellationException) throw err
-                    _uiState.value = UpdateUiState.Error(
-                        message = formatFriendlyError(err),
-                        info = targetInfo
-                    )
-                }
-            )
-        } finally {
-            operationMutex.unlock()
-        }
+        startDownloadAndInstallUpdate(activityContext).join()
     }
 
     /**
@@ -435,7 +470,7 @@ class AppUpdateManager(
         }
 
         val (code, body) = execute(useToken = !token.isNullOrBlank())
-        if (code == 401 && !token.isNullOrBlank()) {
+        if (!token.isNullOrBlank() && code in setOf(401, 403, 404)) {
             val (retryCode, retryBody) = execute(useToken = false)
             return handleTextStatus(retryCode, retryBody)
         }
@@ -486,7 +521,7 @@ class AppUpdateManager(
                 .build()
 
         val primaryResponse = downloadClient.awaitResponse(buildRequest(downloadUrl, withAuth = useApiAsset))
-        val activeResponse = if (primaryResponse.code == 401 && useApiAsset && info.apkBrowserDownloadUrl.isNotBlank()) {
+        val activeResponse = if (useApiAsset && info.apkBrowserDownloadUrl.isNotBlank() && primaryResponse.code in setOf(401, 403, 404)) {
             primaryResponse.close()
             downloadClient.awaitResponse(buildRequest(info.apkBrowserDownloadUrl, withAuth = false))
         } else {

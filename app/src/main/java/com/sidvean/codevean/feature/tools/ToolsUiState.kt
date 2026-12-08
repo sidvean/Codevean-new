@@ -121,6 +121,7 @@ data class GitHubWorkspaceUiState(
     val isLoadingPullPreview: Boolean = false,
     val isApplyingPull: Boolean = false,
     val pullPreviewItems: List<RemotePullPreviewItem> = emptyList(),
+    val pullPreviewHeadSha: String? = null,
     val pullPreviewError: String? = null,
     val isSwitchingBranch: Boolean = false,
     val pendingBranchSwitch: String? = null,

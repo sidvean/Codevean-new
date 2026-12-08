@@ -2,8 +2,12 @@ package com.sidvean.codevean.feature.projects
 
 import com.sidvean.codevean.core.data.local.ProjectDao
 import com.sidvean.codevean.core.data.local.ProjectEntity
+import com.sidvean.codevean.core.data.local.TerminalCommandDao
+import com.sidvean.codevean.core.data.workspace.GitSyncBaselineStore
+import com.sidvean.codevean.core.data.workspace.WorkspaceCheckpointManager
 import com.sidvean.codevean.core.data.workspace.WorkspaceFileManager
 import com.sidvean.codevean.core.data.workspace.ZipArchiveManager
+import com.sidvean.codevean.core.util.suspendRunCatching
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
@@ -45,7 +49,9 @@ interface ProjectsRepository {
  */
 class LocalProjectsRepository(
     private val projectDao: ProjectDao,
-    private val workspaceFileManager: WorkspaceFileManager
+    private val workspaceFileManager: WorkspaceFileManager,
+    private val workspaceCheckpointManager: WorkspaceCheckpointManager? = null,
+    private val terminalCommandDao: TerminalCommandDao? = null
 ) : ProjectsRepository {
 
     override fun observeAllProjects(): Flow<List<WorkspaceProject>> =
@@ -143,6 +149,9 @@ class LocalProjectsRepository(
 
     override suspend fun deleteProject(project: WorkspaceProject): Unit = withContext(Dispatchers.IO) {
         projectDao.deleteById(project.id)
+        suspendRunCatching { terminalCommandDao?.deleteByProject(project.id) }
+        suspendRunCatching { workspaceCheckpointManager?.deleteProjectCheckpoints(project.id) }
+        suspendRunCatching { GitSyncBaselineStore.deleteBaseline(workspaceFileManager.appFilesDir, project.id) }
         workspaceFileManager.deleteProjectFiles(project.workspacePath)
         Unit
     }

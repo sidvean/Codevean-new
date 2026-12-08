@@ -49,8 +49,8 @@ import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
+import android.util.Base64
 import java.io.File
-import java.util.Base64
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicLong
 
@@ -2183,7 +2183,7 @@ class AgentEngine(
         permissionMode: CorePermissionMode,
         callbacks: AgentGateCallbacks
     ): JsonObject {
-        val query = args["query"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+        val query = args["query"]?.jsonPrimitive?.contentOrNull.orEmpty()
         val replacement = args["replacement"]?.jsonPrimitive?.contentOrNull
         val isRegex = args["is_regex"]?.jsonPrimitive?.booleanOrNull
             ?: args["use_regex"]?.jsonPrimitive?.booleanOrNull
@@ -2332,8 +2332,16 @@ class AgentEngine(
         }
 
         return suspendRunCatching {
+            val allMatchingFiles = WorkspaceSearchEngine.findMatchingFiles(
+                workspacePath = workspacePath,
+                query = query,
+                isRegex = isRegex,
+                caseSensitive = caseSensitive,
+                subDirectory = subDir,
+                workspaceFileManager = workspaceFileManager
+            ).ifEmpty { affectedFiles }
             callbacks.onBeforeWorkspaceWrite(
-                relativePaths = affectedFiles,
+                relativePaths = allMatchingFiles,
                 label = "Replace '$query' -> '$replacement'"
             )
             val result = WorkspaceSearchEngine.replaceAllInWorkspace(
@@ -2405,6 +2413,18 @@ class AgentEngine(
             }
         }.getOrElse { err ->
             val errMsg = err.message ?: "Workspace replacement failed."
+            if (permissionMode == CorePermissionMode.AUTO_EDIT) {
+                callbacks.onWriteAutoApplied(
+                    writeApproval.copy(
+                        status = WriteGateStatus.CONFLICT,
+                        conflictMessage = errMsg,
+                        isExpandedInline = true
+                    ),
+                    errMsg
+                )
+            } else {
+                callbacks.onWriteResolved(gateId, WriteGateStatus.CONFLICT, null, errMsg)
+            }
             buildJsonObject {
                 put("status", "error")
                 put("error", errMsg)
@@ -2783,6 +2803,7 @@ class AgentEngine(
                 ?.takeIf { it.isNotEmpty() }
         }.getOrNull()
 
+        var displayedGateId: String? = null
         return suspendRunCatching {
             val filesDir = resolveBaselineFilesDir()
             val baselineMap = if (!projectId.isNullOrBlank() && filesDir != null) {
@@ -2883,6 +2904,7 @@ class AgentEngine(
             val decision = if (sessionKey in sessionAllowedCommands) {
                 ExecuteGateDecision.ALLOW_FOR_SESSION
             } else {
+                displayedGateId = gateId
                 callbacks.awaitExecuteApproval(executeCard)
             }
 
@@ -2893,6 +2915,7 @@ class AgentEngine(
                     status = ExecuteGateStatus.DENIED,
                     outputMessage = "GitHub commit and push denied by user."
                 )
+                displayedGateId = null
                 return@suspendRunCatching buildJsonObject {
                     put("status", "denied")
                     put("executed", false)
@@ -2910,11 +2933,20 @@ class AgentEngine(
             ).getOrThrow()
 
             if (!projectId.isNullOrBlank() && filesDir != null) {
-                GitSyncBaselineStore.recordWorkspaceBaseline(
+                val committedTextFiles = linkedMapOf<String, String>()
+                changedBytes.keys.forEach { relPath ->
+                    val load = workspaceFileManager.readEditorFileSafe(workspacePath, relPath)
+                    if (load is EditorFileLoadResult.Success &&
+                        load.text.length <= GitSyncBaselineStore.MAX_BASELINE_TEXT_CHARS
+                    ) {
+                        committedTextFiles[relPath] = load.text
+                    }
+                }
+                GitSyncBaselineStore.applyCommittedDelta(
                     filesDir = filesDir,
                     projectId = projectId,
-                    workspacePath = workspacePath,
-                    workspaceFileManager = workspaceFileManager,
+                    committedTextFiles = committedTextFiles,
+                    deletedPaths = deletedPaths,
                     headSha = commitResult.commitSha
                 )
             }
@@ -2935,6 +2967,7 @@ class AgentEngine(
                 status = successStatus,
                 outputMessage = summary
             )
+            displayedGateId = null
 
             buildJsonObject {
                 put("status", "pushed")
@@ -2950,6 +2983,13 @@ class AgentEngine(
             }
         }.getOrElse { err ->
             val sanitized = scrubSensitiveTokens(err.message ?: "Failed to commit and push changes to GitHub.")
+            displayedGateId?.let { failedGateId ->
+                callbacks.onExecuteResolved(
+                    executeGateId = failedGateId,
+                    status = ExecuteGateStatus.FAILED,
+                    outputMessage = sanitized
+                )
+            }
             callbacks.onTraceStepAdded(
                 AgentTraceStep.ExecutedCommand(cmd = "git_commit_and_push($owner/$repo@$targetBranch)", success = false)
             )
@@ -4137,7 +4177,7 @@ class AgentEngine(
                     ExecutionRuntimeManager.buildTermuxPythonRunCommand(normalizedPath)
                 }
                 val termuxCmd = if (stdin.isNotEmpty()) {
-                    val b64 = Base64.getEncoder().encodeToString(stdin.toByteArray(Charsets.UTF_8))
+                    val b64 = Base64.encodeToString(stdin.toByteArray(Charsets.UTF_8), Base64.NO_WRAP)
                     "printf '%s' '$b64' | base64 -d | { $baseCmd; }"
                 } else {
                     baseCmd

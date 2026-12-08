@@ -209,7 +209,7 @@ fun AccountConnectionsSheet(
             Spacer(modifier = Modifier.height(12.dp))
             HairlineDivider()
 
-            // Google / Firebase sync row
+            // Google / Firebase sync row (disabled until Firestore sync is active)
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -224,11 +224,34 @@ fun AccountConnectionsSheet(
                 )
                 Spacer(modifier = Modifier.width(14.dp))
                 Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = stringResource(R.string.account_firebase_sync),
-                        style = MaterialTheme.typography.titleMedium,
-                        color = colors.textPrimary
-                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            text = stringResource(R.string.account_firebase_sync),
+                            style = MaterialTheme.typography.titleMedium,
+                            color = colors.textMuted
+                        )
+                        Box(
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .background(colors.surfaceElevated)
+                                .border(1.dp, colors.hairline, CircleShape)
+                                .padding(horizontal = 8.dp, vertical = 2.dp)
+                                .testTag("account_firebase_sync_coming_soon_badge")
+                        ) {
+                            Text(
+                                text = stringResource(R.string.account_firebase_sync_coming_soon),
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontFamily = RobotoMonoFontFamily,
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.Medium
+                                ),
+                                color = colors.textMuted
+                            )
+                        }
+                    }
                     Spacer(modifier = Modifier.height(2.dp))
                     Text(
                         text = stringResource(R.string.account_firebase_sync_subtitle),
@@ -238,15 +261,16 @@ fun AccountConnectionsSheet(
                 }
                 Spacer(modifier = Modifier.width(12.dp))
                 Switch(
-                    checked = accountState.firebaseSyncEnabled,
-                    onCheckedChange = onToggleFirebaseSync,
+                    checked = false,
+                    onCheckedChange = null,
+                    enabled = false,
                     colors = SwitchDefaults.colors(
-                        checkedThumbColor = colors.textPrimary,
-                        checkedTrackColor = colors.surfaceElevated,
-                        checkedBorderColor = Color.Transparent,
-                        uncheckedThumbColor = colors.textMuted,
-                        uncheckedTrackColor = colors.surfaceElevated,
-                        uncheckedBorderColor = Color.Transparent
+                        disabledCheckedThumbColor = colors.textDim,
+                        disabledCheckedTrackColor = colors.surfaceElevated,
+                        disabledCheckedBorderColor = Color.Transparent,
+                        disabledUncheckedThumbColor = colors.textDim,
+                        disabledUncheckedTrackColor = colors.surfaceSubtle,
+                        disabledUncheckedBorderColor = colors.hairline
                     ),
                     modifier = Modifier.testTag("account_firebase_sync_switch")
                 )

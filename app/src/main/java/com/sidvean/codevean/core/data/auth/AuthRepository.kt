@@ -209,7 +209,11 @@ class AuthRepository(
                     _authState.update {
                         it.copy(
                             isBusy = false,
-                            errorMessage = decision.userMessage ?: GITHUB_CANCELED_DIAGNOSTIC_MESSAGE
+                            errorMessage = if (decision.isCancellation) {
+                                null
+                            } else {
+                                decision.userMessage ?: GITHUB_CANCELED_DIAGNOSTIC_MESSAGE
+                            }
                         )
                     }
                 }
@@ -222,7 +226,11 @@ class AuthRepository(
                 _authState.update {
                     it.copy(
                         isBusy = false,
-                        errorMessage = decision.userMessage ?: GITHUB_CANCELED_DIAGNOSTIC_MESSAGE
+                        errorMessage = if (decision.isCancellation) {
+                            null
+                        } else {
+                            decision.userMessage ?: GITHUB_CANCELED_DIAGNOSTIC_MESSAGE
+                        }
                     )
                 }
             } finally {
@@ -249,20 +257,33 @@ class AuthRepository(
             try {
                 val provider = buildGitHubProvider()
                 val currentUser = auth.currentUser
-                val authResult = if (
-                    currentUser != null &&
-                    currentUser.providerData.any { it.providerId == GOOGLE_PROVIDER_ID }
-                ) {
-                    currentUser.startActivityForLinkWithProvider(activity, provider).awaitResult()
-                } else {
-                    auth.startActivityForSignInWithProvider(activity, provider).awaitResult()
+                val hasGoogleProvider = currentUser?.providerData?.any { it.providerId == GOOGLE_PROVIDER_ID } == true
+                val hasGitHubProvider = currentUser?.providerData?.any { it.providerId == GITHUB_PROVIDER_ID } == true
+                val authResult = when {
+                    currentUser != null && hasGoogleProvider && !hasGitHubProvider -> {
+                        currentUser.startActivityForLinkWithProvider(activity, provider).awaitResult()
+                    }
+                    currentUser != null && hasGitHubProvider -> {
+                        try {
+                            currentUser.startActivityForReauthenticateWithProvider(activity, provider).awaitResult()
+                        } catch (reauthCancel: CancellationException) {
+                            throw reauthCancel
+                        } catch (reauthError: Exception) {
+                            val decision = mapFirebaseAuthError(reauthError, providerLabel = "GitHub")
+                            if (decision.isCancellation) throw reauthError
+                            auth.startActivityForSignInWithProvider(activity, provider).awaitResult()
+                        }
+                    }
+                    else -> {
+                        auth.startActivityForSignInWithProvider(activity, provider).awaitResult()
+                    }
                 }
 
                 val signedIn = completeGitHubAuthSuccess(
                     auth = auth,
                     authResult = authResult,
                     fallbackUser = currentUser,
-                    preferredProvider = if (currentUser?.providerData?.any { it.providerId == GOOGLE_PROVIDER_ID } == true) {
+                    preferredProvider = if (hasGoogleProvider) {
                         AuthProvider.GOOGLE
                     } else {
                         AuthProvider.GITHUB
@@ -282,7 +303,11 @@ class AuthRepository(
                     _authState.update {
                         it.copy(
                             isBusy = false,
-                            errorMessage = decision.userMessage ?: GITHUB_CANCELED_DIAGNOSTIC_MESSAGE
+                            errorMessage = if (decision.isCancellation) {
+                                null
+                            } else {
+                                decision.userMessage ?: GITHUB_CANCELED_DIAGNOSTIC_MESSAGE
+                            }
                         )
                     }
                     Result.failure(e)
@@ -296,7 +321,11 @@ class AuthRepository(
                 _authState.update {
                     it.copy(
                         isBusy = false,
-                        errorMessage = decision.userMessage ?: GITHUB_CANCELED_DIAGNOSTIC_MESSAGE
+                        errorMessage = if (decision.isCancellation) {
+                            null
+                        } else {
+                            decision.userMessage ?: GITHUB_CANCELED_DIAGNOSTIC_MESSAGE
+                        }
                     )
                 }
                 Result.failure(e)
@@ -424,7 +453,11 @@ class AuthRepository(
                 _authState.update {
                     it.copy(
                         isBusy = false,
-                        errorMessage = decision.userMessage ?: GOOGLE_CANCELED_DIAGNOSTIC_MESSAGE
+                        errorMessage = if (decision.isCancellation) {
+                            null
+                        } else {
+                            decision.userMessage ?: GOOGLE_CANCELED_DIAGNOSTIC_MESSAGE
+                        }
                     )
                 }
                 Result.failure(e)
@@ -448,7 +481,20 @@ class AuthRepository(
             _authState.update { it.copy(isBusy = true, errorMessage = null) }
             try {
                 val provider = buildGitHubProvider()
-                val authResult = currentUser.startActivityForLinkWithProvider(activity, provider).awaitResult()
+                val hasGitHubProvider = currentUser.providerData.any { it.providerId == GITHUB_PROVIDER_ID }
+                val authResult = if (hasGitHubProvider) {
+                    try {
+                        currentUser.startActivityForReauthenticateWithProvider(activity, provider).awaitResult()
+                    } catch (reauthCancel: CancellationException) {
+                        throw reauthCancel
+                    } catch (reauthError: Exception) {
+                        val decision = mapFirebaseAuthError(reauthError, providerLabel = "GitHub")
+                        if (decision.isCancellation) throw reauthError
+                        auth.startActivityForSignInWithProvider(activity, provider).awaitResult()
+                    }
+                } else {
+                    currentUser.startActivityForLinkWithProvider(activity, provider).awaitResult()
+                }
 
                 completeGitHubAuthSuccess(
                     auth = auth,
@@ -480,7 +526,11 @@ class AuthRepository(
                 _authState.update {
                     it.copy(
                         isBusy = false,
-                        errorMessage = decision.userMessage ?: GITHUB_CANCELED_DIAGNOSTIC_MESSAGE
+                        errorMessage = if (decision.isCancellation) {
+                            null
+                        } else {
+                            decision.userMessage ?: GITHUB_CANCELED_DIAGNOSTIC_MESSAGE
+                        }
                     )
                 }
                 Result.failure(e)

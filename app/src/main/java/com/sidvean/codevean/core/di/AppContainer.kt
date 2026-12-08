@@ -140,7 +140,9 @@ class AppContainer(context: Context) {
     val projectsRepository: ProjectsRepository by lazy {
         LocalProjectsRepository(
             projectDao = database.projectDao(),
-            workspaceFileManager = workspaceFileManager
+            workspaceFileManager = workspaceFileManager,
+            workspaceCheckpointManager = workspaceCheckpointManager,
+            terminalCommandDao = database.terminalCommandDao()
         )
     }
 
@@ -195,6 +197,7 @@ class AppContainer(context: Context) {
             issueDao = database.issueDao(),
             workspaceFileManager = workspaceFileManager,
             workspaceCheckpointManager = workspaceCheckpointManager,
-            workspaceFileChanges = workspaceFileChanges
+            workspaceFileChanges = workspaceFileChanges,
+            appUpdateManager = appUpdateManager
         )
 }

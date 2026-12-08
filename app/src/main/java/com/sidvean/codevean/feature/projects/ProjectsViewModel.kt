@@ -10,6 +10,7 @@ import com.sidvean.codevean.core.data.preferences.SettingsRepository
 import com.sidvean.codevean.core.data.remote.GitHubApiClient
 import com.sidvean.codevean.core.data.remote.GitHubApiException
 import com.sidvean.codevean.core.data.security.SecretVault
+import com.sidvean.codevean.core.data.workspace.GitSyncBaselineStore
 import com.sidvean.codevean.core.data.workspace.WorkspaceFileManager
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -401,16 +402,12 @@ class ProjectsViewModel(
 
     fun setFirebaseSyncEnabled(enabled: Boolean) {
         viewModelScope.launch {
-            settingsRepository.setFirebaseSyncEnabled(enabled)
+            settingsRepository.setFirebaseSyncEnabled(false)
         }
         _uiState.update { state ->
             state.copy(
-                account = state.account.copy(firebaseSyncEnabled = enabled),
-                snackbarMessage = if (enabled) {
-                    "Cloud sync preference saved."
-                } else {
-                    "Local-only mode active."
-                }
+                account = state.account.copy(firebaseSyncEnabled = false),
+                snackbarMessage = "Cloud sync is coming soon — projects and settings stay on device."
             )
         }
     }
@@ -583,6 +580,20 @@ class ProjectsViewModel(
                             branch = selectedBranch,
                             template = template,
                             workspaceDir = destDir
+                        )
+                        val headSha = runCatching {
+                            gitHubApiClient.fetchBranchHeadSha(
+                                owner = validation.owner,
+                                repo = validation.repo,
+                                branch = selectedBranch
+                            ).getOrNull()
+                        }.getOrNull()
+                        GitSyncBaselineStore.recordWorkspaceBaseline(
+                            filesDir = workspaceFileManager.appFilesDir,
+                            projectId = project.id,
+                            workspacePath = project.workspacePath,
+                            workspaceFileManager = workspaceFileManager,
+                            headSha = headSha
                         )
                         settingsRepository.setActiveWorkspaceId(project.id)
                         project

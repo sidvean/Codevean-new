@@ -8,6 +8,9 @@ import android.security.keystore.KeyProperties
 import android.util.Base64
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.withContext
 import java.nio.charset.StandardCharsets
 import java.security.InvalidKeyException
@@ -30,11 +33,15 @@ class SecretVault(context: Context) {
         Context.MODE_PRIVATE
     )
 
+    private val _vaultChanges = MutableSharedFlow<String>(extraBufferCapacity = 16)
+    val vaultChanges: SharedFlow<String> = _vaultChanges.asSharedFlow()
+
     suspend fun putSecret(key: String, plaintext: String) = withContext(Dispatchers.IO) {
         require(key.isNotBlank()) { "Secret key alias must not be blank" }
         val trimmed = plaintext.trim()
         if (trimmed.isEmpty()) {
             prefs.edit().remove(key).commit()
+            _vaultChanges.tryEmit(key)
             return@withContext
         }
         val secretKey = getOrCreateAesKey()
@@ -51,6 +58,7 @@ class SecretVault(context: Context) {
 
         val encoded = Base64.encodeToString(payload, Base64.NO_WRAP)
         prefs.edit().putString(key, encoded).commit()
+        _vaultChanges.tryEmit(key)
     }
 
     suspend fun getSecret(key: String): String? = withContext(Dispatchers.IO) {
@@ -95,6 +103,7 @@ class SecretVault(context: Context) {
 
     suspend fun removeSecret(key: String) = withContext(Dispatchers.IO) {
         prefs.edit().remove(key).commit()
+        _vaultChanges.tryEmit(key)
     }
 
     fun hasSecret(key: String): Boolean = !prefs.getString(key, null).isNullOrBlank()
