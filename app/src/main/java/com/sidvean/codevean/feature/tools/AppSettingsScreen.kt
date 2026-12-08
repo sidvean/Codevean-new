@@ -52,8 +52,10 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.sidvean.codevean.BuildConfig
 import com.sidvean.codevean.R
 import com.sidvean.codevean.core.data.preferences.EditorThemeMode
+import com.sidvean.codevean.core.data.runtime.UpdateUiState
 import com.sidvean.codevean.core.designsystem.CodeveanSectionLabel
 import com.sidvean.codevean.core.designsystem.HairlineDivider
 import com.sidvean.codevean.core.designsystem.LocalCodeveanColors
@@ -84,6 +86,9 @@ fun AppSettingsScreen(
     onSaveCustomRunner: () -> Unit,
     onClearCustomRunnerToken: () -> Unit,
     onTestCustomRunnerHealth: () -> Unit,
+    updateUiState: UpdateUiState = UpdateUiState.Idle,
+    onCheckForUpdates: () -> Unit = {},
+    onOpenUpdatePrompt: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val colors = LocalCodeveanColors.current
@@ -645,6 +650,144 @@ fun AppSettingsScreen(
                             testTag = "settings_clear_cache_button"
                         )
                     }
+                }
+
+                // APP UPDATES section
+                item {
+                    Spacer(modifier = Modifier.height(24.dp))
+                    CodeveanSectionLabel(text = stringResource(R.string.settings_section_updates))
+                    Spacer(modifier = Modifier.height(8.dp))
+
+                    // Installed version row
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .defaultMinSize(minHeight = 52.dp)
+                            .padding(vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = stringResource(R.string.settings_installed_version_title),
+                            style = MaterialTheme.typography.titleSmall,
+                            color = colors.textPrimary
+                        )
+                        Text(
+                            text = "${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})",
+                            style = MaterialTheme.typography.bodySmall.copy(
+                                fontFamily = RobotoMonoFontFamily
+                            ),
+                            color = colors.textSecondary,
+                            modifier = Modifier.testTag("settings_installed_version_value")
+                        )
+                    }
+                    HairlineDivider()
+
+                    // Manual Check for updates row
+                    val isBusy = updateUiState is UpdateUiState.Checking ||
+                        updateUiState is UpdateUiState.Downloading
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .defaultMinSize(minHeight = 58.dp)
+                            .clickable(
+                                enabled = !isBusy,
+                                role = Role.Button,
+                                onClick = {
+                                    when (updateUiState) {
+                                        is UpdateUiState.UpdateAvailable,
+                                        is UpdateUiState.ReadyToInstall -> onOpenUpdatePrompt()
+                                        else -> onCheckForUpdates()
+                                    }
+                                }
+                            )
+                            .padding(vertical = 10.dp)
+                            .testTag("settings_check_updates_row"),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = stringResource(R.string.settings_check_updates_title),
+                                style = MaterialTheme.typography.titleSmall,
+                                color = colors.textPrimary
+                            )
+                            Spacer(modifier = Modifier.height(2.dp))
+                            val statusText = when (updateUiState) {
+                                UpdateUiState.Idle -> stringResource(R.string.settings_check_updates_subtitle)
+                                UpdateUiState.Checking -> stringResource(R.string.settings_updates_checking)
+                                is UpdateUiState.UpToDate -> stringResource(R.string.settings_updates_up_to_date)
+                                is UpdateUiState.UpdateAvailable -> stringResource(
+                                    R.string.settings_updates_available,
+                                    updateUiState.info.remoteVersionName
+                                )
+                                is UpdateUiState.Downloading -> {
+                                    val pct = if (updateUiState.progress >= 0f) {
+                                        (updateUiState.progress * 100f).toInt().coerceIn(0, 100)
+                                    } else {
+                                        0
+                                    }
+                                    stringResource(R.string.settings_updates_downloading, pct)
+                                }
+                                is UpdateUiState.ReadyToInstall -> stringResource(R.string.settings_updates_ready)
+                                is UpdateUiState.Error -> updateUiState.message
+                            }
+                            val statusColor = when (updateUiState) {
+                                is UpdateUiState.UpToDate -> colors.success
+                                is UpdateUiState.UpdateAvailable,
+                                is UpdateUiState.ReadyToInstall,
+                                is UpdateUiState.Error -> colors.redDot
+                                else -> colors.textMuted
+                            }
+                            Text(
+                                text = statusText,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = statusColor,
+                                modifier = Modifier.testTag("settings_check_updates_status")
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(12.dp))
+                        when (updateUiState) {
+                            UpdateUiState.Checking,
+                            is UpdateUiState.Downloading -> {
+                                CircularProgressIndicator(
+                                    color = colors.textPrimary,
+                                    strokeWidth = 2.dp,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
+                            is UpdateUiState.UpToDate -> {
+                                Icon(
+                                    imageVector = Icons.Rounded.CheckCircle,
+                                    contentDescription = null,
+                                    tint = colors.success,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                            is UpdateUiState.UpdateAvailable,
+                            is UpdateUiState.ReadyToInstall -> {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    RedDotIndicator(size = 7.dp)
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Icon(
+                                        imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                                        contentDescription = null,
+                                        tint = colors.textSubtle,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
+                            }
+                            else -> {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                                    contentDescription = null,
+                                    tint = colors.textSubtle,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+                        }
+                    }
+                    HairlineDivider()
                     Spacer(modifier = Modifier.height(30.dp))
                 }
             }

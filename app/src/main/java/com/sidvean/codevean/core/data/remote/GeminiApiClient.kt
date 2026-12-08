@@ -12,6 +12,7 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.Transient
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -48,7 +49,9 @@ data class GeminiGenerationConfig(
 @Serializable
 data class GeminiContent(
     val role: String? = null,
-    val parts: List<GeminiPart>
+    val parts: List<GeminiPart>,
+    @Transient
+    val reasoningDetails: List<JsonElement> = emptyList()
 )
 
 @Serializable
@@ -62,6 +65,7 @@ data class GeminiInlineData(
 data class GeminiPart(
     val text: String? = null,
     val thought: Boolean? = null,
+    val thoughtSignature: String? = null,
     @SerialName("inline_data")
     val inlineData: GeminiInlineData? = null,
     val functionCall: GeminiFunctionCall? = null,
@@ -73,7 +77,11 @@ data class GeminiFunctionCall(
     val name: String,
     val args: JsonObject = JsonObject(emptyMap()),
     @Transient
-    val callId: String? = null
+    val callId: String? = null,
+    @Transient
+    val thoughtSignature: String? = null,
+    @Transient
+    val extraContent: JsonObject? = null
 )
 
 @Serializable
@@ -153,6 +161,7 @@ sealed interface GeminiStreamEvent {
     data class ThoughtChunk(val text: String) : GeminiStreamEvent
     data class TextChunk(val text: String) : GeminiStreamEvent
     data class FunctionCallReceived(val call: GeminiFunctionCall) : GeminiStreamEvent
+    data class ReasoningDetailsReceived(val details: List<JsonElement>) : GeminiStreamEvent
     data class UsageUpdated(
         val promptTokens: Int,
         val candidatesTokens: Int,
@@ -205,7 +214,7 @@ sealed class GeminiApiException(
     )
 
     data class ServerError(val httpCode: Int, val detail: String) : GeminiApiException(
-        userTitle = "AI request failed (HTTP $httpCode)",
+        userTitle = if (httpCode > 0) "AI request failed (HTTP $httpCode)" else "AI request failed",
         userMessage = detail,
         isKeyIssue = false
     )
@@ -597,8 +606,14 @@ class GeminiApiClient(
                             events += GeminiStreamEvent.TextChunk(text)
                         }
                     }
-                    if (part.functionCall != null) {
-                        events += GeminiStreamEvent.FunctionCallReceived(part.functionCall)
+                    val call = part.functionCall
+                    if (call != null) {
+                        val enrichedCall = if (!part.thoughtSignature.isNullOrBlank()) {
+                            call.copy(thoughtSignature = part.thoughtSignature)
+                        } else {
+                            call
+                        }
+                        events += GeminiStreamEvent.FunctionCallReceived(enrichedCall)
                     }
                 }
                 if (!candidate.finishReason.isNullOrBlank()) {

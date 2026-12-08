@@ -5,6 +5,11 @@
         name="apk_cache"
         path="apks/" />
 
+    <!-- Downloaded OTA update APKs from GitHub Releases -->
+    <cache-path
+        name="updates_cache"
+        path="updates/" />
+
     <!-- Temporary camera photo captures attached to Core messages -->
     <cache-path
         name="camera_captures"

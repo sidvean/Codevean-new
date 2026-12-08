@@ -27,6 +27,8 @@
 -keep @kotlinx.serialization.Serializable class com.sidvean.codevean.** { *; }
 -keep,includedescriptorclasses class com.sidvean.codevean.**$$serializer { *; }
 -keep class com.sidvean.codevean.core.data.remote.** { *; }
+-keep class com.sidvean.codevean.core.data.runtime.*Dto { *; }
+-keep class com.sidvean.codevean.core.data.runtime.AppUpdateManager$* { *; }
 -keepclassmembers class com.sidvean.codevean.** {
     *** Companion;
 }

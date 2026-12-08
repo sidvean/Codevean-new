@@ -1,0 +1,622 @@
+package com.sidvean.codevean.core.data.runtime
+
+import android.content.Context
+import android.content.SharedPreferences
+import com.sidvean.codevean.BuildConfig
+import com.sidvean.codevean.core.data.security.SecretVault
+import com.sidvean.codevean.core.util.suspendRunCatching
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
+import okhttp3.Call
+import okhttp3.Callback
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.Response
+import java.io.File
+import java.io.FileOutputStream
+import java.io.IOException
+import java.net.SocketTimeoutException
+import java.net.UnknownHostException
+import java.util.concurrent.TimeUnit
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
+import kotlinx.coroutines.suspendCancellableCoroutine
+
+@Serializable
+data class UpdateManifestDto(
+    val versionCode: Int = 0,
+    val versionName: String = "",
+    val changelog: String = "",
+    val apkFileName: String = ""
+)
+
+@Serializable
+data class GitHubReleaseDto(
+    val tag_name: String = "",
+    val name: String = "",
+    val body: String = "",
+    val assets: List<GitHubReleaseAssetDto> = emptyList()
+)
+
+@Serializable
+data class GitHubReleaseAssetDto(
+    val id: Long = 0L,
+    val name: String = "",
+    val url: String = "",
+    val browser_download_url: String = "",
+    val size: Long = 0L,
+    val content_type: String = ""
+)
+
+data class AppUpdateInfo(
+    val currentVersionCode: Int,
+    val currentVersionName: String,
+    val remoteVersionCode: Int,
+    val remoteVersionName: String,
+    val changelog: String,
+    val apkFileName: String,
+    val apkBrowserDownloadUrl: String,
+    val apkApiAssetUrl: String,
+    val apkSizeBytes: Long
+)
+
+sealed interface UpdateUiState {
+    data object Idle : UpdateUiState
+    data object Checking : UpdateUiState
+    data class UpToDate(val checkedAtMs: Long) : UpdateUiState
+    data class UpdateAvailable(
+        val info: AppUpdateInfo,
+        val isDismissed: Boolean = false
+    ) : UpdateUiState
+    data class Downloading(
+        val info: AppUpdateInfo,
+        val progress: Float,
+        val downloadedBytes: Long,
+        val totalBytes: Long
+    ) : UpdateUiState
+    data class ReadyToInstall(
+        val info: AppUpdateInfo,
+        val apkFile: File,
+        val needsUnknownSourcesPermission: Boolean = false
+    ) : UpdateUiState
+    data class Error(
+        val message: String,
+        val info: AppUpdateInfo? = null
+    ) : UpdateUiState
+}
+
+/**
+ * Native OTA self-update manager backed by GitHub Releases (`GET /repos/<owner>/<repo>/releases/latest`),
+ * Codevean's shared [OkHttpClient], [SecretVault], and [ApkInstaller].
+ *
+ * - Throttles silent launch checks to once every 30 minutes (`force = false`).
+ * - Supports both public and private GitHub repositories via optional Bearer auth from [SecretVault].
+ * - Streams APK updates to `cacheDir/updates/codevean-update.apk` with live byte progress and hands off
+ *   cleanly to [ApkInstaller.installApk].
+ */
+class AppUpdateManager(
+    context: Context,
+    private val okHttpClient: OkHttpClient,
+    private val secretVault: SecretVault,
+    private val currentVersionCode: Int = BuildConfig.VERSION_CODE,
+    private val currentVersionName: String = BuildConfig.VERSION_NAME,
+    private val updateRepo: String = BuildConfig.UPDATE_REPO,
+    private val apiBaseUrl: String = GITHUB_API_BASE_URL,
+    private val clockMs: () -> Long = { System.currentTimeMillis() },
+    private val apkInstaller: (Context, File) -> ApkInstallResult = { ctx, file ->
+        ApkInstaller.installApk(ctx, file)
+    }
+) {
+    private val appContext: Context = context.applicationContext
+    private val prefs: SharedPreferences = appContext.getSharedPreferences(
+        PREFS_NAME,
+        Context.MODE_PRIVATE
+    )
+    private val json = Json {
+        ignoreUnknownKeys = true
+        isLenient = true
+        coerceInputValues = true
+    }
+    private val operationMutex = Mutex()
+
+    private val _uiState = MutableStateFlow<UpdateUiState>(UpdateUiState.Idle)
+    val uiState: StateFlow<UpdateUiState> = _uiState.asStateFlow()
+
+    /**
+     * Polls GitHub Releases for a newer signed Codevean APK.
+     * Automatic launch checks (`force = false`) are throttled to once every 30 minutes and stay silent
+     * on network errors; manual checks (`force = true`) bypass throttling and report status directly.
+     */
+    suspend fun checkForUpdate(force: Boolean = false) {
+        if (!operationMutex.tryLock()) return
+        try {
+            val currentState = _uiState.value
+            if (currentState is UpdateUiState.Downloading) return
+
+            val now = clockMs()
+            val lastChecked = prefs.getLong(KEY_LAST_CHECKED_MS, 0L)
+            if (!force && lastChecked > 0L && (now - lastChecked) in 0L until CHECK_THROTTLE_MS) {
+                return
+            }
+
+            if (force) {
+                _uiState.value = UpdateUiState.Checking
+            }
+
+            val result = withContext(Dispatchers.IO) {
+                suspendRunCatching {
+                    fetchLatestUpdateInfo()
+                }
+            }
+
+            result.fold(
+                onSuccess = { remoteInfo ->
+                    prefs.edit().putLong(KEY_LAST_CHECKED_MS, clockMs()).apply()
+                    if (remoteInfo != null && remoteInfo.remoteVersionCode > currentVersionCode) {
+                        _uiState.value = UpdateUiState.UpdateAvailable(
+                            info = remoteInfo,
+                            isDismissed = false
+                        )
+                    } else {
+                        _uiState.value = UpdateUiState.UpToDate(checkedAtMs = clockMs())
+                    }
+                },
+                onFailure = { err ->
+                    if (err is CancellationException) throw err
+                    if (force) {
+                        _uiState.value = UpdateUiState.Error(
+                            message = formatFriendlyError(err),
+                            info = null
+                        )
+                    }
+                }
+            )
+        } finally {
+            operationMutex.unlock()
+        }
+    }
+
+    /**
+     * Dismisses the update prompt when the user taps "Later" while preserving availability in Settings.
+     */
+    fun dismissUpdatePrompt() {
+        val current = _uiState.value
+        when (current) {
+            is UpdateUiState.UpdateAvailable -> {
+                _uiState.value = current.copy(isDismissed = true)
+            }
+            is UpdateUiState.ReadyToInstall -> {
+                _uiState.value = UpdateUiState.UpdateAvailable(
+                    info = current.info,
+                    isDismissed = true
+                )
+            }
+            is UpdateUiState.Error -> {
+                if (current.info != null) {
+                    _uiState.value = UpdateUiState.UpdateAvailable(
+                        info = current.info,
+                        isDismissed = true
+                    )
+                } else {
+                    _uiState.value = UpdateUiState.Idle
+                }
+            }
+            else -> Unit
+        }
+    }
+
+    /**
+     * Re-opens a previously dismissed update prompt (e.g. from App Settings).
+     */
+    fun reopenUpdatePrompt() {
+        val current = _uiState.value
+        if (current is UpdateUiState.UpdateAvailable && current.isDismissed) {
+            _uiState.value = current.copy(isDismissed = false)
+        }
+    }
+
+    /**
+     * Downloads the pending release APK into `cacheDir/updates/codevean-update.apk` with live
+     * progress updates and invokes [ApkInstaller.installApk].
+     */
+    suspend fun downloadAndInstallUpdate(activityContext: Context? = null) {
+        val targetInfo = when (val state = _uiState.value) {
+            is UpdateUiState.UpdateAvailable -> state.info
+            is UpdateUiState.ReadyToInstall -> state.info
+            is UpdateUiState.Error -> state.info
+            else -> null
+        } ?: return
+
+        if (!operationMutex.tryLock()) return
+        try {
+            val expectedTotal = targetInfo.apkSizeBytes.coerceAtLeast(0L)
+            _uiState.value = UpdateUiState.Downloading(
+                info = targetInfo,
+                progress = if (expectedTotal > 0L) 0f else -1f,
+                downloadedBytes = 0L,
+                totalBytes = expectedTotal
+            )
+
+            val downloadResult = withContext(Dispatchers.IO) {
+                suspendRunCatching {
+                    streamApkToCache(targetInfo)
+                }
+            }
+
+            downloadResult.fold(
+                onSuccess = { apkFile ->
+                    triggerInstall(
+                        installContext = activityContext ?: appContext,
+                        info = targetInfo,
+                        apkFile = apkFile
+                    )
+                },
+                onFailure = { err ->
+                    if (err is CancellationException) throw err
+                    _uiState.value = UpdateUiState.Error(
+                        message = formatFriendlyError(err),
+                        info = targetInfo
+                    )
+                }
+            )
+        } finally {
+            operationMutex.unlock()
+        }
+    }
+
+    /**
+     * Launches the Android Package Installer for an already-downloaded OTA APK.
+     */
+    fun installDownloadedUpdate(activityContext: Context? = null) {
+        val state = _uiState.value as? UpdateUiState.ReadyToInstall ?: return
+        triggerInstall(
+            installContext = activityContext ?: appContext,
+            info = state.info,
+            apkFile = state.apkFile
+        )
+    }
+
+    private fun triggerInstall(
+        installContext: Context,
+        info: AppUpdateInfo,
+        apkFile: File
+    ) {
+        when (val installResult = apkInstaller(installContext, apkFile)) {
+            ApkInstallResult.LaunchedInstaller -> {
+                _uiState.value = UpdateUiState.ReadyToInstall(
+                    info = info,
+                    apkFile = apkFile,
+                    needsUnknownSourcesPermission = false
+                )
+            }
+            ApkInstallResult.PermissionSettingsOpened -> {
+                _uiState.value = UpdateUiState.ReadyToInstall(
+                    info = info,
+                    apkFile = apkFile,
+                    needsUnknownSourcesPermission = true
+                )
+            }
+            is ApkInstallResult.Error -> {
+                _uiState.value = UpdateUiState.Error(
+                    message = installResult.message,
+                    info = info
+                )
+            }
+        }
+    }
+
+    private suspend fun fetchLatestUpdateInfo(): AppUpdateInfo? {
+        val repoSlug = updateRepo.trim().trim('/')
+        if (repoSlug.isEmpty() || !repoSlug.contains('/')) {
+            throw IOException("Update repository is not configured.")
+        }
+
+        val token = secretVault.getGitHubToken()?.trim()?.takeIf { it.isNotEmpty() }
+        val latestUrl = "${apiBaseUrl.trimEnd('/')}/repos/$repoSlug/releases/latest"
+
+        val releaseBody = fetchTextWithAuthFallback(
+            url = latestUrl,
+            acceptHeader = "application/vnd.github+json",
+            token = token
+        ) ?: return null
+
+        val release = json.decodeFromString(GitHubReleaseDto.serializer(), releaseBody)
+        val manifestAsset = release.assets.firstOrNull {
+            it.name.equals(UPDATE_MANIFEST_FILE, ignoreCase = true)
+        }
+
+        val manifest = if (manifestAsset != null) {
+            suspendRunCatching {
+                val manifestJson = fetchAssetText(manifestAsset, token)
+                if (!manifestJson.isNullOrBlank()) {
+                    json.decodeFromString(UpdateManifestDto.serializer(), manifestJson)
+                } else {
+                    null
+                }
+            }.getOrNull()
+        } else {
+            null
+        }
+
+        val apkAsset = selectApkAsset(
+            assets = release.assets,
+            preferredFileName = manifest?.apkFileName
+        ) ?: return null
+
+        val resolvedVersionName = manifest?.versionName
+            ?.trim()
+            ?.removePrefix("v")
+            ?.removePrefix("V")
+            ?.takeIf { it.isNotEmpty() }
+            ?: release.tag_name.trim().removePrefix("v").removePrefix("V").ifEmpty { release.name.trim() }
+
+        val resolvedVersionCode = manifest?.versionCode
+            ?.takeIf { it > 0 }
+            ?: inferVersionCodeFromTag(release.tag_name.ifBlank { resolvedVersionName })
+
+        if (resolvedVersionCode <= 0) return null
+
+        val resolvedChangelog = manifest?.changelog
+            ?.trim()
+            ?.takeIf { it.isNotEmpty() }
+            ?: release.body.trim().ifEmpty { "Latest Codevean release ($resolvedVersionName)." }
+
+        return AppUpdateInfo(
+            currentVersionCode = currentVersionCode,
+            currentVersionName = currentVersionName,
+            remoteVersionCode = resolvedVersionCode,
+            remoteVersionName = resolvedVersionName,
+            changelog = resolvedChangelog,
+            apkFileName = apkAsset.name,
+            apkBrowserDownloadUrl = apkAsset.browser_download_url,
+            apkApiAssetUrl = apkAsset.url,
+            apkSizeBytes = apkAsset.size.coerceAtLeast(0L)
+        )
+    }
+
+    private suspend fun fetchAssetText(
+        asset: GitHubReleaseAssetDto,
+        token: String?
+    ): String? {
+        if (!token.isNullOrBlank() && asset.url.isNotBlank()) {
+            val apiText = fetchTextWithAuthFallback(
+                url = asset.url,
+                acceptHeader = "application/octet-stream",
+                token = token
+            )
+            if (apiText != null) return apiText
+        }
+        if (asset.browser_download_url.isNotBlank()) {
+            return fetchTextWithAuthFallback(
+                url = asset.browser_download_url,
+                acceptHeader = "application/json, text/plain, */*",
+                token = null
+            )
+        }
+        return null
+    }
+
+    private suspend fun fetchTextWithAuthFallback(
+        url: String,
+        acceptHeader: String,
+        token: String?
+    ): String? {
+        val requestClient = okHttpClient.newBuilder()
+            .connectTimeout(15, TimeUnit.SECONDS)
+            .readTimeout(20, TimeUnit.SECONDS)
+            .build()
+
+        suspend fun execute(useToken: Boolean): Pair<Int, String> {
+            val req = Request.Builder()
+                .url(url)
+                .header("Accept", acceptHeader)
+                .header("User-Agent", USER_AGENT)
+                .apply {
+                    if (useToken && !token.isNullOrBlank()) {
+                        header("Authorization", "Bearer $token")
+                        header("X-GitHub-Api-Version", GITHUB_API_VERSION)
+                    }
+                }
+                .get()
+                .build()
+            requestClient.awaitResponse(req).use { response ->
+                val body = response.body?.string().orEmpty()
+                return response.code to body
+            }
+        }
+
+        val (code, body) = execute(useToken = !token.isNullOrBlank())
+        if (code == 401 && !token.isNullOrBlank()) {
+            val (retryCode, retryBody) = execute(useToken = false)
+            return handleTextStatus(retryCode, retryBody)
+        }
+        return handleTextStatus(code, body)
+    }
+
+    private fun handleTextStatus(code: Int, body: String): String? = when (code) {
+        in 200..299 -> body
+        404 -> null
+        403 -> throw IOException("GitHub API rate limit or access denied (HTTP 403). Sign in with GitHub or try again shortly.")
+        else -> throw IOException("Update server returned HTTP $code.")
+    }
+
+    private suspend fun streamApkToCache(info: AppUpdateInfo): File {
+        val token = secretVault.getGitHubToken()?.trim()?.takeIf { it.isNotEmpty() }
+        val useApiAsset = !token.isNullOrBlank() && info.apkApiAssetUrl.isNotBlank()
+        val downloadUrl = if (useApiAsset) info.apkApiAssetUrl else info.apkBrowserDownloadUrl
+        if (downloadUrl.isBlank()) {
+            throw IOException("Release is missing a downloadable APK URL.")
+        }
+
+        val downloadClient = okHttpClient.newBuilder()
+            .connectTimeout(20, TimeUnit.SECONDS)
+            .readTimeout(120, TimeUnit.SECONDS)
+            .followRedirects(true)
+            .followSslRedirects(true)
+            .build()
+
+        val updatesDir = File(appContext.cacheDir, UPDATES_CACHE_DIR).apply {
+            if (!exists()) mkdirs()
+        }
+        val partFile = File(updatesDir, "$UPDATE_APK_FILE_NAME.part")
+        val targetFile = File(updatesDir, UPDATE_APK_FILE_NAME)
+        if (partFile.exists()) partFile.delete()
+
+        fun buildRequest(url: String, withAuth: Boolean): Request =
+            Request.Builder()
+                .url(url)
+                .header("Accept", "application/octet-stream")
+                .header("User-Agent", USER_AGENT)
+                .apply {
+                    if (withAuth && !token.isNullOrBlank()) {
+                        header("Authorization", "Bearer $token")
+                        header("X-GitHub-Api-Version", GITHUB_API_VERSION)
+                    }
+                }
+                .get()
+                .build()
+
+        val primaryResponse = downloadClient.awaitResponse(buildRequest(downloadUrl, withAuth = useApiAsset))
+        val activeResponse = if (primaryResponse.code == 401 && useApiAsset && info.apkBrowserDownloadUrl.isNotBlank()) {
+            primaryResponse.close()
+            downloadClient.awaitResponse(buildRequest(info.apkBrowserDownloadUrl, withAuth = false))
+        } else {
+            primaryResponse
+        }
+
+        activeResponse.use { response ->
+            if (!response.isSuccessful) {
+                throw IOException("APK download failed (HTTP ${response.code}).")
+            }
+            val body = response.body ?: throw IOException("Empty APK download response.")
+            val totalBytes = body.contentLength().takeIf { it > 0L } ?: info.apkSizeBytes.coerceAtLeast(0L)
+
+            try {
+                body.byteStream().use { input ->
+                    FileOutputStream(partFile).use { output ->
+                        val buffer = ByteArray(16 * 1024)
+                        var downloaded = 0L
+                        var lastReportedBytes = 0L
+                        while (true) {
+                            currentCoroutineContext().ensureActive()
+                            val read = input.read(buffer)
+                            if (read < 0) break
+                            if (read == 0) continue
+                            output.write(buffer, 0, read)
+                            downloaded += read
+                            if (downloaded - lastReportedBytes >= PROGRESS_REPORT_STEP_BYTES ||
+                                (totalBytes > 0L && downloaded >= totalBytes)
+                            ) {
+                                lastReportedBytes = downloaded
+                                val progress = if (totalBytes > 0L) {
+                                    (downloaded.toFloat() / totalBytes.toFloat()).coerceIn(0f, 1f)
+                                } else {
+                                    -1f
+                                }
+                                _uiState.value = UpdateUiState.Downloading(
+                                    info = info,
+                                    progress = progress,
+                                    downloadedBytes = downloaded,
+                                    totalBytes = totalBytes
+                                )
+                            }
+                        }
+                        output.flush()
+                    }
+                }
+            } catch (t: Throwable) {
+                runCatching { partFile.delete() }
+                throw t
+            }
+        }
+
+        if (!partFile.exists() || partFile.length() <= 0L) {
+            runCatching { partFile.delete() }
+            throw IOException("Downloaded APK file was empty.")
+        }
+        if (targetFile.exists() && !targetFile.delete()) {
+            runCatching { partFile.delete() }
+            throw IOException("Unable to replace previous cached update APK.")
+        }
+        if (!partFile.renameTo(targetFile)) {
+            partFile.copyTo(targetFile, overwrite = true)
+            runCatching { partFile.delete() }
+        }
+        return targetFile
+    }
+
+    private fun formatFriendlyError(err: Throwable): String = when (err) {
+        is UnknownHostException -> "Offline — connect to the internet to check for updates."
+        is SocketTimeoutException -> "Update request timed out. Please try again."
+        else -> err.message?.takeIf { it.isNotBlank() } ?: "Unable to check for updates right now."
+    }
+
+    companion object {
+        private const val GITHUB_API_BASE_URL = "https://api.github.com"
+        private const val GITHUB_API_VERSION = "2022-11-28"
+        private const val USER_AGENT = "Codevean-Android"
+        private const val PREFS_NAME = "codevean_app_updates"
+        private const val KEY_LAST_CHECKED_MS = "last_update_check_ms"
+        private const val UPDATES_CACHE_DIR = "updates"
+        private const val UPDATE_APK_FILE_NAME = "codevean-update.apk"
+        private const val UPDATE_MANIFEST_FILE = "update.json"
+        private const val PROGRESS_REPORT_STEP_BYTES = 64 * 1024L
+        internal const val CHECK_THROTTLE_MS = 30L * 60L * 1000L
+
+        internal fun selectApkAsset(
+            assets: List<GitHubReleaseAssetDto>,
+            preferredFileName: String?
+        ): GitHubReleaseAssetDto? {
+            if (!preferredFileName.isNullOrBlank()) {
+                assets.firstOrNull { it.name.equals(preferredFileName.trim(), ignoreCase = true) }
+                    ?.let { return it }
+            }
+            val apkAssets = assets.filter { it.name.endsWith(".apk", ignoreCase = true) }
+            return apkAssets.firstOrNull { it.name.contains("arm64-v8a", ignoreCase = true) }
+                ?: apkAssets.firstOrNull()
+        }
+
+        internal fun inferVersionCodeFromTag(rawTag: String): Int {
+            val cleaned = rawTag.trim().removePrefix("v").removePrefix("V")
+            if (cleaned.isEmpty()) return 0
+            val parts = cleaned.split('.', '-', '_').mapNotNull { it.toIntOrNull() }
+            if (parts.size >= 3 && parts[0] == 1 && parts[1] == 0) {
+                return 100 + parts[2]
+            }
+            return when (parts.size) {
+                0 -> 0
+                1 -> parts[0]
+                2 -> parts[0] * 1000 + parts[1]
+                else -> parts[0] * 10000 + parts[1] * 100 + parts[2]
+            }
+        }
+
+        private suspend fun OkHttpClient.awaitResponse(request: Request): Response =
+            suspendCancellableCoroutine { cont ->
+                val call = newCall(request)
+                cont.invokeOnCancellation { call.cancel() }
+                call.enqueue(object : Callback {
+                    override fun onFailure(call: Call, e: IOException) {
+                        if (cont.isActive) cont.resumeWithException(e)
+                    }
+
+                    override fun onResponse(call: Call, response: Response) {
+                        if (cont.isActive) {
+                            cont.resume(response)
+                        } else {
+                            response.close()
+                        }
+                    }
+                })
+            }
+    }
+}

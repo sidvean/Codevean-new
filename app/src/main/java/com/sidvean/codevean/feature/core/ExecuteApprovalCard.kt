@@ -22,6 +22,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.ErrorOutline
+import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -131,6 +133,42 @@ fun ExecuteApprovalCard(
                             text = stringResource(R.string.core_exec_status_denied),
                             style = MaterialTheme.typography.labelMedium,
                             color = colors.error
+                        )
+                    }
+                }
+                ExecuteGateStatus.FAILED -> {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.ErrorOutline,
+                            contentDescription = null,
+                            tint = colors.error,
+                            modifier = Modifier.size(15.dp)
+                        )
+                        Text(
+                            text = stringResource(R.string.core_exec_status_failed),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = colors.error
+                        )
+                    }
+                }
+                ExecuteGateStatus.PERMISSION_REQUIRED -> {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.Lock,
+                            contentDescription = null,
+                            tint = colors.redDot,
+                            modifier = Modifier.size(15.dp)
+                        )
+                        Text(
+                            text = stringResource(R.string.core_exec_status_permission_required),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = colors.redDot
                         )
                     }
                 }
@@ -264,10 +302,11 @@ fun ExecuteApprovalCard(
                         fontFamily = RobotoMonoFontFamily,
                         fontSize = 11.5.sp,
                         lineHeight = 17.sp,
-                        color = if (data.status == ExecuteGateStatus.DENIED) {
-                            colors.textMuted
-                        } else {
-                            colors.textSecondary
+                        color = when (data.status) {
+                            ExecuteGateStatus.DENIED -> colors.textMuted
+                            ExecuteGateStatus.FAILED -> colors.error
+                            ExecuteGateStatus.PERMISSION_REQUIRED -> colors.redDot
+                            else -> colors.textSecondary
                         }
                     )
                 )

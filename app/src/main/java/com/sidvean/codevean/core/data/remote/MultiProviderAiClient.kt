@@ -10,6 +10,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonArray
@@ -146,11 +147,23 @@ class MultiProviderAiClient(
         }
 
         val pendingToolCalls = linkedMapOf<Int, MutableOpenAiToolCall>()
+        val reasoningDetailsAccumulator = mutableListOf<JsonElement>()
         var lastToolCallIndex = 0
         var emittedToolCalls = false
+        var emittedReasoningDetails = false
         var completedSent = false
         var receivedAnyEvent = false
         var lastFinishReason: String? = null
+
+        fun flushReasoningDetailsOnce() {
+            if (emittedReasoningDetails || reasoningDetailsAccumulator.isEmpty()) return
+            emittedReasoningDetails = true
+            trySend(
+                GeminiStreamEvent.ReasoningDetailsReceived(
+                    reasoningDetailsAccumulator.toList()
+                )
+            )
+        }
 
         fun flushToolCallsOnce() {
             if (emittedToolCalls || pendingToolCalls.isEmpty()) return
@@ -164,7 +177,9 @@ class MultiProviderAiClient(
                             GeminiFunctionCall(
                                 name = fnName,
                                 args = parsedArgs,
-                                callId = acc.id.ifBlank { "call_$idx" }
+                                callId = acc.id.ifBlank { "call_$idx" },
+                                thoughtSignature = acc.thoughtSignature,
+                                extraContent = acc.extraContent
                             )
                         )
                     )
@@ -192,6 +207,7 @@ class MultiProviderAiClient(
                     if (payload.isEmpty()) return
                     receivedAnyEvent = true
                     if (payload == "[DONE]") {
+                        flushReasoningDetailsOnce()
                         flushToolCallsOnce()
                         return
                     }
@@ -199,11 +215,9 @@ class MultiProviderAiClient(
                     val root = runCatching { json.parseToJsonElement(payload).jsonObject }
                         .getOrNull() ?: return
 
-                    // Some OpenAI-compatible routers stream mid-stream error objects
-                    root["error"]?.let { errElem ->
-                        val msg = extractErrorMessage(errElem)
-                            ?: "${provider.displayName} returned an error."
-                        close(GeminiApiException.ServerError(0, sanitizeErrorReason(msg)))
+                    // Parse embedded SSE error JSON payloads (top-level error or choices[0].error)
+                    parseEmbeddedSseError(provider, root)?.let { embeddedError ->
+                        close(embeddedError)
                         eventSource.cancel()
                         return
                     }
@@ -237,7 +251,15 @@ class MultiProviderAiClient(
                         }
 
                         val delta = choice["delta"]?.let { runCatching { it.jsonObject }.getOrNull() }
+                            ?: choice["message"]?.let { runCatching { it.jsonObject }.getOrNull() }
                             ?: continue
+
+                        // Capture provider-specific reasoning_details (OpenRouter Gemini/Claude/o-series)
+                        delta["reasoning_details"]
+                            ?.let { runCatching { it.jsonArray }.getOrNull() }
+                            ?.let { rdArray ->
+                                appendReasoningDetails(reasoningDetailsAccumulator, rdArray)
+                            }
 
                         if (enableThinking) {
                             val reasoningDelta = (delta["reasoning_content"] as? JsonPrimitive)?.contentOrNull
@@ -280,12 +302,23 @@ class MultiProviderAiClient(
                                     ?.let { acc.name += it }
                                 (fn?.get("arguments") as? JsonPrimitive)?.contentOrNull
                                     ?.let { acc.argumentsBuffer.append(it) }
+                                val incomingSig = (tc["thought_signature"] as? JsonPrimitive)?.contentOrNull
+                                    ?.takeIf { it.isNotBlank() }
+                                    ?: (fn?.get("thought_signature") as? JsonPrimitive)?.contentOrNull
+                                        ?.takeIf { it.isNotBlank() }
+                                if (incomingSig != null) {
+                                    acc.thoughtSignature = incomingSig
+                                }
+                                tc["extra_content"]
+                                    ?.let { runCatching { it.jsonObject }.getOrNull() }
+                                    ?.let { acc.extraContent = it }
                             }
                         }
                     }
                 }
 
                 override fun onClosed(eventSource: EventSource) {
+                    flushReasoningDetailsOnce()
                     flushToolCallsOnce()
                     emitCompletedOnce()
                     close()
@@ -300,7 +333,16 @@ class MultiProviderAiClient(
                         val code = response.code
                         val rawError = runCatching { response.body?.string().orEmpty() }.getOrDefault("")
                         response.close()
-                        close(mapProviderHttpError(provider, code, rawError))
+                        val embedded = runCatching {
+                            json.parseToJsonElement(rawError).jsonObject
+                        }.getOrNull()?.let { parsedRoot ->
+                            parseEmbeddedSseError(provider, parsedRoot)
+                        }
+                        if (embedded != null) {
+                            close(embedded)
+                        } else {
+                            close(mapProviderHttpError(provider, code, rawError))
+                        }
                     } else if (t is IOException) {
                         close(
                             GeminiApiException.NetworkUnavailable(
@@ -314,6 +356,7 @@ class MultiProviderAiClient(
                             )
                         )
                     } else if (receivedAnyEvent) {
+                        flushReasoningDetailsOnce()
                         flushToolCallsOnce()
                         emitCompletedOnce()
                         close()
@@ -740,6 +783,7 @@ class MultiProviderAiClient(
         enableThinking: Boolean = true
     ): JsonObject {
         val callIdQueue = ArrayDeque<String>()
+        val openCallIds = linkedSetOf<String>()
         var syntheticCounter = 0
 
         val messages = buildJsonArray {
@@ -785,11 +829,18 @@ class MultiProviderAiClient(
                     functionResponses.isNotEmpty() -> {
                         functionResponses.forEach { resp ->
                             val explicitId = resp.callId?.takeIf { it.isNotBlank() }
-                            val resolvedCallId = if (explicitId != null) {
-                                callIdQueue.remove(explicitId)
-                                explicitId
-                            } else {
-                                callIdQueue.removeFirstOrNull() ?: "call_resp_${syntheticCounter++}"
+                            val resolvedCallId = when {
+                                explicitId != null && openCallIds.remove(explicitId) -> {
+                                    callIdQueue.remove(explicitId)
+                                    explicitId
+                                }
+                                callIdQueue.isNotEmpty() -> {
+                                    val nextId = callIdQueue.removeFirst()
+                                    openCallIds.remove(nextId)
+                                    nextId
+                                }
+                                explicitId != null -> explicitId
+                                else -> "call_resp_${syntheticCounter++}"
                             }
                             add(
                                 buildJsonObject {
@@ -813,10 +864,13 @@ class MultiProviderAiClient(
                         add(
                             buildJsonObject {
                                 put("role", "assistant")
-                                if (textBody.isNotEmpty()) {
-                                    put("content", textBody)
-                                } else if (functionCalls.isEmpty()) {
-                                    put("content", "")
+                                when {
+                                    textBody.isNotEmpty() -> put("content", textBody)
+                                    functionCalls.isNotEmpty() -> put("content", JsonNull)
+                                    else -> put("content", "")
+                                }
+                                if (content.reasoningDetails.isNotEmpty()) {
+                                    put("reasoning_details", JsonArray(content.reasoningDetails))
                                 }
                                 if (functionCalls.isNotEmpty()) {
                                     put(
@@ -827,6 +881,7 @@ class MultiProviderAiClient(
                                                     ?.takeIf { it.isNotBlank() }
                                                     ?: "call_${syntheticCounter++}"
                                                 callIdQueue.addLast(cid)
+                                                openCallIds.add(cid)
                                                 add(
                                                     buildJsonObject {
                                                         put("id", cid)
@@ -838,6 +893,12 @@ class MultiProviderAiClient(
                                                                 put("arguments", fc.args.toString())
                                                             }
                                                         )
+                                                        fc.thoughtSignature?.takeIf { it.isNotBlank() }?.let { sig ->
+                                                            put("thought_signature", sig)
+                                                        }
+                                                        fc.extraContent?.let { extra ->
+                                                            put("extra_content", extra)
+                                                        }
                                                     }
                                                 )
                                             }
@@ -1286,10 +1347,107 @@ class MultiProviderAiClient(
         }
     }
 
+    internal fun parseEmbeddedSseError(
+        provider: AiProvider,
+        root: JsonObject
+    ): GeminiApiException? {
+        val topError = root["error"]?.takeUnless { it is JsonNull }
+        val choiceError = if (topError == null) {
+            root["choices"]
+                ?.let { runCatching { it.jsonArray }.getOrNull() }
+                ?.firstNotNullOfOrNull { elem ->
+                    runCatching { elem.jsonObject }.getOrNull()
+                        ?.get("error")
+                        ?.takeUnless { it is JsonNull }
+                }
+        } else {
+            null
+        }
+        val errElem = topError ?: choiceError ?: return null
+
+        val errObj = runCatching { errElem.jsonObject }.getOrNull()
+        val rawCode = errObj?.get("code")?.let { codeEl ->
+            (codeEl as? JsonPrimitive)?.intOrNull
+                ?: (codeEl as? JsonPrimitive)?.contentOrNull?.toIntOrNull()
+        }
+        val message = sanitizeErrorReason(
+            extractErrorMessage(errElem)
+                ?: "${provider.displayName} returned an error."
+        )
+        return when (rawCode) {
+            401, 403 -> GeminiApiException.InvalidApiKey(rawCode, provider.displayName)
+            429 -> GeminiApiException.RateLimited(message)
+            else -> GeminiApiException.ServerError(
+                httpCode = rawCode ?: 0,
+                detail = message
+            )
+        }
+    }
+
+    private fun appendReasoningDetails(
+        accumulator: MutableList<JsonElement>,
+        incoming: JsonArray
+    ) {
+        for (elem in incoming) {
+            val obj = runCatching { elem.jsonObject }.getOrNull()
+            if (obj == null) {
+                accumulator.add(elem)
+                continue
+            }
+            val type = (obj["type"] as? JsonPrimitive)?.contentOrNull.orEmpty()
+            val prevObj = accumulator.lastOrNull()?.let { runCatching { it.jsonObject }.getOrNull() }
+            val sameGroup = prevObj != null &&
+                (type == "reasoning.text" || type == "reasoning.summary") &&
+                (prevObj["type"] as? JsonPrimitive)?.contentOrNull == type &&
+                (prevObj["id"] as? JsonPrimitive)?.contentOrNull == (obj["id"] as? JsonPrimitive)?.contentOrNull &&
+                (prevObj["index"] as? JsonPrimitive)?.intOrNull == (obj["index"] as? JsonPrimitive)?.intOrNull
+            if (sameGroup && prevObj != null) {
+                val merged = buildJsonObject {
+                    prevObj.forEach { (k, v) -> put(k, v) }
+                    obj.forEach { (k, v) ->
+                        when (k) {
+                            "text", "summary" -> {
+                                val prevStr = (prevObj[k] as? JsonPrimitive)?.contentOrNull.orEmpty()
+                                val nextStr = (v as? JsonPrimitive)?.contentOrNull.orEmpty()
+                                put(k, prevStr + nextStr)
+                            }
+                            else -> if (v !is JsonNull) put(k, v)
+                        }
+                    }
+                }
+                accumulator[accumulator.lastIndex] = merged
+            } else {
+                accumulator.add(elem)
+            }
+        }
+    }
+
     private fun extractErrorMessage(elem: JsonElement): String? = when (elem) {
-        is JsonPrimitive -> elem.contentOrNull
-        is JsonObject -> (elem["message"] as? JsonPrimitive)?.contentOrNull
-            ?: (elem["error"] as? JsonPrimitive)?.contentOrNull
+        is JsonPrimitive -> elem.contentOrNull?.takeIf { it.isNotBlank() }
+        is JsonObject -> {
+            val baseMsg = (elem["message"] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
+                ?: (elem["error"] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
+            val metadata = elem["metadata"]?.let { runCatching { it.jsonObject }.getOrNull() }
+            val providerName = (metadata?.get("provider_name") as? JsonPrimitive)?.contentOrNull
+                ?.takeIf { it.isNotBlank() }
+            val rawDetail = (metadata?.get("raw") as? JsonPrimitive)?.contentOrNull
+                ?.trim()
+                ?.takeIf { it.isNotEmpty() }
+                ?.let { raw ->
+                    runCatching {
+                        val parsedRaw = json.parseToJsonElement(raw).jsonObject
+                        parsedRaw["error"]?.let(::extractErrorMessage)
+                            ?: (parsedRaw["message"] as? JsonPrimitive)?.contentOrNull
+                    }.getOrNull() ?: raw
+                }
+            when {
+                !rawDetail.isNullOrBlank() && !providerName.isNullOrBlank() -> "$providerName: $rawDetail"
+                !rawDetail.isNullOrBlank() -> rawDetail
+                !baseMsg.isNullOrBlank() && !providerName.isNullOrBlank() && !baseMsg.contains(providerName, ignoreCase = true) ->
+                    "$providerName: $baseMsg"
+                else -> baseMsg
+            }
+        }
         else -> null
     }
 
@@ -1369,7 +1527,9 @@ class MultiProviderAiClient(
     private class MutableOpenAiToolCall(
         var id: String = "",
         var name: String = "",
-        val argumentsBuffer: StringBuilder = StringBuilder()
+        val argumentsBuffer: StringBuilder = StringBuilder(),
+        var thoughtSignature: String? = null,
+        var extraContent: JsonObject? = null
     )
 
     private class MutableAnthropicToolBlock(

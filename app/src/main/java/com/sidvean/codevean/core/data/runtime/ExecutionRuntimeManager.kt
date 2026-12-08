@@ -241,9 +241,17 @@ class ExecutionRuntimeManager(
     suspend fun resolveWebPreview(
         project: WorkspaceProject,
         activeFilePath: String? = null
+    ): WebPreviewHandle? = resolveWebPreviewForWorkspace(
+        workspacePath = project.workspacePath,
+        activeFilePath = activeFilePath
+    )
+
+    suspend fun resolveWebPreviewForWorkspace(
+        workspacePath: String,
+        activeFilePath: String? = null
     ): WebPreviewHandle? {
         val tree = suspendRunCatching {
-            workspaceFileManager.listWorkspaceTree(project.workspacePath)
+            workspaceFileManager.listWorkspaceTree(workspacePath)
         }.getOrDefault(emptyList())
 
         val normalizedActive = normalizePreviewRelativePath(activeFilePath)
@@ -290,9 +298,9 @@ class ExecutionRuntimeManager(
         } ?: return null
 
         val html = suspendRunCatching {
-            workspaceFileManager.readFileText(project.workspacePath, targetFile.relativePath)
+            workspaceFileManager.readFileText(workspacePath, targetFile.relativePath)
         }.getOrNull() ?: return null
-        val workspaceDir = File(project.workspacePath)
+        val workspaceDir = File(workspacePath)
         val serverUrl = withContext(Dispatchers.IO) {
             try {
                 val port = localWebPreviewServer.ensureStarted(workspaceDir)
@@ -303,7 +311,7 @@ class ExecutionRuntimeManager(
                 null
             }
         }
-        val targetParentDir = File(project.workspacePath, targetFile.relativePath).parentFile
+        val targetParentDir = File(workspacePath, targetFile.relativePath).parentFile
             ?: workspaceDir
         val baseUrl = serverUrl ?: targetParentDir.toURI().toString()
         return WebPreviewHandle(

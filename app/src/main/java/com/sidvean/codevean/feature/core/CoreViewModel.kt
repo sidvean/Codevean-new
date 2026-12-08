@@ -25,6 +25,7 @@ import com.sidvean.codevean.core.data.workspace.EditorFileLoadResult
 import com.sidvean.codevean.core.data.workspace.WorkspaceCheckpointManager
 import com.sidvean.codevean.core.data.workspace.WorkspaceFileManager
 import com.sidvean.codevean.core.di.WorkspaceFileChangeEvent
+import com.sidvean.codevean.core.util.suspendRunCatching
 import com.sidvean.codevean.feature.projects.ProjectsRepository
 import com.sidvean.codevean.feature.weave.CodeDiagnosticsEngine
 import kotlinx.coroutines.CancellationException
@@ -129,6 +130,7 @@ class CoreViewModel(
                     current.copy(
                         activeWorkspaceId = project?.id,
                         activeWorkspacePath = project?.workspacePath,
+                        activeWorkspaceTemplate = project?.template?.label ?: "Local",
                         workspaceName = name,
                         workspacePathLabel = sanitizedPath,
                         selectedProvider = settings.selectedAiProvider,
@@ -788,6 +790,124 @@ class CoreViewModel(
                 return@launch
             }
 
+            if (writeGateId.startsWith("write_proj_ren_")) {
+                val newName = (overrideContent ?: gate.proposedContent).trim()
+                if (projectId.isNullOrBlank() || newName.isEmpty()) {
+                    val errMsg = "Cannot rename project: missing active project or name."
+                    updateWriteApprovalById(writeGateId) { current ->
+                        current.copy(
+                            status = WriteGateStatus.CONFLICT,
+                            conflictMessage = errMsg,
+                            isExpandedInline = true
+                        )
+                    }
+                    _uiState.update { it.copy(statusMessage = errMsg) }
+                    return@launch
+                }
+                val renameResult = suspendRunCatching {
+                    projectsRepository.renameProject(projectId, newName)
+                }
+                renameResult.onSuccess {
+                    updateWriteApprovalById(writeGateId) { current ->
+                        current.copy(
+                            proposedContent = newName,
+                            status = WriteGateStatus.ACCEPTED,
+                            conflictMessage = null
+                        )
+                    }
+                    _uiState.update {
+                        it.copy(
+                            workspaceName = newName,
+                            workspacePathLabel = "~/${newName.replace(" ", "")}",
+                            statusMessage = "Renamed project to '$newName'."
+                        )
+                    }
+                }.onFailure { err ->
+                    val errMsg = err.message ?: "Project rename failed."
+                    updateWriteApprovalById(writeGateId) { current ->
+                        current.copy(
+                            status = WriteGateStatus.CONFLICT,
+                            conflictMessage = errMsg,
+                            isExpandedInline = true
+                        )
+                    }
+                    _uiState.update { it.copy(statusMessage = errMsg) }
+                }
+                return@launch
+            }
+
+            if (writeGateId.startsWith("write_mkdir_")) {
+                val folderPath = (overrideContent ?: gate.proposedContent).trim().replace('\\', '/').trim('/')
+                val mkdirResult = suspendRunCatching {
+                    workspaceFileManager.createWorkspaceFolder(workspacePath, folderPath)
+                }
+                mkdirResult.onSuccess { created ->
+                    updateWriteApprovalById(writeGateId) { current ->
+                        current.copy(
+                            proposedContent = created.relativePath,
+                            status = WriteGateStatus.ACCEPTED,
+                            conflictMessage = null
+                        )
+                    }
+                    workspaceFileChanges.tryEmit(WorkspaceFileChangeEvent(workspacePath, created.relativePath))
+                    _uiState.update { it.copy(statusMessage = "Created folder ${created.relativePath}/.") }
+                }.onFailure { err ->
+                    val errMsg = err.message ?: "Failed to create folder '$folderPath'."
+                    updateWriteApprovalById(writeGateId) { current ->
+                        current.copy(
+                            status = WriteGateStatus.CONFLICT,
+                            conflictMessage = errMsg,
+                            isExpandedInline = true
+                        )
+                    }
+                    _uiState.update { it.copy(statusMessage = errMsg) }
+                }
+                return@launch
+            }
+
+            if (writeGateId.startsWith("write_chk_restore_")) {
+                val checkpointId = gate.originalContent.trim()
+                if (projectId.isNullOrBlank() || checkpointId.isEmpty()) {
+                    val errMsg = "Cannot restore checkpoint: missing active project or checkpoint ID."
+                    updateWriteApprovalById(writeGateId) { current ->
+                        current.copy(
+                            status = WriteGateStatus.CONFLICT,
+                            conflictMessage = errMsg,
+                            isExpandedInline = true
+                        )
+                    }
+                    _uiState.update { it.copy(statusMessage = errMsg) }
+                    return@launch
+                }
+                val restoreResult = workspaceCheckpointManager.restoreCheckpoint(
+                    checkpointId = checkpointId,
+                    workspacePath = workspacePath,
+                    projectId = projectId
+                )
+                restoreResult.onSuccess { restoredPaths ->
+                    restoredPaths.forEach { relPath ->
+                        workspaceFileChanges.tryEmit(WorkspaceFileChangeEvent(workspacePath, relPath))
+                    }
+                    updateWriteApprovalById(writeGateId) { current ->
+                        current.copy(status = WriteGateStatus.ACCEPTED, conflictMessage = null)
+                    }
+                    _uiState.update {
+                        it.copy(statusMessage = "Restored ${restoredPaths.size} file(s) from checkpoint.")
+                    }
+                }.onFailure { err ->
+                    val errMsg = err.message ?: "Failed to restore checkpoint."
+                    updateWriteApprovalById(writeGateId) { current ->
+                        current.copy(
+                            status = WriteGateStatus.CONFLICT,
+                            conflictMessage = errMsg,
+                            isExpandedInline = true
+                        )
+                    }
+                    _uiState.update { it.copy(statusMessage = errMsg) }
+                }
+                return@launch
+            }
+
             val targetFile = withContext(Dispatchers.IO) {
                 runCatching {
                     workspaceFileManager.resolveConfinedFile(workspacePath, gate.filePath)
@@ -1383,6 +1503,24 @@ class CoreViewModel(
                         val path = _uiState.value.activeWorkspacePath ?: return
                         workspaceFileChanges.emit(WorkspaceFileChangeEvent(path, relativePath))
                     }
+
+                    override fun onProjectRenamed(newName: String) {
+                        _uiState.update {
+                            it.copy(
+                                workspaceName = newName,
+                                workspacePathLabel = "~/${newName.replace(" ", "")}",
+                                statusMessage = "Renamed project to '$newName'."
+                            )
+                        }
+                    }
+
+                    override fun onCheckpointsRestored(restoredPaths: List<String>) {
+                        _uiState.update {
+                            it.copy(
+                                statusMessage = "Restored ${restoredPaths.size} file(s) from checkpoint."
+                            )
+                        }
+                    }
                 }
 
                 val runResult = agentEngine.runAgentTurn(
@@ -1395,7 +1533,10 @@ class CoreViewModel(
                     permissionMode = _uiState.value.permissionMode,
                     conversationHistory = fullHistory,
                     sessionAllowedCommands = sessionAllowedCommands,
-                    callbacks = callbacks
+                    callbacks = callbacks,
+                    projectId = _uiState.value.activeWorkspaceId,
+                    projectTemplate = _uiState.value.activeWorkspaceTemplate,
+                    activeFilePath = _uiState.value.activeFilePath
                 )
 
                 if (activeStreamToken != streamToken) return@launch
@@ -1617,19 +1758,16 @@ class CoreViewModel(
         val currentMsg = assistantMsgId?.let { id ->
             _uiState.value.activeMessages.firstOrNull { it.id == id }
         }
-        val hasPartialContent = currentMsg != null && (
-            currentMsg.text.isNotBlank() ||
-                currentMsg.thoughtText.isNotBlank() ||
+        val hasStreamedText = currentMsg != null && currentMsg.text.isNotBlank()
+        val hasToolOrThoughtActivity = currentMsg != null && (
+            currentMsg.thoughtText.isNotBlank() ||
                 currentMsg.traceSteps.isNotEmpty() ||
                 currentMsg.writeApproval != null ||
                 currentMsg.executeApproval != null
             )
 
-        if (hasPartialContent && assistantMsgId != null && currentMsg != null) {
-            val cleanedPartial = finalizePartialMarkdown(
-                rawText = currentMsg.text,
-                appendMarker = STREAM_INTERRUPTED_MARKER
-            )
+        if (hasStreamedText && assistantMsgId != null && currentMsg != null) {
+            val cleanedPartial = resolveStreamFailureText(currentMsg.text)
             updateActiveMessage(assistantMsgId) { msg ->
                 msg.copy(text = cleanedPartial, isThinking = false, isStreaming = false)
             }
@@ -1642,6 +1780,25 @@ class CoreViewModel(
             showRecoverableError(
                 title = title,
                 message = "$message Partial response preserved.",
+                isKeyIssue = isKeyIssue,
+                restoreDraft = "",
+                restoreAttachments = emptyList()
+            )
+        } else if (hasToolOrThoughtActivity && assistantMsgId != null && currentMsg != null) {
+            // Tool-only turn with zero streamed assistant text: preserve tool/thought cards cleanly
+            // without injecting the misleading "Partial response preserved." alert banner.
+            updateActiveMessage(assistantMsgId) { msg ->
+                msg.copy(text = "", isThinking = false, isStreaming = false)
+            }
+            persistAssistantMessage(
+                sessionId = sessionId,
+                messageId = assistantMsgId,
+                content = "",
+                timestampMs = System.currentTimeMillis()
+            )
+            showRecoverableError(
+                title = title,
+                message = message,
                 isKeyIssue = isKeyIssue,
                 restoreDraft = "",
                 restoreAttachments = emptyList()
@@ -1705,9 +1862,14 @@ class CoreViewModel(
         val badges = mutableListOf<String>()
         val truncatedSources = mutableListOf<String>()
 
-        if (chips.isNotEmpty() && !workspacePath.isNullOrBlank()) {
-            if (ComposerContextChip.FILE in chips) {
-                val targetPath = activeFilePath ?: runCatching {
+        val effectiveChips = resolveEffectiveContextChips(
+            rawPrompt = rawPrompt,
+            selectedChips = chips
+        )
+
+        if (effectiveChips.isNotEmpty() && !workspacePath.isNullOrBlank()) {
+            if (ComposerContextChip.FILE in effectiveChips) {
+                val targetPath = activeFilePath?.takeIf { it.isNotBlank() } ?: runCatching {
                     workspaceFileManager.listWorkspaceTree(workspacePath)
                         .firstOrNull { !it.isDirectory }
                         ?.relativePath
@@ -1742,10 +1904,15 @@ class CoreViewModel(
                         is EditorFileLoadResult.Error -> Unit
                     }
                 }
-                badges += if (fileTruncated) "${ComposerContextChip.FILE.tag} (truncated)" else ComposerContextChip.FILE.tag
+                val fileBadge = if (!targetPath.isNullOrBlank()) {
+                    "${ComposerContextChip.FILE.tag}:$targetPath"
+                } else {
+                    ComposerContextChip.FILE.tag
+                }
+                badges += if (fileTruncated) "$fileBadge (truncated)" else fileBadge
             }
 
-            if (ComposerContextChip.FOLDER in chips) {
+            if (ComposerContextChip.FOLDER in effectiveChips) {
                 var folderTruncated = false
                 runCatching {
                     val allEntries = workspaceFileManager.listWorkspaceTree(workspacePath)
@@ -1769,7 +1936,7 @@ class CoreViewModel(
                 badges += if (folderTruncated) "${ComposerContextChip.FOLDER.tag} (truncated)" else ComposerContextChip.FOLDER.tag
             }
 
-            if (ComposerContextChip.TERMINAL in chips) {
+            if (ComposerContextChip.TERMINAL in effectiveChips) {
                 var terminalTruncated = false
                 runCatching {
                     val nodes = workspaceFileManager.listWorkspaceTree(workspacePath)
@@ -1804,8 +1971,8 @@ class CoreViewModel(
                 }
                 badges += if (terminalTruncated) "${ComposerContextChip.TERMINAL.tag} (truncated)" else ComposerContextChip.TERMINAL.tag
             }
-        } else if (chips.isNotEmpty()) {
-            badges += chips.map { it.tag }
+        } else if (effectiveChips.isNotEmpty()) {
+            badges += effectiveChips.map { it.tag }
         }
 
         attachments.forEach { attachment ->
@@ -2097,6 +2264,45 @@ class CoreViewModel(
         private const val MAX_DIAGNOSTIC_SCAN_FILES = 15
         internal const val STOPPED_BY_USER_MARKER = "> [!ALERT] Stopped by user before completion."
         internal const val STREAM_INTERRUPTED_MARKER = "> [!ALERT] Connection interrupted. Partial response preserved."
+
+        private val UNBOUND_FILE_TOKEN_REGEX = Regex("(^|\\s)@file(?=\\s|$|[.,!?;:])", RegexOption.IGNORE_CASE)
+        private val UNBOUND_FOLDER_TOKEN_REGEX = Regex("(^|\\s)@folder(?=\\s|$|[.,!?;:])", RegexOption.IGNORE_CASE)
+        private val UNBOUND_TERMINAL_TOKEN_REGEX = Regex("(^|\\s)@terminal(?=\\s|$|[.,!?;:])", RegexOption.IGNORE_CASE)
+
+        /**
+         * Combines explicitly selected composer context chips with any unbound inline
+         * `@file`, `@folder`, or `@terminal` tokens typed directly in the prompt so they
+         * auto-resolve against the active Weave editor file and workspace file tree.
+         */
+        internal fun resolveEffectiveContextChips(
+            rawPrompt: String,
+            selectedChips: Set<ComposerContextChip>
+        ): Set<ComposerContextChip> {
+            val resolved = selectedChips.toMutableSet()
+            if (UNBOUND_FILE_TOKEN_REGEX.containsMatchIn(rawPrompt)) {
+                resolved += ComposerContextChip.FILE
+            }
+            if (UNBOUND_FOLDER_TOKEN_REGEX.containsMatchIn(rawPrompt)) {
+                resolved += ComposerContextChip.FOLDER
+            }
+            if (UNBOUND_TERMINAL_TOKEN_REGEX.containsMatchIn(rawPrompt)) {
+                resolved += ComposerContextChip.TERMINAL
+            }
+            return resolved
+        }
+
+        /**
+         * Returns the finalized partial text for a stream failure, or empty string when
+         * zero assistant text was streamed (e.g., a tool-call-only turn) so we never
+         * inject `ALERT: Connection interrupted. Partial response preserved.` on empty text.
+         */
+        internal fun resolveStreamFailureText(currentText: String): String {
+            if (currentText.isBlank()) return ""
+            return finalizePartialMarkdown(
+                rawText = currentText,
+                appendMarker = STREAM_INTERRUPTED_MARKER
+            )
+        }
 
         /**
          * Safely finalizes partial Markdown from an aborted or network-dropped SSE stream:

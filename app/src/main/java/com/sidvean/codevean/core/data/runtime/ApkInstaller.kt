@@ -50,9 +50,9 @@ object ApkInstaller {
      * Launches Android's system package installer for [apkFile], or opens the app's
      * "Install unknown apps" system settings screen if permission is not yet granted.
      */
-    fun installDebugApk(context: Context, apkFile: File): ApkInstallResult {
+    fun installApk(context: Context, apkFile: File): ApkInstallResult {
         if (!isValidApkFile(apkFile)) {
-            return ApkInstallResult.Error("No valid .apk file found on disk. Download a build artifact first.")
+            return ApkInstallResult.Error("No valid .apk file found on disk. Download the update first.")
         }
 
         if (!canRequestPackageInstalls(context)) {
@@ -85,6 +85,12 @@ object ApkInstaller {
             ApkInstallResult.Error(err.message ?: "Unable to launch system APK installer.")
         }
     }
+
+    /**
+     * Backward-compatible alias used by GitHub Actions debug APK installation flows.
+     */
+    fun installDebugApk(context: Context, apkFile: File): ApkInstallResult =
+        installApk(context, apkFile)
 
     /**
      * Shares [apkFile] via [Intent.ACTION_SEND] using a temporary read-granted [FileProvider] URI.

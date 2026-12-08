@@ -62,6 +62,11 @@ class WorkspaceCheckpointManager(
             list.map { entity -> entity.toDomain() }
         }
 
+    suspend fun listCheckpoints(projectId: String): List<WorkspaceCheckpointItem> =
+        withContext(Dispatchers.IO) {
+            checkpointDao.getByProjectOnce(projectId).map { entity -> entity.toDomain() }
+        }
+
     internal fun sanitizeProjectId(rawProjectId: String): String {
         val cleaned = rawProjectId.trim().replace(Regex("[^A-Za-z0-9_-]"), "_")
         require(cleaned.isNotEmpty() && cleaned != "." && cleaned != "..") {

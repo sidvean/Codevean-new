@@ -217,9 +217,11 @@
     <string name="core_action_deny">Deny</string>
     <string name="core_action_allow_session">Allow for session</string>
     <string name="core_action_run_once">Run once</string>
-    <string name="core_exec_status_done">Ran via Termux</string>
+    <string name="core_exec_status_done">Ran once</string>
     <string name="core_exec_status_session">Allowed for session</string>
     <string name="core_exec_status_denied">Denied</string>
+    <string name="core_exec_status_failed">Failed</string>
+    <string name="core_exec_status_permission_required">Permission Required</string>
 
     <!-- Core Rich Blocks -->
     <string name="core_copy_code_cd">Copy code</string>
@@ -532,4 +534,25 @@
     <string name="tools_bg_jobs_enable_alerts_cta">Enable alerts</string>
     <string name="tools_bg_jobs_approve_cta">Approve</string>
     <string name="tools_bg_jobs_reject_cta">Reject</string>
+
+    <!-- In-App OTA Updates -->
+    <string name="settings_section_updates">APP UPDATES</string>
+    <string name="settings_installed_version_title">Installed version</string>
+    <string name="settings_check_updates_title">Check for updates</string>
+    <string name="settings_check_updates_subtitle">Fetch the latest signed release from GitHub</string>
+    <string name="settings_updates_checking">Checking for updates…</string>
+    <string name="settings_updates_up_to_date">Up to date</string>
+    <string name="settings_updates_available">Update available · v%1$s</string>
+    <string name="settings_updates_downloading">Downloading update… %1$d%%</string>
+    <string name="settings_updates_ready">Update ready to install</string>
+    <string name="update_sheet_badge">UPDATE AVAILABLE</string>
+    <string name="update_sheet_title">New Codevean build ready</string>
+    <string name="update_sheet_changelog_label">WHAT\u2019S NEW</string>
+    <string name="update_sheet_later_cta">Later</string>
+    <string name="update_sheet_update_now_cta">Update Now</string>
+    <string name="update_sheet_retry_cta">Retry</string>
+    <string name="update_sheet_install_now_cta">Install Now</string>
+    <string name="update_sheet_downloading_label">Downloading signed release APK…</string>
+    <string name="update_sheet_permission_hint">Enable \u2018Install unknown apps\u2019 for Codevean in Settings, then tap Install Now.</string>
+    <string name="update_sheet_ready_hint">Signed APK downloaded and verified in cache. Tap Install Now to upgrade.</string>
 </resources>

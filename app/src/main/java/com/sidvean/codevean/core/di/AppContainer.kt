@@ -7,6 +7,7 @@ import com.sidvean.codevean.core.data.preferences.SettingsRepository
 import com.sidvean.codevean.core.data.remote.GeminiApiClient
 import com.sidvean.codevean.core.data.remote.GitHubApiClient
 import com.sidvean.codevean.core.data.remote.MultiProviderAiClient
+import com.sidvean.codevean.core.data.runtime.AppUpdateManager
 import com.sidvean.codevean.core.data.runtime.BackgroundJobClient
 import com.sidvean.codevean.core.data.runtime.ExecutionRuntimeManager
 import com.sidvean.codevean.core.data.security.SecretVault
@@ -20,6 +21,7 @@ import com.sidvean.codevean.feature.projects.ProjectsViewModel
 import com.sidvean.codevean.feature.tools.ToolsViewModel
 import com.sidvean.codevean.feature.weave.WeaveViewModel
 import kotlinx.coroutines.flow.MutableSharedFlow
+import okhttp3.OkHttpClient
 
 /**
  * Shared event broadcast whenever Core accepts and patches a workspace file on disk,
@@ -87,19 +89,33 @@ class AppContainer(context: Context) {
         )
     }
 
+    val sharedHttpClient: OkHttpClient by lazy {
+        ExecutionRuntimeManager.defaultCustomRunnerHttpClient()
+    }
+
     val executionRuntimeManager: ExecutionRuntimeManager by lazy {
         ExecutionRuntimeManager(
             context = appContext,
             gitHubApiClient = gitHubApiClient,
             workspaceFileManager = workspaceFileManager,
             secretVault = secretVault,
-            settingsRepository = settingsRepository
+            settingsRepository = settingsRepository,
+            okHttpClient = sharedHttpClient
         )
     }
 
     val backgroundJobClient: BackgroundJobClient by lazy {
         BackgroundJobClient(
             settingsRepository = settingsRepository,
+            secretVault = secretVault,
+            okHttpClient = sharedHttpClient
+        )
+    }
+
+    val appUpdateManager: AppUpdateManager by lazy {
+        AppUpdateManager(
+            context = appContext,
+            okHttpClient = sharedHttpClient,
             secretVault = secretVault
         )
     }
@@ -109,7 +125,9 @@ class AppContainer(context: Context) {
             multiProviderAiClient = multiProviderAiClient,
             workspaceFileManager = workspaceFileManager,
             executionRuntimeManager = executionRuntimeManager,
-            backgroundJobClient = backgroundJobClient
+            backgroundJobClient = backgroundJobClient,
+            projectsRepository = projectsRepository,
+            workspaceCheckpointManager = workspaceCheckpointManager
         )
     }
 

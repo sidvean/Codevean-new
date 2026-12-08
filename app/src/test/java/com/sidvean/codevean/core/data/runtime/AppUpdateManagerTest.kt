@@ -1,0 +1,211 @@
+package com.sidvean.codevean.core.data.runtime
+
+import android.app.Application
+import android.content.Context
+import androidx.test.core.app.ApplicationProvider
+import com.sidvean.codevean.BuildConfig
+import com.sidvean.codevean.core.data.security.SecretVault
+import kotlinx.coroutines.runBlocking
+import okhttp3.OkHttpClient
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import java.io.BufferedReader
+import java.io.File
+import java.io.InputStreamReader
+import java.net.InetAddress
+import java.net.ServerSocket
+import java.nio.charset.StandardCharsets
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
+import kotlin.concurrent.thread
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [36], application = Application::class)
+class AppUpdateManagerTest {
+
+    @Test
+    fun `buildConfig exposes expected UPDATE_REPO`() {
+        assertEquals("sidvean/Codevean-new", BuildConfig.UPDATE_REPO)
+    }
+
+    @Test
+    fun `checkForUpdate parses update json, throttles launch checks, and downloads apk to updates cache`() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        context.getSharedPreferences("codevean_app_updates", Context.MODE_PRIVATE).edit().clear().commit()
+        val vault = SecretVault(context)
+        val releaseHits = AtomicInteger(0)
+        val fakeApkPayload = ByteArray(160 * 1024) { idx -> (idx % 251).toByte() }
+
+        val server = ServerSocket(0, 50, InetAddress.getByName("127.0.0.1"))
+        val port = server.localPort
+        val baseUrl = "http://127.0.0.1:$port"
+
+        val serverThread = thread(isDaemon = true) {
+            try {
+                while (!server.isClosed) {
+                    val socket = try {
+                        server.accept()
+                    } catch (_: Exception) {
+                        break
+                    }
+                    socket.use { client ->
+                        val reader = BufferedReader(InputStreamReader(client.getInputStream(), StandardCharsets.UTF_8))
+                        val requestLine = reader.readLine() ?: return@use
+                        val path = requestLine.split(" ").getOrNull(1).orEmpty()
+                        while (true) {
+                            val line = reader.readLine() ?: break
+                            if (line.isEmpty()) break
+                        }
+
+                        val out = client.getOutputStream()
+                        when {
+                            path == "/repos/sidvean/Codevean-new/releases/latest" -> {
+                                releaseHits.incrementAndGet()
+                                val body = """
+                                    {
+                                      "tag_name": "v1.0.55",
+                                      "name": "Codevean v1.0.55",
+                                      "body": "Fallback release notes",
+                                      "assets": [
+                                        {
+                                          "id": 10,
+                                          "name": "update.json",
+                                          "url": "$baseUrl/assets/10",
+                                          "browser_download_url": "$baseUrl/download/update.json",
+                                          "size": 128
+                                        },
+                                        {
+                                          "id": 20,
+                                          "name": "Codevean-v1.0.55-arm64-v8a.apk",
+                                          "url": "$baseUrl/assets/20",
+                                          "browser_download_url": "$baseUrl/download/Codevean-v1.0.55-arm64-v8a.apk",
+                                          "size": ${fakeApkPayload.size}
+                                        }
+                                      ]
+                                    }
+                                """.trimIndent().toByteArray(StandardCharsets.UTF_8)
+                                out.write(
+                                    ("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: ${body.size}\r\nConnection: close\r\n\r\n")
+                                        .toByteArray(StandardCharsets.UTF_8)
+                                )
+                                out.write(body)
+                            }
+                            path == "/download/update.json" -> {
+                                val body = """
+                                    {
+                                      "versionCode": 155,
+                                      "versionName": "1.0.55",
+                                      "changelog": "Fix OpenRouter tool turns & add OTA updates",
+                                      "apkFileName": "Codevean-v1.0.55-arm64-v8a.apk"
+                                    }
+                                """.trimIndent().toByteArray(StandardCharsets.UTF_8)
+                                out.write(
+                                    ("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: ${body.size}\r\nConnection: close\r\n\r\n")
+                                        .toByteArray(StandardCharsets.UTF_8)
+                                )
+                                out.write(body)
+                            }
+                            path == "/download/Codevean-v1.0.55-arm64-v8a.apk" -> {
+                                out.write(
+                                    ("HTTP/1.1 200 OK\r\nContent-Type: application/vnd.android.package-archive\r\nContent-Length: ${fakeApkPayload.size}\r\nConnection: close\r\n\r\n")
+                                        .toByteArray(StandardCharsets.UTF_8)
+                                )
+                                out.write(fakeApkPayload)
+                            }
+                            else -> {
+                                out.write("HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".toByteArray(StandardCharsets.UTF_8))
+                            }
+                        }
+                        out.flush()
+                    }
+                }
+            } catch (_: Exception) {
+                // Server closed at end of test
+            }
+        }
+
+        try {
+            val nowMs = AtomicLong(1_000_000L)
+            var installedFile: File? = null
+            var returnPermissionNeeded = true
+
+            val manager = AppUpdateManager(
+                context = context,
+                okHttpClient = OkHttpClient(),
+                secretVault = vault,
+                currentVersionCode = 110,
+                currentVersionName = "1.0.10",
+                updateRepo = "sidvean/Codevean-new",
+                apiBaseUrl = baseUrl,
+                clockMs = { nowMs.get() },
+                apkInstaller = { _, file ->
+                    installedFile = file
+                    if (returnPermissionNeeded) {
+                        ApkInstallResult.PermissionSettingsOpened
+                    } else {
+                        ApkInstallResult.LaunchedInstaller
+                    }
+                }
+            )
+
+            // 1. Silent check discovers newer release
+            manager.checkForUpdate(force = false)
+            val available = manager.uiState.value as UpdateUiState.UpdateAvailable
+            assertFalse(available.isDismissed)
+            assertEquals(155, available.info.remoteVersionCode)
+            assertEquals("1.0.55", available.info.remoteVersionName)
+            assertEquals("Fix OpenRouter tool turns & add OTA updates", available.info.changelog)
+            assertEquals(1, releaseHits.get())
+
+            // 2. Second silent check within 30 minutes is throttled
+            nowMs.addAndGet(5L * 60L * 1000L)
+            manager.checkForUpdate(force = false)
+            assertEquals(1, releaseHits.get())
+
+            // 3. Force check bypasses throttle
+            manager.checkForUpdate(force = true)
+            assertEquals(2, releaseHits.get())
+
+            // 4. Dismiss & reopen
+            manager.dismissUpdatePrompt()
+            assertTrue((manager.uiState.value as UpdateUiState.UpdateAvailable).isDismissed)
+            manager.reopenUpdatePrompt()
+            assertFalse((manager.uiState.value as UpdateUiState.UpdateAvailable).isDismissed)
+
+            // 5. Download streams APK to cacheDir/updates/codevean-update.apk and hands off to ApkInstaller
+            manager.downloadAndInstallUpdate()
+            val ready = manager.uiState.value as UpdateUiState.ReadyToInstall
+            assertTrue(ready.needsUnknownSourcesPermission)
+            assertEquals("codevean-update.apk", ready.apkFile.name)
+            assertEquals("updates", ready.apkFile.parentFile?.name)
+            assertEquals(fakeApkPayload.size.toLong(), ready.apkFile.length())
+            assertEquals(ready.apkFile, installedFile)
+
+            // 6. Re-installing after permission granted launches installer directly
+            returnPermissionNeeded = false
+            manager.installDownloadedUpdate()
+            val readyAfterPerm = manager.uiState.value as UpdateUiState.ReadyToInstall
+            assertFalse(readyAfterPerm.needsUnknownSourcesPermission)
+        } finally {
+            runCatching { server.close() }
+            serverThread.join(1000)
+        }
+    }
+
+    @Test
+    fun `asset selection and tag version inference fallback work when update json is absent`() {
+        val assets = listOf(
+            GitHubReleaseAssetDto(name = "checksums.txt", browser_download_url = "https://example.com/c"),
+            GitHubReleaseAssetDto(name = "Codevean-universal.apk", browser_download_url = "https://example.com/u.apk"),
+            GitHubReleaseAssetDto(name = "Codevean-v1.0.42-arm64-v8a.apk", browser_download_url = "https://example.com/arm64.apk")
+        )
+        val picked = AppUpdateManager.selectApkAsset(assets, preferredFileName = null)
+        assertEquals("Codevean-v1.0.42-arm64-v8a.apk", picked?.name)
+        assertEquals(142, AppUpdateManager.inferVersionCodeFromTag("v1.0.42"))
+    }
+}

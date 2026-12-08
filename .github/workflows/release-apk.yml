@@ -6,17 +6,24 @@ on:
       release_tag:
         description: "Release version label (e.g. v1.0.0)"
         required: false
-        default: "v1.0.0"
+        default: ""
   push:
     branches:
       - main
+    paths-ignore:
+      - "docs/**"
+      - "*.md"
+      - "**/*.md"
+      - ".aistudio/**"
     tags:
-      - "v*.*.*"
+      - "v*"
 
 jobs:
   release-apk:
     name: Build & Verify Signed arm64-v8a Release APK
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
 
     steps:
       - name: Checkout repository
@@ -200,6 +207,34 @@ jobs:
       - name: Run unit tests
         run: ./gradlew :app:testDebugUnitTest --stacktrace
 
+      - name: Compute release version & changelog
+        run: |
+          set -euo pipefail
+          VERSION_CODE=$((100 + GITHUB_RUN_NUMBER))
+          if [ "${GITHUB_REF_TYPE:-}" = "tag" ] && [[ "${GITHUB_REF_NAME:-}" == v* ]]; then
+            VERSION_NAME="${GITHUB_REF_NAME#v}"
+          elif [ -n "${{ inputs.release_tag }}" ]; then
+            VERSION_NAME="${{ inputs.release_tag }}"
+            VERSION_NAME="${VERSION_NAME#v}"
+          else
+            VERSION_NAME="1.0.${GITHUB_RUN_NUMBER}"
+          fi
+          RELEASE_TAG="v${VERSION_NAME}"
+          LATEST_COMMIT_MSG=$(git log -1 --pretty=%B | sed '/^[[:space:]]*$/d' | head -n 10)
+          if [ -z "$LATEST_COMMIT_MSG" ]; then
+            LATEST_COMMIT_MSG="Automated Codevean release ${RELEASE_TAG}"
+          fi
+
+          {
+            echo "VERSION_CODE=${VERSION_CODE}"
+            echo "VERSION_NAME=${VERSION_NAME}"
+            echo "RELEASE_TAG=${RELEASE_TAG}"
+            echo "RELEASE_CHANGELOG<<EOF"
+            echo "${LATEST_COMMIT_MSG}"
+            echo "EOF"
+          } >> "$GITHUB_ENV"
+          echo "Resolved release version: ${RELEASE_TAG} (versionCode=${VERSION_CODE})"
+
       - name: Assemble signed arm64-v8a Release APK
         env:
           # Mapped to app/build.gradle.kts release signingConfig (alias: upload)
@@ -210,16 +245,13 @@ jobs:
         run: |
           ./gradlew assembleRelease \
             -Pcodevean.abiSplit=true \
+            -PcodeveanVersionCode="${VERSION_CODE}" \
+            -PcodeveanVersionName="${VERSION_NAME}" \
             --stacktrace
 
-      - name: Verify APK alignment & v2/v3 signature with apksigner
+      - name: Verify APK alignment & v2/v3 signature and generate update.json
         run: |
           set -euo pipefail
-          VERSION_TAG="${GITHUB_REF_NAME}"
-          if [[ "$VERSION_TAG" != v*.*.* ]]; then
-            VERSION_TAG="${{ inputs.release_tag || 'v1.0.0' }}"
-          fi
-
           APK_SRC=$(find app/build/outputs/apk/release -maxdepth 1 -type f -name '*arm64-v8a*release*.apk' | head -n 1)
           if [ -z "$APK_SRC" ] || [ ! -f "$APK_SRC" ]; then
             echo "::error::Expected arm64-v8a release APK not found in app/build/outputs/apk/release/"
@@ -227,10 +259,34 @@ jobs:
             exit 1
           fi
 
-          OUT_APK="app/build/outputs/apk/release/Codevean-${VERSION_TAG}-arm64-v8a.apk"
-          cp "$APK_SRC" "$OUT_APK"
+          APK_NAME="Codevean-${RELEASE_TAG}-arm64-v8a.apk"
+          OUT_APK="app/build/outputs/apk/release/${APK_NAME}"
+          if [ "$(realpath "$APK_SRC")" != "$(realpath -m "$OUT_APK")" ]; then
+            cp "$APK_SRC" "$OUT_APK"
+          fi
+          UPDATE_JSON_PATH="app/build/outputs/apk/release/update.json"
+
+          python3 - "$UPDATE_JSON_PATH" "$VERSION_CODE" "$VERSION_NAME" "$APK_NAME" <<'PY'
+          import json, os, sys
+
+          out_path, version_code_str, version_name, apk_name = sys.argv[1:5]
+          changelog = (os.environ.get("RELEASE_CHANGELOG") or "").strip()
+          manifest = {
+              "versionCode": int(version_code_str),
+              "versionName": version_name,
+              "changelog": changelog,
+              "apkFileName": apk_name,
+          }
+          with open(out_path, "w", encoding="utf-8") as f:
+              json.dump(manifest, f, indent=2)
+              f.write("\n")
+          print("Generated update.json:")
+          print(json.dumps(manifest, indent=2))
+          PY
+
           echo "SIGNED_APK_PATH=$OUT_APK" >> "$GITHUB_ENV"
-          echo "SIGNED_APK_NAME=Codevean-${VERSION_TAG}-arm64-v8a.apk" >> "$GITHUB_ENV"
+          echo "SIGNED_APK_NAME=$APK_NAME" >> "$GITHUB_ENV"
+          echo "UPDATE_JSON_PATH=$UPDATE_JSON_PATH" >> "$GITHUB_ENV"
 
           BUILD_TOOLS_DIR=$(ls -d "${ANDROID_SDK_ROOT:-$ANDROID_HOME}/build-tools/"* | sort -V | tail -n 1)
           echo "Using Android Build Tools: $BUILD_TOOLS_DIR"
@@ -242,8 +298,23 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: ${{ env.SIGNED_APK_NAME }}
-          path: ${{ env.SIGNED_APK_PATH }}
+          path: |
+            ${{ env.SIGNED_APK_PATH }}
+            ${{ env.UPDATE_JSON_PATH }}
           if-no-files-found: error
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ env.RELEASE_TAG }}
+          name: "Codevean ${{ env.RELEASE_TAG }}"
+          body: ${{ env.RELEASE_CHANGELOG }}
+          draft: false
+          prerelease: false
+          make_latest: true
+          files: |
+            ${{ env.SIGNED_APK_PATH }}
+            ${{ env.UPDATE_JSON_PATH }}
 
       - name: Clean up temporary signing files
         if: always()

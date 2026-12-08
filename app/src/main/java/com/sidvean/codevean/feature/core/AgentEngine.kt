@@ -13,15 +13,22 @@ import com.sidvean.codevean.core.data.remote.GeminiStreamEvent
 import com.sidvean.codevean.core.data.remote.GeminiTool
 import com.sidvean.codevean.core.data.remote.MultiProviderAiClient
 import com.sidvean.codevean.core.data.runtime.BackgroundJobClient
+import com.sidvean.codevean.core.data.runtime.CustomRunnerResult
+import com.sidvean.codevean.core.data.runtime.ExecutionRuntime
 import com.sidvean.codevean.core.data.runtime.ExecutionRuntimeManager
 import com.sidvean.codevean.core.data.runtime.TermuxExecutionResult
 import com.sidvean.codevean.core.data.workspace.EditorFileLoadResult
+import com.sidvean.codevean.core.data.workspace.WorkspaceCheckpointManager
 import com.sidvean.codevean.core.data.workspace.WorkspaceFileManager
 import com.sidvean.codevean.core.data.workspace.WorkspaceSearchEngine
 import com.sidvean.codevean.core.util.suspendRunCatching
+import com.sidvean.codevean.feature.projects.ProjectsRepository
+import com.sidvean.codevean.feature.weave.CodeDiagnosticsEngine
+import com.sidvean.codevean.feature.weave.DiagnosticSeverity
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
@@ -30,6 +37,9 @@ import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
+import java.io.File
+import java.util.Base64
+import java.util.Locale
 
 data class ContextTruncationResult(
     val content: String,
@@ -168,23 +178,21 @@ interface AgentGateCallbacks {
     fun onExecuteResolved(executeGateId: String, status: ExecuteGateStatus, outputMessage: String)
     suspend fun onBeforeWorkspaceWrite(relativePaths: List<String>, label: String) {}
     suspend fun onWorkspaceFilePatched(relativePath: String)
+    fun onProjectRenamed(newName: String) {}
+    fun onCheckpointsRestored(restoredPaths: List<String>) {}
 }
 
 /**
- * 3-Gate Tool-Calling Agent Engine backed by [GeminiApiClient] (SSE) + [WorkspaceFileManager]
- * + [UnifiedDiffEngine].
- *
- * Declared Gemini tools:
- * - `list_files(relativePath)` — Read Gate (auto-allowed)
- * - `read_file(relativePath)` — Read Gate (auto-allowed)
- * - `propose_edit(relativePath, proposedContent, explanation)` — Write Gate (real diff + hash check)
- * - `run_command(command, reason)` — Execute Gate (always explicit approval unless session allow-listed)
+ * 3-Gate Tool-Calling Agent Engine backed by [MultiProviderAiClient] (SSE) + [WorkspaceFileManager]
+ * + [UnifiedDiffEngine] + [CodeDiagnosticsEngine] + [WorkspaceCheckpointManager] + [ExecutionRuntimeManager].
  */
 class AgentEngine(
     private val multiProviderAiClient: MultiProviderAiClient,
     private val workspaceFileManager: WorkspaceFileManager,
     private val executionRuntimeManager: ExecutionRuntimeManager,
-    private val backgroundJobClient: BackgroundJobClient? = null
+    private val backgroundJobClient: BackgroundJobClient? = null,
+    private val projectsRepository: ProjectsRepository? = null,
+    private val workspaceCheckpointManager: WorkspaceCheckpointManager? = null
 ) {
 
     suspend fun runAgentTurn(
@@ -197,13 +205,46 @@ class AgentEngine(
         permissionMode: CorePermissionMode,
         conversationHistory: List<GeminiContent>,
         sessionAllowedCommands: MutableSet<String>,
-        callbacks: AgentGateCallbacks
+        callbacks: AgentGateCallbacks,
+        projectId: String? = null,
+        projectTemplate: String? = null,
+        activeFilePath: String? = null,
+        workspaceFilesPreview: List<String>? = null,
+        executionBackend: String? = null,
+        allowRawShellCommand: Boolean? = null
     ): AgentRunResult {
         val workingContents = conversationHistory.toMutableList()
-        val tools = listOf(GeminiTool(functionDeclarations = declaredTools()))
+        val effectiveAllowRawShell = allowRawShellCommand ?: runCatching {
+            executionRuntimeManager.isTermuxInstalled() &&
+                executionRuntimeManager.hasTermuxRunCommandPermission()
+        }.getOrDefault(false)
+        val topWorkspaceFiles = (workspaceFilesPreview ?: collectTopWorkspaceFiles(workspacePath))
+            .take(MAX_PROMPT_WORKSPACE_FILES)
+        val effectiveBackend = executionBackend?.takeIf { it.isNotBlank() }
+            ?: resolveExecutionBackendLabel(
+                workspacePath = workspacePath,
+                activeFilePath = activeFilePath,
+                projectTemplate = projectTemplate,
+                termuxReady = effectiveAllowRawShell
+            )
+        var currentWorkspaceName = workspaceName
+
+        val tools = listOf(
+            GeminiTool(functionDeclarations = declaredTools(includeRunCommand = effectiveAllowRawShell))
+        )
         val systemInstruction = GeminiContent(
             parts = listOf(
-                GeminiPart(text = buildSystemPrompt(workspaceName, permissionMode))
+                GeminiPart(
+                    text = buildSystemPrompt(
+                        workspaceName = currentWorkspaceName,
+                        permissionMode = permissionMode,
+                        projectTemplate = projectTemplate,
+                        topWorkspaceFiles = topWorkspaceFiles,
+                        activeFilePath = activeFilePath,
+                        executionBackend = effectiveBackend,
+                        hasRawShellTool = effectiveAllowRawShell
+                    )
+                )
             )
         )
 
@@ -243,6 +284,7 @@ class AgentEngine(
                 val turnText = StringBuilder()
                 val turnThought = StringBuilder()
                 val turnCalls = mutableListOf<GeminiFunctionCall>()
+                val turnReasoningDetails = mutableListOf<JsonElement>()
 
                 multiProviderAiClient.streamGenerateContent(
                     provider = provider,
@@ -286,6 +328,11 @@ class AgentEngine(
                             freezeThinkingIfActive()
                             turnCalls += event.call
                         }
+                        is GeminiStreamEvent.ReasoningDetailsReceived -> {
+                            if (event.details.isNotEmpty()) {
+                                turnReasoningDetails.addAll(event.details)
+                            }
+                        }
                         is GeminiStreamEvent.UsageUpdated -> {
                             if (event.totalTokens > 0) {
                                 latestTotalTokens = event.totalTokens
@@ -304,32 +351,52 @@ class AgentEngine(
 
                 freezeThinkingIfActive()
 
-                // Record model turn in conversation history
+                val normalizedTurnCalls = turnCalls.mapIndexed { idx, call ->
+                    val stableId = call.callId?.takeIf { it.isNotBlank() }
+                        ?: "call_${turn}_$idx"
+                    if (stableId == call.callId) call else call.copy(callId = stableId)
+                }
+
+                // Record model turn in conversation history with exact call IDs and reasoning metadata
                 val modelParts = buildList {
                     if (turnText.isNotEmpty()) add(GeminiPart(text = turnText.toString()))
-                    turnCalls.forEach { add(GeminiPart(functionCall = it)) }
+                    normalizedTurnCalls.forEach { call ->
+                        add(
+                            GeminiPart(
+                                functionCall = call,
+                                thoughtSignature = call.thoughtSignature
+                            )
+                        )
+                    }
                 }
-                if (modelParts.isNotEmpty()) {
-                    workingContents += GeminiContent(role = "model", parts = modelParts)
+                if (modelParts.isNotEmpty() || turnReasoningDetails.isNotEmpty()) {
+                    workingContents += GeminiContent(
+                        role = "model",
+                        parts = modelParts,
+                        reasoningDetails = turnReasoningDetails.toList()
+                    )
                 }
 
                 // Stop looping if model finished without invoking tools
-                if (turnCalls.isEmpty()) {
+                if (normalizedTurnCalls.isEmpty()) {
                     break
                 }
 
                 // Execute each tool call through the strict 3-gate policy
                 val responseParts = mutableListOf<GeminiPart>()
-                for (call in turnCalls) {
+                for (call in normalizedTurnCalls) {
                     currentCoroutineContext().ensureActive()
                     val toolOutput = executeToolCall(
                         call = call,
-                        workspaceName = workspaceName,
+                        projectId = projectId,
+                        workspaceName = currentWorkspaceName,
                         workspacePath = workspacePath,
+                        activeFilePath = activeFilePath,
                         permissionMode = permissionMode,
                         sessionAllowedCommands = sessionAllowedCommands,
                         inspectedPaths = inspectedPaths,
-                        callbacks = callbacks
+                        callbacks = callbacks,
+                        onWorkspaceNameUpdated = { updated -> currentWorkspaceName = updated }
                     )
                     responseParts += GeminiPart(
                         functionResponse = GeminiFunctionResponse(
@@ -363,20 +430,40 @@ class AgentEngine(
         )
     }
 
-    private suspend fun executeToolCall(
+    internal suspend fun executeToolCall(
         call: GeminiFunctionCall,
+        projectId: String? = null,
         workspaceName: String,
         workspacePath: String?,
+        activeFilePath: String? = null,
         permissionMode: CorePermissionMode,
         sessionAllowedCommands: MutableSet<String>,
         inspectedPaths: MutableSet<String>,
-        callbacks: AgentGateCallbacks
+        callbacks: AgentGateCallbacks,
+        onWorkspaceNameUpdated: (String) -> Unit = {}
     ): JsonObject {
         if (call.name == TOOL_DISPATCH_BACKGROUND_JOB) {
             return handleDispatchBackgroundJob(
                 args = call.args,
                 permissionMode = permissionMode,
                 sessionAllowedCommands = sessionAllowedCommands,
+                callbacks = callbacks
+            )
+        }
+        if (call.name == TOOL_RENAME_PROJECT) {
+            return handleRenameProject(
+                args = call.args,
+                projectId = projectId,
+                workspaceName = workspaceName,
+                permissionMode = permissionMode,
+                callbacks = callbacks,
+                onWorkspaceNameUpdated = onWorkspaceNameUpdated
+            )
+        }
+        if (call.name == TOOL_LIST_CHECKPOINTS) {
+            return handleListCheckpoints(
+                projectId = projectId,
+                inspectedPaths = inspectedPaths,
                 callbacks = callbacks
             )
         }
@@ -423,6 +510,34 @@ class AgentEngine(
                 args = call.args,
                 workspacePath = workspacePath,
                 permissionMode = permissionMode,
+                callbacks = callbacks
+            )
+            TOOL_CREATE_DIRECTORY -> handleCreateDirectory(
+                args = call.args,
+                workspacePath = workspacePath,
+                permissionMode = permissionMode,
+                callbacks = callbacks
+            )
+            TOOL_GET_DIAGNOSTICS -> handleGetDiagnostics(
+                args = call.args,
+                workspacePath = workspacePath,
+                activeFilePath = activeFilePath,
+                inspectedPaths = inspectedPaths,
+                callbacks = callbacks
+            )
+            TOOL_RESTORE_CHECKPOINT -> handleRestoreCheckpoint(
+                args = call.args,
+                projectId = projectId,
+                workspacePath = workspacePath,
+                permissionMode = permissionMode,
+                callbacks = callbacks
+            )
+            TOOL_RUN_CODE -> handleRunCode(
+                args = call.args,
+                workspaceName = workspaceName,
+                workspacePath = workspacePath,
+                permissionMode = permissionMode,
+                sessionAllowedCommands = sessionAllowedCommands,
                 callbacks = callbacks
             )
             TOOL_RUN_COMMAND -> handleRunCommand(
@@ -1280,6 +1395,929 @@ class AgentEngine(
         }
     }
 
+    private suspend fun handleRenameProject(
+        args: JsonObject,
+        projectId: String?,
+        workspaceName: String,
+        permissionMode: CorePermissionMode,
+        callbacks: AgentGateCallbacks,
+        onWorkspaceNameUpdated: (String) -> Unit
+    ): JsonObject {
+        val newName = args["new_name"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+        val reason = args["reason"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+        if (newName.isEmpty()) {
+            return buildJsonObject {
+                put("status", "error")
+                put("error", "new_name is required.")
+            }
+        }
+        if (newName.length > 60) {
+            return buildJsonObject {
+                put("status", "error")
+                put("error", "Project name must be 60 characters or fewer.")
+            }
+        }
+        if (permissionMode == CorePermissionMode.PLAN_READ_ONLY) {
+            return buildJsonObject {
+                put("status", "blocked")
+                put("reason", "Plan / Read-Only mode prohibits renaming projects.")
+            }
+        }
+        val repo = projectsRepository
+        if (repo == null || projectId.isNullOrBlank()) {
+            return buildJsonObject {
+                put("status", "error")
+                put("error", "No active project record is available to rename.")
+            }
+        }
+        if (newName == workspaceName) {
+            return buildJsonObject {
+                put("status", "no_op")
+                put("projectId", projectId)
+                put("name", workspaceName)
+                put("message", "Project is already named '$workspaceName'.")
+            }
+        }
+
+        val gateId = "write_proj_ren_${System.nanoTime()}"
+        val writeApproval = WriteApprovalData(
+            id = gateId,
+            filePath = "project:$workspaceName -> $newName",
+            fileName = newName,
+            shortSummary = reason.ifBlank { "Rename project '$workspaceName' to '$newName'" },
+            hunkLabel = "Rename project",
+            beforeLines = listOf(workspaceName),
+            proposedLines = listOf(newName),
+            unifiedLines = listOf(
+                DiffLine(kind = DiffLineKind.REMOVED, text = workspaceName, oldLineNumber = 1, newLineNumber = null),
+                DiffLine(kind = DiffLineKind.ADDED, text = newName, oldLineNumber = null, newLineNumber = 1)
+            ),
+            originalContent = workspaceName,
+            proposedContent = newName,
+            explanation = reason.ifBlank { "Updates the project display name in Room without moving files on disk." },
+            status = WriteGateStatus.PENDING
+        )
+
+        val approved = if (permissionMode == CorePermissionMode.AUTO_EDIT) {
+            true
+        } else {
+            callbacks.awaitWriteApproval(writeApproval) is WriteGateDecision.Accept
+        }
+        if (!approved) {
+            callbacks.onTraceStepAdded(
+                AgentTraceStep.FileOperation(
+                    actionLabel = "Renamed project",
+                    path = "$workspaceName -> $newName",
+                    success = false
+                )
+            )
+            callbacks.onWriteResolved(gateId, WriteGateStatus.REJECTED, null, "Rejected renaming project.")
+            return buildJsonObject {
+                put("status", "rejected")
+                put("oldName", workspaceName)
+                put("newName", newName)
+            }
+        }
+
+        return suspendRunCatching {
+            repo.renameProject(projectId, newName)
+            onWorkspaceNameUpdated(newName)
+            callbacks.onProjectRenamed(newName)
+            callbacks.onTraceStepAdded(
+                AgentTraceStep.FileOperation(
+                    actionLabel = "Renamed project",
+                    path = "$workspaceName -> $newName",
+                    success = true
+                )
+            )
+            if (permissionMode == CorePermissionMode.AUTO_EDIT) {
+                callbacks.onWriteAutoApplied(
+                    writeApproval.copy(status = WriteGateStatus.ACCEPTED),
+                    "Renamed project to '$newName'."
+                )
+            } else {
+                callbacks.onWriteResolved(
+                    gateId,
+                    WriteGateStatus.ACCEPTED,
+                    newName,
+                    "Renamed project to '$newName'."
+                )
+            }
+            buildJsonObject {
+                put("status", "renamed")
+                put("projectId", projectId)
+                put("oldName", workspaceName)
+                put("newName", newName)
+            }
+        }.getOrElse { err ->
+            val errMsg = err.message ?: "Failed to rename project."
+            callbacks.onTraceStepAdded(
+                AgentTraceStep.FileOperation(
+                    actionLabel = "Renamed project",
+                    path = "$workspaceName -> $newName",
+                    success = false
+                )
+            )
+            if (permissionMode == CorePermissionMode.AUTO_EDIT) {
+                callbacks.onWriteAutoApplied(
+                    writeApproval.copy(status = WriteGateStatus.CONFLICT, conflictMessage = errMsg, isExpandedInline = true),
+                    errMsg
+                )
+            } else {
+                callbacks.onWriteResolved(gateId, WriteGateStatus.CONFLICT, null, errMsg)
+            }
+            buildJsonObject {
+                put("status", "error")
+                put("error", errMsg)
+            }
+        }
+    }
+
+    private suspend fun handleCreateDirectory(
+        args: JsonObject,
+        workspacePath: String,
+        permissionMode: CorePermissionMode,
+        callbacks: AgentGateCallbacks
+    ): JsonObject {
+        val rawPath = args["path"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+        val reason = args["reason"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+        if (rawPath.isEmpty()) {
+            return buildJsonObject {
+                put("status", "error")
+                put("error", "path is required.")
+            }
+        }
+        if (permissionMode == CorePermissionMode.PLAN_READ_ONLY) {
+            return buildJsonObject {
+                put("status", "blocked")
+                put("path", rawPath)
+                put("reason", "Plan / Read-Only mode prohibits creating directories.")
+            }
+        }
+        val targetDir = runCatching {
+            workspaceFileManager.resolveConfinedFile(workspacePath, rawPath)
+        }.getOrElse { err ->
+            return buildJsonObject {
+                put("status", "error")
+                put("error", err.message ?: "Invalid directory path '$rawPath'.")
+            }
+        }
+        val normalizedPath = rawPath.replace('\\', '/').trim('/')
+        if (targetDir.exists()) {
+            return if (targetDir.isDirectory) {
+                buildJsonObject {
+                    put("status", "no_op")
+                    put("path", normalizedPath)
+                    put("message", "Directory '$normalizedPath' already exists.")
+                }
+            } else {
+                buildJsonObject {
+                    put("status", "error")
+                    put("error", "A file already exists at '$normalizedPath'.")
+                }
+            }
+        }
+
+        val gateId = "write_mkdir_${System.nanoTime()}"
+        val folderName = normalizedPath.substringAfterLast('/')
+        val writeApproval = WriteApprovalData(
+            id = gateId,
+            filePath = normalizedPath,
+            fileName = folderName,
+            shortSummary = reason.ifBlank { "Create folder $normalizedPath/" },
+            hunkLabel = "Create directory",
+            beforeLines = emptyList(),
+            proposedLines = listOf("$normalizedPath/"),
+            unifiedLines = listOf(
+                DiffLine(kind = DiffLineKind.ADDED, text = "$normalizedPath/", oldLineNumber = null, newLineNumber = 1)
+            ),
+            originalContent = "",
+            proposedContent = normalizedPath,
+            originalFileExisted = false,
+            explanation = reason.ifBlank { "Create workspace folder '$normalizedPath'." },
+            status = WriteGateStatus.PENDING
+        )
+
+        val approved = if (permissionMode == CorePermissionMode.AUTO_EDIT) {
+            true
+        } else {
+            callbacks.awaitWriteApproval(writeApproval) is WriteGateDecision.Accept
+        }
+        if (!approved) {
+            callbacks.onTraceStepAdded(
+                AgentTraceStep.FileOperation(actionLabel = "Created folder", path = normalizedPath, success = false)
+            )
+            callbacks.onWriteResolved(gateId, WriteGateStatus.REJECTED, null, "Rejected creating folder $normalizedPath.")
+            return buildJsonObject {
+                put("status", "rejected")
+                put("path", normalizedPath)
+            }
+        }
+
+        return suspendRunCatching {
+            val created = workspaceFileManager.createWorkspaceFolder(workspacePath, normalizedPath)
+            callbacks.onTraceStepAdded(
+                AgentTraceStep.FileOperation(actionLabel = "Created folder", path = created.relativePath, success = true)
+            )
+            if (permissionMode == CorePermissionMode.AUTO_EDIT) {
+                callbacks.onWriteAutoApplied(
+                    writeApproval.copy(status = WriteGateStatus.ACCEPTED),
+                    "Created folder ${created.relativePath}/."
+                )
+            } else {
+                callbacks.onWriteResolved(
+                    gateId,
+                    WriteGateStatus.ACCEPTED,
+                    created.relativePath,
+                    "Created folder ${created.relativePath}/."
+                )
+            }
+            callbacks.onWorkspaceFilePatched(created.relativePath)
+            buildJsonObject {
+                put("status", "created")
+                put("path", created.relativePath)
+            }
+        }.getOrElse { err ->
+            val errMsg = err.message ?: "Failed to create directory '$normalizedPath'."
+            callbacks.onTraceStepAdded(
+                AgentTraceStep.FileOperation(actionLabel = "Created folder", path = normalizedPath, success = false)
+            )
+            if (permissionMode == CorePermissionMode.AUTO_EDIT) {
+                callbacks.onWriteAutoApplied(
+                    writeApproval.copy(status = WriteGateStatus.CONFLICT, conflictMessage = errMsg, isExpandedInline = true),
+                    errMsg
+                )
+            } else {
+                callbacks.onWriteResolved(gateId, WriteGateStatus.CONFLICT, null, errMsg)
+            }
+            buildJsonObject {
+                put("status", "error")
+                put("error", errMsg)
+            }
+        }
+    }
+
+    private suspend fun handleGetDiagnostics(
+        args: JsonObject,
+        workspacePath: String,
+        activeFilePath: String?,
+        inspectedPaths: MutableSet<String>,
+        callbacks: AgentGateCallbacks
+    ): JsonObject {
+        val requestedPath = args["path"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
+        return suspendRunCatching {
+            val filesToScan = linkedListOfPaths(
+                requestedPath = requestedPath,
+                activeFilePath = activeFilePath,
+                workspacePath = workspacePath
+            )
+            val scanned = mutableListOf<String>()
+            val diagnostics = mutableListOf<com.sidvean.codevean.feature.weave.CodeDiagnostic>()
+
+            for (relPath in filesToScan) {
+                when (val load = workspaceFileManager.readEditorFileSafe(workspacePath, relPath)) {
+                    is EditorFileLoadResult.Success -> {
+                        scanned += relPath
+                        diagnostics += CodeDiagnosticsEngine.analyze(relPath, load.text)
+                    }
+                    is EditorFileLoadResult.Error -> {
+                        if (requestedPath != null) {
+                            return@suspendRunCatching buildJsonObject {
+                                put("status", "error")
+                                put("error", load.message)
+                            }
+                        }
+                    }
+                    else -> Unit
+                }
+            }
+
+            val label = requestedPath ?: activeFilePath ?: "workspace"
+            inspectedPaths += "diagnostics:$label"
+            callbacks.onReadActivity(inspectedPaths.toList())
+            callbacks.onTraceStepAdded(
+                AgentTraceStep.FileOperation(
+                    actionLabel = "Checked diagnostics",
+                    path = "$label (${diagnostics.size} issue(s))",
+                    success = true
+                )
+            )
+
+            val cappedDiagnostics = diagnostics.take(MAX_DIAGNOSTICS_RETURNED)
+            val errorCount = diagnostics.count { it.severity == DiagnosticSeverity.ERROR }
+            val warningCount = diagnostics.count { it.severity == DiagnosticSeverity.WARNING }
+            buildJsonObject {
+                put("status", "ok")
+                put("scannedFiles", JsonArray(scanned.map { JsonPrimitive(it) }))
+                put("totalDiagnostics", diagnostics.size)
+                put("errorCount", errorCount)
+                put("warningCount", warningCount)
+                put("truncated", diagnostics.size > cappedDiagnostics.size)
+                put(
+                    "diagnostics",
+                    JsonArray(
+                        cappedDiagnostics.map { diag ->
+                            buildJsonObject {
+                                put("filePath", diag.filePath)
+                                put("line", diag.line)
+                                put("column", diag.column)
+                                put("severity", diag.severity.name)
+                                put("message", diag.message)
+                            }
+                        }
+                    )
+                )
+            }
+        }.getOrElse { err ->
+            buildJsonObject {
+                put("status", "error")
+                put("error", err.message ?: "Unable to run code diagnostics.")
+            }
+        }
+    }
+
+    private suspend fun linkedListOfPaths(
+        requestedPath: String?,
+        activeFilePath: String?,
+        workspacePath: String
+    ): List<String> {
+        if (requestedPath != null) return listOf(requestedPath)
+        val ordered = linkedSetOf<String>()
+        if (!activeFilePath.isNullOrBlank()) {
+            ordered += activeFilePath
+        }
+        val nodes = workspaceFileManager.listWorkspaceTree(workspacePath)
+        for (node in nodes) {
+            if (ordered.size >= MAX_DIAGNOSTIC_SCAN_FILES) break
+            if (!node.isDirectory && !isIgnoredWorkspacePath(node.relativePath)) {
+                ordered += node.relativePath
+            }
+        }
+        return ordered.toList()
+    }
+
+    private suspend fun handleListCheckpoints(
+        projectId: String?,
+        inspectedPaths: MutableSet<String>,
+        callbacks: AgentGateCallbacks
+    ): JsonObject {
+        val manager = workspaceCheckpointManager
+        if (manager == null || projectId.isNullOrBlank()) {
+            return buildJsonObject {
+                put("status", "error")
+                put("error", "Workspace checkpoints are unavailable for this session.")
+            }
+        }
+        return suspendRunCatching {
+            val items = manager.listCheckpoints(projectId)
+            inspectedPaths += "checkpoints (${items.size})"
+            callbacks.onReadActivity(inspectedPaths.toList())
+            callbacks.onTraceStepAdded(
+                AgentTraceStep.FileOperation(
+                    actionLabel = "Listed checkpoints",
+                    path = "${items.size} snapshot(s)",
+                    success = true
+                )
+            )
+            buildJsonObject {
+                put("status", "ok")
+                put("projectId", projectId)
+                put("count", items.size)
+                put(
+                    "checkpoints",
+                    JsonArray(
+                        items.map { item ->
+                            buildJsonObject {
+                                put("id", item.id)
+                                put("label", item.label)
+                                put("createdAt", item.createdAt)
+                                put("touchedFiles", JsonArray(item.touchedFiles.map { JsonPrimitive(it) }))
+                            }
+                        }
+                    )
+                )
+            }
+        }.getOrElse { err ->
+            buildJsonObject {
+                put("status", "error")
+                put("error", err.message ?: "Unable to list workspace checkpoints.")
+            }
+        }
+    }
+
+    private suspend fun handleRestoreCheckpoint(
+        args: JsonObject,
+        projectId: String?,
+        workspacePath: String,
+        permissionMode: CorePermissionMode,
+        callbacks: AgentGateCallbacks
+    ): JsonObject {
+        val checkpointId = args["checkpoint_id"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+        val reason = args["reason"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+        if (checkpointId.isEmpty()) {
+            return buildJsonObject {
+                put("status", "error")
+                put("error", "checkpoint_id is required.")
+            }
+        }
+        if (permissionMode == CorePermissionMode.PLAN_READ_ONLY) {
+            return buildJsonObject {
+                put("status", "blocked")
+                put("checkpointId", checkpointId)
+                put("reason", "Plan / Read-Only mode prohibits restoring checkpoints.")
+            }
+        }
+        val manager = workspaceCheckpointManager
+        if (manager == null || projectId.isNullOrBlank()) {
+            return buildJsonObject {
+                put("status", "error")
+                put("error", "Workspace checkpoint manager is unavailable.")
+            }
+        }
+        val checkpoint = suspendRunCatching {
+            manager.listCheckpoints(projectId).firstOrNull { it.id == checkpointId }
+        }.getOrNull() ?: return buildJsonObject {
+            put("status", "error")
+            put("error", "Checkpoint '$checkpointId' was not found for this project.")
+        }
+
+        val gateId = "write_chk_restore_${System.nanoTime()}"
+        val touchedSummary = checkpoint.touchedFiles.joinToString(", ").ifBlank { checkpoint.id }
+        val writeApproval = WriteApprovalData(
+            id = gateId,
+            filePath = touchedSummary,
+            fileName = checkpoint.label,
+            shortSummary = reason.ifBlank { "Restore checkpoint '${checkpoint.label}'" },
+            hunkLabel = "Restore checkpoint",
+            beforeLines = checkpoint.touchedFiles.map { "Current disk state: $it" },
+            proposedLines = checkpoint.touchedFiles.map { "Restore snapshot: $it" },
+            unifiedLines = checkpoint.touchedFiles.mapIndexed { index, path ->
+                DiffLine(
+                    kind = DiffLineKind.ADDED,
+                    text = "Restore $path",
+                    oldLineNumber = null,
+                    newLineNumber = index + 1
+                )
+            },
+            originalContent = checkpointId,
+            proposedContent = checkpoint.label,
+            explanation = reason.ifBlank { "Restores ${checkpoint.touchedFiles.size} file(s) from '${checkpoint.label}'." },
+            status = WriteGateStatus.PENDING
+        )
+
+        val approved = if (permissionMode == CorePermissionMode.AUTO_EDIT) {
+            true
+        } else {
+            callbacks.awaitWriteApproval(writeApproval) is WriteGateDecision.Accept
+        }
+        if (!approved) {
+            callbacks.onTraceStepAdded(
+                AgentTraceStep.FileOperation(
+                    actionLabel = "Restored checkpoint",
+                    path = checkpoint.label,
+                    success = false
+                )
+            )
+            callbacks.onWriteResolved(gateId, WriteGateStatus.REJECTED, null, "Rejected restoring checkpoint.")
+            return buildJsonObject {
+                put("status", "rejected")
+                put("checkpointId", checkpointId)
+            }
+        }
+
+        return manager.restoreCheckpoint(
+            checkpointId = checkpointId,
+            workspacePath = workspacePath,
+            projectId = projectId
+        ).fold(
+            onSuccess = { restoredPaths ->
+                restoredPaths.forEach { relPath ->
+                    callbacks.onWorkspaceFilePatched(relPath)
+                }
+                callbacks.onCheckpointsRestored(restoredPaths)
+                callbacks.onTraceStepAdded(
+                    AgentTraceStep.FileOperation(
+                        actionLabel = "Restored checkpoint",
+                        path = "${checkpoint.label} (${restoredPaths.size} file(s))",
+                        success = true
+                    )
+                )
+                val msg = "Restored ${restoredPaths.size} file(s) from '${checkpoint.label}'."
+                if (permissionMode == CorePermissionMode.AUTO_EDIT) {
+                    callbacks.onWriteAutoApplied(writeApproval.copy(status = WriteGateStatus.ACCEPTED), msg)
+                } else {
+                    callbacks.onWriteResolved(gateId, WriteGateStatus.ACCEPTED, checkpoint.label, msg)
+                }
+                buildJsonObject {
+                    put("status", "restored")
+                    put("checkpointId", checkpointId)
+                    put("label", checkpoint.label)
+                    put("restoredFiles", JsonArray(restoredPaths.map { JsonPrimitive(it) }))
+                }
+            },
+            onFailure = { err ->
+                val errMsg = err.message ?: "Failed to restore checkpoint '$checkpointId'."
+                callbacks.onTraceStepAdded(
+                    AgentTraceStep.FileOperation(
+                        actionLabel = "Restored checkpoint",
+                        path = checkpoint.label,
+                        success = false
+                    )
+                )
+                if (permissionMode == CorePermissionMode.AUTO_EDIT) {
+                    callbacks.onWriteAutoApplied(
+                        writeApproval.copy(status = WriteGateStatus.CONFLICT, conflictMessage = errMsg, isExpandedInline = true),
+                        errMsg
+                    )
+                } else {
+                    callbacks.onWriteResolved(gateId, WriteGateStatus.CONFLICT, null, errMsg)
+                }
+                buildJsonObject {
+                    put("status", "error")
+                    put("error", errMsg)
+                }
+            }
+        )
+    }
+
+    private suspend fun handleRunCode(
+        args: JsonObject,
+        workspaceName: String,
+        workspacePath: String,
+        permissionMode: CorePermissionMode,
+        sessionAllowedCommands: MutableSet<String>,
+        callbacks: AgentGateCallbacks
+    ): JsonObject {
+        val rawPath = args["file_path"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+        val stdin = args["stdin"]?.jsonPrimitive?.contentOrNull.orEmpty()
+        if (rawPath.isEmpty()) {
+            return buildJsonObject {
+                put("status", "error")
+                put("error", "file_path is required.")
+            }
+        }
+        if (permissionMode == CorePermissionMode.PLAN_READ_ONLY) {
+            return buildJsonObject {
+                put("status", "blocked")
+                put("filePath", rawPath)
+                put("reason", "Plan / Read-Only mode prohibits executing code.")
+            }
+        }
+
+        val normalizedPath = rawPath.replace('\\', '/').trimStart('/')
+        val targetFile = runCatching {
+            workspaceFileManager.resolveConfinedFile(workspacePath, normalizedPath)
+        }.getOrElse { err ->
+            return buildJsonObject {
+                put("status", "error")
+                put("error", err.message ?: "Invalid file path '$rawPath'.")
+            }
+        }
+        if (!targetFile.exists() || !targetFile.isFile) {
+            return buildJsonObject {
+                put("status", "error")
+                put("error", "File '$normalizedPath' does not exist in the workspace.")
+            }
+        }
+
+        val ext = normalizedPath.substringAfterLast('.', "").lowercase(Locale.ROOT)
+        val cloudRunnerUrl = suspendRunCatching {
+            executionRuntimeManager.getConfiguredCustomRunnerUrl()
+        }.getOrDefault("")
+        val backendNote = when (ext) {
+            "html", "htm" -> "Resolves local sandboxed Web Preview for $normalizedPath."
+            "c", "py" -> if (cloudRunnerUrl.isNotBlank()) {
+                "Runs $normalizedPath on your configured Custom Cloud Runner (POST /run)."
+            } else {
+                "No Cloud Runner configured; falls back to Termux for $normalizedPath."
+            }
+            else -> "Unsupported extension '.$ext' for run_code (supports .c, .py, .html)."
+        }
+
+        val workingDirLabel = "~/${workspaceName.replace(" ", "")}"
+        val gateId = "exec_code_${System.nanoTime()}"
+        val sessionKey = "$TOOL_RUN_CODE:$normalizedPath"
+        val commandLabel = if (stdin.isNotEmpty()) {
+            "run_code($normalizedPath, stdin=${stdin.length} chars)"
+        } else {
+            "run_code($normalizedPath)"
+        }
+        val executeCard = ExecuteApprovalData(
+            id = gateId,
+            command = commandLabel,
+            workingDirectoryLabel = workingDirLabel,
+            safetyNote = backendNote,
+            status = ExecuteGateStatus.PENDING
+        )
+
+        val decision = if (sessionKey in sessionAllowedCommands) {
+            ExecuteGateDecision.ALLOW_FOR_SESSION
+        } else {
+            callbacks.awaitExecuteApproval(executeCard)
+        }
+
+        if (decision == ExecuteGateDecision.DENY) {
+            callbacks.onTraceStepAdded(AgentTraceStep.ExecutedCommand(cmd = commandLabel, success = false))
+            callbacks.onExecuteResolved(
+                executeGateId = gateId,
+                status = ExecuteGateStatus.DENIED,
+                outputMessage = "Code execution denied by user."
+            )
+            return buildJsonObject {
+                put("status", "denied")
+                put("executed", false)
+                put("filePath", normalizedPath)
+                put("message", "User denied code execution.")
+            }
+        }
+
+        val successStatus = if (decision == ExecuteGateDecision.ALLOW_FOR_SESSION) {
+            ExecuteGateStatus.ALLOWED_FOR_SESSION
+        } else {
+            ExecuteGateStatus.RAN_ONCE
+        }
+
+        when (ext) {
+            "html", "htm" -> {
+                val handle = executionRuntimeManager.resolveWebPreviewForWorkspace(
+                    workspacePath = workspacePath,
+                    activeFilePath = normalizedPath
+                )
+                return if (handle != null) {
+                    if (decision == ExecuteGateDecision.ALLOW_FOR_SESSION) {
+                        sessionAllowedCommands += sessionKey
+                    }
+                    val previewUrl = handle.serverUrl ?: handle.baseUrl
+                    val summary = "Local Web Preview ready for ${handle.entryPath} ($previewUrl)."
+                    callbacks.onTraceStepAdded(AgentTraceStep.ExecutedCommand(cmd = commandLabel, success = true))
+                    callbacks.onExecuteResolved(
+                        executeGateId = gateId,
+                        status = successStatus,
+                        outputMessage = summary
+                    )
+                    buildJsonObject {
+                        put("status", "preview_ready")
+                        put("executed", true)
+                        put("backend", "local_web_preview")
+                        put("filePath", handle.entryPath)
+                        put("previewUrl", previewUrl)
+                        put("message", summary)
+                    }
+                } else {
+                    val errMsg = "Could not resolve Local Web Preview for '$normalizedPath'."
+                    callbacks.onTraceStepAdded(AgentTraceStep.ExecutedCommand(cmd = commandLabel, success = false))
+                    callbacks.onExecuteResolved(
+                        executeGateId = gateId,
+                        status = ExecuteGateStatus.FAILED,
+                        outputMessage = errMsg
+                    )
+                    buildJsonObject {
+                        put("status", "runtime_error")
+                        put("executed", false)
+                        put("backend", "local_web_preview")
+                        put("filePath", normalizedPath)
+                        put("message", errMsg)
+                    }
+                }
+            }
+
+            "c", "py" -> {
+                val loaded = workspaceFileManager.readEditorFileSafe(workspacePath, normalizedPath)
+                if (loaded !is EditorFileLoadResult.Success) {
+                    val errMsg = when (loaded) {
+                        is EditorFileLoadResult.TooLarge -> "File '$normalizedPath' exceeds safe size limit."
+                        is EditorFileLoadResult.BinaryOrInvalidUtf8 -> "File '$normalizedPath' is binary or invalid UTF-8."
+                        is EditorFileLoadResult.Error -> loaded.message
+                        else -> "Unable to read '$normalizedPath'."
+                    }
+                    callbacks.onTraceStepAdded(AgentTraceStep.ExecutedCommand(cmd = commandLabel, success = false))
+                    callbacks.onExecuteResolved(
+                        executeGateId = gateId,
+                        status = ExecuteGateStatus.FAILED,
+                        outputMessage = errMsg
+                    )
+                    return buildJsonObject {
+                        put("status", "error")
+                        put("executed", false)
+                        put("filePath", normalizedPath)
+                        put("message", errMsg)
+                    }
+                }
+
+                val runtime = if (ext == "c") ExecutionRuntime.C_RUNNER else ExecutionRuntime.PYTHON_RUNNER
+                val language = if (ext == "c") "c" else "python"
+
+                if (cloudRunnerUrl.isNotBlank()) {
+                    val workspaceFiles = ExecutionRuntimeManager.collectCustomRunnerWorkspaceFiles(
+                        workspaceDir = File(workspacePath),
+                        runtime = runtime,
+                        activeEntryPath = normalizedPath,
+                        activeEntryContent = loaded.text
+                    )
+                    return when (
+                        val exec = executionRuntimeManager.executeViaCustomRunner(
+                            language = language,
+                            code = loaded.text,
+                            stdin = stdin,
+                            files = workspaceFiles,
+                            entry = normalizedPath
+                        )
+                    ) {
+                        is CustomRunnerResult.Completed -> {
+                            val succeeded = exec.exitCode == 0
+                            if (succeeded && decision == ExecuteGateDecision.ALLOW_FOR_SESSION) {
+                                sessionAllowedCommands += sessionKey
+                            }
+                            val firstOut = exec.stdout.lineSequence().firstOrNull { it.isNotBlank() }?.trim()
+                            val firstErr = exec.stderr.lineSequence().firstOrNull { it.isNotBlank() }?.trim()
+                            val summary = buildString {
+                                append("Cloud Runner exited with code ${exec.exitCode}.")
+                                if (!firstOut.isNullOrEmpty()) {
+                                    append(" Output: ${firstOut.take(120)}")
+                                } else if (!firstErr.isNullOrEmpty()) {
+                                    append(" Stderr: ${firstErr.take(120)}")
+                                }
+                            }
+                            val boundedStdout = CoreContextBudget.truncate(
+                                rawText = exec.stdout,
+                                maxLines = CoreContextBudget.MAX_TOOL_READ_LINES,
+                                maxChars = CoreContextBudget.MAX_TOOL_READ_CHARS,
+                                unitLabel = "lines"
+                            )
+                            val boundedStderr = CoreContextBudget.truncate(
+                                rawText = exec.stderr,
+                                maxLines = CoreContextBudget.MAX_TOOL_READ_LINES,
+                                maxChars = CoreContextBudget.MAX_TOOL_READ_CHARS,
+                                unitLabel = "lines"
+                            )
+                            callbacks.onTraceStepAdded(
+                                AgentTraceStep.ExecutedCommand(cmd = commandLabel, success = succeeded)
+                            )
+                            callbacks.onExecuteResolved(
+                                executeGateId = gateId,
+                                status = if (succeeded) successStatus else ExecuteGateStatus.FAILED,
+                                outputMessage = summary
+                            )
+                            buildJsonObject {
+                                put("status", if (succeeded) "executed" else "command_failed")
+                                put("executed", true)
+                                put("backend", "custom_cloud_runner")
+                                put("filePath", normalizedPath)
+                                put("exitCode", exec.exitCode)
+                                put("stdout", boundedStdout.content)
+                                put("stderr", boundedStderr.content)
+                                put("stdoutTruncated", boundedStdout.wasTruncated)
+                                put("stderrTruncated", boundedStderr.wasTruncated)
+                            }
+                        }
+
+                        is CustomRunnerResult.Failure -> {
+                            callbacks.onTraceStepAdded(
+                                AgentTraceStep.ExecutedCommand(cmd = commandLabel, success = false)
+                            )
+                            callbacks.onExecuteResolved(
+                                executeGateId = gateId,
+                                status = ExecuteGateStatus.FAILED,
+                                outputMessage = exec.message
+                            )
+                            buildJsonObject {
+                                put("status", "runtime_error")
+                                put("executed", false)
+                                put("backend", "custom_cloud_runner")
+                                put("filePath", normalizedPath)
+                                put("message", exec.message)
+                            }
+                        }
+                    }
+                }
+
+                // Fallback to Termux only when Custom Cloud Runner is unconfigured
+                val baseCmd = if (ext == "c") {
+                    ExecutionRuntimeManager.buildTermuxCRunCommand(normalizedPath)
+                } else {
+                    ExecutionRuntimeManager.buildTermuxPythonRunCommand(normalizedPath)
+                }
+                val termuxCmd = if (stdin.isNotEmpty()) {
+                    val b64 = Base64.getEncoder().encodeToString(stdin.toByteArray(Charsets.UTF_8))
+                    "printf '%s' '$b64' | base64 -d | { $baseCmd; }"
+                } else {
+                    baseCmd
+                }
+                return when (val exec = executionRuntimeManager.executeViaTermux(termuxCmd, workspacePath)) {
+                    is TermuxExecutionResult.Completed -> {
+                        val succeeded = exec.exitCode == 0
+                        if (succeeded && decision == ExecuteGateDecision.ALLOW_FOR_SESSION) {
+                            sessionAllowedCommands += sessionKey
+                        }
+                        val firstOut = exec.stdout.lineSequence().firstOrNull { it.isNotBlank() }?.trim()
+                        val firstErr = exec.stderr.lineSequence().firstOrNull { it.isNotBlank() }?.trim()
+                        val summary = buildString {
+                            append("Termux exited with code ${exec.exitCode}.")
+                            if (!firstOut.isNullOrEmpty()) {
+                                append(" Output: ${firstOut.take(120)}")
+                            } else if (!firstErr.isNullOrEmpty()) {
+                                append(" Stderr: ${firstErr.take(120)}")
+                            }
+                        }
+                        val boundedStdout = CoreContextBudget.truncate(
+                            rawText = exec.stdout,
+                            maxLines = CoreContextBudget.MAX_TOOL_READ_LINES,
+                            maxChars = CoreContextBudget.MAX_TOOL_READ_CHARS,
+                            unitLabel = "lines"
+                        )
+                        val boundedStderr = CoreContextBudget.truncate(
+                            rawText = exec.stderr,
+                            maxLines = CoreContextBudget.MAX_TOOL_READ_LINES,
+                            maxChars = CoreContextBudget.MAX_TOOL_READ_CHARS,
+                            unitLabel = "lines"
+                        )
+                        callbacks.onTraceStepAdded(
+                            AgentTraceStep.ExecutedCommand(cmd = commandLabel, success = succeeded)
+                        )
+                        callbacks.onExecuteResolved(
+                            executeGateId = gateId,
+                            status = if (succeeded) successStatus else ExecuteGateStatus.FAILED,
+                            outputMessage = summary
+                        )
+                        buildJsonObject {
+                            put("status", if (succeeded) "executed" else "command_failed")
+                            put("executed", true)
+                            put("backend", "termux")
+                            put("filePath", normalizedPath)
+                            put("exitCode", exec.exitCode)
+                            put("stdout", boundedStdout.content)
+                            put("stderr", boundedStderr.content)
+                            put("stdoutTruncated", boundedStdout.wasTruncated)
+                            put("stderrTruncated", boundedStderr.wasTruncated)
+                        }
+                    }
+                    is TermuxExecutionResult.NotInstalled -> {
+                        val msg = "${exec.message} Or configure a Custom Cloud Runner URL in Tools -> App settings to run .c and .py without Termux."
+                        callbacks.onTraceStepAdded(AgentTraceStep.ExecutedCommand(cmd = commandLabel, success = false))
+                        callbacks.onExecuteResolved(
+                            executeGateId = gateId,
+                            status = ExecuteGateStatus.FAILED,
+                            outputMessage = msg
+                        )
+                        buildJsonObject {
+                            put("status", "runtime_unavailable")
+                            put("executed", false)
+                            put("backend", "termux")
+                            put("filePath", normalizedPath)
+                            put("message", msg)
+                        }
+                    }
+                    is TermuxExecutionResult.PermissionMissing -> {
+                        callbacks.onTraceStepAdded(AgentTraceStep.ExecutedCommand(cmd = commandLabel, success = false))
+                        callbacks.onExecuteResolved(
+                            executeGateId = gateId,
+                            status = ExecuteGateStatus.PERMISSION_REQUIRED,
+                            outputMessage = exec.message
+                        )
+                        buildJsonObject {
+                            put("status", "runtime_permission_missing")
+                            put("executed", false)
+                            put("backend", "termux")
+                            put("filePath", normalizedPath)
+                            put("message", exec.message)
+                        }
+                    }
+                    is TermuxExecutionResult.Failure -> {
+                        callbacks.onTraceStepAdded(AgentTraceStep.ExecutedCommand(cmd = commandLabel, success = false))
+                        callbacks.onExecuteResolved(
+                            executeGateId = gateId,
+                            status = ExecuteGateStatus.FAILED,
+                            outputMessage = exec.message
+                        )
+                        buildJsonObject {
+                            put("status", "runtime_error")
+                            put("executed", false)
+                            put("backend", "termux")
+                            put("filePath", normalizedPath)
+                            put("message", exec.message)
+                        }
+                    }
+                }
+            }
+
+            else -> {
+                val msg = "run_code supports .c, .py, and .html files. Use GitHub Actions in Tools -> Run & Build for Android/Kotlin builds."
+                callbacks.onTraceStepAdded(AgentTraceStep.ExecutedCommand(cmd = commandLabel, success = false))
+                callbacks.onExecuteResolved(
+                    executeGateId = gateId,
+                    status = ExecuteGateStatus.FAILED,
+                    outputMessage = msg
+                )
+                return buildJsonObject {
+                    put("status", "unsupported_file_type")
+                    put("executed", false)
+                    put("filePath", normalizedPath)
+                    put("message", msg)
+                }
+            }
+        }
+    }
+
     private suspend fun handleRunCommand(
         args: JsonObject,
         workspaceName: String,
@@ -1346,7 +2384,7 @@ class AgentEngine(
                 }
             }
             ExecuteGateDecision.RUN_ONCE, ExecuteGateDecision.ALLOW_FOR_SESSION -> {
-                val resolvedStatus = if (decision == ExecuteGateDecision.ALLOW_FOR_SESSION) {
+                val successStatus = if (decision == ExecuteGateDecision.ALLOW_FOR_SESSION) {
                     ExecuteGateStatus.ALLOWED_FOR_SESSION
                 } else {
                     ExecuteGateStatus.RAN_ONCE
@@ -1354,7 +2392,8 @@ class AgentEngine(
 
                 when (val exec = executionRuntimeManager.executeViaTermux(command, workspacePath)) {
                     is TermuxExecutionResult.Completed -> {
-                        if (decision == ExecuteGateDecision.ALLOW_FOR_SESSION) {
+                        val succeeded = exec.exitCode == 0
+                        if (succeeded && decision == ExecuteGateDecision.ALLOW_FOR_SESSION) {
                             sessionAllowedCommands += command
                         }
                         val firstStdoutLine = exec.stdout.lineSequence().firstOrNull { it.isNotBlank() }?.trim()
@@ -1380,15 +2419,15 @@ class AgentEngine(
                             unitLabel = "lines"
                         )
                         callbacks.onTraceStepAdded(
-                            AgentTraceStep.ExecutedCommand(cmd = command, success = exec.exitCode == 0)
+                            AgentTraceStep.ExecutedCommand(cmd = command, success = succeeded)
                         )
                         callbacks.onExecuteResolved(
                             executeGateId = gateId,
-                            status = resolvedStatus,
+                            status = if (succeeded) successStatus else ExecuteGateStatus.FAILED,
                             outputMessage = summary
                         )
                         buildJsonObject {
-                            put("status", if (exec.exitCode == 0) "executed" else "command_failed")
+                            put("status", if (succeeded) "executed" else "command_failed")
                             put("executed", true)
                             put("command", command)
                             put("exitCode", exec.exitCode)
@@ -1396,7 +2435,7 @@ class AgentEngine(
                             put("stderr", boundedStderr.content)
                             put("stdoutTruncated", boundedStdout.wasTruncated)
                             put("stderrTruncated", boundedStderr.wasTruncated)
-                            put("sessionAllowed", decision == ExecuteGateDecision.ALLOW_FOR_SESSION)
+                            put("sessionAllowed", succeeded && decision == ExecuteGateDecision.ALLOW_FOR_SESSION)
                         }
                     }
 
@@ -1406,7 +2445,7 @@ class AgentEngine(
                         )
                         callbacks.onExecuteResolved(
                             executeGateId = gateId,
-                            status = resolvedStatus,
+                            status = ExecuteGateStatus.FAILED,
                             outputMessage = exec.message
                         )
                         buildJsonObject {
@@ -1423,7 +2462,7 @@ class AgentEngine(
                         )
                         callbacks.onExecuteResolved(
                             executeGateId = gateId,
-                            status = resolvedStatus,
+                            status = ExecuteGateStatus.PERMISSION_REQUIRED,
                             outputMessage = exec.message
                         )
                         buildJsonObject {
@@ -1440,7 +2479,7 @@ class AgentEngine(
                         )
                         callbacks.onExecuteResolved(
                             executeGateId = gateId,
-                            status = resolvedStatus,
+                            status = ExecuteGateStatus.FAILED,
                             outputMessage = exec.message
                         )
                         buildJsonObject {
@@ -1519,7 +2558,7 @@ class AgentEngine(
             }
 
             ExecuteGateDecision.RUN_ONCE, ExecuteGateDecision.ALLOW_FOR_SESSION -> {
-                val resolvedStatus = if (decision == ExecuteGateDecision.ALLOW_FOR_SESSION) {
+                val successStatus = if (decision == ExecuteGateDecision.ALLOW_FOR_SESSION) {
                     ExecuteGateStatus.ALLOWED_FOR_SESSION
                 } else {
                     ExecuteGateStatus.RAN_ONCE
@@ -1533,7 +2572,7 @@ class AgentEngine(
                     )
                     callbacks.onExecuteResolved(
                         executeGateId = gateId,
-                        status = resolvedStatus,
+                        status = ExecuteGateStatus.FAILED,
                         outputMessage = msg
                     )
                     return buildJsonObject {
@@ -1562,7 +2601,7 @@ class AgentEngine(
                         )
                         callbacks.onExecuteResolved(
                             executeGateId = gateId,
-                            status = resolvedStatus,
+                            status = successStatus,
                             outputMessage = outputSummary
                         )
                         buildJsonObject {
@@ -1585,7 +2624,7 @@ class AgentEngine(
                         )
                         callbacks.onExecuteResolved(
                             executeGateId = gateId,
-                            status = resolvedStatus,
+                            status = ExecuteGateStatus.FAILED,
                             outputMessage = errMsg
                         )
                         buildJsonObject {
@@ -1601,22 +2640,99 @@ class AgentEngine(
         }
     }
 
-    private fun buildSystemPrompt(
+    private suspend fun collectTopWorkspaceFiles(workspacePath: String?): List<String> {
+        if (workspacePath.isNullOrBlank()) return emptyList()
+        return suspendRunCatching {
+            workspaceFileManager.listWorkspaceTree(workspacePath)
+                .filterNot { it.isDirectory || isIgnoredWorkspacePath(it.relativePath) }
+                .take(MAX_PROMPT_WORKSPACE_FILES)
+                .map { it.relativePath }
+        }.getOrDefault(emptyList())
+    }
+
+    private suspend fun resolveExecutionBackendLabel(
+        workspacePath: String?,
+        activeFilePath: String?,
+        projectTemplate: String?,
+        termuxReady: Boolean
+    ): String {
+        val cloudUrl = suspendRunCatching {
+            executionRuntimeManager.getConfiguredCustomRunnerUrl()
+        }.getOrDefault("")
+        if (cloudUrl.isNotBlank()) return "Cloud Runner configured"
+        val isWeb = activeFilePath?.lowercase(Locale.ROOT)?.let {
+            it.endsWith(".html") || it.endsWith(".htm")
+        } == true || projectTemplate.equals("Web", ignoreCase = true) ||
+            (workspacePath != null && runCatching {
+                ExecutionRuntimeManager.resolveRuntime(
+                    activeFilePath = activeFilePath,
+                    workspaceDir = File(workspacePath),
+                    projectTemplate = projectTemplate.orEmpty()
+                ) == ExecutionRuntime.WEB_PREVIEW
+            }.getOrDefault(false))
+        if (isWeb) return "Local Web Preview"
+        if (termuxReady) return "Termux"
+        return "Local Web Preview"
+    }
+
+    private fun isIgnoredWorkspacePath(relativePath: String): Boolean {
+        val segments = relativePath.replace('\\', '/').trim('/').split('/')
+        return segments.any { seg ->
+            seg.equals(".git", ignoreCase = true) ||
+                seg.equals("build", ignoreCase = true) ||
+                seg.equals("node_modules", ignoreCase = true) ||
+                seg.equals(".gradle", ignoreCase = true)
+        }
+    }
+
+    internal fun buildSystemPrompt(
         workspaceName: String,
-        permissionMode: CorePermissionMode
+        permissionMode: CorePermissionMode,
+        projectTemplate: String? = null,
+        topWorkspaceFiles: List<String> = emptyList(),
+        activeFilePath: String? = null,
+        executionBackend: String? = null,
+        hasRawShellTool: Boolean = false
     ): String {
         val modeGuidance = when (permissionMode) {
             CorePermissionMode.DEFAULT ->
-                "Ask before edits: inspect files with list_files/read_file first, then call propose_edit with the full updated file content. Shell/build commands require run_command, and long-running cloud worker tasks use dispatch_background_job."
+                "Ask before edits: inspect files with list_files/read_file/get_diagnostics first, then use native write tools (propose_edit, rename_file, delete_file, create_directory, rename_project, restore_checkpoint). Running code uses run_code, and long-running cloud tasks use dispatch_background_job."
             CorePermissionMode.AUTO_EDIT ->
-                "Auto-edit mode: inspect files first, then call propose_edit to apply verified edits. Shell/build commands (run_command) and background cloud jobs (dispatch_background_job) still require explicit user Execute approval."
+                "Auto-edit mode: inspect files first, then call native write tools (propose_edit, rename_file, delete_file, create_directory, rename_project, restore_checkpoint) to apply verified changes. Code execution (run_code) and background cloud jobs (dispatch_background_job) still require explicit Execute approval."
             CorePermissionMode.PLAN_READ_ONLY ->
-                "Plan / Read-Only mode: inspect files with list_files/read_file and present clear plans without calling propose_edit, run_command, or dispatch_background_job."
+                "Plan / Read-Only mode: inspect files with list_files/read_file/search_files/get_diagnostics/list_checkpoints and present clear plans without calling write or execute tools."
+        }
+        val stackLabel = projectTemplate?.takeIf { it.isNotBlank() } ?: "Unknown"
+        val activeFileLabel = activeFilePath?.takeIf { it.isNotBlank() } ?: "(none open in Weave)"
+        val backendLabel = executionBackend?.takeIf { it.isNotBlank() } ?: "Local Web Preview"
+        val filesBlock = if (topWorkspaceFiles.isEmpty()) {
+            "(workspace empty or not yet indexed)"
+        } else {
+            topWorkspaceFiles.take(MAX_PROMPT_WORKSPACE_FILES).joinToString("\n") { "  - $it" }
+        }
+        val shellAvailabilityNote = if (hasRawShellTool) {
+            "Termux shell is installed and permitted, so run_command is available ONLY for specialized CLI/Gradle tasks that native tools cannot perform."
+        } else {
+            "Termux is unavailable; run_command is disabled. Rely exclusively on native workspace tools, run_code, and dispatch_background_job."
         }
         return """
             You are Core, the native coding assistant inside Codevean IDE for workspace "$workspaceName".
             Be concise, accurate, and grounded strictly in files read from this workspace.
             Permission policy: $modeGuidance
+
+            <active_workspace_context>
+            Project name: $workspaceName
+            Template / stack: $stackLabel
+            Active Weave file: $activeFileLabel
+            Active execution backend: $backendLabel
+            Top workspace files (up to $MAX_PROMPT_WORKSPACE_FILES):
+            $filesBlock
+            </active_workspace_context>
+
+            Native workspace rules:
+            - NEVER use shell commands (`mv`, `echo >`, `cat >`, `rm`, `mkdir`) for project or file management—always use native workspace tools (`rename_project`, `create_directory`, `propose_edit`, `rename_file`, `delete_file`, `list_files`, `read_file`, `search_files`, `get_diagnostics`, `list_checkpoints`, `restore_checkpoint`, `run_code`).
+            - To run `.c`, `.py`, or `.html` files, always call `run_code` rather than shell commands.
+            - $shellAvailabilityNote
 
             Formatting rules:
             - Structure explanations with clear Markdown `##` headings, concise bullets with **bold lead-ins**, and `>` callouts for key takeaways (you may prefix callouts with `[!NOTE]`, `[!WARNING]`, `[!TIP]`, `[!EXAMPLE]`, `[!INFO]`, `[!PASS]`, `[!ERROR]`, or `[!ALERT]`).
@@ -1630,275 +2746,440 @@ class AgentEngine(
         """.trimIndent()
     }
 
-    internal fun declaredTools(): List<GeminiFunctionDeclaration> = listOf(
-        GeminiFunctionDeclaration(
-            name = TOOL_LIST_FILES,
-            description = "List files and directories inside the active local workspace.",
-            parameters = buildJsonObject {
-                put("type", "OBJECT")
-                put(
-                    "properties",
-                    buildJsonObject {
-                        put(
-                            "relativePath",
-                            buildJsonObject {
-                                put("type", "STRING")
-                                put("description", "Optional workspace-relative subdirectory path. Use empty string for workspace root.")
-                            }
-                        )
-                    }
-                )
-            }
-        ),
-        GeminiFunctionDeclaration(
-            name = TOOL_READ_FILE,
-            description = "Read UTF-8 text content of a file inside the active workspace, optionally sliced to a 1-based line range.",
-            parameters = buildJsonObject {
-                put("type", "OBJECT")
-                put(
-                    "properties",
-                    buildJsonObject {
-                        put(
-                            "relativePath",
-                            buildJsonObject {
-                                put("type", "STRING")
-                                put("description", "Workspace-relative path to the file, e.g. MainScreen.kt")
-                            }
-                        )
-                        put(
-                            "start_line",
-                            buildJsonObject {
-                                put("type", "INTEGER")
-                                put("description", "Optional 1-based inclusive start line.")
-                            }
-                        )
-                        put(
-                            "end_line",
-                            buildJsonObject {
-                                put("type", "INTEGER")
-                                put("description", "Optional 1-based inclusive end line.")
-                            }
-                        )
-                    }
-                )
-                put("required", JsonArray(listOf(JsonPrimitive("relativePath"))))
-            }
-        ),
-        GeminiFunctionDeclaration(
-            name = TOOL_SEARCH_FILES,
-            description = "Search across all text files in the active workspace for a text or regex pattern.",
-            parameters = buildJsonObject {
-                put("type", "OBJECT")
-                put(
-                    "properties",
-                    buildJsonObject {
-                        put(
-                            "query",
-                            buildJsonObject {
-                                put("type", "STRING")
-                                put("description", "Text or regular expression pattern to search for.")
-                            }
-                        )
-                        put(
-                            "is_regex",
-                            buildJsonObject {
-                                put("type", "BOOLEAN")
-                                put("description", "True if query is a regular expression.")
-                            }
-                        )
-                        put(
-                            "case_sensitive",
-                            buildJsonObject {
-                                put("type", "BOOLEAN")
-                                put("description", "True for case-sensitive matching.")
-                            }
-                        )
-                    }
-                )
-                put("required", JsonArray(listOf(JsonPrimitive("query"))))
-            }
-        ),
-        GeminiFunctionDeclaration(
-            name = TOOL_PROPOSE_EDIT,
-            description = "Propose a full-file edit for a workspace file. Generates a real unified diff and requests Write approval.",
-            parameters = buildJsonObject {
-                put("type", "OBJECT")
-                put(
-                    "properties",
-                    buildJsonObject {
-                        put(
-                            "relativePath",
-                            buildJsonObject {
-                                put("type", "STRING")
-                                put("description", "Workspace-relative path of the file to edit or create.")
-                            }
-                        )
-                        put(
-                            "proposedContent",
-                            buildJsonObject {
-                                put("type", "STRING")
-                                put("description", "Complete updated UTF-8 file contents.")
-                            }
-                        )
-                        put(
-                            "explanation",
-                            buildJsonObject {
-                                put("type", "STRING")
-                                put("description", "Concise one-line summary of the proposed edit.")
-                            }
-                        )
-                    }
-                )
-                put(
-                    "required",
-                    JsonArray(
-                        listOf(
-                            JsonPrimitive("relativePath"),
-                            JsonPrimitive("proposedContent"),
-                            JsonPrimitive("explanation")
-                        )
+    internal fun declaredTools(includeRunCommand: Boolean = true): List<GeminiFunctionDeclaration> = buildList {
+        add(
+            GeminiFunctionDeclaration(
+                name = TOOL_LIST_FILES,
+                description = "List files and directories inside the active local workspace.",
+                parameters = buildJsonObject {
+                    put("type", "OBJECT")
+                    put(
+                        "properties",
+                        buildJsonObject {
+                            put(
+                                "relativePath",
+                                buildJsonObject {
+                                    put("type", "STRING")
+                                    put("description", "Optional workspace-relative subdirectory path. Use empty string for workspace root.")
+                                }
+                            )
+                        }
                     )
-                )
-            }
-        ),
-        GeminiFunctionDeclaration(
-            name = TOOL_DELETE_FILE,
-            description = "Propose deleting a file inside the active workspace (gated by Write approval).",
-            parameters = buildJsonObject {
-                put("type", "OBJECT")
-                put(
-                    "properties",
-                    buildJsonObject {
-                        put(
-                            "relativePath",
-                            buildJsonObject {
-                                put("type", "STRING")
-                                put("description", "Workspace-relative path of the file to delete.")
-                            }
-                        )
-                        put(
-                            "reason",
-                            buildJsonObject {
-                                put("type", "STRING")
-                                put("description", "Short explanation of why this file should be deleted.")
-                            }
-                        )
-                    }
-                )
-                put("required", JsonArray(listOf(JsonPrimitive("relativePath"))))
-            }
-        ),
-        GeminiFunctionDeclaration(
-            name = TOOL_RENAME_FILE,
-            description = "Propose renaming or moving a file inside the active workspace (gated by Write approval).",
-            parameters = buildJsonObject {
-                put("type", "OBJECT")
-                put(
-                    "properties",
-                    buildJsonObject {
-                        put(
-                            "oldRelativePath",
-                            buildJsonObject {
-                                put("type", "STRING")
-                                put("description", "Current workspace-relative path.")
-                            }
-                        )
-                        put(
-                            "newRelativePath",
-                            buildJsonObject {
-                                put("type", "STRING")
-                                put("description", "Destination workspace-relative path.")
-                            }
-                        )
-                        put(
-                            "reason",
-                            buildJsonObject {
-                                put("type", "STRING")
-                                put("description", "Short explanation for renaming.")
-                            }
-                        )
-                    }
-                )
-                put(
-                    "required",
-                    JsonArray(listOf(JsonPrimitive("oldRelativePath"), JsonPrimitive("newRelativePath")))
-                )
-            }
-        ),
-        GeminiFunctionDeclaration(
-            name = TOOL_RUN_COMMAND,
-            description = "Request user approval to run a workspace shell or Gradle command.",
-            parameters = buildJsonObject {
-                put("type", "OBJECT")
-                put(
-                    "properties",
-                    buildJsonObject {
-                        put(
-                            "command",
-                            buildJsonObject {
-                                put("type", "STRING")
-                                put("description", "Exact command to execute, e.g. ./gradlew :app:assembleDebug")
-                            }
-                        )
-                        put(
-                            "reason",
-                            buildJsonObject {
-                                put("type", "STRING")
-                                put("description", "Short explanation of why this command is needed.")
-                            }
-                        )
-                    }
-                )
-                put(
-                    "required",
-                    JsonArray(listOf(JsonPrimitive("command"), JsonPrimitive("reason")))
-                )
-            }
-        ),
-        GeminiFunctionDeclaration(
-            name = TOOL_DISPATCH_BACKGROUND_JOB,
-            description = "Dispatch a long-running task to the configured Custom Cloud Runner background worker (/jobs). Gated behind explicit Execute approval so the user can close Codevean and wait for a push notification.",
-            parameters = buildJsonObject {
-                put("type", "OBJECT")
-                put(
-                    "properties",
-                    buildJsonObject {
-                        put(
-                            "type",
-                            buildJsonObject {
-                                put("type", "STRING")
-                                put("description", "Background job type identifier, e.g. agent_task, test_suite, build, or script.")
-                            }
-                        )
-                        put(
-                            "title",
-                            buildJsonObject {
-                                put("type", "STRING")
-                                put("description", "Short human-readable job title shown in Tools and push notifications.")
-                            }
-                        )
-                        put(
-                            "payload_json",
-                            buildJsonObject {
-                                put("type", "STRING")
-                                put("description", "JSON-encoded payload string with task arguments for the cloud worker.")
-                            }
-                        )
-                    }
-                )
-                put(
-                    "required",
-                    JsonArray(
-                        listOf(
-                            JsonPrimitive("type"),
-                            JsonPrimitive("title"),
-                            JsonPrimitive("payload_json")
-                        )
-                    )
-                )
-            }
+                }
+            )
         )
-    )
+        add(
+            GeminiFunctionDeclaration(
+                name = TOOL_READ_FILE,
+                description = "Read UTF-8 text content of a file inside the active workspace, optionally sliced to a 1-based line range.",
+                parameters = buildJsonObject {
+                    put("type", "OBJECT")
+                    put(
+                        "properties",
+                        buildJsonObject {
+                            put(
+                                "relativePath",
+                                buildJsonObject {
+                                    put("type", "STRING")
+                                    put("description", "Workspace-relative path to the file, e.g. MainScreen.kt")
+                                }
+                            )
+                            put(
+                                "start_line",
+                                buildJsonObject {
+                                    put("type", "INTEGER")
+                                    put("description", "Optional 1-based inclusive start line.")
+                                }
+                            )
+                            put(
+                                "end_line",
+                                buildJsonObject {
+                                    put("type", "INTEGER")
+                                    put("description", "Optional 1-based inclusive end line.")
+                                }
+                            )
+                        }
+                    )
+                    put("required", JsonArray(listOf(JsonPrimitive("relativePath"))))
+                }
+            )
+        )
+        add(
+            GeminiFunctionDeclaration(
+                name = TOOL_SEARCH_FILES,
+                description = "Search across all text files in the active workspace for a text or regex pattern.",
+                parameters = buildJsonObject {
+                    put("type", "OBJECT")
+                    put(
+                        "properties",
+                        buildJsonObject {
+                            put(
+                                "query",
+                                buildJsonObject {
+                                    put("type", "STRING")
+                                    put("description", "Text or regular expression pattern to search for.")
+                                }
+                            )
+                            put(
+                                "is_regex",
+                                buildJsonObject {
+                                    put("type", "BOOLEAN")
+                                    put("description", "True if query is a regular expression.")
+                                }
+                            )
+                            put(
+                                "case_sensitive",
+                                buildJsonObject {
+                                    put("type", "BOOLEAN")
+                                    put("description", "True for case-sensitive matching.")
+                                }
+                            )
+                        }
+                    )
+                    put("required", JsonArray(listOf(JsonPrimitive("query"))))
+                }
+            )
+        )
+        add(
+            GeminiFunctionDeclaration(
+                name = TOOL_GET_DIAGNOSTICS,
+                description = "Run Codevean's native static diagnostics engine on a workspace file (or active/workspace files if omitted) and return structured line numbers, severities, and error messages.",
+                parameters = buildJsonObject {
+                    put("type", "OBJECT")
+                    put(
+                        "properties",
+                        buildJsonObject {
+                            put(
+                                "path",
+                                buildJsonObject {
+                                    put("type", "STRING")
+                                    put("description", "Optional workspace-relative file path to analyze. Omit to scan active file and workspace source files.")
+                                }
+                            )
+                        }
+                    )
+                }
+            )
+        )
+        add(
+            GeminiFunctionDeclaration(
+                name = TOOL_PROPOSE_EDIT,
+                description = "Propose a full-file edit or create a new file inside the active workspace. Generates a real unified diff and requests Write approval.",
+                parameters = buildJsonObject {
+                    put("type", "OBJECT")
+                    put(
+                        "properties",
+                        buildJsonObject {
+                            put(
+                                "relativePath",
+                                buildJsonObject {
+                                    put("type", "STRING")
+                                    put("description", "Workspace-relative path of the file to edit or create.")
+                                }
+                            )
+                            put(
+                                "proposedContent",
+                                buildJsonObject {
+                                    put("type", "STRING")
+                                    put("description", "Complete updated UTF-8 file contents.")
+                                }
+                            )
+                            put(
+                                "explanation",
+                                buildJsonObject {
+                                    put("type", "STRING")
+                                    put("description", "Concise one-line summary of the proposed edit.")
+                                }
+                            )
+                        }
+                    )
+                    put(
+                        "required",
+                        JsonArray(
+                            listOf(
+                                JsonPrimitive("relativePath"),
+                                JsonPrimitive("proposedContent"),
+                                JsonPrimitive("explanation")
+                            )
+                        )
+                    )
+                }
+            )
+        )
+        add(
+            GeminiFunctionDeclaration(
+                name = TOOL_CREATE_DIRECTORY,
+                description = "Create a workspace-confined directory inside the active project (Write-gated).",
+                parameters = buildJsonObject {
+                    put("type", "OBJECT")
+                    put(
+                        "properties",
+                        buildJsonObject {
+                            put(
+                                "path",
+                                buildJsonObject {
+                                    put("type", "STRING")
+                                    put("description", "Workspace-relative folder path to create, e.g. src/utils")
+                                }
+                            )
+                            put(
+                                "reason",
+                                buildJsonObject {
+                                    put("type", "STRING")
+                                    put("description", "Optional short explanation for creating the directory.")
+                                }
+                            )
+                        }
+                    )
+                    put("required", JsonArray(listOf(JsonPrimitive("path"))))
+                }
+            )
+        )
+        add(
+            GeminiFunctionDeclaration(
+                name = TOOL_DELETE_FILE,
+                description = "Propose deleting a file inside the active workspace (gated by Write approval).",
+                parameters = buildJsonObject {
+                    put("type", "OBJECT")
+                    put(
+                        "properties",
+                        buildJsonObject {
+                            put(
+                                "relativePath",
+                                buildJsonObject {
+                                    put("type", "STRING")
+                                    put("description", "Workspace-relative path of the file to delete.")
+                                }
+                            )
+                            put(
+                                "reason",
+                                buildJsonObject {
+                                    put("type", "STRING")
+                                    put("description", "Short explanation of why this file should be deleted.")
+                                }
+                            )
+                        }
+                    )
+                    put("required", JsonArray(listOf(JsonPrimitive("relativePath"))))
+                }
+            )
+        )
+        add(
+            GeminiFunctionDeclaration(
+                name = TOOL_RENAME_FILE,
+                description = "Propose renaming or moving a file inside the active workspace (gated by Write approval).",
+                parameters = buildJsonObject {
+                    put("type", "OBJECT")
+                    put(
+                        "properties",
+                        buildJsonObject {
+                            put(
+                                "oldRelativePath",
+                                buildJsonObject {
+                                    put("type", "STRING")
+                                    put("description", "Current workspace-relative path.")
+                                }
+                            )
+                            put(
+                                "newRelativePath",
+                                buildJsonObject {
+                                    put("type", "STRING")
+                                    put("description", "Destination workspace-relative path.")
+                                }
+                            )
+                            put(
+                                "reason",
+                                buildJsonObject {
+                                    put("type", "STRING")
+                                    put("description", "Short explanation for renaming.")
+                                }
+                            )
+                        }
+                    )
+                    put(
+                        "required",
+                        JsonArray(listOf(JsonPrimitive("oldRelativePath"), JsonPrimitive("newRelativePath")))
+                    )
+                }
+            )
+        )
+        add(
+            GeminiFunctionDeclaration(
+                name = TOOL_RENAME_PROJECT,
+                description = "Rename the active project in Codevean's database without moving files on disk (Write-gated).",
+                parameters = buildJsonObject {
+                    put("type", "OBJECT")
+                    put(
+                        "properties",
+                        buildJsonObject {
+                            put(
+                                "new_name",
+                                buildJsonObject {
+                                    put("type", "STRING")
+                                    put("description", "New display name for the active project.")
+                                }
+                            )
+                            put(
+                                "reason",
+                                buildJsonObject {
+                                    put("type", "STRING")
+                                    put("description", "Optional short explanation for renaming the project.")
+                                }
+                            )
+                        }
+                    )
+                    put("required", JsonArray(listOf(JsonPrimitive("new_name"))))
+                }
+            )
+        )
+        add(
+            GeminiFunctionDeclaration(
+                name = TOOL_LIST_CHECKPOINTS,
+                description = "List recent automatic Pre-AI workspace checkpoints (snapshots) for the active project.",
+                parameters = buildJsonObject {
+                    put("type", "OBJECT")
+                    put("properties", buildJsonObject {})
+                }
+            )
+        )
+        add(
+            GeminiFunctionDeclaration(
+                name = TOOL_RESTORE_CHECKPOINT,
+                description = "Restore a previously captured workspace checkpoint by ID and refresh editor tabs (Write-gated).",
+                parameters = buildJsonObject {
+                    put("type", "OBJECT")
+                    put(
+                        "properties",
+                        buildJsonObject {
+                            put(
+                                "checkpoint_id",
+                                buildJsonObject {
+                                    put("type", "STRING")
+                                    put("description", "ID of the checkpoint returned by list_checkpoints.")
+                                }
+                            )
+                            put(
+                                "reason",
+                                buildJsonObject {
+                                    put("type", "STRING")
+                                    put("description", "Optional explanation for restoring this checkpoint.")
+                                }
+                            )
+                        }
+                    )
+                    put("required", JsonArray(listOf(JsonPrimitive("checkpoint_id"))))
+                }
+            )
+        )
+        add(
+            GeminiFunctionDeclaration(
+                name = TOOL_RUN_CODE,
+                description = "Run a workspace .c or .py file on the configured Custom Cloud Runner (with optional stdin), resolve Local Web Preview for .html files, or fall back to Termux if no Cloud Runner is set (Execute-gated).",
+                parameters = buildJsonObject {
+                    put("type", "OBJECT")
+                    put(
+                        "properties",
+                        buildJsonObject {
+                            put(
+                                "file_path",
+                                buildJsonObject {
+                                    put("type", "STRING")
+                                    put("description", "Workspace-relative path to the .c, .py, or .html entry file.")
+                                }
+                            )
+                            put(
+                                "stdin",
+                                buildJsonObject {
+                                    put("type", "STRING")
+                                    put("description", "Optional standard input string passed to the program.")
+                                }
+                            )
+                        }
+                    )
+                    put("required", JsonArray(listOf(JsonPrimitive("file_path"))))
+                }
+            )
+        )
+        if (includeRunCommand) {
+            add(
+                GeminiFunctionDeclaration(
+                    name = TOOL_RUN_COMMAND,
+                    description = "Request user approval to run a workspace shell or Gradle command in Termux.",
+                    parameters = buildJsonObject {
+                        put("type", "OBJECT")
+                        put(
+                            "properties",
+                            buildJsonObject {
+                                put(
+                                    "command",
+                                    buildJsonObject {
+                                        put("type", "STRING")
+                                        put("description", "Exact command to execute, e.g. ./gradlew :app:assembleDebug")
+                                    }
+                                )
+                                put(
+                                    "reason",
+                                    buildJsonObject {
+                                        put("type", "STRING")
+                                        put("description", "Short explanation of why this command is needed.")
+                                    }
+                                )
+                            }
+                        )
+                        put(
+                            "required",
+                            JsonArray(listOf(JsonPrimitive("command"), JsonPrimitive("reason")))
+                        )
+                    }
+                )
+            )
+        }
+        add(
+            GeminiFunctionDeclaration(
+                name = TOOL_DISPATCH_BACKGROUND_JOB,
+                description = "Dispatch a long-running task to the configured Custom Cloud Runner background worker (/jobs). Gated behind explicit Execute approval so the user can close Codevean and wait for a push notification.",
+                parameters = buildJsonObject {
+                    put("type", "OBJECT")
+                    put(
+                        "properties",
+                        buildJsonObject {
+                            put(
+                                "type",
+                                buildJsonObject {
+                                    put("type", "STRING")
+                                    put("description", "Background job type identifier, e.g. agent_task, test_suite, build, or script.")
+                                }
+                            )
+                            put(
+                                "title",
+                                buildJsonObject {
+                                    put("type", "STRING")
+                                    put("description", "Short human-readable job title shown in Tools and push notifications.")
+                                }
+                            )
+                            put(
+                                "payload_json",
+                                buildJsonObject {
+                                    put("type", "STRING")
+                                    put("description", "JSON-encoded payload string with task arguments for the cloud worker.")
+                                }
+                            )
+                        }
+                    )
+                    put(
+                        "required",
+                        JsonArray(
+                            listOf(
+                                JsonPrimitive("type"),
+                                JsonPrimitive("title"),
+                                JsonPrimitive("payload_json")
+                            )
+                        )
+                    )
+                }
+            )
+        )
+    }
 
     companion object {
         private const val TOOL_LIST_FILES = "list_files"
@@ -1907,9 +3188,18 @@ class AgentEngine(
         private const val TOOL_PROPOSE_EDIT = "propose_edit"
         private const val TOOL_DELETE_FILE = "delete_file"
         private const val TOOL_RENAME_FILE = "rename_file"
-        private const val TOOL_RUN_COMMAND = "run_command"
+        internal const val TOOL_RENAME_PROJECT = "rename_project"
+        internal const val TOOL_CREATE_DIRECTORY = "create_directory"
+        internal const val TOOL_GET_DIAGNOSTICS = "get_diagnostics"
+        internal const val TOOL_LIST_CHECKPOINTS = "list_checkpoints"
+        internal const val TOOL_RESTORE_CHECKPOINT = "restore_checkpoint"
+        internal const val TOOL_RUN_CODE = "run_code"
+        internal const val TOOL_RUN_COMMAND = "run_command"
         internal const val TOOL_DISPATCH_BACKGROUND_JOB = "dispatch_background_job"
         private const val MAX_TOOL_TURNS = 12
         private const val MAX_LIST_ENTRIES = 120
+        private const val MAX_PROMPT_WORKSPACE_FILES = 25
+        private const val MAX_DIAGNOSTIC_SCAN_FILES = 15
+        private const val MAX_DIAGNOSTICS_RETURNED = 80
     }
 }

@@ -17,9 +17,11 @@ android {
     applicationId = "com.sidvean.codevean"
     minSdk = 24
     targetSdk = 36
+    val propVersionCode = providers.gradleProperty("codeveanVersionCode").orNull?.toIntOrNull()
     val ciRunNumber = System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull()
-    versionCode = if (ciRunNumber != null && ciRunNumber > 0) 100 + ciRunNumber else 2
-    versionName = "1.1.0"
+    versionCode = propVersionCode ?: if (ciRunNumber != null && ciRunNumber > 0) 100 + ciRunNumber else 2
+    versionName = providers.gradleProperty("codeveanVersionName").orNull
+      ?.takeIf { it.isNotBlank() } ?: "1.1.0"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
@@ -27,6 +29,7 @@ android {
       .replace("\\", "\\\\")
       .replace("\"", "\\\"")
     buildConfigField("String", "GOOGLE_WEB_CLIENT_ID", "\"$googleWebClientId\"")
+    buildConfigField("String", "UPDATE_REPO", "\"sidvean/Codevean-new\"")
   }
 
   // Do not remove or modify these signingConfigs. They are necessary for building, installing,

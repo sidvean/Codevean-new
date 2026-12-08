@@ -77,7 +77,9 @@ enum class ExecuteGateStatus {
     RUNNING,
     RAN_ONCE,
     ALLOWED_FOR_SESSION,
-    DENIED
+    DENIED,
+    FAILED,
+    PERMISSION_REQUIRED
 }
 
 data class ReadStatusCardData(
@@ -233,6 +235,7 @@ data class CoreUiState(
     val inlineError: CoreInlineError? = null,
     val activeWorkspaceId: String? = null,
     val activeWorkspacePath: String? = null,
+    val activeWorkspaceTemplate: String = "Kotlin",
     val workspaceName: String = "Codevean Workspace",
     val workspacePathLabel: String = "~/Workspace",
     val activeFileName: String = "MainScreen.kt",

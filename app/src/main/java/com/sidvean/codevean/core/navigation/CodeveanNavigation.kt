@@ -71,6 +71,8 @@ import com.sidvean.codevean.R
 import com.sidvean.codevean.core.data.auth.findActivity
 import com.sidvean.codevean.core.data.runtime.ApkInstallResult
 import com.sidvean.codevean.core.data.runtime.ApkInstaller
+import com.sidvean.codevean.core.data.runtime.AppUpdateManager
+import com.sidvean.codevean.core.data.runtime.UpdateUiState
 import com.sidvean.codevean.core.designsystem.CodeveanIcons
 import com.sidvean.codevean.core.designsystem.HairlineDivider
 import com.sidvean.codevean.core.designsystem.LocalCodeveanColors
@@ -78,6 +80,7 @@ import com.sidvean.codevean.core.designsystem.RedDotIndicator
 import com.sidvean.codevean.core.designsystem.rememberCodeveanHaptics
 import com.sidvean.codevean.core.di.AppContainer
 import com.sidvean.codevean.core.notifications.CodeveanMessagingService
+import com.sidvean.codevean.core.ui.AppUpdateSheet
 import com.sidvean.codevean.feature.core.CoreScreen
 import com.sidvean.codevean.feature.core.CoreViewModel
 import com.sidvean.codevean.feature.core.EditorCoreSplitScreen
@@ -151,9 +154,17 @@ fun CodeveanAppShell(
     val weaveUiState by weaveViewModel.uiState.collectAsStateWithLifecycle()
     val coreUiState by coreViewModel.uiState.collectAsStateWithLifecycle()
     val toolsUiState by toolsViewModel.uiState.collectAsStateWithLifecycle()
+    val appUpdateManager = appContainer.appUpdateManager
+    val updateUiState by appUpdateManager.uiState.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
     val coroutineScope = rememberCoroutineScope()
     val colors = LocalCodeveanColors.current
+    val shellContext = androidx.compose.ui.platform.LocalContext.current
+
+    // Trigger silent background OTA update check once when the app opens (30-minute throttle)
+    LaunchedEffect(appUpdateManager) {
+        appUpdateManager.checkForUpdate(force = false)
+    }
 
     val navBackStackEntry by navController.currentBackStackEntryAsState()
     val currentDestination = navBackStackEntry?.destination
@@ -273,11 +284,35 @@ fun CodeveanAppShell(
                     weaveUiState = weaveUiState,
                     coreUiState = coreUiState,
                     toolsUiState = toolsUiState,
+                    updateUiState = updateUiState,
+                    appUpdateManager = appUpdateManager,
                     onNavigateToTab = navigateToTab,
                     onShowSnackbar = showSnackbar,
                     modifier = if (showBottomBar) baseModifier else baseModifier.navigationBarsPadding()
                 )
             }
+        }
+
+        val showUpdateSheet = when (val state = updateUiState) {
+            is UpdateUiState.UpdateAvailable -> !state.isDismissed
+            is UpdateUiState.Downloading -> true
+            is UpdateUiState.ReadyToInstall -> true
+            is UpdateUiState.Error -> state.info != null
+            else -> false
+        }
+        if (showUpdateSheet) {
+            AppUpdateSheet(
+                state = updateUiState,
+                onDismiss = appUpdateManager::dismissUpdatePrompt,
+                onStartUpdate = {
+                    coroutineScope.launch {
+                        appUpdateManager.downloadAndInstallUpdate(shellContext.findActivity() ?: shellContext)
+                    }
+                },
+                onInstallDownloaded = {
+                    appUpdateManager.installDownloadedUpdate(shellContext.findActivity() ?: shellContext)
+                }
+            )
         }
     }
 }
@@ -293,6 +328,8 @@ private fun CodeveanNavHost(
     weaveUiState: com.sidvean.codevean.feature.weave.WeaveUiState,
     coreUiState: com.sidvean.codevean.feature.core.CoreUiState,
     toolsUiState: com.sidvean.codevean.feature.tools.ToolsUiState,
+    updateUiState: UpdateUiState,
+    appUpdateManager: AppUpdateManager,
     onNavigateToTab: (CodeveanTab) -> Unit,
     onShowSnackbar: (String) -> Unit,
     modifier: Modifier = Modifier
@@ -919,7 +956,20 @@ private fun CodeveanNavHost(
                 onCustomRunnerTokenChanged = toolsViewModel::onCustomRunnerTokenChanged,
                 onSaveCustomRunner = toolsViewModel::saveCustomRunnerConfig,
                 onClearCustomRunnerToken = toolsViewModel::clearCustomRunnerToken,
-                onTestCustomRunnerHealth = toolsViewModel::testCustomRunnerHealth
+                onTestCustomRunnerHealth = toolsViewModel::testCustomRunnerHealth,
+                updateUiState = updateUiState,
+                onCheckForUpdates = {
+                    coroutineScope.launch {
+                        appUpdateManager.checkForUpdate(force = true)
+                    }
+                },
+                onOpenUpdatePrompt = {
+                    if (updateUiState is UpdateUiState.ReadyToInstall) {
+                        appUpdateManager.installDownloadedUpdate(context.findActivity() ?: context)
+                    } else {
+                        appUpdateManager.reopenUpdatePrompt()
+                    }
+                }
             )
         }
 
