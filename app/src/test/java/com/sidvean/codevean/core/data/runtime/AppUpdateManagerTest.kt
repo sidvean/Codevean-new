@@ -208,4 +208,149 @@ class AppUpdateManagerTest {
         assertEquals("Codevean-v1.0.42-arm64-v8a.apk", picked?.name)
         assertEquals(142, AppUpdateManager.inferVersionCodeFromTag("v1.0.42"))
     }
+
+    @Test
+    fun `checkForUpdate falls back to latest successful GitHub Actions workflow artifact and extracts inner debug apk from zip`() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        context.getSharedPreferences("codevean_app_updates", Context.MODE_PRIVATE).edit().clear().commit()
+        val vault = SecretVault(context)
+
+        val innerApkBytes = ByteArray(48 * 1024) { idx -> ((idx * 7) % 251).toByte() }
+        val artifactZipBytes = java.io.ByteArrayOutputStream().use { baos ->
+            java.util.zip.ZipOutputStream(baos).use { zos ->
+                zos.putNextEntry(java.util.zip.ZipEntry("update.json"))
+                zos.write("""{"versionCode":180,"versionName":"1.1.80"}""".toByteArray(StandardCharsets.UTF_8))
+                zos.closeEntry()
+
+                zos.putNextEntry(java.util.zip.ZipEntry("Codevean-v1.1.80-debug.apk"))
+                zos.write(innerApkBytes)
+                zos.closeEntry()
+            }
+            baos.toByteArray()
+        }
+
+        val server = ServerSocket(0, 50, InetAddress.getByName("127.0.0.1"))
+        val port = server.localPort
+        val baseUrl = "http://127.0.0.1:$port"
+
+        val serverThread = thread(isDaemon = true) {
+            try {
+                while (!server.isClosed) {
+                    val socket = try {
+                        server.accept()
+                    } catch (_: Exception) {
+                        break
+                    }
+                    socket.use { client ->
+                        val reader = BufferedReader(InputStreamReader(client.getInputStream(), StandardCharsets.UTF_8))
+                        val requestLine = reader.readLine() ?: return@use
+                        val path = requestLine.split(" ").getOrNull(1).orEmpty()
+                        while (true) {
+                            val line = reader.readLine() ?: break
+                            if (line.isEmpty()) break
+                        }
+
+                        val out = client.getOutputStream()
+                        when {
+                            path == "/repos/sidvean/Codevean-new/releases/latest" ||
+                                path == "/repos/sidvean/Codevean-new/releases?per_page=5" -> {
+                                out.write("HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".toByteArray(StandardCharsets.UTF_8))
+                            }
+                            path == "/repos/sidvean/Codevean-new/actions/runs?per_page=10" -> {
+                                val body = """
+                                    {
+                                      "workflow_runs": [
+                                        {
+                                          "id": 7001,
+                                          "name": "Android Debug Build",
+                                          "run_number": 80,
+                                          "status": "completed",
+                                          "conclusion": "success",
+                                          "head_branch": "main",
+                                          "head_sha": "abcdef1234567890",
+                                          "updated_at": "2026-12-08T10:30:00Z"
+                                        }
+                                      ]
+                                    }
+                                """.trimIndent().toByteArray(StandardCharsets.UTF_8)
+                                out.write(
+                                    ("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: ${body.size}\r\nConnection: close\r\n\r\n")
+                                        .toByteArray(StandardCharsets.UTF_8)
+                                )
+                                out.write(body)
+                            }
+                            path == "/repos/sidvean/Codevean-new/actions/runs/7001/artifacts" -> {
+                                val body = """
+                                    {
+                                      "artifacts": [
+                                        {
+                                          "id": 8800,
+                                          "name": "codevean-debug-v1.1.80",
+                                          "size_in_bytes": ${artifactZipBytes.size},
+                                          "archive_download_url": "$baseUrl/repos/sidvean/Codevean-new/actions/artifacts/8800/zip",
+                                          "expired": false,
+                                          "updated_at": "2026-12-08T10:30:05Z"
+                                        }
+                                      ]
+                                    }
+                                """.trimIndent().toByteArray(StandardCharsets.UTF_8)
+                                out.write(
+                                    ("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: ${body.size}\r\nConnection: close\r\n\r\n")
+                                        .toByteArray(StandardCharsets.UTF_8)
+                                )
+                                out.write(body)
+                            }
+                            path == "/repos/sidvean/Codevean-new/actions/artifacts/8800/zip" -> {
+                                out.write(
+                                    ("HTTP/1.1 200 OK\r\nContent-Type: application/zip\r\nContent-Length: ${artifactZipBytes.size}\r\nConnection: close\r\n\r\n")
+                                        .toByteArray(StandardCharsets.UTF_8)
+                                )
+                                out.write(artifactZipBytes)
+                            }
+                            else -> {
+                                out.write("HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".toByteArray(StandardCharsets.UTF_8))
+                            }
+                        }
+                        out.flush()
+                    }
+                }
+            } catch (_: Exception) {
+                // Server closed
+            }
+        }
+
+        try {
+            var installedFile: File? = null
+            val manager = AppUpdateManager(
+                context = context,
+                okHttpClient = OkHttpClient(),
+                secretVault = vault,
+                currentVersionCode = 110,
+                currentVersionName = "1.1.0",
+                updateRepo = "sidvean/Codevean-new",
+                apiBaseUrl = baseUrl,
+                apkInstaller = { _, file ->
+                    installedFile = file
+                    ApkInstallResult.LaunchedInstaller
+                },
+                tokenProvider = { "ghp_WorkflowArtifactUpdateToken123456" },
+                nightlyBaseUrl = baseUrl
+            )
+
+            manager.checkForUpdate(force = true)
+            val available = manager.uiState.value as UpdateUiState.UpdateAvailable
+            assertEquals("1.1.80", available.info.remoteVersionName)
+            assertEquals(7001L, available.info.remoteRunId)
+            assertTrue(available.info.remoteVersionCode > 110)
+
+            manager.downloadAndInstallUpdate()
+            val ready = manager.uiState.value as UpdateUiState.ReadyToInstall
+            assertEquals(innerApkBytes.size.toLong(), ready.apkFile.length())
+            assertEquals(ready.apkFile, installedFile)
+        } finally {
+            runCatching { server.close() }
+            serverThread.join(1000)
+        }
+    }
 }
+

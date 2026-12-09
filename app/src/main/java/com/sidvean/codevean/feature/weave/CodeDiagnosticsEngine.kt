@@ -584,7 +584,6 @@ object CodeDiagnosticsEngine {
                         }
                     }
                 }
-                else -> Unit
             }
         }
         return symbols

@@ -107,6 +107,8 @@
     <string name="weave_back_to_editor_cd">Back to code editor</string>
     <string name="weave_run_button">Run</string>
     <string name="weave_save_cd">Save file</string>
+    <string name="weave_enter_fullscreen_cd">Hide navigation island</string>
+    <string name="weave_exit_fullscreen_cd">Show navigation island</string>
     <string name="weave_close_tab_cd">Close tab</string>
     <string name="weave_no_file_open">No file open</string>
     <string name="weave_browse_files">Browse files</string>
@@ -450,6 +452,7 @@
     <string name="settings_theme_subtitle">Carbon OLED high-contrast surface</string>
     <string name="settings_theme_oled">OLED Black</string>
     <string name="settings_theme_dark">Dark</string>
+    <string name="settings_theme_paper">Paper</string>
     <string name="settings_section_storage">STORAGE &amp; OFFLINE ENGINE</string>
     <string name="settings_cache_title">Offline engine cache</string>
     <string name="settings_cache_subtitle">Temporary build &amp; parser cache only. Project files are never deleted.</string>

@@ -20,19 +20,26 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.Json
 import okhttp3.Call
 import okhttp3.Callback
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
+import java.io.BufferedInputStream
 import java.io.File
+import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.IOException
 import java.lang.ref.WeakReference
 import java.net.SocketTimeoutException
 import java.net.UnknownHostException
+import java.text.SimpleDateFormat
+import java.util.Locale
+import java.util.TimeZone
 import java.util.concurrent.TimeUnit
+import java.util.zip.ZipInputStream
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -42,7 +49,13 @@ data class UpdateManifestDto(
     val versionCode: Int = 0,
     val versionName: String = "",
     val changelog: String = "",
-    val apkFileName: String = ""
+    val releaseNotes: String = "",
+    val apkFileName: String = "",
+    val apkUrl: String = "",
+    val tagName: String = "",
+    val publishedAt: String = "",
+    val runId: Long = 0L,
+    val commitSha: String = ""
 )
 
 @Serializable
@@ -50,6 +63,10 @@ data class GitHubReleaseDto(
     val tag_name: String = "",
     val name: String = "",
     val body: String = "",
+    val draft: Boolean = false,
+    val prerelease: Boolean = false,
+    val created_at: String = "",
+    val published_at: String = "",
     val assets: List<GitHubReleaseAssetDto> = emptyList()
 )
 
@@ -63,6 +80,41 @@ data class GitHubReleaseAssetDto(
     val content_type: String = ""
 )
 
+@Serializable
+internal data class GitHubActionsRunsResponseDto(
+    val workflow_runs: List<GitHubActionsRunDto> = emptyList()
+)
+
+@Serializable
+internal data class GitHubActionsRunDto(
+    val id: Long = 0L,
+    val name: String = "",
+    val run_number: Int = 0,
+    val status: String = "",
+    val conclusion: String? = null,
+    val head_branch: String = "",
+    val head_sha: String = "",
+    val created_at: String = "",
+    val updated_at: String = "",
+    val html_url: String = ""
+)
+
+@Serializable
+internal data class GitHubActionsArtifactsResponseDto(
+    val artifacts: List<GitHubActionsArtifactDto> = emptyList()
+)
+
+@Serializable
+internal data class GitHubActionsArtifactDto(
+    val id: Long = 0L,
+    val name: String = "",
+    val size_in_bytes: Long = 0L,
+    val archive_download_url: String = "",
+    val expired: Boolean = false,
+    val created_at: String = "",
+    val updated_at: String = ""
+)
+
 data class AppUpdateInfo(
     val currentVersionCode: Int,
     val currentVersionName: String,
@@ -72,7 +124,10 @@ data class AppUpdateInfo(
     val apkFileName: String,
     val apkBrowserDownloadUrl: String,
     val apkApiAssetUrl: String,
-    val apkSizeBytes: Long
+    val apkSizeBytes: Long,
+    val remoteRunId: Long = 0L,
+    val remoteCommitSha: String = "",
+    val publishedAtEpochMs: Long = 0L
 )
 
 sealed interface UpdateUiState {
@@ -101,13 +156,15 @@ sealed interface UpdateUiState {
 }
 
 /**
- * Native OTA self-update manager backed by GitHub Releases (`GET /repos/<owner>/<repo>/releases/latest`),
+ * Native OTA self-update manager backed by GitHub Releases (`GET /repos/<owner>/<repo>/releases/latest`)
+ * AND GitHub Actions workflow artifacts (`GET /repos/<owner>/<repo>/actions/runs`),
  * Codevean's shared [OkHttpClient], [SecretVault], and [ApkInstaller].
  *
  * - Throttles silent launch checks to once every 30 minutes (`force = false`).
  * - Supports both public and private GitHub repositories via optional Bearer auth from [SecretVault].
- * - Streams APK updates to `cacheDir/updates/codevean-update.apk` with live byte progress and hands off
- *   cleanly to [ApkInstaller.installApk].
+ * - Automatically falls back to the latest completed GitHub Actions workflow artifact when a workflow
+ *   run is newer than the latest published GitHub Release (or when no GitHub Release exists yet),
+ *   extracting the inner `.apk` from the workflow artifact `.zip` automatically.
  */
 class AppUpdateManager(
     context: Context,
@@ -120,7 +177,9 @@ class AppUpdateManager(
     private val clockMs: () -> Long = { System.currentTimeMillis() },
     private val apkInstaller: (Context, File) -> ApkInstallResult = { ctx, file ->
         ApkInstaller.installApk(ctx, file)
-    }
+    },
+    private val tokenProvider: suspend () -> String? = { secretVault.getGitHubToken() },
+    private val nightlyBaseUrl: String = "https://nightly.link"
 ) {
     private val appContext: Context = context.applicationContext
     private val prefs: SharedPreferences = appContext.getSharedPreferences(
@@ -139,7 +198,7 @@ class AppUpdateManager(
     val uiState: StateFlow<UpdateUiState> = _uiState.asStateFlow()
 
     /**
-     * Polls GitHub Releases for a newer signed Codevean APK.
+     * Polls GitHub Releases and GitHub Actions workflow runs for a newer Codevean debug APK.
      * Automatic launch checks (`force = false`) are throttled to once every 30 minutes and stay silent
      * on network errors; manual checks (`force = true`) bypass throttling and report status directly.
      */
@@ -168,9 +227,14 @@ class AppUpdateManager(
             result.fold(
                 onSuccess = { remoteInfo ->
                     prefs.edit().putLong(KEY_LAST_CHECKED_MS, clockMs()).apply()
-                    if (remoteInfo != null && remoteInfo.remoteVersionCode > currentVersionCode) {
+                    if (remoteInfo != null && isRemoteUpdateNewer(remoteInfo)) {
+                        val effectiveInfo = if (remoteInfo.remoteVersionCode <= currentVersionCode) {
+                            remoteInfo.copy(remoteVersionCode = currentVersionCode + 1)
+                        } else {
+                            remoteInfo
+                        }
                         _uiState.value = UpdateUiState.UpdateAvailable(
-                            info = remoteInfo,
+                            info = effectiveInfo,
                             isDismissed = false
                         )
                     } else {
@@ -191,6 +255,42 @@ class AppUpdateManager(
             operationMutex.unlock()
         }
     }
+
+    private fun isRemoteUpdateNewer(remoteInfo: AppUpdateInfo): Boolean {
+        val lastInstalledRunId = prefs.getLong(KEY_LAST_INSTALLED_RUN_ID, 0L)
+        val lastInstalledVersionName = prefs.getString(KEY_LAST_INSTALLED_VERSION_NAME, null)
+
+        if (remoteInfo.remoteRunId > 0L && remoteInfo.remoteRunId == lastInstalledRunId) {
+            return false
+        }
+        if (remoteInfo.remoteVersionCode > currentVersionCode) {
+            return true
+        }
+        if (compareVersionNames(remoteInfo.remoteVersionName, currentVersionName) > 0 &&
+            remoteInfo.remoteVersionName != lastInstalledVersionName
+        ) {
+            return true
+        }
+        val installedUpdateMs = getInstalledPackageLastUpdateTimeMs()
+        if (remoteInfo.publishedAtEpochMs > 0L &&
+            installedUpdateMs > 0L &&
+            remoteInfo.publishedAtEpochMs > installedUpdateMs + 30_000L
+        ) {
+            if (remoteInfo.remoteRunId > 0L && remoteInfo.remoteRunId != lastInstalledRunId) {
+                return true
+            }
+            if (remoteInfo.remoteVersionName.isNotBlank() &&
+                remoteInfo.remoteVersionName != lastInstalledVersionName
+            ) {
+                return true
+            }
+        }
+        return false
+    }
+
+    private fun getInstalledPackageLastUpdateTimeMs(): Long = runCatching {
+        appContext.packageManager.getPackageInfo(appContext.packageName, 0).lastUpdateTime
+    }.getOrDefault(0L)
 
     /**
      * Dismisses the update prompt when the user taps "Later" while preserving availability in Settings.
@@ -327,6 +427,7 @@ class AppUpdateManager(
     ) {
         when (val installResult = apkInstaller(installContext, apkFile)) {
             ApkInstallResult.LaunchedInstaller -> {
+                recordInstalledUpdateMarker(info)
                 _uiState.value = UpdateUiState.ReadyToInstall(
                     info = info,
                     apkFile = apkFile,
@@ -349,22 +450,72 @@ class AppUpdateManager(
         }
     }
 
+    private fun recordInstalledUpdateMarker(info: AppUpdateInfo) {
+        prefs.edit().apply {
+            if (info.remoteRunId > 0L) {
+                putLong(KEY_LAST_INSTALLED_RUN_ID, info.remoteRunId)
+            }
+            if (info.remoteVersionName.isNotBlank()) {
+                putString(KEY_LAST_INSTALLED_VERSION_NAME, info.remoteVersionName)
+            }
+        }.apply()
+    }
+
     private suspend fun fetchLatestUpdateInfo(): AppUpdateInfo? {
         val repoSlug = updateRepo.trim().trim('/')
         if (repoSlug.isEmpty() || !repoSlug.contains('/')) {
             throw IOException("Update repository is not configured.")
         }
 
-        val token = secretVault.getGitHubToken()?.trim()?.takeIf { it.isNotEmpty() }
-        val latestUrl = "${apiBaseUrl.trimEnd('/')}/repos/$repoSlug/releases/latest"
+        val token = runCatching { tokenProvider() }.getOrNull()?.trim()?.takeIf { it.isNotEmpty() }
+        val releaseCandidate = fetchLatestReleaseUpdateInfo(repoSlug, token)
+        val workflowCandidate = suspendRunCatching {
+            fetchLatestWorkflowArtifactUpdateInfo(repoSlug, token)
+        }.getOrNull()
 
-        val releaseBody = fetchTextWithAuthFallback(
-            url = latestUrl,
-            acceptHeader = "application/vnd.github+json",
-            token = token
-        ) ?: return null
+        return selectBestUpdateCandidate(
+            releaseCandidate = releaseCandidate,
+            workflowCandidate = workflowCandidate
+        )
+    }
 
-        val release = json.decodeFromString(GitHubReleaseDto.serializer(), releaseBody)
+    private suspend fun fetchLatestReleaseUpdateInfo(
+        repoSlug: String,
+        token: String?
+    ): AppUpdateInfo? {
+        val baseUrl = apiBaseUrl.trimEnd('/')
+        val latestUrl = "$baseUrl/repos/$repoSlug/releases/latest"
+
+        val release: GitHubReleaseDto = run {
+            val latestBody = fetchTextWithAuthFallback(
+                url = latestUrl,
+                acceptHeader = "application/vnd.github+json",
+                token = token
+            )
+            if (!latestBody.isNullOrBlank()) {
+                runCatching {
+                    json.decodeFromString(GitHubReleaseDto.serializer(), latestBody)
+                }.getOrNull()
+            } else {
+                val listUrl = "$baseUrl/repos/$repoSlug/releases?per_page=5"
+                val listBody = suspendRunCatching {
+                    fetchTextWithAuthFallback(
+                        url = listUrl,
+                        acceptHeader = "application/vnd.github+json",
+                        token = token
+                    )
+                }.getOrNull()
+                if (!listBody.isNullOrBlank()) {
+                    runCatching {
+                        json.decodeFromString(ListSerializer(GitHubReleaseDto.serializer()), listBody)
+                            .firstOrNull { !it.draft && it.assets.isNotEmpty() }
+                    }.getOrNull()
+                } else {
+                    null
+                }
+            }
+        } ?: return null
+
         val manifestAsset = release.assets.firstOrNull {
             it.name.equals(UPDATE_MANIFEST_FILE, ignoreCase = true)
         }
@@ -382,9 +533,12 @@ class AppUpdateManager(
             null
         }
 
+        val preferredApkName = manifest?.apkFileName?.takeIf { it.isNotBlank() }
+            ?: manifest?.apkUrl?.substringAfterLast('/')?.takeIf { it.endsWith(".apk", ignoreCase = true) }
+
         val apkAsset = selectApkAsset(
             assets = release.assets,
-            preferredFileName = manifest?.apkFileName
+            preferredFileName = preferredApkName
         ) ?: return null
 
         val resolvedVersionName = manifest?.versionName
@@ -403,7 +557,12 @@ class AppUpdateManager(
         val resolvedChangelog = manifest?.changelog
             ?.trim()
             ?.takeIf { it.isNotEmpty() }
+            ?: manifest?.releaseNotes?.trim()?.takeIf { it.isNotEmpty() }
             ?: release.body.trim().ifEmpty { "Latest Codevean release ($resolvedVersionName)." }
+
+        val publishedIso = manifest?.publishedAt?.takeIf { it.isNotBlank() }
+            ?: release.published_at.ifBlank { release.created_at }
+        val publishedMs = parseIso8601EpochMs(publishedIso)
 
         return AppUpdateInfo(
             currentVersionCode = currentVersionCode,
@@ -414,8 +573,115 @@ class AppUpdateManager(
             apkFileName = apkAsset.name,
             apkBrowserDownloadUrl = apkAsset.browser_download_url,
             apkApiAssetUrl = apkAsset.url,
-            apkSizeBytes = apkAsset.size.coerceAtLeast(0L)
+            apkSizeBytes = apkAsset.size.coerceAtLeast(0L),
+            remoteRunId = manifest?.runId ?: 0L,
+            remoteCommitSha = manifest?.commitSha.orEmpty(),
+            publishedAtEpochMs = publishedMs
         )
+    }
+
+    private suspend fun fetchLatestWorkflowArtifactUpdateInfo(
+        repoSlug: String,
+        token: String?
+    ): AppUpdateInfo? {
+        val baseUrl = apiBaseUrl.trimEnd('/')
+        val runsUrl = "$baseUrl/repos/$repoSlug/actions/runs?per_page=10"
+        val runsBody = fetchTextWithAuthFallback(
+            url = runsUrl,
+            acceptHeader = "application/vnd.github+json",
+            token = token
+        ) ?: return null
+
+        val runsResponse = runCatching {
+            json.decodeFromString(GitHubActionsRunsResponseDto.serializer(), runsBody)
+        }.getOrNull() ?: return null
+
+        val successfulRuns = runsResponse.workflow_runs.filter { run ->
+            run.status.equals("completed", ignoreCase = true) &&
+                run.conclusion.equals("success", ignoreCase = true) &&
+                run.id > 0L
+        }
+        if (successfulRuns.isEmpty()) return null
+
+        for (run in successfulRuns.take(4)) {
+            val artifactsUrl = "$baseUrl/repos/$repoSlug/actions/runs/${run.id}/artifacts"
+            val artifactsBody = suspendRunCatching {
+                fetchTextWithAuthFallback(
+                    url = artifactsUrl,
+                    acceptHeader = "application/vnd.github+json",
+                    token = token
+                )
+            }.getOrNull() ?: continue
+
+            val artifactsResponse = runCatching {
+                json.decodeFromString(GitHubActionsArtifactsResponseDto.serializer(), artifactsBody)
+            }.getOrNull() ?: continue
+
+            val apkArtifact = selectWorkflowApkArtifact(artifactsResponse.artifacts) ?: continue
+
+            val runNum = run.run_number.coerceAtLeast(1)
+            val inferredFromArtifact = inferVersionNameFromArtifactName(apkArtifact.name)
+            val resolvedVersionName = inferredFromArtifact ?: "1.1.$runNum"
+            val resolvedVersionCode = maxOf(
+                100 + runNum,
+                inferVersionCodeFromTag(resolvedVersionName)
+            )
+            val updatedMs = parseIso8601EpochMs(
+                apkArtifact.updated_at.ifBlank { run.updated_at.ifBlank { run.created_at } }
+            )
+            val shortSha = run.head_sha.take(7)
+            val shaLabel = if (shortSha.isNotBlank()) " · commit $shortSha" else ""
+            val workflowTitle = run.name.ifBlank { "GitHub Actions" }
+            val branchLabel = run.head_branch.ifBlank { "main" }
+            val changelog = "GitHub Actions build '$workflowTitle' #$runNum on '$branchLabel'$shaLabel.\nArtifact: ${apkArtifact.name} (Debug APK)."
+
+            val apiZipUrl = apkArtifact.archive_download_url.ifBlank {
+                "$baseUrl/repos/$repoSlug/actions/artifacts/${apkArtifact.id}/zip"
+            }
+            val publicNightlyZipUrl = "${nightlyBaseUrl.trimEnd('/')}/$repoSlug/actions/runs/${run.id}/${apkArtifact.name}.zip"
+
+            return AppUpdateInfo(
+                currentVersionCode = currentVersionCode,
+                currentVersionName = currentVersionName,
+                remoteVersionCode = resolvedVersionCode,
+                remoteVersionName = resolvedVersionName,
+                changelog = changelog,
+                apkFileName = "${apkArtifact.name}.apk",
+                apkBrowserDownloadUrl = publicNightlyZipUrl,
+                apkApiAssetUrl = apiZipUrl,
+                apkSizeBytes = apkArtifact.size_in_bytes.coerceAtLeast(0L),
+                remoteRunId = run.id,
+                remoteCommitSha = run.head_sha,
+                publishedAtEpochMs = updatedMs
+            )
+        }
+        return null
+    }
+
+    private fun selectBestUpdateCandidate(
+        releaseCandidate: AppUpdateInfo?,
+        workflowCandidate: AppUpdateInfo?
+    ): AppUpdateInfo? {
+        if (releaseCandidate == null) return workflowCandidate
+        if (workflowCandidate == null) return releaseCandidate
+
+        val releaseIsNewer = isRemoteUpdateNewer(releaseCandidate)
+        val workflowIsNewer = isRemoteUpdateNewer(workflowCandidate)
+        if (workflowIsNewer && !releaseIsNewer) return workflowCandidate
+        if (releaseIsNewer && !workflowIsNewer) return releaseCandidate
+
+        if (workflowCandidate.publishedAtEpochMs > 0L && releaseCandidate.publishedAtEpochMs > 0L) {
+            if (workflowCandidate.publishedAtEpochMs > releaseCandidate.publishedAtEpochMs + 60_000L) {
+                return workflowCandidate
+            }
+            return releaseCandidate
+        }
+
+        return if (workflowCandidate.remoteVersionCode > releaseCandidate.remoteVersionCode) {
+            workflowCandidate
+        } else {
+            releaseCandidate
+        }
     }
 
     private suspend fun fetchAssetText(
@@ -485,7 +751,7 @@ class AppUpdateManager(
     }
 
     private suspend fun streamApkToCache(info: AppUpdateInfo): File {
-        val token = secretVault.getGitHubToken()?.trim()?.takeIf { it.isNotEmpty() }
+        val token = runCatching { tokenProvider() }.getOrNull()?.trim()?.takeIf { it.isNotEmpty() }
         val useApiAsset = !token.isNullOrBlank() && info.apkApiAssetUrl.isNotBlank()
         val downloadUrl = if (useApiAsset) info.apkApiAssetUrl else info.apkBrowserDownloadUrl
         if (downloadUrl.isBlank()) {
@@ -509,7 +775,14 @@ class AppUpdateManager(
         fun buildRequest(url: String, withAuth: Boolean): Request =
             Request.Builder()
                 .url(url)
-                .header("Accept", "application/octet-stream")
+                .header(
+                    "Accept",
+                    if (url.endsWith("/zip", ignoreCase = true)) {
+                        "application/vnd.github+json, application/octet-stream, */*"
+                    } else {
+                        "application/octet-stream, application/vnd.android.package-archive, */*"
+                    }
+                )
                 .header("User-Agent", USER_AGENT)
                 .apply {
                     if (withAuth && !token.isNullOrBlank()) {
@@ -578,13 +851,28 @@ class AppUpdateManager(
             runCatching { partFile.delete() }
             throw IOException("Downloaded APK file was empty.")
         }
-        if (targetFile.exists() && !targetFile.delete()) {
+
+        val extractedFile = File(updatesDir, "$UPDATE_APK_FILE_NAME.extracted")
+        if (extractedFile.exists()) extractedFile.delete()
+        val extractedInnerApk = extractInnerApkIfWrapperZip(
+            downloadedFile = partFile,
+            destApkFile = extractedFile
+        )
+        val finalSourceFile = if (extractedInnerApk && extractedFile.exists() && extractedFile.length() > 0L) {
             runCatching { partFile.delete() }
+            extractedFile
+        } else {
+            runCatching { extractedFile.delete() }
+            partFile
+        }
+
+        if (targetFile.exists() && !targetFile.delete()) {
+            runCatching { finalSourceFile.delete() }
             throw IOException("Unable to replace previous cached update APK.")
         }
-        if (!partFile.renameTo(targetFile)) {
-            partFile.copyTo(targetFile, overwrite = true)
-            runCatching { partFile.delete() }
+        if (!finalSourceFile.renameTo(targetFile)) {
+            finalSourceFile.copyTo(targetFile, overwrite = true)
+            runCatching { finalSourceFile.delete() }
         }
         return targetFile
     }
@@ -601,6 +889,8 @@ class AppUpdateManager(
         private const val USER_AGENT = "Codevean-Android"
         private const val PREFS_NAME = "codevean_app_updates"
         private const val KEY_LAST_CHECKED_MS = "last_update_check_ms"
+        private const val KEY_LAST_INSTALLED_RUN_ID = "last_installed_workflow_run_id"
+        private const val KEY_LAST_INSTALLED_VERSION_NAME = "last_installed_version_name"
         private const val UPDATES_CACHE_DIR = "updates"
         private const val UPDATE_APK_FILE_NAME = "codevean-update.apk"
         private const val UPDATE_MANIFEST_FILE = "update.json"
@@ -630,11 +920,100 @@ class AppUpdateManager(
             } ?: apkAssets.firstOrNull()
         }
 
+        internal fun selectWorkflowApkArtifact(
+            artifacts: List<GitHubActionsArtifactDto>
+        ): GitHubActionsArtifactDto? {
+            val valid = artifacts.filter {
+                !it.expired && !it.name.contains("androidTest", ignoreCase = true)
+            }
+            if (valid.isEmpty()) return null
+            return valid.firstOrNull {
+                it.name.contains("debug", ignoreCase = true)
+            } ?: valid.firstOrNull {
+                it.name.contains("apk", ignoreCase = true) ||
+                    it.name.contains("release", ignoreCase = true)
+            } ?: valid.firstOrNull()
+        }
+
+        internal fun inferVersionNameFromArtifactName(artifactName: String): String? {
+            val match = Regex("""v?(\d+\.\d+\.\d+)""").find(artifactName)
+            return match?.groupValues?.getOrNull(1)?.takeIf { it.isNotBlank() }
+        }
+
+        /**
+         * Inspects [downloadedFile] to determine if it is a GitHub Actions artifact wrapper `.zip`
+         * containing an inner `.apk` entry (rather than a direct `.apk` containing `AndroidManifest.xml`).
+         * If an inner `.apk` entry is found, extracts it to [destApkFile] and returns `true`.
+         */
+        internal fun extractInnerApkIfWrapperZip(
+            downloadedFile: File,
+            destApkFile: File
+        ): Boolean = runCatching {
+            if (!downloadedFile.exists() || downloadedFile.length() < 4L) return false
+            val magic = ByteArray(4)
+            FileInputStream(downloadedFile).use { fis ->
+                if (fis.read(magic) < 4) return false
+            }
+            val isPkZip = magic[0] == 0x50.toByte() &&
+                magic[1] == 0x4B.toByte() &&
+                magic[2] == 0x03.toByte() &&
+                magic[3] == 0x04.toByte()
+            if (!isPkZip) return false
+
+            var targetEntryName: String? = null
+            ZipInputStream(BufferedInputStream(FileInputStream(downloadedFile))).use { zis ->
+                while (true) {
+                    val entry = zis.nextEntry ?: break
+                    val name = entry.name
+                    if (!entry.isDirectory) {
+                        if (name == "AndroidManifest.xml" || name == "classes.dex") {
+                            // Top-level APK structure — downloadedFile is already an APK
+                            return false
+                        }
+                        if (name.endsWith(".apk", ignoreCase = true) &&
+                            !name.contains("unsigned", ignoreCase = true) &&
+                            !name.contains("androidTest", ignoreCase = true)
+                        ) {
+                            if (targetEntryName == null ||
+                                name.contains("debug", ignoreCase = true) ||
+                                name.contains("arm64-v8a", ignoreCase = true)
+                            ) {
+                                targetEntryName = name
+                            }
+                        }
+                    }
+                    zis.closeEntry()
+                }
+            }
+
+            val chosenEntry = targetEntryName ?: return false
+            ZipInputStream(BufferedInputStream(FileInputStream(downloadedFile))).use { zis ->
+                while (true) {
+                    val entry = zis.nextEntry ?: break
+                    if (!entry.isDirectory && entry.name == chosenEntry) {
+                        FileOutputStream(destApkFile).use { fos ->
+                            val buffer = ByteArray(16 * 1024)
+                            while (true) {
+                                val read = zis.read(buffer)
+                                if (read < 0) break
+                                if (read > 0) fos.write(buffer, 0, read)
+                            }
+                            fos.flush()
+                        }
+                        zis.closeEntry()
+                        return destApkFile.exists() && destApkFile.length() > 0L
+                    }
+                    zis.closeEntry()
+                }
+            }
+            false
+        }.getOrDefault(false)
+
         internal fun inferVersionCodeFromTag(rawTag: String): Int {
             val cleaned = rawTag.trim().removePrefix("v").removePrefix("V")
             if (cleaned.isEmpty()) return 0
             val parts = cleaned.split('.', '-', '_').mapNotNull { it.toIntOrNull() }
-            if (parts.size >= 3 && parts[0] == 1 && parts[1] == 0) {
+            if (parts.size >= 3 && parts[0] == 1 && (parts[1] == 0 || parts[1] == 1)) {
                 return 100 + parts[2]
             }
             return when (parts.size) {
@@ -643,6 +1022,38 @@ class AppUpdateManager(
                 2 -> parts[0] * 1000 + parts[1]
                 else -> parts[0] * 10000 + parts[1] * 100 + parts[2]
             }
+        }
+
+        internal fun compareVersionNames(v1: String, v2: String): Int {
+            val p1 = v1.trim().removePrefix("v").removePrefix("V")
+                .split('.', '-', '_').mapNotNull { it.toIntOrNull() }
+            val p2 = v2.trim().removePrefix("v").removePrefix("V")
+                .split('.', '-', '_').mapNotNull { it.toIntOrNull() }
+            val maxLen = maxOf(p1.size, p2.size)
+            for (i in 0 until maxLen) {
+                val a = p1.getOrElse(i) { 0 }
+                val b = p2.getOrElse(i) { 0 }
+                if (a != b) return a.compareTo(b)
+            }
+            return 0
+        }
+
+        internal fun parseIso8601EpochMs(rawIso: String?): Long {
+            val cleaned = rawIso?.trim()?.takeIf { it.isNotEmpty() } ?: return 0L
+            val patterns = listOf(
+                "yyyy-MM-dd'T'HH:mm:ss'Z'",
+                "yyyy-MM-dd'T'HH:mm:ss.SSS'Z'"
+            )
+            for (pattern in patterns) {
+                val parsed = runCatching {
+                    val sdf = SimpleDateFormat(pattern, Locale.US).apply {
+                        timeZone = TimeZone.getTimeZone("UTC")
+                    }
+                    sdf.parse(cleaned)?.time ?: 0L
+                }.getOrDefault(0L)
+                if (parsed > 0L) return parsed
+            }
+            return 0L
         }
 
         private suspend fun OkHttpClient.awaitResponse(request: Request): Response =

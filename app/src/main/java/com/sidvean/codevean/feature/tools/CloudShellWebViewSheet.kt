@@ -166,7 +166,7 @@ fun CloudShellWebViewSheet(
     val chromeTabTargetUrl = remember(sessionWebUrl, session?.name, isTrusted) {
         when {
             isTrusted -> sessionWebUrl
-            !session?.name.isNullOrBlank() -> "https://github.com/codespaces/${session?.name}"
+            !session?.name.isNullOrBlank() -> "https://github.com/codespaces/${session.name}"
             else -> CODESPACES_FALLBACK_URL
         }
     }
@@ -513,7 +513,7 @@ fun CloudShellWebViewSheet(
                                         } else {
                                             stringResource(R.string.cloud_shell_stop_container)
                                         },
-                                        onClick = { onStopCodespace(session!!.name) },
+                                        onClick = { onStopCodespace(session.name) },
                                         enabled = !isStopping,
                                         leadingIcon = Icons.Rounded.PowerSettingsNew,
                                         minHeight = 44.dp,

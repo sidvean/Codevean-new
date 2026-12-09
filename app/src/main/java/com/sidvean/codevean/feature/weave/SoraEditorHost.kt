@@ -364,7 +364,7 @@ class SoraEditorController {
     fun replaceCurrent(replacement: String) {
         val ed = editor ?: return
         if (ed.searcher.hasQuery()) {
-            runCatching { ed.searcher.replaceThis(replacement) }
+            runCatching { ed.searcher.replaceCurrentMatch(replacement) }
         }
     }
 

@@ -47,6 +47,7 @@ import com.sidvean.codevean.R
 import com.sidvean.codevean.core.designsystem.CodeveanSectionLabel
 import com.sidvean.codevean.core.designsystem.HairlineDivider
 import com.sidvean.codevean.core.designsystem.LocalCodeveanColors
+import com.sidvean.codevean.core.designsystem.LocalFloatingDockBottomPadding
 import com.sidvean.codevean.core.designsystem.RedDotIndicator
 
 /**
@@ -242,6 +243,7 @@ fun ChatHistoryDrawerContent(
                     modelDisplayName = uiState.selectedModel.displayName,
                     hasLocalApiKey = uiState.hasLocalApiKey
                 )
+                Spacer(modifier = Modifier.height(LocalFloatingDockBottomPadding.current))
             }
 
             // Right edge 1dp hairline divider separating drawer from dimmed canvas

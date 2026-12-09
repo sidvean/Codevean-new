@@ -66,6 +66,7 @@ import com.sidvean.codevean.core.data.workspace.WorkspaceFileNode
 import com.sidvean.codevean.core.designsystem.CodeveanFieldCard
 import com.sidvean.codevean.core.designsystem.CodeveanSectionLabel
 import com.sidvean.codevean.core.designsystem.LocalCodeveanColors
+import com.sidvean.codevean.core.designsystem.LocalFloatingDockBottomPadding
 import com.sidvean.codevean.core.designsystem.PrimaryPillButton
 import com.sidvean.codevean.core.designsystem.RobotoMonoFontFamily
 import com.sidvean.codevean.core.designsystem.SecondaryPillButton
@@ -269,7 +270,7 @@ fun WeaveFilesView(
                     .weight(1f)
                     .fillMaxWidth()
                     .testTag("files_tree_list"),
-                contentPadding = PaddingValues(bottom = 16.dp)
+                contentPadding = PaddingValues(bottom = LocalFloatingDockBottomPadding.current + 16.dp)
             ) {
                 items(
                     items = visibleNodes,

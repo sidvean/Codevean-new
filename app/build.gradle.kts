@@ -19,9 +19,18 @@ android {
     targetSdk = 36
     val propVersionCode = providers.gradleProperty("codeveanVersionCode").orNull?.toIntOrNull()
     val ciRunNumber = System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull()
-    versionCode = propVersionCode ?: if (ciRunNumber != null && ciRunNumber > 0) 100 + ciRunNumber else 2
+    val isGitHubActions = System.getenv("GITHUB_ACTIONS").equals("true", ignoreCase = true)
+    val ciMonotonicCode = (((System.currentTimeMillis() / 1000L) - 1735689600L) / 10L)
+      .toInt()
+      .coerceAtLeast(1000 + (ciRunNumber ?: 0))
+    versionCode = propVersionCode ?: if (isGitHubActions || (ciRunNumber != null && ciRunNumber > 0)) {
+      ciMonotonicCode
+    } else {
+      2
+    }
     versionName = providers.gradleProperty("codeveanVersionName").orNull
-      ?.takeIf { it.isNotBlank() } ?: "1.1.0"
+      ?.takeIf { it.isNotBlank() }
+      ?: if (ciRunNumber != null && ciRunNumber > 0) "1.1.$ciRunNumber" else "1.1.0"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 

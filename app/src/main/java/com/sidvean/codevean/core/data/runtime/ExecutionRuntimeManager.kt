@@ -587,7 +587,7 @@ class ExecutionRuntimeManager(
     }
 
     suspend fun stopCodespace(name: String): Result<Unit> =
-        gitHubApiClient.stopCodespace(name).map { Unit }
+        gitHubApiClient.stopCodespace(name).map { }
 
     // -------------------------------------------------------------------------
     // 4. Optional Termux RUN_COMMAND Bridge (C / Python / Raw CLI / Core Gate)

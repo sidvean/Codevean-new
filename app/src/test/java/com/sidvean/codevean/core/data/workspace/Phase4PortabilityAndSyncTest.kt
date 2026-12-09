@@ -20,13 +20,13 @@ class Phase4PortabilityAndSyncTest {
         val dstDir = Files.createTempDirectory("codevean_zip_dst").toFile()
         try {
             srcDir.resolve("src/Main.kt").apply {
-                parentFile.mkdirs()
+                parentFile?.mkdirs()
                 writeText("fun main() = println(\"Codevean\")")
             }
             srcDir.resolve("README.md").writeText("# Readme")
             // Excluded dir should not be exported
             srcDir.resolve(".git/config").apply {
-                parentFile.mkdirs()
+                parentFile?.mkdirs()
                 writeText("secret")
             }
 

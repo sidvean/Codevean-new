@@ -28,6 +28,7 @@ import kotlin.coroutines.resume
  * if Firebase Messaging is unavailable, uninitialized, or offline.
  * Never logs or exposes the token and never swallows `CancellationException`.
  */
+@Suppress("DEPRECATION")
 suspend fun fetchFcmTokenOrNull(): String? =
     suspendRunCatching {
         withTimeoutOrNull(FCM_TOKEN_TIMEOUT_MS) {
@@ -59,6 +60,7 @@ class CodeveanMessagingService : FirebaseMessagingService() {
         ensureNotificationChannel(this)
     }
 
+    @Suppress("DEPRECATION", "OVERRIDE_DEPRECATION")
     override fun onNewToken(token: String) {
         super.onNewToken(token)
         // Intentionally never log FCM tokens; latest token is attached automatically on job dispatch.

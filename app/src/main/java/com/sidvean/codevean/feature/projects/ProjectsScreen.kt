@@ -68,6 +68,7 @@ import com.sidvean.codevean.core.designsystem.CodeveanStatusBadge
 import com.sidvean.codevean.core.designsystem.CodeveanStatusGlyph
 import com.sidvean.codevean.core.designsystem.HairlineDivider
 import com.sidvean.codevean.core.designsystem.LocalCodeveanColors
+import com.sidvean.codevean.core.designsystem.LocalFloatingDockBottomPadding
 import com.sidvean.codevean.core.designsystem.PrimaryPillButton
 import com.sidvean.codevean.core.designsystem.RobotoMonoFontFamily
 import com.sidvean.codevean.core.designsystem.SecondaryPillButton
@@ -134,6 +135,42 @@ fun ProjectsScreen(
                 onAccountClick = onOpenAccountSheet
             )
 
+            // Quick project actions bar (kept at top so workspace list flows full-bleed behind the floating island)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                PrimaryPillButton(
+                    text = stringResource(R.string.projects_action_new),
+                    onClick = onOpenCreateSheet,
+                    leadingIcon = Icons.Rounded.Add,
+                    minHeight = 44.dp,
+                    modifier = Modifier.weight(1f),
+                    testTag = "projects_new_button"
+                )
+                SecondaryPillButton(
+                    text = stringResource(R.string.projects_action_clone),
+                    onClick = onOpenCloneSheet,
+                    leadingIcon = CodeveanIcons.GitBranch,
+                    minHeight = 44.dp,
+                    modifier = Modifier.weight(1f),
+                    testTag = "projects_clone_button"
+                )
+                SecondaryPillButton(
+                    text = "Import .zip",
+                    onClick = onImportWorkspaceZipClick,
+                    leadingIcon = Icons.Outlined.Archive,
+                    minHeight = 44.dp,
+                    testTag = "projects_import_zip_button"
+                )
+            }
+            HairlineDivider()
+
+            val dockBottomPadding = LocalFloatingDockBottomPadding.current
+
             // Main scrollable body across Loading / Empty / Content / Error
             Box(
                 modifier = Modifier
@@ -157,6 +194,7 @@ fun ProjectsScreen(
                             modifier = Modifier
                                 .fillMaxSize()
                                 .padding(horizontal = 16.dp)
+                                .padding(bottom = dockBottomPadding)
                         ) {
                             ProjectsOverviewBlock(workspaceCount = 0)
                             Box(
@@ -175,7 +213,8 @@ fun ProjectsScreen(
 
                     is ProjectsLoadState.Content -> {
                         val workspaces = uiState.filteredWorkspaces
-                        val showRecent = uiState.searchQuery.isBlank() && loadState.recentProject != null
+                        val recentProject = loadState.recentProject
+                        val showRecent = uiState.searchQuery.isBlank() && recentProject != null
 
                         LazyColumn(
                             modifier = Modifier
@@ -184,14 +223,14 @@ fun ProjectsScreen(
                             contentPadding = PaddingValues(
                                 start = 16.dp,
                                 end = 16.dp,
-                                bottom = 16.dp
+                                bottom = dockBottomPadding + 16.dp
                             )
                         ) {
                             item(key = "overview") {
                                 ProjectsOverviewBlock(workspaceCount = workspaces.size)
                             }
 
-                            if (showRecent && loadState.recentProject != null) {
+                            if (showRecent) {
                                 item(key = "recent_header") {
                                     CodeveanIndexHeader(
                                         index = "01",
@@ -201,8 +240,8 @@ fun ProjectsScreen(
                                 }
                                 item(key = "recent_row") {
                                     RecentWorkspaceRow(
-                                        project = loadState.recentProject,
-                                        onClick = { onWorkspaceClick(loadState.recentProject) }
+                                        project = recentProject,
+                                        onClick = { onWorkspaceClick(recentProject) }
                                     )
                                     HairlineDivider()
                                 }
@@ -259,41 +298,6 @@ fun ProjectsScreen(
                         }
                     }
                 }
-            }
-
-            HairlineDivider()
-
-            // Bottom pinned actions bar (48dp touch targets)
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 12.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                PrimaryPillButton(
-                    text = stringResource(R.string.projects_action_new),
-                    onClick = onOpenCreateSheet,
-                    leadingIcon = Icons.Rounded.Add,
-                    minHeight = 48.dp,
-                    modifier = Modifier.weight(1f),
-                    testTag = "projects_new_button"
-                )
-                SecondaryPillButton(
-                    text = stringResource(R.string.projects_action_clone),
-                    onClick = onOpenCloneSheet,
-                    leadingIcon = CodeveanIcons.GitBranch,
-                    minHeight = 48.dp,
-                    modifier = Modifier.weight(1f),
-                    testTag = "projects_clone_button"
-                )
-                SecondaryPillButton(
-                    text = "Import .zip",
-                    onClick = onImportWorkspaceZipClick,
-                    leadingIcon = Icons.Outlined.Archive,
-                    minHeight = 48.dp,
-                    testTag = "projects_import_zip_button"
-                )
             }
         }
     }

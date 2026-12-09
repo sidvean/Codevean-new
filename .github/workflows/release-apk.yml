@@ -54,7 +54,11 @@ jobs:
         run: |
           set -euo pipefail
           RUN_NUM="${GITHUB_RUN_NUMBER:-1}"
-          VERSION_CODE=$((100 + RUN_NUM))
+          EPOCH_SEC=$(date -u +%s)
+          VERSION_CODE=$(( 1000 + (EPOCH_SEC - 1735689600) / 10 ))
+          if [ "${VERSION_CODE}" -lt $((100 + RUN_NUM)) ]; then
+            VERSION_CODE=$((100 + RUN_NUM))
+          fi
 
           INPUT_TAG="${{ inputs.release_tag }}"
           if [ -n "${INPUT_TAG}" ]; then
@@ -245,16 +249,24 @@ jobs:
             --arg versionName "${VERSION_NAME}" \
             --argjson versionCode "${VERSION_CODE}" \
             --arg tagName "${RELEASE_TAG}" \
+            --arg apkFileName "${ASSET_NAME}" \
             --arg apkUrl "${DOWNLOAD_URL}" \
+            --arg changelog "${NOTES}" \
             --arg releaseNotes "${NOTES}" \
             --arg publishedAt "${PublishedAt}" \
+            --argjson runId "${GITHUB_RUN_ID:-0}" \
+            --arg commitSha "${GITHUB_SHA:-}" \
             '{
               versionName: $versionName,
               versionCode: $versionCode,
               tagName: $tagName,
+              apkFileName: $apkFileName,
               apkUrl: $apkUrl,
+              changelog: $changelog,
               releaseNotes: $releaseNotes,
-              publishedAt: $publishedAt
+              publishedAt: $publishedAt,
+              runId: $runId,
+              commitSha: $commitSha
             }' > release-assets/update.json
 
           cat release-assets/update.json

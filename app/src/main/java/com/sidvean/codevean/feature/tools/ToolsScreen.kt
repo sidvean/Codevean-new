@@ -10,6 +10,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
@@ -74,6 +75,7 @@ import com.sidvean.codevean.core.designsystem.CodeveanStatusBadge
 import com.sidvean.codevean.core.designsystem.CodeveanStatusGlyph
 import com.sidvean.codevean.core.designsystem.HairlineDivider
 import com.sidvean.codevean.core.designsystem.LocalCodeveanColors
+import com.sidvean.codevean.core.designsystem.LocalFloatingDockBottomPadding
 import com.sidvean.codevean.core.designsystem.PrimaryPillButton
 import com.sidvean.codevean.core.designsystem.RobotoMonoFontFamily
 import com.sidvean.codevean.core.designsystem.SecondaryPillButton
@@ -298,8 +300,12 @@ fun ToolsScreen(
                     modifier = Modifier
                         .fillMaxSize()
                         .widthIn(max = 640.dp)
-                        .padding(horizontal = 16.dp)
-                        .testTag("tools_hub_list")
+                        .testTag("tools_hub_list"),
+                    contentPadding = PaddingValues(
+                        start = 16.dp,
+                        end = 16.dp,
+                        bottom = LocalFloatingDockBottomPadding.current + 16.dp
+                    )
                 ) {
                     // 00 // Tools Hub Header
                     item {
@@ -1268,8 +1274,8 @@ private fun LiveWorkflowStatusCard(
                 add("${liveStatus.elapsedSeconds}s")
             }
             if (!liveStatus?.failedJobName.isNullOrBlank()) {
-                val stepSuffix = liveStatus?.failedStepName?.takeIf { it.isNotBlank() }?.let { " ($it)" }.orEmpty()
-                add("${liveStatus?.failedJobName}$stepSuffix")
+                val stepSuffix = liveStatus.failedStepName?.takeIf { it.isNotBlank() }?.let { " ($it)" }.orEmpty()
+                add("${liveStatus.failedJobName}$stepSuffix")
             }
         }
         Text(

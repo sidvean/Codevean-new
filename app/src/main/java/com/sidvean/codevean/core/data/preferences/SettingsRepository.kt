@@ -21,7 +21,8 @@ private val Context.codeveanSettingsDataStore: DataStore<Preferences> by prefere
 
 enum class EditorThemeMode {
     OLED_BLACK,
-    DARK
+    DARK,
+    PAPER
 }
 
 enum class CorePermissionMode {

@@ -153,7 +153,6 @@ class LocalProjectsRepository(
         suspendRunCatching { workspaceCheckpointManager?.deleteProjectCheckpoints(project.id) }
         suspendRunCatching { GitSyncBaselineStore.deleteBaseline(workspaceFileManager.appFilesDir, project.id) }
         workspaceFileManager.deleteProjectFiles(project.workspacePath)
-        Unit
     }
 
     override suspend fun exportProjectToZip(

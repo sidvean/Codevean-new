@@ -1806,7 +1806,7 @@ class CoreViewModel(
                 currentMsg.executeApproval != null
             )
 
-        if (hasStreamedText && assistantMsgId != null && currentMsg != null) {
+        if (hasStreamedText) {
             val cleanedPartial = resolveStreamFailureText(currentMsg.text)
             updateActiveMessage(assistantMsgId) { msg ->
                 msg.copy(text = cleanedPartial, isThinking = false, isStreaming = false)
@@ -1824,7 +1824,7 @@ class CoreViewModel(
                 restoreDraft = "",
                 restoreAttachments = emptyList()
             )
-        } else if (hasToolOrThoughtActivity && assistantMsgId != null && currentMsg != null) {
+        } else if (hasToolOrThoughtActivity) {
             // Tool-only turn with zero streamed assistant text: preserve tool/thought cards cleanly
             // without injecting the misleading "Partial response preserved." alert banner.
             updateActiveMessage(assistantMsgId) { msg ->

@@ -8,6 +8,7 @@ import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.TextStyle
@@ -18,9 +19,27 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.sidvean.codevean.R
 
-// Ryoku ("Paper & Lithic") raw palette tokens — warm Obsidian, Bone Ink, and surgical Vermilion
+// Classic Carbon OLED raw palette tokens + optional Ryoku ("Paper & Lithic") tokens
 object CodeveanPalette {
-    // Primary Ryoku tokens
+    // Classic Carbon OLED tokens (Default)
+    val CarbonBlack = Color(0xFF000000)
+    val CarbonSurface = Color(0xFF0A0A0A)
+    val CarbonSurfaceSubtle = Color(0xFF0F0F0F)
+    val CarbonSurfaceMuted = Color(0xFF121212)
+    val CarbonSurfaceElevated = Color(0xFF161616)
+    val CarbonHairline = Color(0xFF1E1E1E)
+    val CarbonHairlineStrong = Color(0xFF2A2A2A)
+
+    val CrispWhite = Color(0xFFFFFFFF)
+    val CarbonTextSecondary = Color(0xFFD4D4D8)
+    val CarbonTextTertiary = Color(0xFFA1A1AA)
+    val CarbonTextMuted = Color(0xFF8E8E93)
+    val CarbonTextSubtle = Color(0xFF636366)
+    val CarbonTextDim = Color(0xFF48484A)
+    val CarbonRedDot = Color(0xFFFF2A3C)
+    val CarbonErrorRed = Color(0xFFEF4444)
+
+    // Ryoku ("Paper & Lithic") tokens (Optional Paper theme)
     val Paper = Color(0xFF050505)
     val PaperLift = Color(0xFF0D0D0C)
     val StoneRaised = Color(0xFF161614)
@@ -35,44 +54,46 @@ object CodeveanPalette {
     val Sun = Color(0xFFE2342A)
     val Alert = Color(0xFFD33B32)
 
-    // Ink-alpha hairline borders & dividers (no drop shadows)
-    val Hairline = Ink.copy(alpha = 0.10f)
-    val HairlineStrong = Ink.copy(alpha = 0.16f)
+    val PaperHairline = Ink.copy(alpha = 0.10f)
+    val PaperHairlineStrong = Ink.copy(alpha = 0.16f)
 
-    // Semantic aliases preserved for compatibility across Weave, Core, and Hub screens
-    val Canvas = Paper
-    val Surface = PaperLift
-    val SurfaceSubtle = Color(0xFF10100E)
-    val SurfaceMuted = Color(0xFF131311)
-    val SurfaceElevated = StoneRaised
+    // Default semantic tokens point to Classic Carbon OLED
+    val Canvas = CarbonBlack
+    val Surface = CarbonSurface
+    val SurfaceSubtle = CarbonSurfaceSubtle
+    val SurfaceMuted = CarbonSurfaceMuted
+    val SurfaceElevated = CarbonSurfaceElevated
+    val Hairline = CarbonHairline
+    val HairlineStrong = CarbonHairlineStrong
 
-    val TextPrimary = Ink
-    val TextSecondary = InkDim
-    val TextTertiary = Color(0xFF9C948B)
-    val TextMuted = InkMuted
-    val TextSubtle = Color(0xFF635E58)
-    val TextDim = Color(0xFF4A4642)
+    val TextPrimary = CrispWhite
+    val TextSecondary = CarbonTextSecondary
+    val TextTertiary = CarbonTextTertiary
+    val TextMuted = CarbonTextMuted
+    val TextSubtle = CarbonTextSubtle
+    val TextDim = CarbonTextDim
 
     // Accents
-    val RedDot = Sun
+    val RedDot = CarbonRedDot
     val CodeBlue = Color(0xFFA8C9FF)
     val GitModifiedBlue = Color(0xFF3B82F6)
     val SuccessGreen = Color(0xFF22C55E)
-    val ErrorRed = Alert
+    val ErrorRed = CarbonErrorRed
 }
 
 @Immutable
 data class CodeveanColors(
-    val paper: Color = CodeveanPalette.Paper,
-    val paperLift: Color = CodeveanPalette.PaperLift,
-    val stoneRaised: Color = CodeveanPalette.StoneRaised,
-    val ink: Color = CodeveanPalette.Ink,
-    val inkDim: Color = CodeveanPalette.InkDim,
-    val inkMuted: Color = CodeveanPalette.InkMuted,
-    val bone: Color = CodeveanPalette.Bone,
-    val inkOnBone: Color = CodeveanPalette.InkOnBone,
-    val sun: Color = CodeveanPalette.Sun,
-    val alert: Color = CodeveanPalette.Alert,
+    val isPaperTheme: Boolean = false,
+    val paper: Color = CodeveanPalette.CarbonBlack,
+    val paperLift: Color = CodeveanPalette.CarbonSurface,
+    val stoneRaised: Color = CodeveanPalette.CarbonSurfaceElevated,
+    val ink: Color = CodeveanPalette.CrispWhite,
+    val inkDim: Color = CodeveanPalette.CarbonTextSecondary,
+    val inkMuted: Color = CodeveanPalette.CarbonTextMuted,
+    val bone: Color = CodeveanPalette.CrispWhite,
+    val inkOnBone: Color = CodeveanPalette.CarbonBlack,
+    val sun: Color = CodeveanPalette.CarbonRedDot,
+    val alert: Color = CodeveanPalette.CarbonErrorRed,
     val canvas: Color = CodeveanPalette.Canvas,
     val surface: Color = CodeveanPalette.Surface,
     val surfaceSubtle: Color = CodeveanPalette.SurfaceSubtle,
@@ -91,14 +112,16 @@ data class CodeveanColors(
     val gitModified: Color = CodeveanPalette.GitModifiedBlue,
     val success: Color = CodeveanPalette.SuccessGreen,
     val error: Color = CodeveanPalette.ErrorRed,
-    val primaryButtonBg: Color = CodeveanPalette.Bone,
-    val primaryButtonContent: Color = CodeveanPalette.InkOnBone,
-    val secondaryButtonBg: Color = CodeveanPalette.PaperLift,
-    val secondaryButtonBorder: Color = CodeveanPalette.HairlineStrong,
-    val secondaryButtonContent: Color = CodeveanPalette.Ink
+    val primaryButtonBg: Color = CodeveanPalette.CrispWhite,
+    val primaryButtonContent: Color = CodeveanPalette.CarbonBlack,
+    val secondaryButtonBg: Color = CodeveanPalette.CarbonSurface,
+    val secondaryButtonBorder: Color = CodeveanPalette.CarbonHairlineStrong,
+    val secondaryButtonContent: Color = CodeveanPalette.CrispWhite
 )
 
 val LocalCodeveanColors = staticCompositionLocalOf { CodeveanColors() }
+
+val LocalFloatingDockBottomPadding = compositionLocalOf { 0.dp }
 
 val InterFontFamily = FontFamily(
     Font(R.font.inter, FontWeight.Normal),
@@ -114,31 +137,31 @@ val RobotoMonoFontFamily = FontFamily(
 )
 
 private val CodeveanMaterialDarkColorScheme = darkColorScheme(
-    primary = CodeveanPalette.Bone,
-    onPrimary = CodeveanPalette.InkOnBone,
-    primaryContainer = CodeveanPalette.StoneRaised,
-    onPrimaryContainer = CodeveanPalette.Ink,
-    secondary = CodeveanPalette.InkDim,
-    onSecondary = CodeveanPalette.InkOnBone,
-    secondaryContainer = CodeveanPalette.PaperLift,
-    onSecondaryContainer = CodeveanPalette.Ink,
-    tertiary = CodeveanPalette.Sun,
-    onTertiary = CodeveanPalette.InkOnBone,
-    background = CodeveanPalette.Paper,
-    onBackground = CodeveanPalette.Ink,
-    surface = CodeveanPalette.PaperLift,
-    onSurface = CodeveanPalette.Ink,
-    surfaceVariant = CodeveanPalette.StoneRaised,
-    onSurfaceVariant = CodeveanPalette.InkMuted,
-    surfaceContainerLowest = CodeveanPalette.Paper,
-    surfaceContainerLow = CodeveanPalette.PaperLift,
-    surfaceContainer = CodeveanPalette.PaperLift,
-    surfaceContainerHigh = CodeveanPalette.SurfaceMuted,
-    surfaceContainerHighest = CodeveanPalette.StoneRaised,
-    outline = CodeveanPalette.HairlineStrong,
-    outlineVariant = CodeveanPalette.Hairline,
-    error = CodeveanPalette.Alert,
-    onError = CodeveanPalette.Ink
+    primary = CodeveanPalette.CrispWhite,
+    onPrimary = CodeveanPalette.CarbonBlack,
+    primaryContainer = CodeveanPalette.CarbonSurfaceElevated,
+    onPrimaryContainer = CodeveanPalette.CrispWhite,
+    secondary = CodeveanPalette.CarbonTextSecondary,
+    onSecondary = CodeveanPalette.CarbonBlack,
+    secondaryContainer = CodeveanPalette.CarbonSurface,
+    onSecondaryContainer = CodeveanPalette.CrispWhite,
+    tertiary = CodeveanPalette.CarbonRedDot,
+    onTertiary = CodeveanPalette.CrispWhite,
+    background = CodeveanPalette.CarbonBlack,
+    onBackground = CodeveanPalette.CrispWhite,
+    surface = CodeveanPalette.CarbonSurface,
+    onSurface = CodeveanPalette.CrispWhite,
+    surfaceVariant = CodeveanPalette.CarbonSurfaceElevated,
+    onSurfaceVariant = CodeveanPalette.CarbonTextMuted,
+    surfaceContainerLowest = CodeveanPalette.CarbonBlack,
+    surfaceContainerLow = CodeveanPalette.CarbonSurface,
+    surfaceContainer = CodeveanPalette.CarbonSurface,
+    surfaceContainerHigh = CodeveanPalette.CarbonSurfaceMuted,
+    surfaceContainerHighest = CodeveanPalette.CarbonSurfaceElevated,
+    outline = CodeveanPalette.CarbonHairlineStrong,
+    outlineVariant = CodeveanPalette.CarbonHairline,
+    error = CodeveanPalette.CarbonErrorRed,
+    onError = CodeveanPalette.CrispWhite
 )
 
 val CodeveanTypography = Typography(
@@ -252,36 +275,86 @@ fun CodeveanTheme(
     content: @Composable () -> Unit
 ) {
     val codeveanColors = when (themeMode) {
-        com.sidvean.codevean.core.data.preferences.EditorThemeMode.OLED_BLACK -> CodeveanColors()
+        com.sidvean.codevean.core.data.preferences.EditorThemeMode.OLED_BLACK -> CodeveanColors(
+            isPaperTheme = false
+        )
         com.sidvean.codevean.core.data.preferences.EditorThemeMode.DARK -> CodeveanColors(
-            paper = Color(0xFF0E0E0D),
-            paperLift = Color(0xFF151513),
-            stoneRaised = Color(0xFF1E1E1B),
-            canvas = Color(0xFF0E0E0D),
-            surface = Color(0xFF151513),
-            surfaceSubtle = Color(0xFF191916),
-            surfaceMuted = Color(0xFF1C1C19),
-            surfaceElevated = Color(0xFF1E1E1B),
-            hairline = CodeveanPalette.Ink.copy(alpha = 0.10f),
-            hairlineStrong = CodeveanPalette.Ink.copy(alpha = 0.16f),
-            secondaryButtonBg = Color(0xFF151513),
-            secondaryButtonBorder = CodeveanPalette.Ink.copy(alpha = 0.16f)
+            isPaperTheme = false,
+            paper = Color(0xFF0E0E10),
+            paperLift = Color(0xFF151518),
+            stoneRaised = Color(0xFF1E1E22),
+            canvas = Color(0xFF0E0E10),
+            surface = Color(0xFF151518),
+            surfaceSubtle = Color(0xFF19191D),
+            surfaceMuted = Color(0xFF1C1C20),
+            surfaceElevated = Color(0xFF1E1E22),
+            hairline = Color(0xFF26262B),
+            hairlineStrong = Color(0xFF323238),
+            secondaryButtonBg = Color(0xFF151518),
+            secondaryButtonBorder = Color(0xFF323238)
+        )
+        com.sidvean.codevean.core.data.preferences.EditorThemeMode.PAPER -> CodeveanColors(
+            isPaperTheme = true,
+            paper = CodeveanPalette.Paper,
+            paperLift = CodeveanPalette.PaperLift,
+            stoneRaised = CodeveanPalette.StoneRaised,
+            ink = CodeveanPalette.Ink,
+            inkDim = CodeveanPalette.InkDim,
+            inkMuted = CodeveanPalette.InkMuted,
+            bone = CodeveanPalette.Bone,
+            inkOnBone = CodeveanPalette.InkOnBone,
+            sun = CodeveanPalette.Sun,
+            alert = CodeveanPalette.Alert,
+            canvas = CodeveanPalette.Paper,
+            surface = CodeveanPalette.PaperLift,
+            surfaceSubtle = Color(0xFF10100E),
+            surfaceMuted = Color(0xFF131311),
+            surfaceElevated = CodeveanPalette.StoneRaised,
+            hairline = CodeveanPalette.PaperHairline,
+            hairlineStrong = CodeveanPalette.PaperHairlineStrong,
+            textPrimary = CodeveanPalette.Ink,
+            textSecondary = CodeveanPalette.InkDim,
+            textTertiary = Color(0xFF9C948B),
+            textMuted = CodeveanPalette.InkMuted,
+            textSubtle = Color(0xFF635E58),
+            textDim = Color(0xFF4A4642),
+            redDot = CodeveanPalette.Sun,
+            error = CodeveanPalette.Alert,
+            primaryButtonBg = CodeveanPalette.Bone,
+            primaryButtonContent = CodeveanPalette.InkOnBone,
+            secondaryButtonBg = CodeveanPalette.PaperLift,
+            secondaryButtonBorder = CodeveanPalette.PaperHairlineStrong,
+            secondaryButtonContent = CodeveanPalette.Ink
         )
     }
     val materialScheme = if (themeMode == com.sidvean.codevean.core.data.preferences.EditorThemeMode.OLED_BLACK) {
         CodeveanMaterialDarkColorScheme
     } else {
         CodeveanMaterialDarkColorScheme.copy(
+            primary = codeveanColors.primaryButtonBg,
+            onPrimary = codeveanColors.primaryButtonContent,
+            primaryContainer = codeveanColors.surfaceElevated,
+            onPrimaryContainer = codeveanColors.textPrimary,
+            secondary = codeveanColors.textSecondary,
+            onSecondary = codeveanColors.primaryButtonContent,
+            secondaryContainer = codeveanColors.surface,
+            onSecondaryContainer = codeveanColors.textPrimary,
+            tertiary = codeveanColors.redDot,
             background = codeveanColors.canvas,
+            onBackground = codeveanColors.textPrimary,
             surface = codeveanColors.surface,
+            onSurface = codeveanColors.textPrimary,
             surfaceVariant = codeveanColors.surfaceElevated,
+            onSurfaceVariant = codeveanColors.textMuted,
             surfaceContainerLowest = codeveanColors.canvas,
             surfaceContainerLow = codeveanColors.surface,
             surfaceContainer = codeveanColors.surface,
             surfaceContainerHigh = codeveanColors.surfaceMuted,
             surfaceContainerHighest = codeveanColors.surfaceElevated,
             outline = codeveanColors.hairlineStrong,
-            outlineVariant = codeveanColors.hairline
+            outlineVariant = codeveanColors.hairline,
+            error = codeveanColors.error,
+            onError = codeveanColors.textPrimary
         )
     }
     CompositionLocalProvider(

@@ -2,6 +2,7 @@ package com.sidvean.codevean.core.navigation
 
 import android.Manifest
 import android.os.Build
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.annotation.StringRes
@@ -16,6 +17,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -23,6 +25,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -42,26 +45,52 @@ import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.material3.ripple
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.PagerState
+import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
+import kotlin.math.PI
+import kotlin.math.abs
+import kotlin.math.floor
+import kotlin.math.roundToInt
+import kotlin.math.sin
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
-import androidx.navigation.NavDestination.Companion.hierarchy
-import androidx.navigation.NavGraph.Companion.findStartDestination
 import androidx.navigation.NavHostController
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
@@ -73,10 +102,10 @@ import com.sidvean.codevean.core.data.runtime.ApkInstallResult
 import com.sidvean.codevean.core.data.runtime.ApkInstaller
 import com.sidvean.codevean.core.data.runtime.AppUpdateManager
 import com.sidvean.codevean.core.data.runtime.UpdateUiState
+import androidx.compose.runtime.CompositionLocalProvider
 import com.sidvean.codevean.core.designsystem.CodeveanIcons
-import com.sidvean.codevean.core.designsystem.HairlineDivider
 import com.sidvean.codevean.core.designsystem.LocalCodeveanColors
-import com.sidvean.codevean.core.designsystem.RedDotIndicator
+import com.sidvean.codevean.core.designsystem.LocalFloatingDockBottomPadding
 import com.sidvean.codevean.core.designsystem.rememberCodeveanHaptics
 import com.sidvean.codevean.core.di.AppContainer
 import com.sidvean.codevean.core.notifications.CodeveanMessagingService
@@ -102,6 +131,7 @@ import com.sidvean.codevean.feature.weave.WeaveViewModel
 import kotlinx.coroutines.launch
 import java.io.File
 
+private const val ROUTE_MAIN_TABS = "main_tabs"
 private const val ROUTE_CORE_REVIEW = "core_review"
 private const val ROUTE_CORE_SPLIT = "core_split"
 private const val ROUTE_CORE_LEARN = "core_learn"
@@ -170,9 +200,12 @@ fun CodeveanAppShell(
         appUpdateManager.checkForUpdate(force = false)
     }
 
+    val pagerState = rememberPagerState(initialPage = CodeveanTab.PROJECTS.ordinal) {
+        CodeveanTab.entries.size
+    }
     val navBackStackEntry by navController.currentBackStackEntryAsState()
-    val currentDestination = navBackStackEntry?.destination
-    val currentRoute = currentDestination?.route
+    val currentRoute = navBackStackEntry?.destination?.route
+    val isMainTabsRoute = currentRoute == null || currentRoute == ROUTE_MAIN_TABS
     val isFullScreenDiffRoute = currentRoute == ROUTE_CORE_REVIEW
     val activeTab = when (currentRoute) {
         ROUTE_CORE_REVIEW, ROUTE_CORE_SPLIT, ROUTE_CORE_LEARN -> CodeveanTab.CORE
@@ -181,9 +214,13 @@ fun CodeveanAppShell(
         ROUTE_TOOLS_ISSUES,
         ROUTE_TOOLS_APP_SETTINGS,
         ROUTE_TOOLS_KEYBOARD_ACCESSORY -> CodeveanTab.TOOLS
-        else -> CodeveanTab.entries.firstOrNull { tab ->
-            currentDestination?.hierarchy?.any { it.route == tab.route } == true
-        } ?: CodeveanTab.PROJECTS
+        else -> CodeveanTab.entries[pagerState.currentPage.coerceIn(0, CodeveanTab.entries.lastIndex)]
+    }
+    val pageProgress = if (isMainTabsRoute) {
+        (pagerState.currentPage + pagerState.currentPageOffsetFraction)
+            .coerceIn(0f, CodeveanTab.entries.lastIndex.toFloat())
+    } else {
+        activeTab.ordinal.toFloat()
     }
 
     LaunchedEffect(projectsUiState.snackbarMessage) {
@@ -217,14 +254,48 @@ fun CodeveanAppShell(
         )
     }
 
-    val navigateToTab: (CodeveanTab) -> Unit = remember(navController) {
+    var isImmersiveDockHidden by remember { mutableStateOf(false) }
+
+    LaunchedEffect(activeTab) {
+        if (activeTab == CodeveanTab.PROJECTS || activeTab == CodeveanTab.TOOLS) {
+            isImmersiveDockHidden = false
+        }
+    }
+
+    BackHandler(enabled = isMainTabsRoute && pagerState.currentPage != CodeveanTab.PROJECTS.ordinal) {
+        coroutineScope.launch {
+            pagerState.animateScrollToPage(
+                page = CodeveanTab.PROJECTS.ordinal,
+                animationSpec = spring(dampingRatio = 0.86f, stiffness = Spring.StiffnessMedium)
+            )
+        }
+    }
+
+    val toggleDockVisibility: () -> Unit = remember(activeTab) {
+        {
+            if (activeTab == CodeveanTab.WEAVE || activeTab == CodeveanTab.CORE) {
+                isImmersiveDockHidden = !isImmersiveDockHidden
+            } else {
+                isImmersiveDockHidden = false
+            }
+        }
+    }
+
+    val navigateToTab: (CodeveanTab) -> Unit = remember(navController, pagerState, coroutineScope) {
         { tab ->
-            navController.navigate(tab.route) {
-                popUpTo(navController.graph.findStartDestination().id) {
-                    saveState = true
+            isImmersiveDockHidden = false
+            coroutineScope.launch {
+                val activeRoute = navController.currentBackStackEntry?.destination?.route
+                if (activeRoute != null && activeRoute != ROUTE_MAIN_TABS) {
+                    navController.popBackStack(ROUTE_MAIN_TABS, inclusive = false)
                 }
-                launchSingleTop = true
-                restoreState = true
+                pagerState.animateScrollToPage(
+                    page = tab.ordinal,
+                    animationSpec = spring(
+                        dampingRatio = 0.86f,
+                        stiffness = Spring.StiffnessMediumLow
+                    )
+                )
             }
         }
     }
@@ -258,57 +329,82 @@ fun CodeveanAppShell(
         val useNavigationRail = maxWidth >= 720.dp && !isFullScreenDiffRoute
         val density = androidx.compose.ui.platform.LocalDensity.current
         val isImeVisible = WindowInsets.ime.getBottom(density) > 0
-        val showBottomBar = !useNavigationRail && !isImeVisible && !isFullScreenDiffRoute
+        val canUseFloatingDock = !useNavigationRail && !isFullScreenDiffRoute
+        val isDockVisible = canUseFloatingDock && !isImeVisible && !isImmersiveDockHidden
+        val navBarBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+        val dockBottomClearance by animateDpAsState(
+            targetValue = if (isDockVisible) 76.dp else 0.dp,
+            animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing),
+            label = "floating_dock_clearance"
+        )
+        val totalFloatingBottomPadding = if (useNavigationRail || isFullScreenDiffRoute) {
+            navBarBottom
+        } else {
+            navBarBottom + dockBottomClearance
+        }
 
-        Row(modifier = Modifier.fillMaxSize()) {
-            if (useNavigationRail) {
-                CodeveanSideRail(
-                    activeTab = activeTab,
-                    onTabSelected = navigateToTab
-                )
-                Box(
+        CompositionLocalProvider(
+            LocalFloatingDockBottomPadding provides totalFloatingBottomPadding
+        ) {
+            Row(modifier = Modifier.fillMaxSize()) {
+                if (useNavigationRail) {
+                    CodeveanSideRail(
+                        activeTab = activeTab,
+                        onTabSelected = navigateToTab
+                    )
+                    Box(
+                        modifier = Modifier
+                            .fillMaxHeight()
+                            .width(1.dp)
+                            .background(colors.hairline)
+                    )
+                }
+                Scaffold(
                     modifier = Modifier
-                        .fillMaxHeight()
-                        .width(1.dp)
-                        .background(colors.hairline)
-                )
-            }
-            Scaffold(
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxHeight(),
-                containerColor = colors.canvas,
-                contentWindowInsets = WindowInsets.statusBars,
-                snackbarHost = { CodeveanSnackbarHost(snackbarHostState) },
-                bottomBar = {
-                    if (showBottomBar) {
-                        CodeveanBottomNavigationBar(
-                            activeTab = activeTab,
-                            onTabSelected = navigateToTab
+                        .weight(1f)
+                        .fillMaxHeight(),
+                    containerColor = colors.canvas,
+                    contentWindowInsets = WindowInsets.statusBars,
+                    snackbarHost = { CodeveanSnackbarHost(snackbarHostState) }
+                ) { innerPadding ->
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(innerPadding)
+                            .consumeWindowInsets(innerPadding)
+                    ) {
+                        CodeveanNavHost(
+                            navController = navController,
+                            pagerState = pagerState,
+                            projectsViewModel = projectsViewModel,
+                            weaveViewModel = weaveViewModel,
+                            coreViewModel = coreViewModel,
+                            toolsViewModel = toolsViewModel,
+                            projectsUiState = projectsUiState,
+                            weaveUiState = weaveUiState,
+                            coreUiState = coreUiState,
+                            toolsUiState = toolsUiState,
+                            updateUiState = updateUiState,
+                            appUpdateManager = appUpdateManager,
+                            isDockHidden = isImmersiveDockHidden,
+                            onNavigateToTab = navigateToTab,
+                            onShowSnackbar = showSnackbar,
+                            onToggleDockVisibility = toggleDockVisibility,
+                            modifier = Modifier.fillMaxSize()
                         )
+
+                        if (canUseFloatingDock) {
+                            CodeveanBottomNavigationBar(
+                                activeTab = activeTab,
+                                pageProgress = pageProgress,
+                                isVisible = isDockVisible,
+                                onTabSelected = navigateToTab,
+                                onRevealDock = { isImmersiveDockHidden = false },
+                                modifier = Modifier.align(Alignment.BottomCenter)
+                            )
+                        }
                     }
                 }
-            ) { innerPadding ->
-                val baseModifier = Modifier
-                    .fillMaxSize()
-                    .padding(innerPadding)
-                    .consumeWindowInsets(innerPadding)
-                CodeveanNavHost(
-                    navController = navController,
-                    projectsViewModel = projectsViewModel,
-                    weaveViewModel = weaveViewModel,
-                    coreViewModel = coreViewModel,
-                    toolsViewModel = toolsViewModel,
-                    projectsUiState = projectsUiState,
-                    weaveUiState = weaveUiState,
-                    coreUiState = coreUiState,
-                    toolsUiState = toolsUiState,
-                    updateUiState = updateUiState,
-                    appUpdateManager = appUpdateManager,
-                    onNavigateToTab = navigateToTab,
-                    onShowSnackbar = showSnackbar,
-                    modifier = if (showBottomBar) baseModifier else baseModifier.navigationBarsPadding()
-                )
             }
         }
 
@@ -337,6 +433,7 @@ fun CodeveanAppShell(
 @Composable
 private fun CodeveanNavHost(
     navController: NavHostController,
+    pagerState: PagerState,
     projectsViewModel: ProjectsViewModel,
     weaveViewModel: WeaveViewModel,
     coreViewModel: CoreViewModel,
@@ -347,8 +444,10 @@ private fun CodeveanNavHost(
     toolsUiState: com.sidvean.codevean.feature.tools.ToolsUiState,
     updateUiState: UpdateUiState,
     appUpdateManager: AppUpdateManager,
+    isDockHidden: Boolean,
     onNavigateToTab: (CodeveanTab) -> Unit,
     onShowSnackbar: (String) -> Unit,
+    onToggleDockVisibility: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = androidx.compose.ui.platform.LocalContext.current
@@ -408,281 +507,350 @@ private fun CodeveanNavHost(
 
     NavHost(
         navController = navController,
-        startDestination = CodeveanTab.PROJECTS.route,
+        startDestination = ROUTE_MAIN_TABS,
         modifier = modifier
     ) {
-        composable(route = CodeveanTab.PROJECTS.route) {
-            ProjectsScreen(
-                uiState = projectsUiState,
-                onRetryLoad = projectsViewModel::observeProjects,
-                onToggleSearch = projectsViewModel::toggleSearch,
-                onSearchQueryChanged = projectsViewModel::onSearchQueryChanged,
-                onWorkspaceClick = { project ->
-                    projectsViewModel.selectWorkspace(project.id)
-                    onNavigateToTab(CodeveanTab.WEAVE)
-                },
-                onExportWorkspaceZip = projectsViewModel::requestExportWorkspaceZip,
-                onRequestDeleteWorkspace = projectsViewModel::requestDeleteWorkspace,
-                onCancelDeleteWorkspace = projectsViewModel::cancelDeleteWorkspace,
-                onConfirmDeleteWorkspace = projectsViewModel::confirmDeleteWorkspace,
-                onOpenAccountSheet = projectsViewModel::openAccountConnectionsSheet,
-                onOpenCreateSheet = projectsViewModel::openCreateProjectSheet,
-                onOpenCloneSheet = projectsViewModel::openCloneRepoSheet,
-                onDismissSheet = projectsViewModel::dismissSheet,
-                onContinueWithGitHub = {
-                    val activity = context.findActivity()
-                    if (activity != null) {
-                        projectsViewModel.signInWithGitHub(activity)
-                    } else {
-                        projectsViewModel.reportAuthError("Unable to launch GitHub sign-in from this window.")
+        composable(route = ROUTE_MAIN_TABS) {
+            val swipeScrollEnabled = !weaveUiState.commandsVisible &&
+                !weaveUiState.workspaceSearch.visible &&
+                !toolsUiState.github.isRepoPickerVisible
+            HorizontalPager(
+                state = pagerState,
+                userScrollEnabled = swipeScrollEnabled,
+                beyondViewportPageCount = 1,
+                modifier = Modifier.fillMaxSize()
+            ) { page ->
+                Box(modifier = Modifier.fillMaxSize().clipToBounds()) {
+                    when (CodeveanTab.entries[page]) {
+                    CodeveanTab.PROJECTS -> {
+                        ProjectsScreen(
+                            uiState = projectsUiState,
+                            onRetryLoad = projectsViewModel::observeProjects,
+                            onToggleSearch = projectsViewModel::toggleSearch,
+                            onSearchQueryChanged = projectsViewModel::onSearchQueryChanged,
+                            onWorkspaceClick = { project ->
+                                projectsViewModel.selectWorkspace(project.id)
+                                onNavigateToTab(CodeveanTab.WEAVE)
+                            },
+                            onExportWorkspaceZip = projectsViewModel::requestExportWorkspaceZip,
+                            onRequestDeleteWorkspace = projectsViewModel::requestDeleteWorkspace,
+                            onCancelDeleteWorkspace = projectsViewModel::cancelDeleteWorkspace,
+                            onConfirmDeleteWorkspace = projectsViewModel::confirmDeleteWorkspace,
+                            onOpenAccountSheet = projectsViewModel::openAccountConnectionsSheet,
+                            onOpenCreateSheet = projectsViewModel::openCreateProjectSheet,
+                            onOpenCloneSheet = projectsViewModel::openCloneRepoSheet,
+                            onDismissSheet = projectsViewModel::dismissSheet,
+                            onContinueWithGitHub = {
+                                val activity = context.findActivity()
+                                if (activity != null) {
+                                    projectsViewModel.signInWithGitHub(activity)
+                                } else {
+                                    projectsViewModel.reportAuthError("Unable to launch GitHub sign-in from this window.")
+                                }
+                            },
+                            onContinueWithGoogle = {
+                                val activity = context.findActivity()
+                                if (activity != null) {
+                                    projectsViewModel.signInWithGoogle(activity)
+                                } else {
+                                    projectsViewModel.reportAuthError("Unable to launch Google Sign-In from this window.")
+                                }
+                            },
+                            onLinkGitHubAccount = {
+                                val activity = context.findActivity()
+                                if (activity != null) {
+                                    projectsViewModel.linkGitHubAccount(activity)
+                                } else {
+                                    projectsViewModel.reportAuthError("Unable to launch GitHub account linking from this window.")
+                                }
+                            },
+                            onOpenGitHubPatFallback = {
+                                projectsViewModel.dismissSheet()
+                                toolsViewModel.refreshGitHubTokenState()
+                                toolsViewModel.openGitHubTokenEditor()
+                                navController.navigate(ROUTE_TOOLS_GITHUB) { launchSingleTop = true }
+                            },
+                            onSignOut = projectsViewModel::signOut,
+                            onToggleFirebaseSync = projectsViewModel::setFirebaseSyncEnabled,
+                            onOpenAppSettings = {
+                                projectsViewModel.dismissSheet()
+                                navController.navigate(ROUTE_TOOLS_APP_SETTINGS) { launchSingleTop = true }
+                            },
+                            onTemplateSelected = projectsViewModel::onTemplateSelected,
+                            onCreateNameChanged = projectsViewModel::onCreateProjectNameChanged,
+                            onSubmitCreateProject = projectsViewModel::submitCreateLocalProject,
+                            onCloneRepoInputChanged = projectsViewModel::onCloneRepositoryInputChanged,
+                            onCloneBranchSelected = projectsViewModel::onCloneBranchSelected,
+                            onSubmitCloneRepo = projectsViewModel::submitCloneRepository,
+                            onImportWorkspaceZipClick = {
+                                importZipLauncher.launch(arrayOf("application/zip", "application/x-zip-compressed", "application/octet-stream"))
+                            },
+                            onRenameWorkspace = projectsViewModel::renameWorkspace,
+                            onDuplicateWorkspace = projectsViewModel::duplicateWorkspace
+                        )
                     }
-                },
-                onContinueWithGoogle = {
-                    val activity = context.findActivity()
-                    if (activity != null) {
-                        projectsViewModel.signInWithGoogle(activity)
-                    } else {
-                        projectsViewModel.reportAuthError("Unable to launch Google Sign-In from this window.")
-                    }
-                },
-                onLinkGitHubAccount = {
-                    val activity = context.findActivity()
-                    if (activity != null) {
-                        projectsViewModel.linkGitHubAccount(activity)
-                    } else {
-                        projectsViewModel.reportAuthError("Unable to launch GitHub account linking from this window.")
-                    }
-                },
-                onOpenGitHubPatFallback = {
-                    projectsViewModel.dismissSheet()
-                    toolsViewModel.refreshGitHubTokenState()
-                    toolsViewModel.openGitHubTokenEditor()
-                    navController.navigate(ROUTE_TOOLS_GITHUB) { launchSingleTop = true }
-                },
-                onSignOut = projectsViewModel::signOut,
-                onToggleFirebaseSync = projectsViewModel::setFirebaseSyncEnabled,
-                onOpenAppSettings = {
-                    projectsViewModel.dismissSheet()
-                    navController.navigate(ROUTE_TOOLS_APP_SETTINGS) { launchSingleTop = true }
-                },
-                onTemplateSelected = projectsViewModel::onTemplateSelected,
-                onCreateNameChanged = projectsViewModel::onCreateProjectNameChanged,
-                onSubmitCreateProject = projectsViewModel::submitCreateLocalProject,
-                onCloneRepoInputChanged = projectsViewModel::onCloneRepositoryInputChanged,
-                onCloneBranchSelected = projectsViewModel::onCloneBranchSelected,
-                onSubmitCloneRepo = projectsViewModel::submitCloneRepository,
-                onImportWorkspaceZipClick = {
-                    importZipLauncher.launch(arrayOf("application/zip", "application/x-zip-compressed", "application/octet-stream"))
-                },
-                onRenameWorkspace = projectsViewModel::renameWorkspace,
-                onDuplicateWorkspace = projectsViewModel::duplicateWorkspace
-            )
-        }
 
-        composable(route = CodeveanTab.WEAVE.route) {
-            val quickAccessResults = remember(
-                weaveUiState.commandsQuery,
-                weaveUiState.commandsFilter,
-                weaveUiState.fileTree,
-                weaveUiState.symbols,
-                weaveUiState.settings.wordWrap,
-                weaveUiState.aiAutocompleteEnabled,
-                weaveUiState.isAiProviderConfigured
-            ) {
-                weaveViewModel.buildQuickAccessResults(weaveUiState)
-            }
-            WeaveScreen(
-                uiState = weaveUiState,
-                quickAccessResults = quickAccessResults,
-                onNavigateToProjects = { onNavigateToTab(CodeveanTab.PROJECTS) },
-                onSetSurfaceMode = weaveViewModel::setSurfaceMode,
-                onToggleFilesSearch = weaveViewModel::toggleFilesSearch,
-                onFilesSearchQueryChanged = weaveViewModel::onFilesSearchQueryChanged,
-                onOpenFile = { path, line -> weaveViewModel.openFile(path, line) },
-                onConsumePendingJump = weaveViewModel::consumePendingJump,
-                onSelectTab = weaveViewModel::selectTab,
-                onCloseTab = weaveViewModel::closeTab,
-                onEditorTextChanged = weaveViewModel::onEditorTextChanged,
-                onCursorPositionChanged = weaveViewModel::onCursorPositionChanged,
-                onSaveFile = weaveViewModel::saveActiveFile,
-                onToggleFindReplace = weaveViewModel::toggleFindReplace,
-                onFindQueryChanged = weaveViewModel::onFindQueryChanged,
-                onReplaceTextChanged = weaveViewModel::onReplaceTextChanged,
-                onToggleFindCaseSensitive = weaveViewModel::toggleFindCaseSensitive,
-                onToggleFindShowReplace = weaveViewModel::toggleFindShowReplace,
-                onToggleFolder = weaveViewModel::toggleFolderCollapsed,
-                onNewFileClick = weaveViewModel::openNewFileDialog,
-                onNewFolderClick = weaveViewModel::openNewFolderDialog,
-                onRenameEntryClick = weaveViewModel::openRenameDialog,
-                onDeleteEntryClick = weaveViewModel::openDeleteEntryDialog,
-                onFilesDialogInputChanged = weaveViewModel::updateFilesDialogInput,
-                onDismissFilesDialog = weaveViewModel::dismissFilesDialog,
-                onSubmitFilesDialog = weaveViewModel::submitFilesDialog,
-                onOpenTerminal = weaveViewModel::openTerminal,
-                onDismissTerminal = weaveViewModel::dismissTerminal,
-                onSelectTerminalTab = weaveViewModel::selectTerminalTab,
-                onShellInputChanged = weaveViewModel::onShellInputChanged,
-                onSubmitShellCommand = weaveViewModel::submitShellCommand,
-                onStartRunAndBuild = weaveViewModel::startRunAndBuild,
-                onStopRunAndBuild = weaveViewModel::stopRunAndBuild,
-                onSelectRunBuildTab = weaveViewModel::selectRunBuildTab,
-                onDismissRunBuild = weaveViewModel::dismissRunBuildSheet,
-                onRunStdinChanged = weaveViewModel::onRunStdinChanged,
-                onInstallDebugApk = {
-                    val apkPath = weaveUiState.runBuild.downloadedApkPath
-                    if (apkPath.isNullOrBlank()) {
-                        onShowSnackbar("No downloaded debug APK yet. Link a GitHub repo and run Actions first.")
-                    } else {
-                        when (val res = ApkInstaller.installDebugApk(context, File(apkPath))) {
-                            ApkInstallResult.LaunchedInstaller ->
-                                onShowSnackbar("Launched Android Package Installer.")
-                            ApkInstallResult.PermissionSettingsOpened ->
-                                onShowSnackbar("Allow 'Install unknown apps' for Codevean, then tap Install Debug APK again.")
-                            is ApkInstallResult.Error ->
-                                onShowSnackbar(res.message)
+                    CodeveanTab.WEAVE -> {
+                        val quickAccessResults = remember(
+                            weaveUiState.commandsQuery,
+                            weaveUiState.commandsFilter,
+                            weaveUiState.fileTree,
+                            weaveUiState.symbols,
+                            weaveUiState.settings.wordWrap,
+                            weaveUiState.aiAutocompleteEnabled,
+                            weaveUiState.isAiProviderConfigured
+                        ) {
+                            weaveViewModel.buildQuickAccessResults(weaveUiState)
                         }
+                        WeaveScreen(
+                            uiState = weaveUiState,
+                            quickAccessResults = quickAccessResults,
+                            onNavigateToProjects = { onNavigateToTab(CodeveanTab.PROJECTS) },
+                            onSetSurfaceMode = weaveViewModel::setSurfaceMode,
+                            onToggleFilesSearch = weaveViewModel::toggleFilesSearch,
+                            onFilesSearchQueryChanged = weaveViewModel::onFilesSearchQueryChanged,
+                            onOpenFile = { path, line -> weaveViewModel.openFile(path, line) },
+                            onConsumePendingJump = weaveViewModel::consumePendingJump,
+                            onSelectTab = weaveViewModel::selectTab,
+                            onCloseTab = weaveViewModel::closeTab,
+                            onEditorTextChanged = weaveViewModel::onEditorTextChanged,
+                            onCursorPositionChanged = weaveViewModel::onCursorPositionChanged,
+                            onSaveFile = weaveViewModel::saveActiveFile,
+                            onToggleFindReplace = weaveViewModel::toggleFindReplace,
+                            onFindQueryChanged = weaveViewModel::onFindQueryChanged,
+                            onReplaceTextChanged = weaveViewModel::onReplaceTextChanged,
+                            onToggleFindCaseSensitive = weaveViewModel::toggleFindCaseSensitive,
+                            onToggleFindShowReplace = weaveViewModel::toggleFindShowReplace,
+                            onToggleFolder = weaveViewModel::toggleFolderCollapsed,
+                            onNewFileClick = weaveViewModel::openNewFileDialog,
+                            onNewFolderClick = weaveViewModel::openNewFolderDialog,
+                            onRenameEntryClick = weaveViewModel::openRenameDialog,
+                            onDeleteEntryClick = weaveViewModel::openDeleteEntryDialog,
+                            onFilesDialogInputChanged = weaveViewModel::updateFilesDialogInput,
+                            onDismissFilesDialog = weaveViewModel::dismissFilesDialog,
+                            onSubmitFilesDialog = weaveViewModel::submitFilesDialog,
+                            onOpenTerminal = weaveViewModel::openTerminal,
+                            onDismissTerminal = weaveViewModel::dismissTerminal,
+                            onSelectTerminalTab = weaveViewModel::selectTerminalTab,
+                            onShellInputChanged = weaveViewModel::onShellInputChanged,
+                            onSubmitShellCommand = weaveViewModel::submitShellCommand,
+                            onStartRunAndBuild = weaveViewModel::startRunAndBuild,
+                            onStopRunAndBuild = weaveViewModel::stopRunAndBuild,
+                            onSelectRunBuildTab = weaveViewModel::selectRunBuildTab,
+                            onDismissRunBuild = weaveViewModel::dismissRunBuildSheet,
+                            onRunStdinChanged = weaveViewModel::onRunStdinChanged,
+                            onInstallDebugApk = {
+                                val apkPath = weaveUiState.runBuild.downloadedApkPath
+                                if (apkPath.isNullOrBlank()) {
+                                    onShowSnackbar("No downloaded debug APK yet. Link a GitHub repo and run Actions first.")
+                                } else {
+                                    when (val res = ApkInstaller.installDebugApk(context, File(apkPath))) {
+                                        ApkInstallResult.LaunchedInstaller ->
+                                            onShowSnackbar("Launched Android Package Installer.")
+                                        ApkInstallResult.PermissionSettingsOpened ->
+                                            onShowSnackbar("Allow 'Install unknown apps' for Codevean, then tap Install Debug APK again.")
+                                        is ApkInstallResult.Error ->
+                                            onShowSnackbar(res.message)
+                                    }
+                                }
+                            },
+                            onShareApk = {
+                                val apkPath = weaveUiState.runBuild.downloadedApkPath
+                                if (apkPath.isNullOrBlank()) {
+                                    onShowSnackbar("No downloaded debug APK available to share yet.")
+                                } else {
+                                    ApkInstaller.shareApk(context, File(apkPath)).onFailure { err ->
+                                        onShowSnackbar(err.message ?: "Unable to share APK.")
+                                    }
+                                }
+                            },
+                            onOpenCommands = weaveViewModel::openCommandsPalette,
+                            onDismissCommands = weaveViewModel::dismissCommandsPalette,
+                            onCommandsQueryChanged = weaveViewModel::onCommandsQueryChanged,
+                            onCommandsFilterSelected = weaveViewModel::onCommandsFilterSelected,
+                            onQuickAccessItemSelected = weaveViewModel::executeQuickAccessItem,
+                            isGitHubConnected = toolsUiState.github.hasGitHubToken,
+                            gitHubUserLogin = toolsUiState.github.gitHubUserLogin,
+                            linkedRepoSlug = toolsUiState.github.repoSlug.takeIf { toolsUiState.github.isLinkedToGitHub },
+                            isTermuxReady = toolsUiState.isTermuxInstalled && toolsUiState.hasTermuxPermission,
+                            isStartingCodespace = toolsUiState.github.isStartingCodespace,
+                            onOpenCloudShell = {
+                                if (toolsUiState.github.hasGitHubToken) {
+                                    toolsViewModel.openCloudShell()
+                                } else {
+                                    navController.navigate(ROUTE_TOOLS_GITHUB) { launchSingleTop = true }
+                                    onShowSnackbar("Sign in with GitHub or add a PAT to launch Codespaces Cloud Shell.")
+                                }
+                            },
+                            onScrollPositionChanged = weaveViewModel::onScrollPositionChanged,
+                            onConfirmUnsavedSave = weaveViewModel::confirmUnsavedPromptSave,
+                            onConfirmUnsavedDiscard = weaveViewModel::confirmUnsavedPromptDiscard,
+                            onDismissUnsavedPrompt = weaveViewModel::dismissUnsavedPrompt,
+                            onKeepLocalBufferForExternalChange = weaveViewModel::keepLocalBufferForExternalChange,
+                            onReloadTabFromDisk = weaveViewModel::reloadTabFromDisk,
+                            onFormatActiveFile = weaveViewModel::formatActiveFile,
+                            onOpenWorkspaceSearch = weaveViewModel::openWorkspaceSearch,
+                            onDismissWorkspaceSearch = weaveViewModel::dismissWorkspaceSearch,
+                            onWorkspaceSearchQueryChanged = weaveViewModel::onWorkspaceSearchQueryChanged,
+                            onWorkspaceReplaceTextChanged = weaveViewModel::onWorkspaceReplaceTextChanged,
+                            onToggleWorkspaceSearchCase = weaveViewModel::toggleWorkspaceSearchCase,
+                            onToggleWorkspaceSearchRegex = weaveViewModel::toggleWorkspaceSearchRegex,
+                            onToggleWorkspaceSearchReplace = weaveViewModel::toggleWorkspaceSearchReplace,
+                            onReplaceAllInWorkspace = weaveViewModel::replaceAllInWorkspace,
+                            onRunQuickTerminalCommand = weaveViewModel::runTerminalQuickCommand,
+                            onSaveTerminalPreset = weaveViewModel::saveCurrentInputAsPreset,
+                            onFixProblemWithCore = { diag ->
+                                coreViewModel.launchContextualPrompt(
+                                    "Please inspect and fix the diagnostic in `${diag.filePath}` at line ${diag.line}, col ${diag.column}: ${diag.message}"
+                                )
+                                onNavigateToTab(CodeveanTab.CORE)
+                            },
+                            onAskCoreWithSelection = { prompt ->
+                                coreViewModel.launchContextualPrompt(prompt)
+                                onNavigateToTab(CodeveanTab.CORE)
+                            },
+                            onAskCoreToFixBuild = { prompt ->
+                                coreViewModel.launchContextualPrompt(prompt)
+                                onNavigateToTab(CodeveanTab.CORE)
+                            },
+                            onToggleAiAutocomplete = weaveViewModel::toggleAiAutocomplete,
+                            onAcceptGhostSuggestion = weaveViewModel::onGhostSuggestionAccepted,
+                            onDismissGhostSuggestion = weaveViewModel::dismissGhostSuggestion,
+                            isDockHidden = isDockHidden,
+                            onToggleDockVisibility = onToggleDockVisibility
+                        )
                     }
-                },
-                onShareApk = {
-                    val apkPath = weaveUiState.runBuild.downloadedApkPath
-                    if (apkPath.isNullOrBlank()) {
-                        onShowSnackbar("No downloaded debug APK available to share yet.")
-                    } else {
-                        ApkInstaller.shareApk(context, File(apkPath)).onFailure { err ->
-                            onShowSnackbar(err.message ?: "Unable to share APK.")
-                        }
-                    }
-                },
-                onOpenCommands = weaveViewModel::openCommandsPalette,
-                onDismissCommands = weaveViewModel::dismissCommandsPalette,
-                onCommandsQueryChanged = weaveViewModel::onCommandsQueryChanged,
-                onCommandsFilterSelected = weaveViewModel::onCommandsFilterSelected,
-                onQuickAccessItemSelected = weaveViewModel::executeQuickAccessItem,
-                isGitHubConnected = toolsUiState.github.hasGitHubToken,
-                gitHubUserLogin = toolsUiState.github.gitHubUserLogin,
-                linkedRepoSlug = toolsUiState.github.repoSlug.takeIf { toolsUiState.github.isLinkedToGitHub },
-                isTermuxReady = toolsUiState.isTermuxInstalled && toolsUiState.hasTermuxPermission,
-                isStartingCodespace = toolsUiState.github.isStartingCodespace,
-                onOpenCloudShell = {
-                    if (toolsUiState.github.hasGitHubToken) {
-                        toolsViewModel.openCloudShell()
-                    } else {
-                        navController.navigate(ROUTE_TOOLS_GITHUB) { launchSingleTop = true }
-                        onShowSnackbar("Sign in with GitHub or add a PAT to launch Codespaces Cloud Shell.")
-                    }
-                },
-                onScrollPositionChanged = weaveViewModel::onScrollPositionChanged,
-                onConfirmUnsavedSave = weaveViewModel::confirmUnsavedPromptSave,
-                onConfirmUnsavedDiscard = weaveViewModel::confirmUnsavedPromptDiscard,
-                onDismissUnsavedPrompt = weaveViewModel::dismissUnsavedPrompt,
-                onKeepLocalBufferForExternalChange = weaveViewModel::keepLocalBufferForExternalChange,
-                onReloadTabFromDisk = weaveViewModel::reloadTabFromDisk,
-                onFormatActiveFile = weaveViewModel::formatActiveFile,
-                onOpenWorkspaceSearch = weaveViewModel::openWorkspaceSearch,
-                onDismissWorkspaceSearch = weaveViewModel::dismissWorkspaceSearch,
-                onWorkspaceSearchQueryChanged = weaveViewModel::onWorkspaceSearchQueryChanged,
-                onWorkspaceReplaceTextChanged = weaveViewModel::onWorkspaceReplaceTextChanged,
-                onToggleWorkspaceSearchCase = weaveViewModel::toggleWorkspaceSearchCase,
-                onToggleWorkspaceSearchRegex = weaveViewModel::toggleWorkspaceSearchRegex,
-                onToggleWorkspaceSearchReplace = weaveViewModel::toggleWorkspaceSearchReplace,
-                onReplaceAllInWorkspace = weaveViewModel::replaceAllInWorkspace,
-                onRunQuickTerminalCommand = weaveViewModel::runTerminalQuickCommand,
-                onSaveTerminalPreset = weaveViewModel::saveCurrentInputAsPreset,
-                onFixProblemWithCore = { diag ->
-                    coreViewModel.launchContextualPrompt(
-                        "Please inspect and fix the diagnostic in `${diag.filePath}` at line ${diag.line}, col ${diag.column}: ${diag.message}"
-                    )
-                    onNavigateToTab(CodeveanTab.CORE)
-                },
-                onAskCoreWithSelection = { prompt ->
-                    coreViewModel.launchContextualPrompt(prompt)
-                    onNavigateToTab(CodeveanTab.CORE)
-                },
-                onAskCoreToFixBuild = { prompt ->
-                    coreViewModel.launchContextualPrompt(prompt)
-                    onNavigateToTab(CodeveanTab.CORE)
-                },
-                onToggleAiAutocomplete = weaveViewModel::toggleAiAutocomplete,
-                onAcceptGhostSuggestion = weaveViewModel::onGhostSuggestionAccepted,
-                onDismissGhostSuggestion = weaveViewModel::dismissGhostSuggestion
-            )
-        }
 
-        composable(route = CodeveanTab.CORE.route) {
-            val coreNotificationPermissionLauncher = rememberLauncherForActivityResult(
-                contract = ActivityResultContracts.RequestPermission()
-            ) {
-                toolsViewModel.refreshNotificationPermissionState()
-            }
-            val requestCoreNotificationsForBackgroundJob: (String) -> Unit = { execId ->
-                if (execId.startsWith("exec_bg_") &&
-                    Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-                    !CodeveanMessagingService.hasPostNotificationsPermission(context)
-                ) {
-                    coreNotificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                    CodeveanTab.CORE -> {
+                        val coreNotificationPermissionLauncher = rememberLauncherForActivityResult(
+                            contract = ActivityResultContracts.RequestPermission()
+                        ) {
+                            toolsViewModel.refreshNotificationPermissionState()
+                        }
+                        val requestCoreNotificationsForBackgroundJob: (String) -> Unit = { execId ->
+                            if (execId.startsWith("exec_bg_") &&
+                                Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                                !CodeveanMessagingService.hasPostNotificationsPermission(context)
+                            ) {
+                                coreNotificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                            }
+                        }
+                        CoreScreen(
+                            uiState = coreUiState,
+                            onComposerInputChanged = coreViewModel::onComposerInputChanged,
+                            onToggleAttachmentChips = coreViewModel::toggleAttachmentChipsRow,
+                            onToggleContextChip = coreViewModel::toggleContextChip,
+                            onSendMessage = coreViewModel::sendMessage,
+                            onStopStreaming = coreViewModel::stopStreaming,
+                            onQuickPromptClick = coreViewModel::sendQuickPrompt,
+                            onNewChatClick = coreViewModel::startNewChat,
+                            onOpenSplitView = { navController.navigate(ROUTE_CORE_SPLIT) { launchSingleTop = true } },
+                            onSelectThread = coreViewModel::selectThread,
+                            onDrawerSearchChanged = coreViewModel::onDrawerSearchQueryChanged,
+                            onOpenModelSheet = coreViewModel::openModelPermissionsSheet,
+                            onDismissModelSheet = coreViewModel::dismissModelPermissionsSheet,
+                            onSelectProvider = coreViewModel::selectProvider,
+                            onSaveCustomBaseUrl = coreViewModel::saveCustomBaseUrl,
+                            onSelectModel = coreViewModel::selectModel,
+                            onRefreshModels = coreViewModel::refreshAvailableModels,
+                            onSelectPermissionMode = coreViewModel::selectPermissionMode,
+                            onToggleShowThinking = coreViewModel::setShowThinking,
+                            onSaveLocalApiKey = coreViewModel::saveLocalApiKey,
+                            onClearLocalApiKey = coreViewModel::clearLocalApiKey,
+                            onToggleWriteInlineExpand = coreViewModel::toggleInlineDiffExpanded,
+                            onOpenFullReviewEdit = { writeId ->
+                                coreViewModel.openReviewForWriteGate(writeId)
+                                navController.navigate(ROUTE_CORE_REVIEW) { launchSingleTop = true }
+                            },
+                            onAcceptWriteGate = { writeId -> coreViewModel.acceptWriteApproval(writeId) },
+                            onRejectWriteGate = coreViewModel::rejectWriteApproval,
+                            onExplainInLearnMode = { writeId ->
+                                coreViewModel.openLearnModeForWriteGate(writeId)
+                                navController.navigate(ROUTE_CORE_LEARN) { launchSingleTop = true }
+                            },
+                            onDenyExecuteGate = coreViewModel::denyExecuteCommand,
+                            onAllowSessionExecuteGate = { execId ->
+                                requestCoreNotificationsForBackgroundJob(execId)
+                                coreViewModel.approveExecuteCommand(execId, allowForSession = true)
+                            },
+                            onRunOnceExecuteGate = { execId ->
+                                requestCoreNotificationsForBackgroundJob(execId)
+                                coreViewModel.approveExecuteCommand(execId, allowForSession = false)
+                            },
+                            onRetryAfterError = coreViewModel::retryAfterError,
+                            onDismissInlineError = coreViewModel::dismissInlineError,
+                            onDismissAttachmentSheet = coreViewModel::dismissAttachmentSheet,
+                            onAttachCameraPhoto = { uri -> coreViewModel.attachImageUri(uri, fromCamera = true) },
+                            onAttachGalleryPhoto = { uri -> coreViewModel.attachImageUri(uri, fromCamera = false) },
+                            onAttachDocumentFile = coreViewModel::attachDocumentUri,
+                            onLoadGitHubRepos = coreViewModel::loadGitHubReposForAttachment,
+                            onSelectGitHubRepo = coreViewModel::attachGitHubRepo,
+                            onConnectGitHub = {
+                                toolsViewModel.refreshGitHubTokenState()
+                                navController.navigate(ROUTE_TOOLS_GITHUB) { launchSingleTop = true }
+                            },
+                            onRemoveAttachment = coreViewModel::removePendingAttachment,
+                            onAttachmentStatus = coreViewModel::reportAttachmentStatus,
+                            onOpenCheckpointsSheet = coreViewModel::openCheckpointsSheet,
+                            onDismissCheckpointsSheet = coreViewModel::dismissCheckpointsSheet,
+                            onRestoreCheckpoint = coreViewModel::restoreCheckpoint,
+                            onDeleteCheckpoint = coreViewModel::deleteCheckpoint,
+                            onToggleDockVisibility = onToggleDockVisibility
+                        )
+                    }
+
+                    CodeveanTab.TOOLS -> {
+                        ToolsScreen(
+                            uiState = toolsUiState,
+                            onRetryLoad = toolsViewModel::observeWorkspaceAndSettings,
+                            onOpenProjects = { onNavigateToTab(CodeveanTab.PROJECTS) },
+                            onOpenAiBrain = {
+                                toolsViewModel.refreshApiKeyState(fetchModelsIfKeyPresent = false)
+                                navController.navigate(ROUTE_TOOLS_AI_BRAIN) { launchSingleTop = true }
+                            },
+                            onOpenGitHubBuilds = {
+                                toolsViewModel.refreshGitHubTokenState()
+                                if (toolsUiState.github.hasGitHubToken) {
+                                    toolsViewModel.refreshGitHubData()
+                                }
+                                navController.navigate(ROUTE_TOOLS_GITHUB) { launchSingleTop = true }
+                            },
+                            onOpenExecutionRuntime = toolsViewModel::showRuntimeInfoSheet,
+                            onDismissExecutionRuntime = toolsViewModel::dismissRuntimeInfoSheet,
+                            onOpenCloudShell = toolsViewModel::openCloudShell,
+                            onDismissCloudShell = toolsViewModel::dismissCloudShellSheet,
+                            onStopCodespace = toolsViewModel::stopCodespace,
+                            onOpenIssuesMilestones = { navController.navigate(ROUTE_TOOLS_ISSUES) { launchSingleTop = true } },
+                            onOpenAppSettings = {
+                                toolsViewModel.refreshOfflineCacheSize()
+                                navController.navigate(ROUTE_TOOLS_APP_SETTINGS) { launchSingleTop = true }
+                            },
+                            onOpenKeyboardAccessory = {
+                                navController.navigate(ROUTE_TOOLS_KEYBOARD_ACCESSORY) { launchSingleTop = true }
+                            },
+                            onRefreshBackgroundJobs = toolsViewModel::refreshBackgroundJobs,
+                            onApproveBackgroundJob = { jobId ->
+                                toolsViewModel.respondToBackgroundJobApproval(jobId = jobId, approved = true)
+                            },
+                            onRejectBackgroundJob = { jobId ->
+                                toolsViewModel.respondToBackgroundJobApproval(jobId = jobId, approved = false)
+                            },
+                            onNotificationPermissionChanged = toolsViewModel::refreshNotificationPermissionState,
+                            onViewWorkflowFailureLogs = { runId ->
+                                navController.navigate(ROUTE_TOOLS_GITHUB) { launchSingleTop = true }
+                                toolsViewModel.viewWorkflowFailureLogs(runId)
+                            },
+                            onFixWorkflowWithCore = { runId ->
+                                toolsViewModel.fixWorkflowFailureWithCore(runId) { report ->
+                                    coreViewModel.diagnoseWorkflowFailure(report)
+                                    onNavigateToTab(CodeveanTab.CORE)
+                                }
+                            }
+                        )
+                    }
+                }
                 }
             }
-            CoreScreen(
-                uiState = coreUiState,
-                onComposerInputChanged = coreViewModel::onComposerInputChanged,
-                onToggleAttachmentChips = coreViewModel::toggleAttachmentChipsRow,
-                onToggleContextChip = coreViewModel::toggleContextChip,
-                onSendMessage = coreViewModel::sendMessage,
-                onStopStreaming = coreViewModel::stopStreaming,
-                onQuickPromptClick = coreViewModel::sendQuickPrompt,
-                onNewChatClick = coreViewModel::startNewChat,
-                onOpenSplitView = { navController.navigate(ROUTE_CORE_SPLIT) { launchSingleTop = true } },
-                onSelectThread = coreViewModel::selectThread,
-                onDrawerSearchChanged = coreViewModel::onDrawerSearchQueryChanged,
-                onOpenModelSheet = coreViewModel::openModelPermissionsSheet,
-                onDismissModelSheet = coreViewModel::dismissModelPermissionsSheet,
-                onSelectProvider = coreViewModel::selectProvider,
-                onSaveCustomBaseUrl = coreViewModel::saveCustomBaseUrl,
-                onSelectModel = coreViewModel::selectModel,
-                onRefreshModels = coreViewModel::refreshAvailableModels,
-                onSelectPermissionMode = coreViewModel::selectPermissionMode,
-                onToggleShowThinking = coreViewModel::setShowThinking,
-                onSaveLocalApiKey = coreViewModel::saveLocalApiKey,
-                onClearLocalApiKey = coreViewModel::clearLocalApiKey,
-                onToggleWriteInlineExpand = coreViewModel::toggleInlineDiffExpanded,
-                onOpenFullReviewEdit = { writeId ->
-                    coreViewModel.openReviewForWriteGate(writeId)
-                    navController.navigate(ROUTE_CORE_REVIEW) { launchSingleTop = true }
-                },
-                onAcceptWriteGate = { writeId -> coreViewModel.acceptWriteApproval(writeId) },
-                onRejectWriteGate = coreViewModel::rejectWriteApproval,
-                onExplainInLearnMode = { writeId ->
-                    coreViewModel.openLearnModeForWriteGate(writeId)
-                    navController.navigate(ROUTE_CORE_LEARN) { launchSingleTop = true }
-                },
-                onDenyExecuteGate = coreViewModel::denyExecuteCommand,
-                onAllowSessionExecuteGate = { execId ->
-                    requestCoreNotificationsForBackgroundJob(execId)
-                    coreViewModel.approveExecuteCommand(execId, allowForSession = true)
-                },
-                onRunOnceExecuteGate = { execId ->
-                    requestCoreNotificationsForBackgroundJob(execId)
-                    coreViewModel.approveExecuteCommand(execId, allowForSession = false)
-                },
-                onRetryAfterError = coreViewModel::retryAfterError,
-                onDismissInlineError = coreViewModel::dismissInlineError,
-                onDismissAttachmentSheet = coreViewModel::dismissAttachmentSheet,
-                onAttachCameraPhoto = { uri -> coreViewModel.attachImageUri(uri, fromCamera = true) },
-                onAttachGalleryPhoto = { uri -> coreViewModel.attachImageUri(uri, fromCamera = false) },
-                onAttachDocumentFile = coreViewModel::attachDocumentUri,
-                onLoadGitHubRepos = coreViewModel::loadGitHubReposForAttachment,
-                onSelectGitHubRepo = coreViewModel::attachGitHubRepo,
-                onConnectGitHub = {
-                    toolsViewModel.refreshGitHubTokenState()
-                    navController.navigate(ROUTE_TOOLS_GITHUB) { launchSingleTop = true }
-                },
-                onRemoveAttachment = coreViewModel::removePendingAttachment,
-                onAttachmentStatus = coreViewModel::reportAttachmentStatus,
-                onOpenCheckpointsSheet = coreViewModel::openCheckpointsSheet,
-                onDismissCheckpointsSheet = coreViewModel::dismissCheckpointsSheet,
-                onRestoreCheckpoint = coreViewModel::restoreCheckpoint,
-                onDeleteCheckpoint = coreViewModel::deleteCheckpoint
-            )
         }
 
         composable(route = ROUTE_CORE_REVIEW) {
@@ -768,61 +936,11 @@ private fun CodeveanNavHost(
                     if (targetId != null) {
                         coreViewModel.acceptWriteApproval(targetId)
                     }
-                    navController.popBackStack(CodeveanTab.CORE.route, inclusive = false)
+                    onNavigateToTab(CodeveanTab.CORE)
                 },
                 onClose = {
                     if (navController.currentDestination?.route == ROUTE_CORE_LEARN) {
                         navController.popBackStack()
-                    }
-                }
-            )
-        }
-
-        composable(route = CodeveanTab.TOOLS.route) {
-            ToolsScreen(
-                uiState = toolsUiState,
-                onRetryLoad = toolsViewModel::observeWorkspaceAndSettings,
-                onOpenProjects = { onNavigateToTab(CodeveanTab.PROJECTS) },
-                onOpenAiBrain = {
-                    toolsViewModel.refreshApiKeyState(fetchModelsIfKeyPresent = false)
-                    navController.navigate(ROUTE_TOOLS_AI_BRAIN) { launchSingleTop = true }
-                },
-                onOpenGitHubBuilds = {
-                    toolsViewModel.refreshGitHubTokenState()
-                    if (toolsUiState.github.hasGitHubToken) {
-                        toolsViewModel.refreshGitHubData()
-                    }
-                    navController.navigate(ROUTE_TOOLS_GITHUB) { launchSingleTop = true }
-                },
-                onOpenExecutionRuntime = toolsViewModel::showRuntimeInfoSheet,
-                onDismissExecutionRuntime = toolsViewModel::dismissRuntimeInfoSheet,
-                onOpenCloudShell = toolsViewModel::openCloudShell,
-                onDismissCloudShell = toolsViewModel::dismissCloudShellSheet,
-                onStopCodespace = toolsViewModel::stopCodespace,
-                onOpenIssuesMilestones = { navController.navigate(ROUTE_TOOLS_ISSUES) { launchSingleTop = true } },
-                onOpenAppSettings = {
-                    toolsViewModel.refreshOfflineCacheSize()
-                    navController.navigate(ROUTE_TOOLS_APP_SETTINGS) { launchSingleTop = true }
-                },
-                onOpenKeyboardAccessory = {
-                    navController.navigate(ROUTE_TOOLS_KEYBOARD_ACCESSORY) { launchSingleTop = true }
-                },
-                onRefreshBackgroundJobs = toolsViewModel::refreshBackgroundJobs,
-                onApproveBackgroundJob = { jobId ->
-                    toolsViewModel.respondToBackgroundJobApproval(jobId = jobId, approved = true)
-                },
-                onRejectBackgroundJob = { jobId ->
-                    toolsViewModel.respondToBackgroundJobApproval(jobId = jobId, approved = false)
-                },
-                onNotificationPermissionChanged = toolsViewModel::refreshNotificationPermissionState,
-                onViewWorkflowFailureLogs = { runId ->
-                    navController.navigate(ROUTE_TOOLS_GITHUB) { launchSingleTop = true }
-                    toolsViewModel.viewWorkflowFailureLogs(runId)
-                },
-                onFixWorkflowWithCore = { runId ->
-                    toolsViewModel.fixWorkflowFailureWithCore(runId) { report ->
-                        coreViewModel.diagnoseWorkflowFailure(report)
-                        onNavigateToTab(CodeveanTab.CORE)
                     }
                 }
             )
@@ -1037,79 +1155,296 @@ private fun CodeveanNavHost(
     }
 }
 
+private val ActiveTabBackdropRed = Color(0xFF3A0D12)
+private val ActiveTabIconRed = Color(0xFFFF2A3C)
+
 /**
- * 4-tab bottom navigation bar:
- * 1dp #1E1E1E top hairline divider + 60dp navigation bar + real WindowInsets.navigationBars padding.
- * Active tab displays #FFFFFF icon/label with a surgical 4dp #FF2A3C dot beside the label.
+ * Icon-only slidable floating bottom pill dock ("island"):
+ * - Spans comfortably left-to-right across compact screens (`padding(horizontal = 20.dp)`, `widthIn(max = 420.dp)`).
+ * - Renders only the 4 tab icons (no text labels, no indicator dot underneath).
+ * - Features a borderless solid dark-red circular indicator (`CircleShape`, `44.dp`, `Color(0xFF3A0D12)`)
+ *   that slides smoothly across the island on tab selection OR when the user drags/slides their finger horizontally
+ *   across the dock (Instagram-style tab scrubbing with haptic ticks per tab).
+ * - Slides down (`translationY`) and fades out (`alpha`) in full-screen tap-to-hide mode on Weave & Core.
  */
 @Composable
 private fun CodeveanBottomNavigationBar(
     activeTab: CodeveanTab,
-    onTabSelected: (CodeveanTab) -> Unit
+    pageProgress: Float,
+    isVisible: Boolean,
+    onTabSelected: (CodeveanTab) -> Unit,
+    onRevealDock: () -> Unit = {},
+    modifier: Modifier = Modifier
 ) {
     val colors = LocalCodeveanColors.current
     val haptics = rememberCodeveanHaptics()
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .background(colors.canvas)
-            .navigationBarsPadding()
-    ) {
-        HairlineDivider()
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .defaultMinSize(minHeight = 60.dp),
-            horizontalArrangement = Arrangement.SpaceEvenly,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            CodeveanTab.entries.forEach { tab ->
-                val selected = tab == activeTab
-                val contentColor = if (selected) colors.textPrimary else colors.textMuted
-                val interactionSource = remember { MutableInteractionSource() }
+    val density = androidx.compose.ui.platform.LocalDensity.current
+    val tabs = CodeveanTab.entries
+    val activeIndex = tabs.indexOf(activeTab).coerceAtLeast(0)
 
-                Column(
-                    modifier = Modifier
-                        .weight(1f)
-                        .defaultMinSize(minHeight = 60.dp)
-                        .clickable(
-                            interactionSource = interactionSource,
-                            indication = ripple(bounded = true, color = colors.textPrimary),
-                            role = Role.Tab,
-                            onClick = {
-                                if (!selected) haptics.navTick()
-                                onTabSelected(tab)
+    val hiddenOffsetPx = with(density) { 96.dp.toPx() }
+    val translationY by animateFloatAsState(
+        targetValue = if (isVisible) 0f else hiddenOffsetPx,
+        animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing),
+        label = "floating_dock_translation_y"
+    )
+    val dockAlpha by animateFloatAsState(
+        targetValue = if (isVisible) 1f else 0f,
+        animationSpec = tween(durationMillis = 180, easing = FastOutSlowInEasing),
+        label = "floating_dock_alpha"
+    )
+
+    var trackWidthPx by remember { mutableFloatStateOf(0f) }
+    var isDragging by remember { mutableStateOf(false) }
+    var dragCenterX by remember { mutableFloatStateOf(0f) }
+    var dragHoveredIndex by remember { mutableIntStateOf(activeIndex) }
+    var tapPulseCounter by remember { mutableIntStateOf(0) }
+    val tapPulseAnim = remember { Animatable(0f) }
+
+    LaunchedEffect(tapPulseCounter) {
+        if (tapPulseCounter > 0) {
+            tapPulseAnim.snapTo(1f)
+            tapPulseAnim.animateTo(
+                targetValue = 0f,
+                animationSpec = spring(
+                    dampingRatio = 0.50f,
+                    stiffness = Spring.StiffnessMedium
+                )
+            )
+        }
+    }
+
+    val latestIsVisible = rememberUpdatedState(isVisible)
+    val latestActiveTab = rememberUpdatedState(activeTab)
+    val latestOnTabSelected = rememberUpdatedState(onTabSelected)
+
+    val slotWidthPx = if (trackWidthPx > 0f) trackWidthPx / tabs.size else 0f
+    val targetIndicatorCenterX = when {
+        trackWidthPx <= 0f -> 0f
+        isDragging -> dragCenterX.coerceIn(slotWidthPx * 0.5f, trackWidthPx - slotWidthPx * 0.5f)
+        else -> slotWidthPx * (pageProgress.coerceIn(0f, tabs.lastIndex.toFloat()) + 0.5f)
+    }
+
+    val animatedIndicatorCenterX by animateFloatAsState(
+        targetValue = targetIndicatorCenterX,
+        animationSpec = spring(
+            dampingRatio = if (isDragging) Spring.DampingRatioNoBouncy else 0.80f,
+            stiffness = if (isDragging) Spring.StiffnessHigh else Spring.StiffnessMedium
+        ),
+        label = "floating_dock_indicator_x"
+    )
+    val dragFactor by animateFloatAsState(
+        targetValue = if (isDragging) 1f else 0f,
+        animationSpec = spring(dampingRatio = 0.72f, stiffness = Spring.StiffnessMedium),
+        label = "floating_dock_drag_factor"
+    )
+
+    val pageFrac = pageProgress - floor(pageProgress)
+    val swipeMidStretch = if (isDragging) 0f else sin(pageFrac * PI.toFloat()).coerceIn(0f, 1f)
+    val travelStretch = if (slotWidthPx > 0f) {
+        (abs(targetIndicatorCenterX - animatedIndicatorCenterX) / slotWidthPx).coerceIn(0f, 1.4f)
+    } else {
+        0f
+    }
+    val tapPulse = tapPulseAnim.value
+
+    val basePillWidthPx = if (slotWidthPx > 0f) {
+        (slotWidthPx * 0.76f).coerceIn(
+            with(density) { 54.dp.toPx() },
+            with(density) { 74.dp.toPx() }
+        )
+    } else {
+        with(density) { 64.dp.toPx() }
+    }
+    val basePillHeightPx = with(density) { 40.dp.toPx() }
+
+    val pillWidthPx = basePillWidthPx * (
+        1f + travelStretch * 0.28f + swipeMidStretch * 0.22f + tapPulse * 0.16f + dragFactor * 0.10f
+    )
+    val pillHeightPx = basePillHeightPx * (
+        1f - travelStretch * 0.08f - swipeMidStretch * 0.07f - tapPulse * 0.08f - dragFactor * 0.03f
+    )
+    val pillWidthDp = with(density) { pillWidthPx.toDp() }
+    val pillHeightDp = with(density) { pillHeightPx.toDp() }
+    val pillShape = RoundedCornerShape(percent = 50)
+
+    val highlightedIndex = if (isDragging) {
+        dragHoveredIndex
+    } else {
+        pageProgress.roundToInt().coerceIn(0, tabs.lastIndex)
+    }
+
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .navigationBarsPadding()
+            .padding(bottom = 12.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        if (!isVisible) {
+            // Subtle bottom edge tap zone so tapping near the bottom edge also brings the dock back
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth(0.55f)
+                    .height(24.dp)
+                    .align(Alignment.BottomCenter)
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = onRevealDock
+                    )
+            )
+        }
+
+        Box(
+            modifier = Modifier
+                .padding(horizontal = 20.dp)
+                .widthIn(max = 420.dp)
+                .fillMaxWidth()
+                .graphicsLayer {
+                    this.translationY = translationY
+                    this.alpha = dockAlpha
+                }
+                .shadow(
+                    elevation = 20.dp,
+                    shape = CircleShape,
+                    clip = false,
+                    ambientColor = colors.textPrimary.copy(alpha = 0.14f),
+                    spotColor = Color.Black.copy(alpha = 0.78f)
+                )
+                .clip(CircleShape)
+                .background(colors.surfaceElevated.copy(alpha = 0.86f))
+                .border(1.dp, colors.textPrimary.copy(alpha = 0.13f), CircleShape)
+                .padding(horizontal = 8.dp, vertical = 6.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(48.dp)
+                    .onSizeChanged { trackWidthPx = it.width.toFloat() }
+                    .pointerInput(Unit) {
+                        detectHorizontalDragGestures(
+                            onDragStart = { offset ->
+                                if (!latestIsVisible.value || trackWidthPx <= 0f) return@detectHorizontalDragGestures
+                                val n = tabs.size
+                                val slotW = trackWidthPx / n
+                                val clampedX = offset.x.coerceIn(slotW * 0.5f, trackWidthPx - slotW * 0.5f)
+                                val idx = (offset.x / slotW).toInt().coerceIn(0, n - 1)
+                                isDragging = true
+                                dragCenterX = clampedX
+                                dragHoveredIndex = idx
+                                haptics.navTick()
+                            },
+                            onHorizontalDrag = { change, dragAmount ->
+                                if (!isDragging || trackWidthPx <= 0f) return@detectHorizontalDragGestures
+                                change.consume()
+                                val n = tabs.size
+                                val slotW = trackWidthPx / n
+                                val nextX = (dragCenterX + dragAmount).coerceIn(slotW * 0.5f, trackWidthPx - slotW * 0.5f)
+                                dragCenterX = nextX
+                                val idx = (nextX / slotW).toInt().coerceIn(0, n - 1)
+                                if (idx != dragHoveredIndex) {
+                                    dragHoveredIndex = idx
+                                    haptics.navTick()
+                                }
+                            },
+                            onDragEnd = {
+                                if (!isDragging) return@detectHorizontalDragGestures
+                                val targetTab = tabs[dragHoveredIndex.coerceIn(0, tabs.lastIndex)]
+                                isDragging = false
+                                tapPulseCounter++
+                                if (targetTab != latestActiveTab.value) {
+                                    latestOnTabSelected.value(targetTab)
+                                }
+                            },
+                            onDragCancel = {
+                                isDragging = false
                             }
                         )
-                        .padding(vertical = 8.dp, horizontal = 4.dp)
-                        .testTag(tab.testTag),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.Center
-                ) {
-                    Icon(
-                        imageVector = tab.icon(),
-                        contentDescription = stringResource(tab.labelRes),
-                        tint = contentColor,
-                        modifier = Modifier.size(21.dp)
+                    },
+                contentAlignment = Alignment.CenterStart
+            ) {
+                if (trackWidthPx > 0f) {
+                    Box(
+                        modifier = Modifier
+                            .offset {
+                                IntOffset(
+                                    x = (animatedIndicatorCenterX - pillWidthPx / 2f).roundToInt(),
+                                    y = 0
+                                )
+                            }
+                            .size(width = pillWidthDp, height = pillHeightDp)
+                            .clip(pillShape)
+                            .background(ActiveTabBackdropRed)
                     )
-                    Spacer(modifier = Modifier.height(4.dp))
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.Center
-                    ) {
-                        Text(
-                            text = stringResource(tab.labelRes),
-                            style = MaterialTheme.typography.labelMedium.copy(
-                                fontSize = 11.5.sp,
-                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal
-                            ),
-                            color = contentColor,
-                            maxLines = 1,
-                            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
-                        )
-                        if (selected) {
-                            Spacer(modifier = Modifier.width(4.dp))
-                            RedDotIndicator(size = 4.dp)
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    tabs.forEachIndexed { index, tab ->
+                        val selected = index == highlightedIndex
+                        val iconTint = if (selected) ActiveTabIconRed else colors.textMuted
+                        val iconScale = if (selected) 1.04f + tapPulse * 0.12f else 1f
+                        val interactionSource = remember { MutableInteractionSource() }
+
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp)
+                                .clip(pillShape)
+                                .clickable(
+                                    enabled = isVisible && !isDragging,
+                                    interactionSource = interactionSource,
+                                    indication = ripple(bounded = true, color = colors.textPrimary),
+                                    role = Role.Tab,
+                                    onClick = {
+                                        if (tab != activeTab) haptics.navTick()
+                                        tapPulseCounter++
+                                        onTabSelected(tab)
+                                    }
+                                )
+                                .testTag(tab.testTag),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Box(
+                                modifier = if (trackWidthPx <= 0f && selected) {
+                                    Modifier
+                                        .size(width = pillWidthDp, height = pillHeightDp)
+                                        .clip(pillShape)
+                                        .background(ActiveTabBackdropRed)
+                                } else {
+                                    Modifier.size(width = pillWidthDp, height = pillHeightDp)
+                                },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                if (tab == CodeveanTab.CORE) {
+                                    Icon(
+                                        painter = painterResource(id = R.drawable.ic_core_hex),
+                                        contentDescription = stringResource(tab.labelRes),
+                                        tint = iconTint,
+                                        modifier = Modifier
+                                            .size(22.dp)
+                                            .graphicsLayer {
+                                                scaleX = iconScale
+                                                scaleY = iconScale
+                                            }
+                                    )
+                                } else {
+                                    Icon(
+                                        imageVector = tab.icon(),
+                                        contentDescription = stringResource(tab.labelRes),
+                                        tint = iconTint,
+                                        modifier = Modifier
+                                            .size(22.dp)
+                                            .graphicsLayer {
+                                                scaleX = iconScale
+                                                scaleY = iconScale
+                                            }
+                                    )
+                                }
+                            }
                         }
                     }
                 }
@@ -1119,7 +1454,7 @@ private fun CodeveanBottomNavigationBar(
 }
 
 /**
- * Adaptive vertical navigation rail for expanded tablet/foldable screens.
+ * Adaptive vertical navigation rail for expanded tablet/foldable screens (icon-only with borderless red circle).
  */
 @Composable
 private fun CodeveanSideRail(
@@ -1131,21 +1466,21 @@ private fun CodeveanSideRail(
     Column(
         modifier = Modifier
             .fillMaxHeight()
-            .width(88.dp)
+            .width(72.dp)
             .background(colors.canvas)
             .statusBarsPadding()
             .navigationBarsPadding()
             .padding(vertical = 16.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(8.dp)
+        verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         CodeveanTab.entries.forEach { tab ->
             val selected = tab == activeTab
-            val contentColor = if (selected) colors.textPrimary else colors.textMuted
-            Column(
+            val iconTint = if (selected) ActiveTabIconRed else colors.textMuted
+            Box(
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .defaultMinSize(minHeight = 60.dp)
+                    .size(48.dp)
+                    .clip(CircleShape)
                     .clickable(
                         role = Role.Tab,
                         onClick = {
@@ -1153,32 +1488,34 @@ private fun CodeveanSideRail(
                             onTabSelected(tab)
                         }
                     )
-                    .padding(vertical = 8.dp, horizontal = 4.dp)
                     .testTag(tab.testTag),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.Center
+                contentAlignment = Alignment.Center
             ) {
-                Icon(
-                    imageVector = tab.icon(),
-                    contentDescription = stringResource(tab.labelRes),
-                    tint = contentColor,
-                    modifier = Modifier.size(22.dp)
-                )
-                Spacer(modifier = Modifier.height(4.dp))
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(
-                        text = stringResource(tab.labelRes),
-                        style = MaterialTheme.typography.labelMedium.copy(
-                            fontSize = 11.5.sp,
-                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal
-                        ),
-                        color = contentColor,
-                        maxLines = 1,
-                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
-                    )
-                    if (selected) {
-                        Spacer(modifier = Modifier.width(4.dp))
-                        RedDotIndicator(size = 4.dp)
+                Box(
+                    modifier = if (selected) {
+                        Modifier
+                            .size(44.dp)
+                            .clip(CircleShape)
+                            .background(ActiveTabBackdropRed)
+                    } else {
+                        Modifier.size(44.dp)
+                    },
+                    contentAlignment = Alignment.Center
+                ) {
+                    if (tab == CodeveanTab.CORE) {
+                        Icon(
+                            painter = painterResource(id = R.drawable.ic_core_hex),
+                            contentDescription = stringResource(tab.labelRes),
+                            tint = iconTint,
+                            modifier = Modifier.size(22.dp)
+                        )
+                    } else {
+                        Icon(
+                            imageVector = tab.icon(),
+                            contentDescription = stringResource(tab.labelRes),
+                            tint = iconTint,
+                            modifier = Modifier.size(22.dp)
+                        )
                     }
                 }
             }

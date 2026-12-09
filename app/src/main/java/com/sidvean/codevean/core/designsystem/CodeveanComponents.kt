@@ -72,10 +72,11 @@ fun PrimaryPillButton(
     testTag: String? = null
 ) {
     val colors = LocalCodeveanColors.current
+    val buttonShape = if (colors.isPaperTheme) RoundedCornerShape(8.dp) else CircleShape
     Button(
         onClick = onClick,
         enabled = enabled,
-        shape = RoundedCornerShape(8.dp),
+        shape = buttonShape,
         colors = ButtonDefaults.buttonColors(
             containerColor = colors.primaryButtonBg,
             contentColor = colors.primaryButtonContent,
@@ -111,7 +112,7 @@ fun PrimaryPillButton(
 }
 
 /**
- * Secondary button: warm Obsidian (#0D0D0C) fill, 1dp ink-alpha hairline border, Bone ink text/icon.
+ * Secondary button: classic pill shape in Carbon OLED/Dark mode, or 8dp rounded lithic frame in Paper mode.
  */
 @Composable
 fun SecondaryPillButton(
@@ -124,10 +125,11 @@ fun SecondaryPillButton(
     testTag: String? = null
 ) {
     val colors = LocalCodeveanColors.current
+    val buttonShape = if (colors.isPaperTheme) RoundedCornerShape(8.dp) else CircleShape
     OutlinedButton(
         onClick = onClick,
         enabled = enabled,
-        shape = RoundedCornerShape(8.dp),
+        shape = buttonShape,
         border = BorderStroke(1.dp, colors.secondaryButtonBorder),
         colors = ButtonDefaults.outlinedButtonColors(
             containerColor = colors.secondaryButtonBg,
@@ -158,8 +160,8 @@ fun SecondaryPillButton(
 }
 
 /**
- * Architectural Ryoku section header pairing a monospace numbered index prefix (`00 //`, `01 //`, ...)
- * with a crisp display heading, optional trailing slot, and a 1dp ink-alpha hairline divider.
+ * Section header that renders clean classic Carbon typography by default (`isPaperTheme == false`)
+ * and switches to the Ryoku numbered index header (`00 //`, `01 //`, ...) when Paper theme is selected.
  */
 @Composable
 fun CodeveanIndexHeader(
@@ -170,6 +172,32 @@ fun CodeveanIndexHeader(
     trailing: (@Composable () -> Unit)? = null
 ) {
     val colors = LocalCodeveanColors.current
+    if (!colors.isPaperTheme) {
+        Row(
+            modifier = modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Text(
+                text = if (isDisplay) title else title.uppercase(),
+                style = if (isDisplay) {
+                    MaterialTheme.typography.headlineLarge
+                } else {
+                    MaterialTheme.typography.labelSmall
+                },
+                color = if (isDisplay) colors.textPrimary else colors.textMuted,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
+            )
+            if (trailing != null) {
+                Spacer(modifier = Modifier.width(8.dp))
+                trailing()
+            }
+        }
+        return
+    }
+
     val formattedIndex = index.trim().let { raw ->
         if (raw.contains("//")) raw else "$raw //"
     }
@@ -235,8 +263,8 @@ enum class CodeveanStatusGlyph(val glyph: String) {
 }
 
 /**
- * Compact Ryoku architectural status badge combining a geometric glyph (`▰` / `▱` / `◤`)
- * and short monospace label inside a 1dp ink-alpha hairline border.
+ * Compact status badge: renders a clean rounded pill in Classic Carbon OLED/Dark mode,
+ * or the geometric glyph (`▰` / `▱` / `◤`) lithic badge when Paper theme is active.
  */
 @Composable
 fun CodeveanStatusBadge(
@@ -246,6 +274,48 @@ fun CodeveanStatusBadge(
     accentColor: Color? = null
 ) {
     val colors = LocalCodeveanColors.current
+    if (!colors.isPaperTheme) {
+        val dotColor = accentColor ?: when (state) {
+            CodeveanStatusGlyph.ACTIVE -> colors.redDot
+            CodeveanStatusGlyph.IDLE -> colors.textMuted
+            CodeveanStatusGlyph.ATTENTION -> colors.error
+        }
+        val textColor = when (state) {
+            CodeveanStatusGlyph.IDLE -> colors.textMuted
+            else -> colors.textSecondary
+        }
+        Row(
+            modifier = modifier
+                .clip(CircleShape)
+                .background(colors.surface)
+                .border(1.dp, colors.hairline, CircleShape)
+                .padding(horizontal = 8.dp, vertical = 3.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp)
+        ) {
+            if (state != CodeveanStatusGlyph.IDLE) {
+                Box(
+                    modifier = Modifier
+                        .size(5.dp)
+                        .clip(CircleShape)
+                        .background(dotColor)
+                )
+            }
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall.copy(
+                    fontFamily = RobotoMonoFontFamily,
+                    fontWeight = FontWeight.Medium,
+                    fontSize = 10.sp,
+                    letterSpacing = 0.3.sp
+                ),
+                color = textColor,
+                maxLines = 1
+            )
+        }
+        return
+    }
+
     val shape = RoundedCornerShape(4.dp)
     val glyphColor = accentColor ?: when (state) {
         CodeveanStatusGlyph.ACTIVE -> colors.sun

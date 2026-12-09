@@ -1913,7 +1913,15 @@ class ToolsViewModel(
                 }
                 return@launch
             }
-            val target = workflows.firstOrNull { it.state.equals("active", ignoreCase = true) }
+            val activeWorkflows = workflows.filter { it.state.equals("active", ignoreCase = true) }
+            val target = activeWorkflows.firstOrNull { wf ->
+                wf.path.endsWith("release-apk.yml", ignoreCase = true) ||
+                    wf.name.contains("Release APK", ignoreCase = true)
+            } ?: activeWorkflows.firstOrNull { wf ->
+                wf.path.endsWith("android-build.yml", ignoreCase = true) ||
+                    wf.name.contains("Android", ignoreCase = true) ||
+                    wf.name.contains("Debug", ignoreCase = true)
+            } ?: activeWorkflows.firstOrNull()
             if (target == null) {
                 _uiState.update {
                     it.copy(
@@ -2390,8 +2398,21 @@ class ToolsViewModel(
             }
             return
         }
-        val runId = _uiState.value.github.latestBuild.runId
-        val runNumber = _uiState.value.github.latestBuild.runNumber
+        val latestBuild = _uiState.value.github.latestBuild
+        val fallbackSuccessfulRun = _uiState.value.github.workflowRuns.firstOrNull { run ->
+            run.status.equals("completed", ignoreCase = true) &&
+                run.conclusion.equals("success", ignoreCase = true)
+        }
+        val runId = if (latestBuild.runId != null && latestBuild.isPassed && !latestBuild.isRunning) {
+            latestBuild.runId
+        } else {
+            fallbackSuccessfulRun?.id ?: latestBuild.runId
+        }
+        val runNumber = if (runId == fallbackSuccessfulRun?.id && fallbackSuccessfulRun != null) {
+            fallbackSuccessfulRun.runNumber
+        } else {
+            latestBuild.runNumber
+        }
         if (runId == null) {
             _uiState.update {
                 it.copy(github = it.github.copy(errorBanner = "Sync GitHub Actions first to locate a completed build run."))

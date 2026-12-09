@@ -20,12 +20,14 @@ import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -80,6 +82,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
@@ -101,10 +104,12 @@ import android.net.Uri
 import com.sidvean.codevean.core.data.remote.AiProvider
 import com.sidvean.codevean.core.data.remote.GitHubRepoDto
 import com.sidvean.codevean.core.data.workspace.WorkspaceCheckpointItem
+import androidx.compose.ui.platform.LocalDensity
 import com.sidvean.codevean.core.designsystem.CodeveanIcons
 import com.sidvean.codevean.core.designsystem.HairlineDivider
 import com.sidvean.codevean.core.designsystem.InterFontFamily
 import com.sidvean.codevean.core.designsystem.LocalCodeveanColors
+import com.sidvean.codevean.core.designsystem.LocalFloatingDockBottomPadding
 import com.sidvean.codevean.core.designsystem.PrimaryPillButton
 import com.sidvean.codevean.core.designsystem.RedDotIndicator
 import com.sidvean.codevean.core.designsystem.RobotoMonoFontFamily
@@ -167,6 +172,7 @@ fun CoreScreen(
     onDismissCheckpointsSheet: () -> Unit = {},
     onRestoreCheckpoint: (String) -> Unit = {},
     onDeleteCheckpoint: (String) -> Unit = {},
+    onToggleDockVisibility: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val colors = LocalCodeveanColors.current
@@ -175,6 +181,7 @@ fun CoreScreen(
 
     ModalNavigationDrawer(
         drawerState = drawerState,
+        gesturesEnabled = drawerState.isOpen || drawerState.isAnimationRunning,
         scrimColor = colors.canvas.copy(alpha = 0.72f),
         drawerContent = {
             ChatHistoryDrawerContent(
@@ -187,7 +194,9 @@ fun CoreScreen(
                 onCloseDrawer = { scope.launch { drawerState.close() } }
             )
         },
-        modifier = modifier.fillMaxSize()
+        modifier = modifier
+            .fillMaxSize()
+            .clipToBounds()
     ) {
         Column(
             modifier = Modifier
@@ -206,16 +215,26 @@ fun CoreScreen(
             )
             HairlineDivider()
 
+            val density = LocalDensity.current
+            val isImeVisible = WindowInsets.ime.getBottom(density) > 0
+            val dockBottomPadding = if (isImeVisible) 0.dp else LocalFloatingDockBottomPadding.current
+
             Box(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth()
+                    .clickable(
+                        interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
+                        indication = null,
+                        onClick = onToggleDockVisibility
+                    )
             ) {
                 when (val state = uiState.screenState) {
                     is CoreScreenState.Loading -> CoreLoadingState()
                     is CoreScreenState.Empty -> CoreEmptyState(
                         workspaceName = uiState.workspaceName,
-                        onQuickPromptClick = onQuickPromptClick
+                        onQuickPromptClick = onQuickPromptClick,
+                        bottomClearance = 84.dp + dockBottomPadding
                     )
                     is CoreScreenState.Error -> CoreErrorRecoveryState(
                         error = state,
@@ -226,6 +245,7 @@ fun CoreScreen(
                         messages = uiState.activeMessages,
                         isStreaming = uiState.isStreaming,
                         showThinking = uiState.showThinking,
+                        bottomContentPadding = 96.dp + dockBottomPadding,
                         onQuickPromptClick = onQuickPromptClick,
                         onToggleWriteInlineExpand = onToggleWriteInlineExpand,
                         onOpenFullReviewEdit = onOpenFullReviewEdit,
@@ -237,40 +257,47 @@ fun CoreScreen(
                         onRunOnceExecuteGate = onRunOnceExecuteGate
                     )
                 }
-            }
 
-            uiState.inlineError?.let { inlineError ->
-                CoreInlineErrorBar(
-                    error = inlineError,
-                    onRetry = onRetryAfterError,
-                    onCheckKey = onOpenModelSheet,
-                    onDismiss = onDismissInlineError,
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)
-                )
-            }
+                Column(
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .padding(bottom = dockBottomPadding)
+                ) {
+                    uiState.inlineError?.let { inlineError ->
+                        CoreInlineErrorBar(
+                            error = inlineError,
+                            onRetry = onRetryAfterError,
+                            onCheckKey = onOpenModelSheet,
+                            onDismiss = onDismissInlineError,
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)
+                        )
+                    }
 
-            if (uiState.pendingAttachments.isNotEmpty() || uiState.isAttachingItem) {
-                PendingAttachmentsStrip(
-                    attachments = uiState.pendingAttachments,
-                    isAttaching = uiState.isAttachingItem,
-                    onRemoveAttachment = onRemoveAttachment,
-                    modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 6.dp)
-                )
-            }
+                    if (uiState.pendingAttachments.isNotEmpty() || uiState.isAttachingItem) {
+                        PendingAttachmentsStrip(
+                            attachments = uiState.pendingAttachments,
+                            isAttaching = uiState.isAttachingItem,
+                            onRemoveAttachment = onRemoveAttachment,
+                            modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 6.dp)
+                        )
+                    }
 
-            CoreComposerBar(
-                input = uiState.composerInput,
-                selectedChips = uiState.selectedContextChips,
-                showExtraChips = uiState.showAttachmentChips,
-                hasAttachments = uiState.pendingAttachments.isNotEmpty(),
-                isStreaming = uiState.isStreaming,
-                onInputChanged = onComposerInputChanged,
-                onToggleExtraChips = onToggleAttachmentChips,
-                onToggleContextChip = onToggleContextChip,
-                onSend = onSendMessage,
-                onStop = onStopStreaming,
-                modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp)
-            )
+                    CoreComposerBar(
+                        input = uiState.composerInput,
+                        selectedChips = uiState.selectedContextChips,
+                        showExtraChips = uiState.showAttachmentChips,
+                        hasAttachments = uiState.pendingAttachments.isNotEmpty(),
+                        isStreaming = uiState.isStreaming,
+                        onInputChanged = onComposerInputChanged,
+                        onToggleExtraChips = onToggleAttachmentChips,
+                        onToggleContextChip = onToggleContextChip,
+                        onSend = onSendMessage,
+                        onStop = onStopStreaming,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp)
+                    )
+                }
+            }
         }
     }
 
@@ -545,13 +572,15 @@ private fun CoreLoadingState() {
 @Composable
 private fun CoreEmptyState(
     workspaceName: String,
-    onQuickPromptClick: (String) -> Unit
+    onQuickPromptClick: (String) -> Unit,
+    bottomClearance: androidx.compose.ui.unit.Dp = 0.dp
 ) {
     val colors = LocalCodeveanColors.current
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .padding(horizontal = 24.dp),
+            .padding(horizontal = 24.dp)
+            .padding(bottom = bottomClearance),
         contentAlignment = Alignment.Center
     ) {
         Column(
@@ -722,6 +751,7 @@ private fun CoreConversationFeed(
     messages: List<CoreMessage>,
     isStreaming: Boolean,
     showThinking: Boolean,
+    bottomContentPadding: androidx.compose.ui.unit.Dp = 16.dp,
     onQuickPromptClick: (String) -> Unit,
     onToggleWriteInlineExpand: (String) -> Unit,
     onOpenFullReviewEdit: (String) -> Unit,
@@ -750,7 +780,12 @@ private fun CoreConversationFeed(
         modifier = Modifier
             .fillMaxSize()
             .testTag("core_chat_list"),
-        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 16.dp),
+        contentPadding = PaddingValues(
+            start = 16.dp,
+            end = 16.dp,
+            top = 16.dp,
+            bottom = bottomContentPadding
+        ),
         verticalArrangement = Arrangement.spacedBy(20.dp)
     ) {
         itemsIndexed(messages, key = { _, it -> it.id }) { index, message ->

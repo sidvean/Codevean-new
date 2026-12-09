@@ -7,6 +7,7 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
@@ -45,6 +46,7 @@ import com.sidvean.codevean.core.data.preferences.CodeveanSettings
 import com.sidvean.codevean.core.designsystem.CodeveanSectionLabel
 import com.sidvean.codevean.core.designsystem.HairlineDivider
 import com.sidvean.codevean.core.designsystem.LocalCodeveanColors
+import com.sidvean.codevean.core.designsystem.LocalFloatingDockBottomPadding
 import com.sidvean.codevean.core.designsystem.PrimaryPillButton
 import com.sidvean.codevean.core.designsystem.RobotoMonoFontFamily
 
@@ -108,8 +110,12 @@ fun KeyboardAccessorySettingsScreen(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth()
-                    .padding(horizontal = 16.dp)
-                    .testTag("keyboard_accessory_settings_list")
+                    .testTag("keyboard_accessory_settings_list"),
+                contentPadding = PaddingValues(
+                    start = 16.dp,
+                    end = 16.dp,
+                    bottom = LocalFloatingDockBottomPadding.current + 16.dp
+                )
             ) {
                 item {
                     Spacer(modifier = Modifier.height(14.dp))
@@ -184,24 +190,15 @@ fun KeyboardAccessorySettingsScreen(
                     HairlineDivider()
 
                     Spacer(modifier = Modifier.height(20.dp))
-                }
-            }
 
-            // Bottom primary CTA: Done
-            HairlineDivider()
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(colors.canvas)
-                    .padding(horizontal = 16.dp, vertical = 12.dp)
-            ) {
-                PrimaryPillButton(
-                    text = stringResource(R.string.core_done_cta),
-                    onClick = onNavigateBack,
-                    minHeight = 46.dp,
-                    modifier = Modifier.fillMaxWidth(),
-                    testTag = "keyboard_accessory_done_button"
-                )
+                    PrimaryPillButton(
+                        text = stringResource(R.string.core_done_cta),
+                        onClick = onNavigateBack,
+                        minHeight = 46.dp,
+                        modifier = Modifier.fillMaxWidth(),
+                        testTag = "keyboard_accessory_done_button"
+                    )
+                }
             }
         }
     }
@@ -283,7 +280,7 @@ private fun PreviewTokenKey(text: String) {
                 fontFamily = RobotoMonoFontFamily,
                 fontSize = 12.sp
             ),
-            color = colors.textPrimary
+            color = colors.redDot
         )
     }
 }
@@ -303,7 +300,7 @@ private fun PreviewIconKey(icon: ImageVector) {
         Icon(
             imageVector = icon,
             contentDescription = null,
-            tint = colors.textPrimary,
+            tint = colors.redDot,
             modifier = Modifier.size(15.dp)
         )
     }

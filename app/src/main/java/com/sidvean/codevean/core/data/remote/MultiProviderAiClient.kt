@@ -1506,7 +1506,7 @@ class MultiProviderAiClient(
                 (prevObj["type"] as? JsonPrimitive)?.contentOrNull == type &&
                 (prevObj["id"] as? JsonPrimitive)?.contentOrNull == (obj["id"] as? JsonPrimitive)?.contentOrNull &&
                 (prevObj["index"] as? JsonPrimitive)?.intOrNull == (obj["index"] as? JsonPrimitive)?.intOrNull
-            if (sameGroup && prevObj != null) {
+            if (sameGroup) {
                 val merged = buildJsonObject {
                     prevObj.forEach { (k, v) -> put(k, v) }
                     obj.forEach { (k, v) ->

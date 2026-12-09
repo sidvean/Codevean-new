@@ -36,9 +36,10 @@ import androidx.compose.material.icons.automirrored.rounded.Redo
 import androidx.compose.material.icons.automirrored.rounded.Undo
 import androidx.compose.material.icons.outlined.FindReplace
 import androidx.compose.material.icons.outlined.Folder
-import androidx.compose.material.icons.outlined.Terminal
 import androidx.compose.material.icons.outlined.ViewAgenda
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Fullscreen
+import androidx.compose.material.icons.rounded.FullscreenExit
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.PlayArrow
@@ -76,6 +77,7 @@ import com.sidvean.codevean.core.data.preferences.CodeveanSettings
 import com.sidvean.codevean.core.designsystem.CodeveanIcons
 import com.sidvean.codevean.core.designsystem.HairlineDivider
 import com.sidvean.codevean.core.designsystem.LocalCodeveanColors
+import com.sidvean.codevean.core.designsystem.LocalFloatingDockBottomPadding
 import com.sidvean.codevean.core.designsystem.PrimaryPillButton
 import com.sidvean.codevean.core.designsystem.RedDotIndicator
 import com.sidvean.codevean.core.designsystem.RobotoMonoFontFamily
@@ -161,6 +163,8 @@ fun WeaveScreen(
     onToggleAiAutocomplete: () -> Unit = {},
     onAcceptGhostSuggestion: () -> Unit = {},
     onDismissGhostSuggestion: () -> Unit = {},
+    isDockHidden: Boolean = false,
+    onToggleDockVisibility: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val project = uiState.activeProject
@@ -219,7 +223,6 @@ fun WeaveScreen(
                     onOpenFiles = { onSetSurfaceMode(WeaveSurfaceMode.FILES) },
                     onRunClick = onStartRunAndBuild,
                     onOpenTerminal = onOpenTerminal,
-                    onOpenCommands = onOpenCommands,
                     onSelectTab = onSelectTab,
                     onCloseTab = onCloseTab,
                     onEditorTextChanged = onEditorTextChanged,
@@ -239,7 +242,9 @@ fun WeaveScreen(
                     onAskCoreWithSelection = onAskCoreWithSelection,
                     onToggleAiAutocomplete = onToggleAiAutocomplete,
                     onAcceptGhostSuggestion = onAcceptGhostSuggestion,
-                    onDismissGhostSuggestion = onDismissGhostSuggestion
+                    onDismissGhostSuggestion = onDismissGhostSuggestion,
+                    isDockHidden = isDockHidden,
+                    onToggleDockVisibility = onToggleDockVisibility
                 )
             }
         }
@@ -352,7 +357,6 @@ private fun WeaveEditorContent(
     onOpenFiles: () -> Unit,
     onRunClick: () -> Unit,
     onOpenTerminal: (WeaveTerminalTab) -> Unit,
-    onOpenCommands: () -> Unit,
     onSelectTab: (String) -> Unit,
     onCloseTab: (String) -> Unit,
     onEditorTextChanged: (String) -> Unit,
@@ -372,7 +376,9 @@ private fun WeaveEditorContent(
     onAskCoreWithSelection: (String) -> Unit,
     onToggleAiAutocomplete: () -> Unit,
     onAcceptGhostSuggestion: () -> Unit,
-    onDismissGhostSuggestion: () -> Unit
+    onDismissGhostSuggestion: () -> Unit,
+    isDockHidden: Boolean = false,
+    onToggleDockVisibility: () -> Unit = {}
 ) {
     val colors = LocalCodeveanColors.current
     val density = LocalDensity.current
@@ -460,14 +466,16 @@ private fun WeaveEditorContent(
                 }
 
                 IconButton(
-                    onClick = onOpenCommands,
-                    modifier = Modifier.testTag("weave_commands_button")
+                    onClick = onToggleDockVisibility,
+                    modifier = Modifier.testTag("weave_fullscreen_button")
                 ) {
                     Icon(
-                        imageVector = Icons.Rounded.Search,
-                        contentDescription = stringResource(R.string.weave_commands_title),
-                        tint = colors.textPrimary,
-                        modifier = Modifier.size(20.dp)
+                        imageVector = if (isDockHidden) Icons.Rounded.FullscreenExit else Icons.Rounded.Fullscreen,
+                        contentDescription = stringResource(
+                            if (isDockHidden) R.string.weave_exit_fullscreen_cd else R.string.weave_enter_fullscreen_cd
+                        ),
+                        tint = if (isDockHidden) colors.redDot else colors.textPrimary,
+                        modifier = Modifier.size(21.dp)
                     )
                 }
             }
@@ -543,248 +551,281 @@ private fun WeaveEditorContent(
                 )
             }
 
-            // Main Sora CodeEditor surface card
-            if (activeTab == null) {
-                Box(
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        Text(
-                            text = stringResource(R.string.weave_no_file_open),
-                            style = MaterialTheme.typography.titleMedium,
-                            color = colors.textPrimary
-                        )
-                        Spacer(modifier = Modifier.height(10.dp))
-                        PrimaryPillButton(
-                            text = stringResource(R.string.weave_browse_files),
-                            onClick = onOpenFiles,
-                            testTag = "weave_empty_browse_files"
-                        )
-                    }
-                }
-            } else {
-                Column(
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp)
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(colors.canvas)
-                        .border(1.dp, colors.hairline, RoundedCornerShape(12.dp))
-                ) {
-                    // Breadcrumb + Git diff badge + Format + Search-in-project + Find/Replace toggle bar
-                    Row(
+            val dockBottomPadding = if (isImeVisible) 0.dp else LocalFloatingDockBottomPadding.current
+
+            // Main Sora CodeEditor surface card extending full-bleed behind floating bottom controls & island
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+            ) {
+                if (activeTab == null) {
+                    Box(
                         modifier = Modifier
-                            .fillMaxWidth()
-                            .background(colors.surface)
-                            .padding(start = 12.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically
+                            .fillMaxSize()
+                            .clickable(
+                                interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
+                                indication = null,
+                                onClick = onToggleDockVisibility
+                            )
+                            .padding(horizontal = 16.dp)
+                            .padding(bottom = dockBottomPadding + 64.dp),
+                        contentAlignment = Alignment.Center
                     ) {
-                        Icon(
-                            imageVector = Icons.Rounded.KeyboardArrowDown,
-                            contentDescription = null,
-                            tint = colors.textMuted,
-                            modifier = Modifier.size(14.dp)
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(
-                            text = uiState.activeBreadcrumb,
-                            style = MaterialTheme.typography.bodySmall.copy(
-                                fontFamily = RobotoMonoFontFamily,
-                                fontSize = 12.sp
-                            ),
-                            color = colors.textMuted,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f)
-                        )
-                        val gitDiff = uiState.activeFileGitDiff
-                        if (gitDiff.totalChangedLines > 0) {
-                            Box(
-                                modifier = Modifier
-                                    .padding(end = 6.dp)
-                                    .clip(CircleShape)
-                                    .background(colors.canvas)
-                                    .border(1.dp, colors.hairline, CircleShape)
-                                    .padding(horizontal = 8.dp, vertical = 3.dp)
-                                    .testTag("weave_git_diff_badge")
-                            ) {
-                                Text(
-                                    text = "+${gitDiff.addedLines.size} ~${gitDiff.modifiedLines.size}",
-                                    style = MaterialTheme.typography.labelSmall.copy(
-                                        fontFamily = RobotoMonoFontFamily,
-                                        fontSize = 10.5.sp
-                                    ),
-                                    color = colors.success
-                                )
-                            }
-                        }
-                        Box(
-                            modifier = Modifier
-                                .padding(end = 4.dp)
-                                .clip(RoundedCornerShape(6.dp))
-                                .background(
-                                    if (uiState.aiAutocompleteEnabled) colors.surfaceElevated else colors.canvas
-                                )
-                                .border(
-                                    width = 1.dp,
-                                    color = if (uiState.aiAutocompleteEnabled) colors.redDot.copy(alpha = 0.65f) else colors.hairline,
-                                    shape = RoundedCornerShape(6.dp)
-                                )
-                                .clickable(role = Role.Switch, onClick = onToggleAiAutocomplete)
-                                .padding(horizontal = 8.dp, vertical = 4.dp)
-                                .testTag("weave_ai_autocomplete_toggle")
-                        ) {
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
                             Text(
-                                text = if (uiState.aiAutocompleteEnabled) "▰ AI" else "▱ AI",
-                                style = MaterialTheme.typography.labelSmall.copy(
-                                    fontFamily = RobotoMonoFontFamily,
-                                    fontSize = 10.5.sp,
-                                    fontWeight = if (uiState.aiAutocompleteEnabled) FontWeight.SemiBold else FontWeight.Normal
-                                ),
-                                color = if (uiState.aiAutocompleteEnabled) colors.textPrimary else colors.textMuted
+                                text = stringResource(R.string.weave_no_file_open),
+                                style = MaterialTheme.typography.titleMedium,
+                                color = colors.textPrimary
                             )
-                        }
-                        Box(
-                            modifier = Modifier
-                                .padding(end = 4.dp)
-                                .clip(RoundedCornerShape(6.dp))
-                                .background(colors.canvas)
-                                .border(1.dp, colors.hairline, RoundedCornerShape(6.dp))
-                                .clickable(role = Role.Button, onClick = onFormatActiveFile)
-                                .padding(horizontal = 8.dp, vertical = 4.dp)
-                                .testTag("weave_format_file_button")
-                        ) {
-                            Text(
-                                text = "Format",
-                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
-                                color = colors.textSecondary
-                            )
-                        }
-                        IconButton(
-                            onClick = onOpenWorkspaceSearch,
-                            modifier = Modifier
-                                .size(38.dp)
-                                .testTag("weave_search_in_project_button")
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Search,
-                                contentDescription = stringResource(R.string.weave_search_project_cd),
-                                tint = colors.textMuted,
-                                modifier = Modifier.size(17.dp)
-                            )
-                        }
-                        IconButton(
-                            onClick = { onToggleFindReplace(null) },
-                            modifier = Modifier
-                                .size(38.dp)
-                                .testTag("weave_find_replace_toggle")
-                        ) {
-                            Icon(
-                                imageVector = Icons.Outlined.FindReplace,
-                                contentDescription = stringResource(R.string.weave_find_replace_cd),
-                                tint = if (uiState.findReplace.visible) colors.textPrimary else colors.textMuted,
-                                modifier = Modifier.size(18.dp)
+                            Spacer(modifier = Modifier.height(10.dp))
+                            PrimaryPillButton(
+                                text = stringResource(R.string.weave_browse_files),
+                                onClick = onOpenFiles,
+                                testTag = "weave_empty_browse_files"
                             )
                         }
                     }
-
-                    // Dirty-tab external change banner (Phase 1.3)
-                    if (activeTab.relativePath in uiState.pendingExternalReloadPaths) {
-                        HairlineDivider()
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .background(colors.surfaceElevated)
-                                .padding(horizontal = 12.dp, vertical = 8.dp)
-                                .testTag("weave_external_change_banner"),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            RedDotIndicator(size = 6.dp)
-                            Text(
-                                text = "${activeTab.fileName} changed on disk",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = colors.textPrimary,
-                                modifier = Modifier.weight(1f),
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            Box(
-                                modifier = Modifier
-                                    .clip(CircleShape)
-                                    .background(colors.surface)
-                                    .border(1.dp, colors.hairline, CircleShape)
-                                    .clickable(role = Role.Button) {
-                                        onKeepLocalBufferForExternalChange(activeTab.relativePath)
-                                    }
-                                    .padding(horizontal = 10.dp, vertical = 4.dp)
-                                    .testTag("weave_external_keep_local")
-                            ) {
-                                Text(
-                                    text = "Keep local",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = colors.textSecondary
-                                )
-                            }
-                            Box(
-                                modifier = Modifier
-                                    .clip(CircleShape)
-                                    .background(colors.textPrimary)
-                                    .clickable(role = Role.Button) {
-                                        onReloadTabFromDisk(activeTab.relativePath)
-                                    }
-                                    .padding(horizontal = 10.dp, vertical = 4.dp)
-                                    .testTag("weave_external_reload_disk")
-                            ) {
-                                Text(
-                                    text = "Reload",
-                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                                    color = colors.canvas
-                                )
-                            }
-                        }
-                    }
-
-                    HairlineDivider()
-
-                    // Native Sora Editor host
-                    SoraEditorHost(
-                        controller = editorController,
-                        tabKey = activeTab.relativePath,
-                        content = activeTab.content,
-                        language = activeTab.language,
-                        settings = uiState.settings,
-                        diagnostics = activeDiagnostics,
-                        pendingJump = uiState.pendingJump,
-                        onJumpConsumed = onConsumePendingJump,
-                        onContentChanged = onEditorTextChanged,
-                        onCursorChanged = onCursorPositionChanged,
-                        initialCursorLine = activeTab.cursorLine,
-                        initialCursorColumn = activeTab.cursorColumn,
-                        initialScrollX = activeTab.scrollX,
-                        initialScrollY = activeTab.scrollY,
-                        onScrollChanged = onScrollPositionChanged,
-                        onSelectedTextChanged = { selectedEditorText = it },
-                        workspaceSymbols = uiState.symbols,
-                        ghostSuggestion = uiState.ghostSuggestion,
+                } else {
+                    Column(
                         modifier = Modifier
-                            .weight(1f)
-                            .fillMaxWidth()
-                            .testTag("weave_sora_editor")
-                    )
-
-                    // Floating Selection-to-Core action bar when text is highlighted
-                    if (selectedEditorText.isNotBlank()) {
-                        HairlineDivider()
+                            .fillMaxSize()
+                            .padding(horizontal = 16.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(colors.canvas)
+                            .border(1.dp, colors.hairline, RoundedCornerShape(12.dp))
+                    ) {
+                        // Breadcrumb + Git diff badge + Format + Search-in-project + Find/Replace toggle bar
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .background(colors.surface)
+                                .padding(start = 12.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.KeyboardArrowDown,
+                                contentDescription = null,
+                                tint = colors.textMuted,
+                                modifier = Modifier.size(14.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = uiState.activeBreadcrumb,
+                                style = MaterialTheme.typography.bodySmall.copy(
+                                    fontFamily = RobotoMonoFontFamily,
+                                    fontSize = 12.sp
+                                ),
+                                color = colors.textMuted,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clickable(
+                                        interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
+                                        indication = null,
+                                        onClick = onToggleDockVisibility
+                                    )
+                            )
+                            val gitDiff = uiState.activeFileGitDiff
+                            if (gitDiff.totalChangedLines > 0) {
+                                Box(
+                                    modifier = Modifier
+                                        .padding(end = 6.dp)
+                                        .clip(CircleShape)
+                                        .background(colors.canvas)
+                                        .border(1.dp, colors.hairline, CircleShape)
+                                        .padding(horizontal = 8.dp, vertical = 3.dp)
+                                        .testTag("weave_git_diff_badge")
+                                ) {
+                                    Text(
+                                        text = "+${gitDiff.addedLines.size} ~${gitDiff.modifiedLines.size}",
+                                        style = MaterialTheme.typography.labelSmall.copy(
+                                            fontFamily = RobotoMonoFontFamily,
+                                            fontSize = 10.5.sp
+                                        ),
+                                        color = colors.success
+                                    )
+                                }
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .padding(end = 4.dp)
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .background(
+                                        if (uiState.aiAutocompleteEnabled) colors.surfaceElevated else colors.canvas
+                                    )
+                                    .border(
+                                        width = 1.dp,
+                                        color = if (uiState.aiAutocompleteEnabled) colors.redDot.copy(alpha = 0.65f) else colors.hairline,
+                                        shape = RoundedCornerShape(6.dp)
+                                    )
+                                    .clickable(role = Role.Switch, onClick = onToggleAiAutocomplete)
+                                    .padding(horizontal = 8.dp, vertical = 4.dp)
+                                    .testTag("weave_ai_autocomplete_toggle")
+                            ) {
+                                Text(
+                                    text = if (uiState.aiAutocompleteEnabled) "▰ AI" else "▱ AI",
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontFamily = RobotoMonoFontFamily,
+                                        fontSize = 10.5.sp,
+                                        fontWeight = if (uiState.aiAutocompleteEnabled) FontWeight.SemiBold else FontWeight.Normal
+                                    ),
+                                    color = if (uiState.aiAutocompleteEnabled) colors.textPrimary else colors.textMuted
+                                )
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .padding(end = 4.dp)
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .background(colors.canvas)
+                                    .border(1.dp, colors.hairline, RoundedCornerShape(6.dp))
+                                    .clickable(role = Role.Button, onClick = onFormatActiveFile)
+                                    .padding(horizontal = 8.dp, vertical = 4.dp)
+                                    .testTag("weave_format_file_button")
+                            ) {
+                                Text(
+                                    text = "Format",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+                                    color = colors.textSecondary
+                                )
+                            }
+                            IconButton(
+                                onClick = onOpenWorkspaceSearch,
+                                modifier = Modifier
+                                    .size(38.dp)
+                                    .testTag("weave_search_in_project_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Search,
+                                    contentDescription = stringResource(R.string.weave_search_project_cd),
+                                    tint = colors.textMuted,
+                                    modifier = Modifier.size(17.dp)
+                                )
+                            }
+                            IconButton(
+                                onClick = { onToggleFindReplace(null) },
+                                modifier = Modifier
+                                    .size(38.dp)
+                                    .testTag("weave_find_replace_toggle")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.FindReplace,
+                                    contentDescription = stringResource(R.string.weave_find_replace_cd),
+                                    tint = if (uiState.findReplace.visible) colors.textPrimary else colors.textMuted,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
+
+                        // Dirty-tab external change banner (Phase 1.3)
+                        if (activeTab.relativePath in uiState.pendingExternalReloadPaths) {
+                            HairlineDivider()
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .background(colors.surfaceElevated)
+                                    .padding(horizontal = 12.dp, vertical = 8.dp)
+                                    .testTag("weave_external_change_banner"),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                RedDotIndicator(size = 6.dp)
+                                Text(
+                                    text = "${activeTab.fileName} changed on disk",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = colors.textPrimary,
+                                    modifier = Modifier.weight(1f),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Box(
+                                    modifier = Modifier
+                                        .clip(CircleShape)
+                                        .background(colors.surface)
+                                        .border(1.dp, colors.hairline, CircleShape)
+                                        .clickable(role = Role.Button) {
+                                            onKeepLocalBufferForExternalChange(activeTab.relativePath)
+                                        }
+                                        .padding(horizontal = 10.dp, vertical = 4.dp)
+                                        .testTag("weave_external_keep_local")
+                                ) {
+                                    Text(
+                                        text = "Keep local",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = colors.textSecondary
+                                    )
+                                }
+                                Box(
+                                    modifier = Modifier
+                                        .clip(CircleShape)
+                                        .background(colors.textPrimary)
+                                        .clickable(role = Role.Button) {
+                                            onReloadTabFromDisk(activeTab.relativePath)
+                                        }
+                                        .padding(horizontal = 10.dp, vertical = 4.dp)
+                                        .testTag("weave_external_reload_disk")
+                                ) {
+                                    Text(
+                                        text = "Reload",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                        color = colors.canvas
+                                    )
+                                }
+                            }
+                        }
+
+                        HairlineDivider()
+
+                        // Native Sora Editor host extending down behind floating controls & island
+                        SoraEditorHost(
+                            controller = editorController,
+                            tabKey = activeTab.relativePath,
+                            content = activeTab.content,
+                            language = activeTab.language,
+                            settings = uiState.settings,
+                            diagnostics = activeDiagnostics,
+                            pendingJump = uiState.pendingJump,
+                            onJumpConsumed = onConsumePendingJump,
+                            onContentChanged = onEditorTextChanged,
+                            onCursorChanged = onCursorPositionChanged,
+                            initialCursorLine = activeTab.cursorLine,
+                            initialCursorColumn = activeTab.cursorColumn,
+                            initialScrollX = activeTab.scrollX,
+                            initialScrollY = activeTab.scrollY,
+                            onScrollChanged = onScrollPositionChanged,
+                            onSelectedTextChanged = { selectedEditorText = it },
+                            workspaceSymbols = uiState.symbols,
+                            ghostSuggestion = uiState.ghostSuggestion,
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxWidth()
+                                .testTag("weave_sora_editor")
+                        )
+
+                        // Reserve bottom space inside the card only above the accessory bar when keyboard is open
+                        if (isImeVisible) {
+                            Spacer(modifier = Modifier.height(58.dp))
+                        }
+                    }
+                }
+
+                // Floating bottom editor controls (transparent around pills & island)
+                Column(
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .padding(bottom = dockBottomPadding)
+                ) {
+                    // Floating Selection-to-Core action bar when text is highlighted
+                    if (activeTab != null && selectedEditorText.isNotBlank()) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 4.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(colors.surface.copy(alpha = 0.94f))
+                                .border(1.dp, colors.hairline, RoundedCornerShape(10.dp))
                                 .padding(horizontal = 12.dp, vertical = 7.dp)
                                 .testTag("weave_selection_core_strip"),
                             verticalAlignment = Alignment.CenterVertically,
@@ -829,12 +870,14 @@ private fun WeaveEditorContent(
 
                     // Inline diagnostic banner matching Screen 02
                     val firstDiag = activeDiagnostics.firstOrNull()
-                    if (firstDiag != null) {
-                        HairlineDivider()
+                    if (activeTab != null && firstDiag != null) {
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .background(colors.surface)
+                                .padding(horizontal = 16.dp, vertical = 3.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(colors.surface.copy(alpha = 0.94f))
+                                .border(1.dp, colors.hairline, RoundedCornerShape(10.dp))
                                 .clickable(role = Role.Button) {
                                     onOpenTerminal(WeaveTerminalTab.PROBLEMS)
                                 }
@@ -856,197 +899,130 @@ private fun WeaveEditorContent(
                             )
                         }
                     }
-                }
-            }
 
-            // Compact AI ghost-text Accept / Dismiss bar above editor toolbar/keyboard
-            val activeGhost = uiState.ghostSuggestion?.takeIf { it.tabPath == activeTab?.relativePath }
-            AnimatedVisibility(visible = activeTab != null && activeGhost != null) {
-                val suggestion = activeGhost ?: return@AnimatedVisibility
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 4.dp)
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(colors.surface)
-                        .border(1.dp, colors.hairline, RoundedCornerShape(8.dp))
-                        .padding(horizontal = 10.dp, vertical = 6.dp)
-                        .testTag("weave_ghost_suggestion_bar"),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Icon(
-                        imageVector = CodeveanIcons.CoreSparkle,
-                        contentDescription = null,
-                        tint = colors.redDot,
-                        modifier = Modifier.size(14.dp)
-                    )
-                    Text(
-                        text = suggestion.text.replace('\n', '↵').trim(),
-                        style = MaterialTheme.typography.bodySmall.copy(
-                            fontFamily = RobotoMonoFontFamily,
-                            fontSize = 11.5.sp
-                        ),
-                        color = colors.textMuted,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f)
-                    )
-                    Box(
-                        modifier = Modifier
-                            .defaultMinSize(minHeight = 34.dp)
-                            .clip(RoundedCornerShape(6.dp))
-                            .background(colors.canvas)
-                            .border(1.dp, colors.hairline, RoundedCornerShape(6.dp))
-                            .clickable(role = Role.Button, onClick = onDismissGhostSuggestion)
-                            .padding(horizontal = 10.dp, vertical = 6.dp)
-                            .testTag("weave_ghost_dismiss_button"),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            text = stringResource(R.string.weave_ghost_dismiss),
-                            style = MaterialTheme.typography.labelSmall.copy(
-                                fontFamily = RobotoMonoFontFamily,
-                                fontSize = 11.sp
-                            ),
-                            color = colors.textSecondary
-                        )
-                    }
-                    Box(
-                        modifier = Modifier
-                            .defaultMinSize(minHeight = 34.dp)
-                            .clip(RoundedCornerShape(6.dp))
-                            .background(colors.textPrimary)
-                            .clickable(role = Role.Button) {
-                                editorController.insertGhostText(suggestion.text)
-                                onAcceptGhostSuggestion()
-                            }
-                            .padding(horizontal = 11.dp, vertical = 6.dp)
-                            .testTag("weave_ghost_accept_button"),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            text = stringResource(R.string.weave_ghost_accept),
-                            style = MaterialTheme.typography.labelSmall.copy(
-                                fontFamily = RobotoMonoFontFamily,
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.SemiBold
-                            ),
-                            color = colors.canvas
-                        )
-                    }
-                }
-            }
-
-            // Upgraded KeyboardAccessoryBar wired directly to SoraEditorController, language snippets & DataStore toggles
-            if (activeTab != null) {
-                KeyboardAccessoryBar(
-                    settings = uiState.settings,
-                    language = activeTab.language,
-                    onInsertToken = { token ->
-                        editorController.insertAccessoryToken(token, uiState.settings.tabWidth)
-                    },
-                    onInsertSnippet = { snippetBody ->
-                        editorController.insertSnippet(snippetBody, uiState.settings.tabWidth)
-                    },
-                    onMoveLeft = { editorController.moveCursorLeft() },
-                    onMoveRight = { editorController.moveCursorRight() },
-                    onUndo = { editorController.undo() },
-                    onRedo = { editorController.redo() },
-                    onSaveFile = onSaveFile
-                )
-            }
-
-            // Live 14.dp diagnostic footer: Ln X, Col Y · Language · N errors
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 4.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                val errorCount = uiState.diagnostics.size
-                val errorLabel = if (errorCount == 1) "1 error" else "$errorCount errors"
-                Text(
-                    text = "Ln $cursorLine, Col $cursorCol   ·   ${activeTab?.language?.displayName ?: "Text"}   ·   $errorLabel",
-                    style = MaterialTheme.typography.labelSmall.copy(
-                        fontSize = 11.sp,
-                        lineHeight = 14.sp,
-                        letterSpacing = 0.4.sp
-                    ),
-                    color = colors.textMuted,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.testTag("weave_cursor_status_footer")
-                )
-            }
-
-            // Bottom action pills: >_ Terminal & logs | ● Problems (N) — hide while IME is open so keyboard never covers editor/accessory bar
-            if (!isImeVisible) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp)
-                        .padding(top = 2.dp, bottom = 10.dp),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .defaultMinSize(minHeight = 48.dp)
-                            .clip(CircleShape)
-                            .background(colors.surface)
-                            .border(1.dp, colors.hairline, CircleShape)
-                            .clickable(role = Role.Button) {
-                                onOpenTerminal(WeaveTerminalTab.LOCAL_SHELL)
-                            }
-                            .padding(horizontal = 16.dp, vertical = 10.dp)
-                            .testTag("weave_terminal_pill"),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Icon(
-                            imageVector = Icons.Outlined.Terminal,
-                            contentDescription = null,
-                            tint = colors.textPrimary,
-                            modifier = Modifier.size(16.dp)
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text(
-                            text = stringResource(R.string.weave_terminal_title),
-                            style = MaterialTheme.typography.labelLarge.copy(fontSize = 13.sp),
-                            color = colors.textPrimary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-
-                    Row(
-                        modifier = Modifier
-                            .defaultMinSize(minHeight = 48.dp)
-                            .clip(CircleShape)
-                            .background(colors.surface)
-                            .border(1.dp, colors.hairline, CircleShape)
-                            .clickable(role = Role.Button) {
-                                onOpenTerminal(WeaveTerminalTab.PROBLEMS)
-                            }
-                            .padding(horizontal = 16.dp, vertical = 10.dp)
-                            .testTag("weave_problems_pill"),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Box(
+                    // Compact AI ghost-text Accept / Dismiss bar above editor toolbar/keyboard
+                    val activeGhost = uiState.ghostSuggestion?.takeIf { it.tabPath == activeTab?.relativePath }
+                    AnimatedVisibility(visible = activeTab != null && activeGhost != null) {
+                        val suggestion = activeGhost ?: return@AnimatedVisibility
+                        Row(
                             modifier = Modifier
-                                .size(7.dp)
-                                .clip(CircleShape)
-                                .background(
-                                    if (uiState.diagnostics.isNotEmpty()) colors.redDot else colors.success
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 4.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(colors.surface.copy(alpha = 0.94f))
+                                .border(1.dp, colors.hairline, RoundedCornerShape(8.dp))
+                                .padding(horizontal = 10.dp, vertical = 6.dp)
+                                .testTag("weave_ghost_suggestion_bar"),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(
+                                imageVector = CodeveanIcons.CoreSparkle,
+                                contentDescription = null,
+                                tint = colors.redDot,
+                                modifier = Modifier.size(14.dp)
+                            )
+                            Text(
+                                text = suggestion.text.replace('\n', '↵').trim(),
+                                style = MaterialTheme.typography.bodySmall.copy(
+                                    fontFamily = RobotoMonoFontFamily,
+                                    fontSize = 11.5.sp
+                                ),
+                                color = colors.textMuted,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .defaultMinSize(minHeight = 34.dp)
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .background(colors.canvas)
+                                    .border(1.dp, colors.hairline, RoundedCornerShape(6.dp))
+                                    .clickable(role = Role.Button, onClick = onDismissGhostSuggestion)
+                                    .padding(horizontal = 10.dp, vertical = 6.dp)
+                                    .testTag("weave_ghost_dismiss_button"),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.weave_ghost_dismiss),
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontFamily = RobotoMonoFontFamily,
+                                        fontSize = 11.sp
+                                    ),
+                                    color = colors.textSecondary
                                 )
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .defaultMinSize(minHeight = 34.dp)
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .background(colors.textPrimary)
+                                    .clickable(role = Role.Button) {
+                                        editorController.insertGhostText(suggestion.text)
+                                        onAcceptGhostSuggestion()
+                                    }
+                                    .padding(horizontal = 11.dp, vertical = 6.dp)
+                                    .testTag("weave_ghost_accept_button"),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.weave_ghost_accept),
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontFamily = RobotoMonoFontFamily,
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.SemiBold
+                                    ),
+                                    color = colors.canvas
+                                )
+                            }
+                        }
+                    }
+
+                    // Upgraded KeyboardAccessoryBar wired directly to SoraEditorController, language snippets & DataStore toggles
+                    if (activeTab != null) {
+                        KeyboardAccessoryBar(
+                            settings = uiState.settings,
+                            language = activeTab.language,
+                            onInsertToken = { token ->
+                                editorController.insertAccessoryToken(token, uiState.settings.tabWidth)
+                            },
+                            onInsertSnippet = { snippetBody ->
+                                editorController.insertSnippet(snippetBody, uiState.settings.tabWidth)
+                            },
+                            onMoveLeft = { editorController.moveCursorLeft() },
+                            onMoveRight = { editorController.moveCursorRight() },
+                            onUndo = { editorController.undo() },
+                            onRedo = { editorController.redo() },
+                            onSaveFile = onSaveFile
                         )
-                        Spacer(modifier = Modifier.width(8.dp))
+                    }
+
+                    // Live 14.dp diagnostic footer: Ln X, Col Y · Language · N errors
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable(
+                                interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
+                                indication = null,
+                                onClick = onToggleDockVisibility
+                            )
+                            .padding(horizontal = 16.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        val errorCount = uiState.diagnostics.size
+                        val errorLabel = if (errorCount == 1) "1 error" else "$errorCount errors"
                         Text(
-                            text = "Problems (${uiState.diagnostics.size})",
-                            style = MaterialTheme.typography.labelLarge.copy(fontSize = 13.sp),
-                            color = colors.textPrimary,
+                            text = "Ln $cursorLine, Col $cursorCol   ·   ${activeTab?.language?.displayName ?: "Text"}   ·   $errorLabel",
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontSize = 11.sp,
+                                lineHeight = 14.sp,
+                                letterSpacing = 0.4.sp
+                            ),
+                            color = colors.textMuted,
                             maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.testTag("weave_cursor_status_footer")
                         )
                     }
                 }
@@ -1466,7 +1442,7 @@ private fun KeyboardAccessoryBar(
                         fontFamily = RobotoMonoFontFamily,
                         fontSize = 12.sp
                     ),
-                    color = colors.textPrimary
+                    color = colors.redDot
                 )
             }
         }
@@ -1489,7 +1465,7 @@ private fun KeyboardAccessoryBar(
                         fontFamily = RobotoMonoFontFamily,
                         fontSize = 11.5.sp
                     ),
-                    color = colors.codeBlue
+                    color = colors.redDot
                 )
             }
         }
@@ -1509,14 +1485,14 @@ private fun KeyboardAccessoryBar(
                 Icon(
                     imageVector = Icons.Rounded.Save,
                     contentDescription = stringResource(R.string.weave_save_cd),
-                    tint = colors.textSecondary,
+                    tint = colors.redDot,
                     modifier = Modifier.size(14.dp)
                 )
                 Spacer(modifier = Modifier.width(4.dp))
                 Text(
                     text = "Save",
                     style = MaterialTheme.typography.labelSmall,
-                    color = colors.textSecondary
+                    color = colors.redDot
                 )
             }
         }
@@ -1545,7 +1521,7 @@ private fun AccessoryIconKey(
         Icon(
             imageVector = icon,
             contentDescription = contentDescription,
-            tint = colors.textPrimary,
+            tint = colors.redDot,
             modifier = Modifier.size(16.dp)
         )
     }

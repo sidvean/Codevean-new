@@ -6,6 +6,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
@@ -59,6 +60,7 @@ import com.sidvean.codevean.core.data.runtime.UpdateUiState
 import com.sidvean.codevean.core.designsystem.CodeveanSectionLabel
 import com.sidvean.codevean.core.designsystem.HairlineDivider
 import com.sidvean.codevean.core.designsystem.LocalCodeveanColors
+import com.sidvean.codevean.core.designsystem.LocalFloatingDockBottomPadding
 import com.sidvean.codevean.core.designsystem.PrimaryPillButton
 import com.sidvean.codevean.core.designsystem.RedDotIndicator
 import com.sidvean.codevean.core.designsystem.RobotoMonoFontFamily
@@ -135,8 +137,12 @@ fun AppSettingsScreen(
             LazyColumn(
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(horizontal = 16.dp)
-                    .testTag("app_settings_list")
+                    .testTag("app_settings_list"),
+                contentPadding = PaddingValues(
+                    start = 16.dp,
+                    end = 16.dp,
+                    bottom = LocalFloatingDockBottomPadding.current + 16.dp
+                )
             ) {
                 // EDITOR section
                 item {
@@ -324,6 +330,12 @@ fun AppSettingsScreen(
                                 selected = settings.themeMode == EditorThemeMode.DARK,
                                 onClick = { onThemeModeChanged(EditorThemeMode.DARK) },
                                 testTag = "settings_theme_dark"
+                            )
+                            SettingsSegmentChip(
+                                label = stringResource(R.string.settings_theme_paper),
+                                selected = settings.themeMode == EditorThemeMode.PAPER,
+                                onClick = { onThemeModeChanged(EditorThemeMode.PAPER) },
+                                testTag = "settings_theme_paper"
                             )
                         }
                     }

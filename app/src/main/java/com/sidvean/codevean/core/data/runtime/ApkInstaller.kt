@@ -134,7 +134,7 @@ object ApkInstaller {
             }
         }.getOrNull() ?: return null
 
-        val pkgName = info.packageName?.takeIf { it.isNotBlank() } ?: return null
+        val pkgName = info.packageName.takeIf { it.isNotBlank() } ?: return null
         val versionCode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
             info.longVersionCode
         } else {
