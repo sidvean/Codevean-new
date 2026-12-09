@@ -152,4 +152,66 @@ class WeaveCompletionProviderTest {
 
         assertNull(WeaveCompletionProvider.sanitizeAiGhostText("```\n   \n```"))
     }
+
+    @Test
+    fun `expandSnippetWithCaret places caret accurately on indented lines and tabWidth 2`() {
+        fun snippetFor(language: EditorLanguage, fileName: String, prefix: String, label: String): WeaveSuggestion {
+            val items = WeaveCompletionProvider.computeSuggestions(
+                language = language,
+                relativePath = fileName,
+                bufferText = "    $prefix",
+                lineText = "    $prefix",
+                column = 4 + prefix.length
+            )
+            return items.first { it.label == label && it.kind == WeaveCompletionKind.SNIPPET }
+        }
+
+        fun renderWithCaret(suggestion: WeaveSuggestion, leadingIndent: String, tabWidth: Int): String {
+            val (text, caret) = WeaveCompletionProvider.expandSnippetWithCaret(
+                insertText = suggestion.insertText,
+                cursorBackOffset = suggestion.cursorBackOffset,
+                leadingIndent = leadingIndent,
+                tabWidth = tabWidth
+            )
+            assertFalse("Expanded text must not leak caret marker", text.contains(WeaveCompletionProvider.CARET_MARKER))
+            return text.substring(0, caret) + "|" + text.substring(caret)
+        }
+
+        val cIf = snippetFor(EditorLanguage.C, "main.c", "if", "if")
+        assertEquals(
+            "if (|) {\n      \n    }",
+            renderWithCaret(cIf, leadingIndent = "    ", tabWidth = 2)
+        )
+
+        val cWhile = snippetFor(EditorLanguage.C, "main.c", "wh", "while")
+        assertEquals(
+            "while (|) {\n      \n    }",
+            renderWithCaret(cWhile, leadingIndent = "    ", tabWidth = 2)
+        )
+
+        val cMain = snippetFor(EditorLanguage.C, "main.c", "ma", "main")
+        assertEquals(
+            "int main(void) {\n      |\n      return 0;\n    }",
+            renderWithCaret(cMain, leadingIndent = "    ", tabWidth = 2)
+        )
+
+        val cSwitch = snippetFor(EditorLanguage.C, "main.c", "sw", "switch")
+        assertEquals(
+            "switch (|) {\n      case 0:\n        break;\n      default:\n        break;\n    }",
+            renderWithCaret(cSwitch, leadingIndent = "    ", tabWidth = 2)
+        )
+
+        val pyTry = snippetFor(EditorLanguage.PYTHON, "app.py", "tr", "try")
+        assertEquals(
+            "try:\n      |\n    except Exception as e:\n      ",
+            renderWithCaret(pyTry, leadingIndent = "    ", tabWidth = 2)
+        )
+
+        val pyWith = snippetFor(EditorLanguage.PYTHON, "app.py", "wi", "with")
+        assertEquals(
+            "with open(\"|\", \"r\") as f:\n      ",
+            renderWithCaret(pyWith, leadingIndent = "    ", tabWidth = 2)
+        )
+    }
 }
+

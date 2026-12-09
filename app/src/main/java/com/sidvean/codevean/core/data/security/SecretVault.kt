@@ -108,18 +108,46 @@ class SecretVault(context: Context) {
 
     fun hasSecret(key: String): Boolean = !prefs.getString(key, null).isNullOrBlank()
 
-    suspend fun saveGitHubToken(token: String) {
+    suspend fun saveGitHubToken(
+        token: String,
+        source: com.sidvean.codevean.core.data.auth.GitHubTokenSource =
+            com.sidvean.codevean.core.data.auth.GitHubTokenSource.PAT
+    ) {
         val trimmed = token.trim()
         if (trimmed.isEmpty()) {
-            removeSecret(KEY_GITHUB_OAUTH_TOKEN)
+            clearGitHubToken()
         } else {
+            val effectiveSource = if (source == com.sidvean.codevean.core.data.auth.GitHubTokenSource.NONE) {
+                com.sidvean.codevean.core.data.auth.GitHubTokenSource.PAT
+            } else {
+                source
+            }
+            withContext(Dispatchers.IO) {
+                prefs.edit().putString(KEY_GITHUB_TOKEN_SOURCE, effectiveSource.name).commit()
+            }
             putSecret(KEY_GITHUB_OAUTH_TOKEN, trimmed)
         }
     }
 
     suspend fun getGitHubToken(): String? = getSecret(KEY_GITHUB_OAUTH_TOKEN)
 
+    fun getGitHubTokenSource(): com.sidvean.codevean.core.data.auth.GitHubTokenSource {
+        if (!hasGitHubToken()) {
+            return com.sidvean.codevean.core.data.auth.GitHubTokenSource.NONE
+        }
+        val raw = prefs.getString(KEY_GITHUB_TOKEN_SOURCE, null)
+        return raw?.let {
+            runCatching {
+                com.sidvean.codevean.core.data.auth.GitHubTokenSource.valueOf(it)
+            }.getOrNull()
+        }?.takeIf { it != com.sidvean.codevean.core.data.auth.GitHubTokenSource.NONE }
+            ?: com.sidvean.codevean.core.data.auth.GitHubTokenSource.PAT
+    }
+
     suspend fun clearGitHubToken() {
+        withContext(Dispatchers.IO) {
+            prefs.edit().remove(KEY_GITHUB_TOKEN_SOURCE).commit()
+        }
         removeSecret(KEY_GITHUB_OAUTH_TOKEN)
     }
 
@@ -197,6 +225,7 @@ class SecretVault(context: Context) {
         const val KEY_OPENAI_API_KEY = "byok_openai_api_key"
         const val KEY_CUSTOM_OPENAI_API_KEY = "byok_custom_openai_api_key"
         const val KEY_GITHUB_OAUTH_TOKEN = "github_oauth_token"
+        const val KEY_GITHUB_TOKEN_SOURCE = "github_token_source"
         const val KEY_CUSTOM_RUNNER_TOKEN = "custom_runner_token"
 
         internal fun isDeterministicDecryptionFailure(err: Throwable): Boolean =

@@ -199,4 +199,183 @@ class AuthRepositoryTest {
         assertTrue(decision.isCancellation)
         assertNull(decision.userMessage)
     }
+
+    private class InMemoryGitHubTokenStore(
+        private var token: String? = null,
+        private var source: GitHubTokenSource = GitHubTokenSource.NONE
+    ) : GitHubTokenStore {
+        override suspend fun saveGitHubToken(token: String, source: GitHubTokenSource) {
+            this.token = token
+            this.source = source
+        }
+
+        override suspend fun clearGitHubToken() {
+            this.token = null
+            this.source = GitHubTokenSource.NONE
+        }
+
+        override fun hasGitHubToken(): Boolean = !token.isNullOrBlank()
+
+        override fun getGitHubTokenSource(): GitHubTokenSource =
+            if (hasGitHubToken()) source else GitHubTokenSource.NONE
+    }
+
+    private fun createTestRepository(
+        tokenStore: GitHubTokenStore = InMemoryGitHubTokenStore(),
+        fetchGitHubUser: suspend () -> Result<com.sidvean.codevean.core.data.remote.GitHubUserDto> = {
+            Result.success(
+                com.sidvean.codevean.core.data.remote.GitHubUserDto(
+                    login = "octocat",
+                    name = "The Octocat",
+                    scopes = setOf("repo", "workflow")
+                )
+            )
+        },
+        clockMs: () -> Long = { 1_000_000L }
+    ): AuthRepository = AuthRepository(
+        tokenStore = tokenStore,
+        fetchGitHubUser = fetchGitHubUser,
+        firebaseAuth = null,
+        clearCredentialManagerState = {},
+        resolveGoogleWebClientIdFn = { null },
+        clockMs = clockMs
+    )
+
+    @Test
+    fun `user cancellation returns AuthOutcome Canceled with null errorMessage`() {
+        val repo = createTestRepository()
+
+        val googleOutcome = repo.handleGoogleError(
+            GetCredentialCancellationException("User cancelled the selector")
+        )
+        assertEquals(AuthOutcome.Canceled, googleOutcome)
+        assertNull(repo.authState.value.errorMessage)
+        assertFalse(repo.authState.value.isBusy)
+
+        val gitHubOutcome = repo.handleProviderError(
+            AuthTaskCanceledException("Canceled by user"),
+            providerLabel = "GitHub"
+        )
+        assertEquals(AuthOutcome.Canceled, gitHubOutcome)
+        assertNull(repo.authState.value.errorMessage)
+        assertFalse(repo.authState.value.isBusy)
+    }
+
+    @Test
+    fun `adding a PAT while offline keeps AuthMode Offline with PAT token source`() = runTest {
+        val store = InMemoryGitHubTokenStore()
+        val repo = createTestRepository(tokenStore = store)
+
+        store.saveGitHubToken("github_pat_example_123456", GitHubTokenSource.PAT)
+        repo.syncGitHubConnectionState()
+
+        val state = repo.authState.value
+        assertEquals(AuthMode.Offline, state.mode)
+        assertTrue(state.isGitHubConnected)
+        assertEquals(GitHubTokenSource.PAT, state.gitHubTokenSource)
+        assertEquals(GitHubConnectionHealth.VALID, state.gitHubHealth)
+        assertEquals("octocat", state.gitHubUsername)
+        assertEquals(setOf("repo", "workflow"), state.gitHubScopes)
+    }
+
+    @Test
+    fun `signOut preserves manual PAT by default, removes PAT when opted in, and always clears OAuth token`() = runTest {
+        // 1. Manual PAT preserved when clearManualPat = false
+        val patStore = InMemoryGitHubTokenStore(
+            token = "github_pat_manual_123456",
+            source = GitHubTokenSource.PAT
+        )
+        val patRepo = createTestRepository(tokenStore = patStore)
+        patRepo.syncGitHubConnectionState()
+
+        patRepo.signOut(clearManualPat = false)
+        assertTrue(patStore.hasGitHubToken())
+        assertEquals(AuthMode.Offline, patRepo.authState.value.mode)
+        assertTrue(patRepo.authState.value.isGitHubConnected)
+        assertEquals(GitHubTokenSource.PAT, patRepo.authState.value.gitHubTokenSource)
+        assertEquals("octocat", patRepo.authState.value.gitHubUsername)
+
+        // 2. Manual PAT removed when clearManualPat = true
+        patRepo.signOut(clearManualPat = true)
+        assertFalse(patStore.hasGitHubToken())
+        assertFalse(patRepo.authState.value.isGitHubConnected)
+        assertEquals(GitHubTokenSource.NONE, patRepo.authState.value.gitHubTokenSource)
+        assertEquals(GitHubConnectionHealth.DISCONNECTED, patRepo.authState.value.gitHubHealth)
+
+        // 3. OAuth token ALWAYS cleared on signOut() even when clearManualPat = false
+        val oauthStore = InMemoryGitHubTokenStore(
+            token = "gho_oauth_token_123456",
+            source = GitHubTokenSource.OAUTH
+        )
+        val oauthRepo = createTestRepository(tokenStore = oauthStore)
+        oauthRepo.syncGitHubConnectionState()
+
+        oauthRepo.signOut(clearManualPat = false)
+        assertFalse(oauthStore.hasGitHubToken())
+        assertFalse(oauthRepo.authState.value.isGitHubConnected)
+        assertEquals(GitHubTokenSource.NONE, oauthRepo.authState.value.gitHubTokenSource)
+        assertEquals(GitHubConnectionHealth.DISCONNECTED, oauthRepo.authState.value.gitHubHealth)
+    }
+
+    @Test
+    fun `reportGitHubAuthExpired transitions gitHubHealth to EXPIRED`() = runTest {
+        val store = InMemoryGitHubTokenStore(
+            token = "github_pat_expired_123456",
+            source = GitHubTokenSource.PAT
+        )
+        val repo = createTestRepository(tokenStore = store)
+        repo.syncGitHubConnectionState()
+        assertEquals(GitHubConnectionHealth.VALID, repo.authState.value.gitHubHealth)
+
+        repo.reportGitHubAuthExpired()
+
+        assertEquals(GitHubConnectionHealth.EXPIRED, repo.authState.value.gitHubHealth)
+        assertTrue(repo.authState.value.isGitHubConnected)
+        assertEquals(GitHubTokenSource.PAT, repo.authState.value.gitHubTokenSource)
+    }
+
+    @Test
+    fun `pending GitHub link enforces 5 minute TTL and email match`() {
+        val capturedAt = 1_000_000L
+
+        // Matching email (case-insensitive) within 5 minutes -> allowed
+        assertTrue(
+            AuthRepository.canAutoLinkPendingGitHub(
+                expectedEmail = "dev@codevean.dev",
+                capturedAtMs = capturedAt,
+                signedInEmail = "DEV@codevean.dev",
+                nowMs = capturedAt + AuthRepository.PENDING_LINK_TTL_MS
+            )
+        )
+
+        // Mismatched email -> rejected
+        assertFalse(
+            AuthRepository.canAutoLinkPendingGitHub(
+                expectedEmail = "alice@codevean.dev",
+                capturedAtMs = capturedAt,
+                signedInEmail = "bob@codevean.dev",
+                nowMs = capturedAt + 10_000L
+            )
+        )
+
+        // Missing signed-in email when expectedEmail is set -> rejected
+        assertFalse(
+            AuthRepository.canAutoLinkPendingGitHub(
+                expectedEmail = "alice@codevean.dev",
+                capturedAtMs = capturedAt,
+                signedInEmail = null,
+                nowMs = capturedAt + 10_000L
+            )
+        )
+
+        // Expired (> 5 minutes) -> rejected even when email matches
+        assertFalse(
+            AuthRepository.canAutoLinkPendingGitHub(
+                expectedEmail = "alice@codevean.dev",
+                capturedAtMs = capturedAt,
+                signedInEmail = "alice@codevean.dev",
+                nowMs = capturedAt + AuthRepository.PENDING_LINK_TTL_MS + 1L
+            )
+        )
+    }
 }

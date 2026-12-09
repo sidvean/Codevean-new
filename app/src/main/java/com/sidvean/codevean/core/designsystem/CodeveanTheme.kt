@@ -78,6 +78,7 @@ object CodeveanPalette {
     val CodeBlue = Color(0xFFA8C9FF)
     val GitModifiedBlue = Color(0xFF3B82F6)
     val SuccessGreen = Color(0xFF22C55E)
+    val WarningAmber = Color(0xFFF59E0B)
     val ErrorRed = CarbonErrorRed
 }
 
@@ -111,6 +112,7 @@ data class CodeveanColors(
     val codeBlue: Color = CodeveanPalette.CodeBlue,
     val gitModified: Color = CodeveanPalette.GitModifiedBlue,
     val success: Color = CodeveanPalette.SuccessGreen,
+    val warning: Color = CodeveanPalette.WarningAmber,
     val error: Color = CodeveanPalette.ErrorRed,
     val primaryButtonBg: Color = CodeveanPalette.CrispWhite,
     val primaryButtonContent: Color = CodeveanPalette.CarbonBlack,

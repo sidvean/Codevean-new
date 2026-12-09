@@ -692,7 +692,7 @@ fun CarbonWhiteSwitch(
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun ExecutionRuntimeInfoSheet(
+internal fun ExecutionRuntimeInfoSheet(
     workspaceName: String,
     isTermuxInstalled: Boolean,
     hasTermuxPermission: Boolean,

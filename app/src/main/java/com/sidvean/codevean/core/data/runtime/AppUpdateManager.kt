@@ -179,7 +179,8 @@ class AppUpdateManager(
         ApkInstaller.installApk(ctx, file)
     },
     private val tokenProvider: suspend () -> String? = { secretVault.getGitHubToken() },
-    private val nightlyBaseUrl: String = "https://nightly.link"
+    private val nightlyBaseUrl: String = "https://nightly.link",
+    private val installedPackageUpdateTimeMsProvider: (() -> Long)? = null
 ) {
     private val appContext: Context = context.applicationContext
     private val prefs: SharedPreferences = appContext.getSharedPreferences(
@@ -207,6 +208,8 @@ class AppUpdateManager(
         try {
             val currentState = _uiState.value
             if (currentState is UpdateUiState.Downloading) return
+
+            reconcilePendingInstallMarker()
 
             val now = clockMs()
             val lastChecked = prefs.getLong(KEY_LAST_CHECKED_MS, 0L)
@@ -257,6 +260,8 @@ class AppUpdateManager(
     }
 
     private fun isRemoteUpdateNewer(remoteInfo: AppUpdateInfo): Boolean {
+        reconcilePendingInstallMarker()
+
         val lastInstalledRunId = prefs.getLong(KEY_LAST_INSTALLED_RUN_ID, 0L)
         val lastInstalledVersionName = prefs.getString(KEY_LAST_INSTALLED_VERSION_NAME, null)
 
@@ -288,9 +293,35 @@ class AppUpdateManager(
         return false
     }
 
-    private fun getInstalledPackageLastUpdateTimeMs(): Long = runCatching {
-        appContext.packageManager.getPackageInfo(appContext.packageName, 0).lastUpdateTime
-    }.getOrDefault(0L)
+    internal fun reconcilePendingInstallMarker(): Boolean {
+        val pendingRunId = prefs.getLong(KEY_PENDING_RUN_ID, 0L)
+        val pendingVersionName = prefs.getString(KEY_PENDING_VERSION_NAME, null)
+        if (pendingRunId <= 0L && pendingVersionName.isNullOrBlank()) {
+            return false
+        }
+        val preInstallUpdateMs = prefs.getLong(KEY_PENDING_PRE_INSTALL_UPDATE_TIME_MS, 0L)
+        val currentUpdateMs = getInstalledPackageLastUpdateTimeMs()
+        if (currentUpdateMs > preInstallUpdateMs && currentUpdateMs > 0L) {
+            prefs.edit().apply {
+                if (pendingRunId > 0L) {
+                    putLong(KEY_LAST_INSTALLED_RUN_ID, pendingRunId)
+                }
+                if (!pendingVersionName.isNullOrBlank()) {
+                    putString(KEY_LAST_INSTALLED_VERSION_NAME, pendingVersionName)
+                }
+                remove(KEY_PENDING_RUN_ID)
+                remove(KEY_PENDING_VERSION_NAME)
+                remove(KEY_PENDING_PRE_INSTALL_UPDATE_TIME_MS)
+            }.apply()
+            return true
+        }
+        return false
+    }
+
+    private fun getInstalledPackageLastUpdateTimeMs(): Long =
+        installedPackageUpdateTimeMsProvider?.invoke() ?: runCatching {
+            appContext.packageManager.getPackageInfo(appContext.packageName, 0).lastUpdateTime
+        }.getOrDefault(0L)
 
     /**
      * Dismisses the update prompt when the user taps "Later" while preserving availability in Settings.
@@ -427,7 +458,7 @@ class AppUpdateManager(
     ) {
         when (val installResult = apkInstaller(installContext, apkFile)) {
             ApkInstallResult.LaunchedInstaller -> {
-                recordInstalledUpdateMarker(info)
+                recordPendingInstallMarker(info)
                 _uiState.value = UpdateUiState.ReadyToInstall(
                     info = info,
                     apkFile = apkFile,
@@ -450,14 +481,20 @@ class AppUpdateManager(
         }
     }
 
-    private fun recordInstalledUpdateMarker(info: AppUpdateInfo) {
+    private fun recordPendingInstallMarker(info: AppUpdateInfo) {
+        val preInstallUpdateMs = getInstalledPackageLastUpdateTimeMs()
         prefs.edit().apply {
             if (info.remoteRunId > 0L) {
-                putLong(KEY_LAST_INSTALLED_RUN_ID, info.remoteRunId)
+                putLong(KEY_PENDING_RUN_ID, info.remoteRunId)
+            } else {
+                remove(KEY_PENDING_RUN_ID)
             }
             if (info.remoteVersionName.isNotBlank()) {
-                putString(KEY_LAST_INSTALLED_VERSION_NAME, info.remoteVersionName)
+                putString(KEY_PENDING_VERSION_NAME, info.remoteVersionName)
+            } else {
+                remove(KEY_PENDING_VERSION_NAME)
             }
+            putLong(KEY_PENDING_PRE_INSTALL_UPDATE_TIME_MS, preInstallUpdateMs)
         }.apply()
     }
 
@@ -891,6 +928,9 @@ class AppUpdateManager(
         private const val KEY_LAST_CHECKED_MS = "last_update_check_ms"
         private const val KEY_LAST_INSTALLED_RUN_ID = "last_installed_workflow_run_id"
         private const val KEY_LAST_INSTALLED_VERSION_NAME = "last_installed_version_name"
+        private const val KEY_PENDING_RUN_ID = "pending_install_workflow_run_id"
+        private const val KEY_PENDING_VERSION_NAME = "pending_install_version_name"
+        private const val KEY_PENDING_PRE_INSTALL_UPDATE_TIME_MS = "pending_install_pre_update_time_ms"
         private const val UPDATES_CACHE_DIR = "updates"
         private const val UPDATE_APK_FILE_NAME = "codevean-update.apk"
         private const val UPDATE_MANIFEST_FILE = "update.json"

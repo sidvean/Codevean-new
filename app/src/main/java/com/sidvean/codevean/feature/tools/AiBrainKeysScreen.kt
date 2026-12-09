@@ -75,6 +75,7 @@ fun AiBrainKeysScreen(
     onNavigateBack: () -> Unit,
     onSelectProvider: (AiProvider) -> Unit,
     onCustomBaseUrlChanged: (String) -> Unit,
+    onSaveCustomBaseUrl: () -> Unit = {},
     onModelSearchQueryChanged: (String) -> Unit,
     onRefreshModels: () -> Unit,
     onSelectModelId: (String) -> Unit,
@@ -216,6 +217,46 @@ fun AiBrainKeysScreen(
                             monospaceValue = true,
                             testTag = "ai_brain_custom_base_url_input"
                         )
+                        val isBaseUrlDirty = uiState.customBaseUrlInput.trim().trimEnd('/') !=
+                            uiState.settings.customProviderBaseUrl.trim().trimEnd('/')
+                        Spacer(modifier = Modifier.height(10.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            if (isBaseUrlDirty) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    modifier = Modifier.testTag("ai_brain_base_url_dirty_indicator")
+                                ) {
+                                    RedDotIndicator(size = 6.dp)
+                                    Text(
+                                        text = stringResource(R.string.tools_ai_base_url_unsaved),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = colors.textMuted
+                                    )
+                                }
+                            } else {
+                                Spacer(modifier = Modifier.width(1.dp))
+                            }
+                            if (isBaseUrlDirty) {
+                                PrimaryPillButton(
+                                    text = stringResource(R.string.tools_ai_save_base_url),
+                                    onClick = onSaveCustomBaseUrl,
+                                    minHeight = 40.dp,
+                                    testTag = "ai_brain_save_base_url_button"
+                                )
+                            } else {
+                                SecondaryPillButton(
+                                    text = stringResource(R.string.tools_ai_save_base_url),
+                                    onClick = onSaveCustomBaseUrl,
+                                    minHeight = 40.dp,
+                                    testTag = "ai_brain_save_base_url_button"
+                                )
+                            }
+                        }
                     }
 
                     Spacer(modifier = Modifier.height(22.dp))

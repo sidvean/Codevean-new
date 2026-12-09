@@ -50,7 +50,9 @@ data class CodeveanSettings(
     val accessoryCursorControls: Boolean = true,
     val accessoryExtraSymbols: Boolean = false,
     val firebaseSyncEnabled: Boolean = false,
-    val customRunnerUrl: String = ""
+    val customRunnerUrl: String = "",
+    val gitAuthorName: String = "",
+    val gitAuthorEmail: String = ""
 ) {
     companion object {
         const val DEFAULT_FONT_SIZE_SP = 14
@@ -90,6 +92,8 @@ class SettingsRepository(context: Context) {
         val ACCESSORY_EXTRA_SYMBOLS = booleanPreferencesKey("accessory_extra_symbols")
         val FIREBASE_SYNC_ENABLED = booleanPreferencesKey("firebase_sync_enabled")
         val CUSTOM_RUNNER_URL = stringPreferencesKey("custom_runner_url")
+        val GIT_AUTHOR_NAME = stringPreferencesKey("git_author_name")
+        val GIT_AUTHOR_EMAIL = stringPreferencesKey("git_author_email")
     }
 
     val settingsFlow: Flow<CodeveanSettings> = dataStore.data
@@ -132,7 +136,9 @@ class SettingsRepository(context: Context) {
                 accessoryCursorControls = prefs[Keys.ACCESSORY_CURSOR_CONTROLS] ?: true,
                 accessoryExtraSymbols = prefs[Keys.ACCESSORY_EXTRA_SYMBOLS] ?: false,
                 firebaseSyncEnabled = prefs[Keys.FIREBASE_SYNC_ENABLED] ?: false,
-                customRunnerUrl = prefs[Keys.CUSTOM_RUNNER_URL]?.trim()?.trimEnd('/').orEmpty()
+                customRunnerUrl = prefs[Keys.CUSTOM_RUNNER_URL]?.trim()?.trimEnd('/').orEmpty(),
+                gitAuthorName = prefs[Keys.GIT_AUTHOR_NAME]?.trim().orEmpty(),
+                gitAuthorEmail = prefs[Keys.GIT_AUTHOR_EMAIL]?.trim().orEmpty()
             )
         }
 
@@ -283,6 +289,23 @@ class SettingsRepository(context: Context) {
                 prefs.remove(Keys.CUSTOM_RUNNER_URL)
             } else {
                 prefs[Keys.CUSTOM_RUNNER_URL] = cleaned
+            }
+        }
+    }
+
+    suspend fun setGitAuthorIdentity(name: String, email: String) {
+        val cleanName = name.trim().replace("\n", " ").replace("\r", " ")
+        val cleanEmail = email.trim().replace("\n", "").replace("\r", "")
+        dataStore.edit { prefs ->
+            if (cleanName.isEmpty()) {
+                prefs.remove(Keys.GIT_AUTHOR_NAME)
+            } else {
+                prefs[Keys.GIT_AUTHOR_NAME] = cleanName
+            }
+            if (cleanEmail.isEmpty()) {
+                prefs.remove(Keys.GIT_AUTHOR_EMAIL)
+            } else {
+                prefs[Keys.GIT_AUTHOR_EMAIL] = cleanEmail
             }
         }
     }

@@ -1019,6 +1019,47 @@ class WeaveViewModel(
         }
     }
 
+    fun flushDirtyEditsSilently() {
+        val project = _uiState.value.activeProject ?: return
+        val dirtyTabs = _uiState.value.openTabs.filter { it.isDirty }
+        if (dirtyTabs.isEmpty()) return
+        dirtyTabs.forEach { tab -> autoSaveJobs.remove(tab.relativePath)?.cancel() }
+        viewModelScope.launch {
+            val savedMap = mutableMapOf<String, String>()
+            dirtyTabs.forEach { tab ->
+                runCatching {
+                    workspaceFileManager.writeFileText(
+                        projectPath = project.workspacePath,
+                        relativePath = tab.relativePath,
+                        content = tab.content
+                    )
+                }.onSuccess {
+                    savedMap[tab.relativePath] = tab.content
+                    notifyWebPreviewIfRelevant(tab.relativePath)
+                }
+            }
+            if (savedMap.isNotEmpty()) {
+                _uiState.update { state ->
+                    state.copy(
+                        openTabs = state.openTabs.map { tab ->
+                            val savedText = savedMap[tab.relativePath]
+                            if (savedText != null) {
+                                tab.copy(
+                                    savedContent = savedText,
+                                    isDirty = tab.content != savedText
+                                )
+                            } else {
+                                tab
+                            }
+                        },
+                        pendingExternalReloadPaths = state.pendingExternalReloadPaths - savedMap.keys
+                    )
+                }
+                refreshActiveFileGitDiff()
+            }
+        }
+    }
+
     // --- Search & Replace in Project ---
 
     fun openWorkspaceSearch() {

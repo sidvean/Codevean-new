@@ -2,7 +2,11 @@ package com.sidvean.codevean.feature.projects
 
 import com.sidvean.codevean.core.data.auth.AuthMode
 import com.sidvean.codevean.core.data.auth.AuthProvider
+import com.sidvean.codevean.core.data.auth.GitHubConnectionHealth
+import com.sidvean.codevean.core.data.auth.GitHubTokenSource
+import com.sidvean.codevean.core.data.remote.GitHubRepoDto
 import java.net.URI
+import java.util.Locale
 
 /**
  * Source of a Codevean workspace.
@@ -109,18 +113,37 @@ data class AccountConnectionsState(
     val authMode: AuthMode = AuthMode.Offline,
     val isSignedIn: Boolean = false,
     val primaryProvider: AuthProvider? = null,
+    val linkedProviders: Set<AuthProvider> = emptySet(),
     val displayName: String? = null,
+    val avatarUrl: String? = null,
     val accountEmail: String = "Offline local workspace",
     val isGitHubConnected: Boolean = false,
     val gitHubHandle: String = "Not connected",
+    val gitHubTokenSource: GitHubTokenSource = GitHubTokenSource.NONE,
+    val gitHubHealth: GitHubConnectionHealth = GitHubConnectionHealth.DISCONNECTED,
+    val gitHubScopes: Set<String> = emptySet(),
+    val pendingCollisionEmail: String? = null,
     val authorizedRepos: List<AuthorizedGitHubRepo> = emptyList(),
-    val firebaseSyncEnabled: Boolean = false,
     val byokKeystoreActive: Boolean = true,
     val hasStoredApiKey: Boolean = false,
+    val byokProviderSummary: String = "No API key set",
+    val gitAuthorName: String = "",
+    val gitAuthorEmail: String = "",
     val isAuthBusy: Boolean = false,
     val isFirebaseAvailable: Boolean = false,
     val authErrorMessage: String? = null
 )
+
+enum class GitHubSearchMode {
+    MY_REPOS,
+    ALL_GITHUB
+}
+
+enum class GitHubSearchSort(val apiValue: String, val label: String) {
+    STARS(apiValue = "stars", label = "★ Stars"),
+    UPDATED(apiValue = "updated", label = "Updated"),
+    BEST_MATCH(apiValue = "", label = "Best match")
+}
 
 /**
  * Active modal bottom sheet for Screens 16–18.
@@ -145,7 +168,14 @@ sealed interface ProjectsSheetState {
         val workspacePath: String = "",
         val validationError: String? = null,
         val infoMessage: String? = null,
-        val isCloning: Boolean = false
+        val isCloning: Boolean = false,
+        val searchMode: GitHubSearchMode = GitHubSearchMode.ALL_GITHUB,
+        val globalQuery: String = "",
+        val selectedLanguageFilter: String? = null,
+        val selectedSort: GitHubSearchSort = GitHubSearchSort.STARS,
+        val isSearchingGlobal: Boolean = false,
+        val globalResults: List<GitHubRepoDto> = emptyList(),
+        val globalSearchError: String? = null
     ) : ProjectsSheetState
 }
 
@@ -174,6 +204,7 @@ data class ProjectsUiState(
     val activeSheet: ProjectsSheetState = ProjectsSheetState.None,
     val pendingDeleteProject: WorkspaceProject? = null,
     val pendingExportProject: WorkspaceProject? = null,
+    val pendingOpenWorkspaceId: String? = null,
     val snackbarMessage: String? = null
 ) {
     val activeWorkspaceName: String
@@ -217,6 +248,24 @@ fun filterAuthorizedRepos(
             repo.defaultDirectoryName.contains(cleaned, ignoreCase = true) ||
             repo.defaultBranch.contains(cleaned, ignoreCase = true)
     }
+}
+
+fun formatGitHubStars(count: Int): String = when {
+    count >= 1_000_000 -> String.format(Locale.US, "%.1fm", count / 1_000_000.0).removeSuffix(".0m") + if (count % 1_000_000 < 50_000) "m" else ""
+    count >= 100_000 -> "${count / 1_000}k"
+    count >= 1_000 -> {
+        val formatted = String.format(Locale.US, "%.1f", count / 1_000.0)
+        if (formatted.endsWith(".0")) "${formatted.dropLast(2)}k" else "${formatted}k"
+    }
+    else -> count.coerceAtLeast(0).toString()
+}
+
+fun formatGitHubRepoSize(sizeKb: Int): String = when {
+    sizeKb <= 0 -> "—"
+    sizeKb >= 1_024 * 1_024 -> String.format(Locale.US, "%.1f GB", sizeKb / (1024.0 * 1024.0))
+    sizeKb >= 100 * 1_024 -> "${sizeKb / 1024} MB"
+    sizeKb >= 1_024 -> String.format(Locale.US, "%.1f MB", sizeKb / 1024.0)
+    else -> "$sizeKb KB"
 }
 
 /**

@@ -123,15 +123,14 @@ class WeaveCompletionItem(
     }
 
     override fun performCompletion(editor: CodeEditor, text: Content, line: Int, column: Int) {
-        val indentUnit = " ".repeat(tabWidth.coerceIn(2, 8))
         val lineStr = runCatching { text.getLineString(line) }.getOrDefault("")
         val leadingIndent = lineStr.takeWhile { it == ' ' || it == '\t' }
-        val expandedRaw = suggestion.insertText.replace("    ", indentUnit)
-        val expanded = if (expandedRaw.contains('\n') && leadingIndent.isNotEmpty()) {
-            expandedRaw.replace("\n", "\n$leadingIndent")
-        } else {
-            expandedRaw
-        }
+        val (finalInsertText, caretOffsetInExpanded) = WeaveCompletionProvider.expandSnippetWithCaret(
+            insertText = suggestion.insertText,
+            cursorBackOffset = suggestion.cursorBackOffset,
+            leadingIndent = leadingIndent,
+            tabWidth = tabWidth
+        )
 
         val startCol = (column - prefixLength).coerceAtLeast(0)
         val startIdx = text.getCharIndex(line, startCol)
@@ -140,10 +139,9 @@ class WeaveCompletionItem(
             text.delete(startIdx, endIdx)
         }
         val insertPos = text.indexer.getCharPosition(startIdx)
-        text.insert(insertPos.line, insertPos.column, expanded)
+        text.insert(insertPos.line, insertPos.column, finalInsertText)
 
-        val targetIndex = (startIdx + expanded.length - suggestion.cursorBackOffset)
-            .coerceIn(startIdx, text.length)
+        val targetIndex = (startIdx + caretOffsetInExpanded).coerceIn(startIdx, text.length)
         val finalPos = text.indexer.getCharPosition(targetIndex)
         editor.setSelection(finalPos.line, finalPos.column)
     }
@@ -154,6 +152,15 @@ class WeaveCompletionItem(
  * with compact monospace kind badges (`fn`, `kw`, `var`, `snip`).
  */
 class WeaveCompletionAdapter : EditorCompletionAdapter() {
+
+    private var cachedMonoTypeface: Typeface? = null
+
+    private fun resolveMonoTypeface(ctx: Context): Typeface {
+        cachedMonoTypeface?.let { return it }
+        val loaded = ResourcesCompat.getFont(ctx, R.font.roboto_mono) ?: Typeface.MONOSPACE
+        cachedMonoTypeface = loaded
+        return loaded
+    }
 
     override fun getItemHeight(): Int {
         val density = context.resources.displayMetrics.density
@@ -168,7 +175,6 @@ class WeaveCompletionAdapter : EditorCompletionAdapter() {
     ): View {
         val ctx = context
         val density = ctx.resources.displayMetrics.density
-        val monoTypeface = ResourcesCompat.getFont(ctx, R.font.roboto_mono) ?: Typeface.MONOSPACE
 
         val holder: RowViewHolder
         val rowView: LinearLayout
@@ -176,6 +182,7 @@ class WeaveCompletionAdapter : EditorCompletionAdapter() {
             rowView = convertView
             holder = convertView.tag as RowViewHolder
         } else {
+            val monoTypeface = resolveMonoTypeface(ctx)
             rowView = LinearLayout(ctx).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
@@ -191,6 +198,12 @@ class WeaveCompletionAdapter : EditorCompletionAdapter() {
                 )
             }
 
+            val badgeDrawable = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = 4f * density
+                setStroke((1 * density).toInt().coerceAtLeast(1), BADGE_BORDER_COLOR)
+            }
+
             val badgeView = TextView(ctx).apply {
                 typeface = monoTypeface
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f)
@@ -203,6 +216,7 @@ class WeaveCompletionAdapter : EditorCompletionAdapter() {
                     (6 * density).toInt(),
                     (2 * density).toInt()
                 )
+                background = badgeDrawable
             }
 
             val textContainer = LinearLayout(ctx).apply {
@@ -236,7 +250,7 @@ class WeaveCompletionAdapter : EditorCompletionAdapter() {
             rowView.addView(badgeView)
             rowView.addView(textContainer)
 
-            holder = RowViewHolder(badgeView, labelView, descView)
+            holder = RowViewHolder(badgeView, badgeDrawable, labelView, descView)
             rowView.tag = holder
         }
 
@@ -256,13 +270,7 @@ class WeaveCompletionAdapter : EditorCompletionAdapter() {
         val bgColor = if (isCurrentCursorPosition) SELECTED_ROW_BG else POPUP_ROW_BG
         rowView.setBackgroundColor(bgColor)
 
-        val badgeDrawable = GradientDrawable().apply {
-            shape = GradientDrawable.RECTANGLE
-            cornerRadius = 4f * density
-            setColor(weaveKind.badgeBgColor)
-            setStroke((1 * density).toInt().coerceAtLeast(1), BADGE_BORDER_COLOR)
-        }
-        holder.badgeView.background = badgeDrawable
+        holder.badgeDrawable.setColor(weaveKind.badgeBgColor)
         holder.badgeView.text = weaveKind.badge
         holder.badgeView.setTextColor(weaveKind.badgeTextColor)
 
@@ -283,6 +291,7 @@ class WeaveCompletionAdapter : EditorCompletionAdapter() {
 
     private data class RowViewHolder(
         val badgeView: TextView,
+        val badgeDrawable: GradientDrawable,
         val labelView: TextView,
         val descView: TextView
     )
@@ -303,11 +312,43 @@ class WeaveCompletionAdapter : EditorCompletionAdapter() {
  */
 object WeaveCompletionProvider {
 
+    const val CARET_MARKER: String = "\u0000"
+
     private const val MAX_RESULTS = 40
     private const val MAX_BUFFER_SCAN_CHARS = 120_000
     private const val MAX_AI_PREFIX_CHARS = 1_800
     private const val MAX_AI_SUFFIX_CHARS = 450
     private const val MAX_GHOST_LINES = 6
+
+    /**
+     * Expands 4-space snippet indentation to [tabWidth] spaces, applies [leadingIndent] to
+     * subsequent lines, and returns the final insertion text plus the exact 0-based caret offset
+     * within that expanded text.
+     */
+    internal fun expandSnippetWithCaret(
+        insertText: String,
+        cursorBackOffset: Int,
+        leadingIndent: String,
+        tabWidth: Int
+    ): Pair<String, Int> {
+        val indentUnit = " ".repeat(tabWidth.coerceIn(2, 8))
+        val markedRaw = if (insertText.contains(CARET_MARKER)) {
+            insertText
+        } else {
+            val rawCaretIdx = (insertText.length - cursorBackOffset).coerceIn(0, insertText.length)
+            insertText.substring(0, rawCaretIdx) + CARET_MARKER + insertText.substring(rawCaretIdx)
+        }
+        val expandedIndent = markedRaw.replace("    ", indentUnit)
+        val expandedWithMarker = if (expandedIndent.contains('\n') && leadingIndent.isNotEmpty()) {
+            expandedIndent.replace("\n", "\n$leadingIndent")
+        } else {
+            expandedIndent
+        }
+        val markerIdx = expandedWithMarker.indexOf(CARET_MARKER)
+        val finalText = expandedWithMarker.replace(CARET_MARKER, "")
+        val caretOffset = if (markerIdx >= 0) markerIdx.coerceIn(0, finalText.length) else finalText.length
+        return finalText to caretOffset
+    }
     private const val MAX_GHOST_CHARS = 420
 
     private val IDENTIFIER_TOKEN_REGEX = Regex("\\b[A-Za-z_][A-Za-z0-9_]{1,63}\\b")
@@ -818,13 +859,13 @@ object WeaveCompletionProvider {
         // Snippets
         snip("printf", "printf(\"%s\\n\", );", "stdio formatted output", back = 2),
         snip("scanf", "scanf(\"%d\", &);", "stdio formatted input", back = 2),
-        snip("for", "for (int i = 0; i < n; i++) {\n    \n}", "for loop", back = 2),
-        snip("while", "while () {\n    \n}", "while loop", back = 10),
-        snip("if", "if () {\n    \n}", "if branch", back = 10),
-        snip("struct", "struct Name {\n    \n};", "struct declaration", back = 3),
-        snip("main", "int main(void) {\n    \n    return 0;\n}", "C entry point", back = 19),
+        snip("for", "for (int i = 0; i < n; i++) {\n    ${CARET_MARKER}\n}", "for loop"),
+        snip("while", "while (${CARET_MARKER}) {\n    \n}", "while loop"),
+        snip("if", "if (${CARET_MARKER}) {\n    \n}", "if branch"),
+        snip("struct", "struct Name {\n    ${CARET_MARKER}\n};", "struct declaration"),
+        snip("main", "int main(void) {\n    ${CARET_MARKER}\n    return 0;\n}", "C entry point"),
         snip("include", "#include <stdio.h>", "preprocessor include"),
-        snip("switch", "switch () {\n    case 0:\n        break;\n    default:\n        break;\n}", "switch block", back = 66),
+        snip("switch", "switch (${CARET_MARKER}) {\n    case 0:\n        break;\n    default:\n        break;\n}", "switch block"),
         // Standard library functions
         fn("fprintf()", "fprintf(stderr, \"%s\\n\", );", "stdio", back = 2),
         fn("snprintf()", "snprintf(buf, sizeof(buf), \"%s\", );", "stdio", back = 2),
@@ -856,8 +897,8 @@ object WeaveCompletionProvider {
         snip("for", "for item in items:\n    ", "for loop"),
         snip("while", "while condition:\n    ", "while loop"),
         snip("if", "if condition:\n    ", "if block"),
-        snip("try", "try:\n    \nexcept Exception as e:\n    ", "try / except", back = 27),
-        snip("with", "with open(\"\", \"r\") as f:\n    ", "context manager", back = 19),
+        snip("try", "try:\n    ${CARET_MARKER}\nexcept Exception as e:\n    ", "try / except"),
+        snip("with", "with open(\"${CARET_MARKER}\", \"r\") as f:\n    ", "context manager"),
         // Builtin functions
         fn("print()", "print()", "builtin", back = 1),
         fn("len()", "len()", "builtin", back = 1),
@@ -881,20 +922,20 @@ object WeaveCompletionProvider {
     )
 
     private val KOTLIN_BUILTINS: List<WeaveSuggestion> = listOf(
-        snip("fun", "fun name() {\n    \n}", "function", back = 2),
-        snip("main", "fun main() {\n    \n}", "entry point", back = 2),
+        snip("fun", "fun name() {\n    ${CARET_MARKER}\n}", "function"),
+        snip("main", "fun main() {\n    ${CARET_MARKER}\n}", "entry point"),
         snip("data class", "data class Name(\n    val id: String\n)", "data class"),
         snip("when", "when (value) {\n    else -> Unit\n}", "when expression"),
-        snip("for", "for (item in items) {\n    \n}", "for loop", back = 2),
-        snip("if", "if () {\n    \n}", "if branch", back = 10),
-        snip("try", "try {\n    \n} catch (e: Exception) {\n    \n}", "try / catch", back = 30),
+        snip("for", "for (item in items) {\n    ${CARET_MARKER}\n}", "for loop"),
+        snip("if", "if (${CARET_MARKER}) {\n    \n}", "if branch"),
+        snip("try", "try {\n    ${CARET_MARKER}\n} catch (e: Exception) {\n    \n}", "try / catch"),
         fn("println()", "println()", "stdlib", back = 1),
         fn("listOf()", "listOf()", "stdlib", back = 1),
         fn("mutableListOf()", "mutableListOf()", "stdlib", back = 1),
         fn("mapOf()", "mapOf()", "stdlib", back = 1),
         fn("runCatching", "runCatching {  }", "stdlib", back = 2),
         fn("remember", "remember {  }", "Compose", back = 2),
-        fn("LaunchedEffect", "LaunchedEffect(Unit) {\n    \n}", "Compose", back = 2),
+        fn("LaunchedEffect", "LaunchedEffect(Unit) {\n    ${CARET_MARKER}\n}", "Compose"),
         kw("val"), kw("var"), kw("class"), kw("interface"), kw("object"), kw("sealed"),
         kw("enum"), kw("companion"), kw("override"), kw("private"), kw("internal"),
         kw("public"), kw("protected"), kw("suspend"), kw("inline"), kw("return"),
@@ -905,16 +946,16 @@ object WeaveCompletionProvider {
     )
 
     private val JS_BUILTINS: List<WeaveSuggestion> = listOf(
-        snip("function", "function name() {\n    \n}", "function", back = 2),
-        snip("async", "async function name() {\n    \n}", "async function", back = 2),
-        snip("for", "for (const item of items) {\n    \n}", "for..of loop", back = 2),
-        snip("if", "if () {\n    \n}", "if branch", back = 10),
+        snip("function", "function name() {\n    ${CARET_MARKER}\n}", "function"),
+        snip("async", "async function name() {\n    ${CARET_MARKER}\n}", "async function"),
+        snip("for", "for (const item of items) {\n    ${CARET_MARKER}\n}", "for..of loop"),
+        snip("if", "if (${CARET_MARKER}) {\n    \n}", "if branch"),
         snip("class", "class Name {\n    constructor() {\n        \n    }\n}", "ES class"),
-        snip("try", "try {\n    \n} catch (err) {\n    \n}", "try / catch", back = 25),
+        snip("try", "try {\n    ${CARET_MARKER}\n} catch (err) {\n    \n}", "try / catch"),
         snip("import", "import {  } from '';", "ES import", back = 11),
         fn("console.log()", "console.log()", "console", back = 1),
         fn("fetch()", "fetch('')", "Fetch API", back = 2),
-        fn("setTimeout()", "setTimeout(() => {\n    \n}, 1000);", "Timer", back = 11),
+        fn("setTimeout()", "setTimeout(() => {\n    ${CARET_MARKER}\n}, 1000);", "Timer"),
         fn("JSON.stringify()", "JSON.stringify()", "JSON", back = 1),
         fn("JSON.parse()", "JSON.parse()", "JSON", back = 1),
         fn("document.querySelector()", "document.querySelector('')", "DOM", back = 2),
@@ -927,12 +968,12 @@ object WeaveCompletionProvider {
     )
 
     private val HTML_BUILTINS: List<WeaveSuggestion> = listOf(
-        snip("html5", "<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n    <meta charset=\"UTF-8\">\n    <title>Document</title>\n</head>\n<body>\n    \n</body>\n</html>", "HTML5 boilerplate", back = 16),
+        snip("html5", "<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n    <meta charset=\"UTF-8\">\n    <title>Document</title>\n</head>\n<body>\n    ${CARET_MARKER}\n</body>\n</html>", "HTML5 boilerplate"),
         snip("div", "<div></div>", "container tag", back = 6),
         snip("button", "<button type=\"button\"></button>", "button tag", back = 9),
         snip("section", "<section></section>", "section tag", back = 10),
         snip("script", "<script src=\"\"></script>", "script tag", back = 11),
-        snip("style", "<style>\n    \n</style>", "style block", back = 9),
+        snip("style", "<style>\n    ${CARET_MARKER}\n</style>", "style block"),
         snip("link", "<link rel=\"stylesheet\" href=\"\">", "stylesheet link", back = 2),
         snip("a", "<a href=\"\"></a>", "anchor tag", back = 6),
         snip("img", "<img src=\"\" alt=\"\">", "image tag", back = 9),

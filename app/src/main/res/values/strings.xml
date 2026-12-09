@@ -4,8 +4,12 @@
     <!-- Bottom Navigation -->
     <string name="nav_projects">Projects</string>
     <string name="nav_weave">Weave</string>
+    <string name="nav_code">Code</string>
     <string name="nav_core">Core</string>
+    <string name="nav_github">GitHub</string>
     <string name="nav_tools">Tools</string>
+    <string name="workspace_back_to_projects">Projects</string>
+    <string name="workspace_back_to_projects_cd">Back to Projects</string>
 
     <!-- Projects Screen -->
     <string name="projects_brand">Codevean</string>
@@ -27,6 +31,20 @@
     <string name="projects_error_title">Could not load workspaces</string>
     <string name="projects_error_retry">Retry</string>
     <string name="projects_loading_label">Indexing local workspaces…</string>
+    <string name="projects_hero_continue_eyebrow">CONTINUE CODING</string>
+    <string name="projects_hero_open_code">Open in Code</string>
+    <string name="projects_hero_ask_core">Ask Core</string>
+    <string name="projects_hero_local_workspace">Local workspace</string>
+    <string name="projects_start_hero_eyebrow">START A PROJECT</string>
+    <string name="projects_start_hero_title">Create your first workspace</string>
+    <string name="projects_start_hero_subtitle">Pick a template to spin up an offline-ready workspace on this device, or clone any repo from GitHub.</string>
+    <string name="projects_action_new_caption">Kotlin, Python, C, Web</string>
+    <string name="projects_action_clone_github">Clone / Search GitHub</string>
+    <string name="projects_action_clone_caption">My repos &amp; public search</string>
+    <string name="projects_action_import_zip">Import .zip</string>
+    <string name="projects_action_import_caption">Open an exported archive</string>
+    <string name="projects_badge_local">LOCAL</string>
+    <string name="projects_badge_github">GITHUB</string>
 
     <!-- Account & Connections Sheet -->
     <string name="sheet_close_cd">Close sheet</string>
@@ -43,21 +61,40 @@
     <string name="account_connect_github_account">Connect GitHub account</string>
     <string name="account_paste_pat_fallback">or paste Personal Access Token</string>
     <string name="account_github_connected_badge">Connected</string>
+    <string name="account_github_connected_oauth_badge">CONNECTED · OAuth</string>
+    <string name="account_github_connected_pat_badge">CONNECTED · PAT</string>
+    <string name="account_github_expired_badge">EXPIRED</string>
+    <string name="account_github_offline_badge">OFFLINE</string>
+    <string name="account_github_reconnect">Reconnect</string>
+    <string name="account_github_expired_subtitle">Token expired or revoked. Reconnect to resume GitHub sync &amp; Actions.</string>
+    <string name="account_github_offline_subtitle">Offline — saved GitHub token will verify when reconnected.</string>
     <string name="account_github_ready_subtitle">Repos, Actions &amp; Codespaces ready</string>
     <string name="account_github_not_linked_subtitle">Link GitHub to clone private repos, run Actions &amp; open Codespaces.</string>
+    <string name="account_github_missing_scopes">Missing token scope(s): %1$s — private repos or Actions triggers may fail.</string>
+    <string name="account_continue_google_to_link">Continue with Google to link</string>
+    <string name="account_provider_google">Google</string>
+    <string name="account_provider_github">GitHub</string>
     <string name="account_manage_github">Manage</string>
     <string name="account_sign_in">Sign in</string>
     <string name="account_sign_out">Sign out</string>
+    <string name="account_sign_out_dialog_title">Sign out of Codevean?</string>
+    <string name="account_sign_out_dialog_body">Your local workspaces and BYOK AI keys stay safely on this device.</string>
+    <string name="account_sign_out_clear_pat">Also remove saved GitHub PAT</string>
+    <string name="account_sign_out_cancel">Cancel</string>
     <string name="account_section_connections">CONNECTIONS</string>
     <string name="account_disconnect">Disconnect</string>
     <string name="account_connect">Connect</string>
-    <string name="account_firebase_sync">Google / Firebase sync</string>
-    <string name="account_firebase_sync_subtitle">Coming soon — projects and settings stay on device</string>
-    <string name="account_firebase_sync_coming_soon">Coming soon</string>
+    <string name="account_git_identity_title">Git commit identity</string>
+    <string name="account_git_identity_placeholder">Tap to set commit name &amp; email</string>
+    <string name="account_git_identity_dialog_title">Git commit identity</string>
+    <string name="account_git_identity_name_label">Author name</string>
+    <string name="account_git_identity_email_label">Author email</string>
+    <string name="account_git_identity_save">Save</string>
     <string name="account_section_local_security">LOCAL SECURITY</string>
-    <string name="account_byok_title">BYOK API keys</string>
+    <string name="account_byok_title">AI Brain &amp; BYOK keys</string>
     <string name="account_byok_subtitle">Stored locally in Android Keystore (encrypted)</string>
     <string name="account_app_settings">App settings</string>
+    <string name="account_app_settings_subtitle">Theme, editor, keyboard bar &amp; app updates</string>
 
     <!-- Create Project Sheet -->
     <string name="create_sheet_title">Create a project</string>
@@ -100,6 +137,17 @@
     <string name="clone_cta_validate">Validate &amp; clone</string>
     <string name="clone_cta_cloning">Cloning…</string>
     <string name="clone_public_or_pat_hint">Public repos work directly · Add GitHub PAT in Tools for private repos</string>
+    <string name="clone_mode_my_repos">My repos</string>
+    <string name="clone_mode_all_github">All GitHub</string>
+    <string name="clone_my_repos_empty_hint">Sign in with GitHub or add a PAT in Tools to browse your repositories, or switch to All GitHub.</string>
+    <string name="clone_global_search_placeholder">Search all GitHub repositories…</string>
+    <string name="clone_global_search_clear_cd">Clear GitHub search</string>
+    <string name="clone_global_search_min_chars">Type at least 2 characters to search GitHub</string>
+    <string name="clone_global_search_loading">Searching GitHub…</string>
+    <string name="clone_global_search_empty">No repositories matched</string>
+    <string name="clone_global_search_retry">Retry</string>
+    <string name="clone_global_filter_all">All</string>
+    <string name="clone_global_quick_clone_cd">Clone %1$s</string>
     <string name="create_cta_creating">Creating…</string>
 
     <!-- Batch 2: Weave IDE -->
@@ -109,6 +157,17 @@
     <string name="weave_save_cd">Save file</string>
     <string name="weave_enter_fullscreen_cd">Hide navigation island</string>
     <string name="weave_exit_fullscreen_cd">Show navigation island</string>
+    <string name="core_enter_fullscreen_cd">Hide navigation island</string>
+    <string name="core_exit_fullscreen_cd">Show navigation island</string>
+    <string name="github_tab_action_issues">Issues</string>
+    <string name="github_tab_action_run_build">Run / Build</string>
+    <string name="github_tab_action_codespaces">Codespaces</string>
+    <string name="github_tab_local_card_eyebrow">LOCAL WORKSPACE</string>
+    <string name="github_tab_local_card_title">Publish or link to GitHub</string>
+    <string name="github_tab_local_card_subtitle">Push this local workspace to a new GitHub repo or link an existing repository to unlock Actions builds, PRs, and Codespaces.</string>
+    <string name="github_tab_local_create_repo">+ Create Repo</string>
+    <string name="github_tab_local_link_repo">Link Existing Repo</string>
+    <string name="github_tab_local_run_build">Run / Local Build</string>
     <string name="weave_close_tab_cd">Close tab</string>
     <string name="weave_no_file_open">No file open</string>
     <string name="weave_browse_files">Browse files</string>
@@ -336,6 +395,8 @@
     <string name="tools_ai_provider_label">AI PROVIDER</string>
     <string name="tools_ai_base_url_label">OPENAI-COMPATIBLE BASE URL</string>
     <string name="tools_ai_base_url_placeholder">https://api.deepseek.com/v1</string>
+    <string name="tools_ai_save_base_url">Save URL</string>
+    <string name="tools_ai_base_url_unsaved">Unsaved URL</string>
     <string name="tools_ai_search_models_placeholder">Filter models (e.g. claude, gpt, deepseek)…</string>
     <string name="tools_ai_custom_model_label">CUSTOM MODEL ID</string>
     <string name="tools_ai_custom_model_placeholder">e.g. gemini-2.5-pro-preview</string>
@@ -497,7 +558,6 @@
     <string name="weave_search_project_cd">Search in project</string>
     <string name="weave_format_file_cd">Format file</string>
     <string name="weave_fix_with_core">Fix with Core</string>
-    <string name="projects_action_import_zip">Import .zip</string>
     <string name="workspace_action_rename">Rename</string>
     <string name="workspace_action_duplicate">Duplicate</string>
     <string name="workspace_rename_dialog_title">Rename workspace</string>

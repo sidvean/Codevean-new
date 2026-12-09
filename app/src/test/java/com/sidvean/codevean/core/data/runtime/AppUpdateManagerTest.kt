@@ -321,6 +321,7 @@ class AppUpdateManagerTest {
 
         try {
             var installedFile: File? = null
+            val simulatedInstallTimeMs = AtomicLong(1_700_000_000_000L)
             val manager = AppUpdateManager(
                 context = context,
                 okHttpClient = OkHttpClient(),
@@ -334,7 +335,8 @@ class AppUpdateManagerTest {
                     ApkInstallResult.LaunchedInstaller
                 },
                 tokenProvider = { "ghp_WorkflowArtifactUpdateToken123456" },
-                nightlyBaseUrl = baseUrl
+                nightlyBaseUrl = baseUrl,
+                installedPackageUpdateTimeMsProvider = { simulatedInstallTimeMs.get() }
             )
 
             manager.checkForUpdate(force = true)
@@ -347,6 +349,23 @@ class AppUpdateManagerTest {
             val ready = manager.uiState.value as UpdateUiState.ReadyToInstall
             assertEquals(innerApkBytes.size.toLong(), ready.apkFile.length())
             assertEquals(ready.apkFile, installedFile)
+
+            // If user cancels the OS package installer, lastUpdateTime has NOT advanced:
+            // re-checking for updates must STILL offer the update (not suppress it permanently).
+            manager.checkForUpdate(force = true)
+            assertTrue(
+                "Cancelled OS install must keep update available",
+                manager.uiState.value is UpdateUiState.UpdateAvailable
+            )
+
+            // Once the OS actually installs the APK, PackageInfo.lastUpdateTime advances:
+            // re-checking promotes the pending marker and reports UpToDate.
+            simulatedInstallTimeMs.set(1_700_000_060_000L)
+            manager.checkForUpdate(force = true)
+            assertTrue(
+                "Completed OS install must promote pending marker and report UpToDate",
+                manager.uiState.value is UpdateUiState.UpToDate
+            )
         } finally {
             runCatching { server.close() }
             serverThread.join(1000)

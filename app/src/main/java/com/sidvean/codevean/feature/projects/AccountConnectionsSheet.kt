@@ -1,8 +1,11 @@
 package com.sidvean.codevean.feature.projects
 
+import android.graphics.BitmapFactory
+import android.util.LruCache
 import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -13,6 +16,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
@@ -26,11 +30,14 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.outlined.AccountCircle
-import androidx.compose.material.icons.outlined.Cloud
+import androidx.compose.material.icons.outlined.Badge
 import androidx.compose.material.icons.outlined.Shield
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CheckboxDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -38,17 +45,25 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.Switch
-import androidx.compose.material3.SwitchDefaults
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -60,6 +75,8 @@ import androidx.compose.ui.unit.sp
 import com.sidvean.codevean.R
 import com.sidvean.codevean.core.data.auth.AuthMode
 import com.sidvean.codevean.core.data.auth.AuthProvider
+import com.sidvean.codevean.core.data.auth.GitHubConnectionHealth
+import com.sidvean.codevean.core.data.auth.GitHubTokenSource
 import com.sidvean.codevean.core.designsystem.CodeveanIcons
 import com.sidvean.codevean.core.designsystem.CodeveanSectionLabel
 import com.sidvean.codevean.core.designsystem.HairlineDivider
@@ -69,12 +86,152 @@ import com.sidvean.codevean.core.designsystem.RedDotIndicator
 import com.sidvean.codevean.core.designsystem.RobotoMonoFontFamily
 import com.sidvean.codevean.core.designsystem.SecondaryPillButton
 import com.sidvean.codevean.core.designsystem.codeveanQuickSpring
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import java.io.ByteArrayOutputStream
+import java.net.HttpURLConnection
+import java.net.InetAddress
+import java.net.URI
+import java.net.URL
+import java.util.Locale
+
+private const val MAX_AVATAR_BYTES = 2 * 1024 * 1024
+private const val AVATAR_CONNECT_TIMEOUT_MS = 5_000
+private const val AVATAR_READ_TIMEOUT_MS = 5_000
+private const val MAX_AVATAR_REDIRECTS = 2
+
+private object RemoteAvatarCache {
+    private val cache = LruCache<String, ImageBitmap>(24)
+
+    fun get(url: String): ImageBitmap? = synchronized(cache) { cache.get(url) }
+
+    fun put(url: String, bitmap: ImageBitmap) {
+        synchronized(cache) { cache.put(url, bitmap) }
+    }
+}
+
+private fun isSafeAvatarHttpsUrl(rawUrl: String): Boolean {
+    val trimmed = rawUrl.trim()
+    if (trimmed.isEmpty()) return false
+    val uri = runCatching { URI(trimmed) }.getOrNull() ?: return false
+    if (!uri.scheme.equals("https", ignoreCase = true)) return false
+    val host = uri.host?.trim()?.lowercase(Locale.US).orEmpty()
+    if (host.isEmpty() || host == "localhost" || host.endsWith(".local")) return false
+    val resolved = runCatching { InetAddress.getAllByName(host) }.getOrNull() ?: return false
+    if (resolved.isEmpty()) return false
+    return resolved.none { addr ->
+        addr.isAnyLocalAddress ||
+            addr.isLoopbackAddress ||
+            addr.isLinkLocalAddress ||
+            addr.isSiteLocalAddress ||
+            addr.isMulticastAddress
+    }
+}
+
+private suspend fun loadAvatarBitmap(url: String): ImageBitmap? = withContext(Dispatchers.IO) {
+    val normalized = url.trim()
+    RemoteAvatarCache.get(normalized)?.let { return@withContext it }
+
+    var currentUrl = normalized
+    var redirects = 0
+    while (redirects <= MAX_AVATAR_REDIRECTS) {
+        if (!isSafeAvatarHttpsUrl(currentUrl)) return@withContext null
+        val connection = (runCatching { URL(currentUrl).openConnection() as? HttpURLConnection }.getOrNull())
+            ?: return@withContext null
+        try {
+            connection.instanceFollowRedirects = false
+            connection.connectTimeout = AVATAR_CONNECT_TIMEOUT_MS
+            connection.readTimeout = AVATAR_READ_TIMEOUT_MS
+            connection.requestMethod = "GET"
+            connection.setRequestProperty("Accept", "image/*")
+
+            val status = connection.responseCode
+            if (status in 300..399) {
+                val location = connection.getHeaderField("Location")?.trim().orEmpty()
+                if (location.isEmpty()) return@withContext null
+                currentUrl = runCatching { URI(currentUrl).resolve(location).toString() }.getOrNull()
+                    ?: return@withContext null
+                redirects++
+                continue
+            }
+            if (status !in 200..299) return@withContext null
+
+            val declaredLength = connection.contentLengthLong
+            if (declaredLength > MAX_AVATAR_BYTES) return@withContext null
+
+            val bytes = connection.inputStream.use { input ->
+                val out = ByteArrayOutputStream()
+                val buffer = ByteArray(8192)
+                var total = 0
+                while (true) {
+                    val read = input.read(buffer)
+                    if (read < 0) break
+                    total += read
+                    if (total > MAX_AVATAR_BYTES) return@withContext null
+                    out.write(buffer, 0, read)
+                }
+                out.toByteArray()
+            }
+            val decoded = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
+                ?: return@withContext null
+            RemoteAvatarCache.put(normalized, decoded)
+            return@withContext decoded
+        } catch (_: Throwable) {
+            return@withContext null
+        } finally {
+            connection.disconnect()
+        }
+    }
+    null
+}
+
+/**
+ * Lightweight cached HTTPS circular avatar with automatic monogram fallback.
+ * Reused by both [AccountConnectionsSheet] and [ProjectsTopBar].
+ */
+@Composable
+internal fun RemoteAvatarImage(
+    avatarUrl: String?,
+    fallbackLabel: String,
+    modifier: Modifier = Modifier,
+    contentDescription: String? = null
+) {
+    val cleanUrl = avatarUrl?.trim()?.takeIf { it.isNotEmpty() }
+    var loadedBitmap by remember(cleanUrl) {
+        mutableStateOf(cleanUrl?.let { RemoteAvatarCache.get(it) })
+    }
+
+    LaunchedEffect(cleanUrl) {
+        if (cleanUrl != null && loadedBitmap == null) {
+            loadedBitmap = loadAvatarBitmap(cleanUrl)
+        }
+    }
+
+    val bitmap = loadedBitmap
+    if (bitmap != null) {
+        val colors = LocalCodeveanColors.current
+        Image(
+            bitmap = bitmap,
+            contentDescription = contentDescription,
+            contentScale = ContentScale.Crop,
+            modifier = modifier
+                .clip(CircleShape)
+                .border(1.dp, colors.hairline, CircleShape)
+        )
+    } else {
+        ProfileMonogramAvatar(
+            label = fallbackLabel,
+            modifier = modifier
+        )
+    }
+}
 
 /**
  * Screen 16 — Account & connections modal bottom sheet.
  * Full-width Carbon surface without bottom navigation.
- * Supports Offline-first default, Sign in with GitHub (auto-connecting GitHub API),
- * Sign in with Google (with optional Link GitHub or PAT fallback), and clean Sign out.
+ * Supports Offline-first default, Sign in with GitHub, Sign in with Google,
+ * independent GitHub PAT/OAuth connection health & scopes, Git commit identity,
+ * actionable BYOK API keys, and safe sign-out confirmation.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -85,13 +242,33 @@ fun AccountConnectionsSheet(
     onContinueWithGoogle: () -> Unit,
     onLinkGitHubAccount: () -> Unit,
     onOpenGitHubPatFallback: () -> Unit,
-    onSignOut: () -> Unit,
-    onToggleFirebaseSync: (Boolean) -> Unit,
+    onSignOut: (clearManualPat: Boolean) -> Unit,
+    onOpenByokKeys: () -> Unit,
+    onSaveGitAuthorIdentity: (name: String, email: String) -> Unit,
     onOpenAppSettings: () -> Unit
 ) {
     val colors = LocalCodeveanColors.current
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val signedInMode = accountState.authMode as? AuthMode.SignedIn
+
+    var showSignOutDialog by remember { mutableStateOf(false) }
+    var clearPatOnSignOut by remember { mutableStateOf(false) }
+
+    var showGitIdentityDialog by remember { mutableStateOf(false) }
+    val defaultAuthorName = accountState.gitAuthorName.ifBlank {
+        signedInMode?.displayName
+            ?: accountState.gitHubHandle.takeIf { it.startsWith("@") }?.removePrefix("@")
+            ?: ""
+    }
+    val defaultAuthorEmail = accountState.gitAuthorEmail.ifBlank {
+        signedInMode?.email.orEmpty()
+    }
+    var draftAuthorName by remember(defaultAuthorName, showGitIdentityDialog) {
+        mutableStateOf(defaultAuthorName)
+    }
+    var draftAuthorEmail by remember(defaultAuthorEmail, showGitIdentityDialog) {
+        mutableStateOf(defaultAuthorEmail)
+    }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -159,11 +336,14 @@ fun AccountConnectionsSheet(
                     signedIn = signedInMode,
                     gitHubHandle = accountState.gitHubHandle,
                     isBusy = accountState.isAuthBusy,
-                    onSignOut = onSignOut
+                    onSignOutClick = {
+                        clearPatOnSignOut = false
+                        showSignOutDialog = true
+                    }
                 )
             }
 
-            // Inline error callout (collision, missing Firebase config, SHA-1/OAuth diagnostic, offline error)
+            // Inline error callout with smart one-tap Google collision recovery CTA
             if (!accountState.authErrorMessage.isNullOrBlank()) {
                 Spacer(modifier = Modifier.height(12.dp))
                 Column(
@@ -187,6 +367,18 @@ fun AccountConnectionsSheet(
                             color = colors.textPrimary
                         )
                     }
+                    if (accountState.pendingCollisionEmail != null) {
+                        Spacer(modifier = Modifier.height(10.dp))
+                        PrimaryPillButton(
+                            text = stringResource(R.string.account_continue_google_to_link),
+                            onClick = onContinueWithGoogle,
+                            leadingIcon = Icons.Outlined.AccountCircle,
+                            enabled = !accountState.isAuthBusy,
+                            minHeight = 44.dp,
+                            modifier = Modifier.fillMaxWidth(),
+                            testTag = "account_collision_google_link_button"
+                        )
+                    }
                 }
             }
 
@@ -198,81 +390,70 @@ fun AccountConnectionsSheet(
             CodeveanSectionLabel(text = stringResource(R.string.account_section_connections))
             Spacer(modifier = Modifier.height(12.dp))
 
-            // GitHub connection panel (adapts cleanly for Offline, GitHub Signed-In, Google Signed-In)
+            // GitHub connection panel (status badge, scopes check, expired reconnect, PAT fallback)
             GitHubConnectionPanel(
                 accountState = accountState,
                 signedInMode = signedInMode,
+                onContinueWithGitHub = onContinueWithGitHub,
                 onLinkGitHubAccount = onLinkGitHubAccount,
                 onOpenGitHubPatFallback = onOpenGitHubPatFallback
             )
 
-            Spacer(modifier = Modifier.height(12.dp))
+            Spacer(modifier = Modifier.height(10.dp))
             HairlineDivider()
 
-            // Google / Firebase sync row (disabled until Firestore sync is active)
+            // Git commit identity row (read-only summary + editable dialog for local/remote commits)
+            val resolvedIdentitySummary = remember(defaultAuthorName, defaultAuthorEmail) {
+                when {
+                    defaultAuthorName.isNotBlank() && defaultAuthorEmail.isNotBlank() ->
+                        "$defaultAuthorName <$defaultAuthorEmail>"
+                    defaultAuthorName.isNotBlank() -> defaultAuthorName
+                    defaultAuthorEmail.isNotBlank() -> defaultAuthorEmail
+                    else -> ""
+                }
+            }
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(vertical = 14.dp),
+                    .defaultMinSize(minHeight = 56.dp)
+                    .clickable(
+                        role = Role.Button,
+                        onClick = { showGitIdentityDialog = true }
+                    )
+                    .padding(vertical = 12.dp)
+                    .testTag("account_git_identity_row"),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Icon(
-                    imageVector = Icons.Outlined.Cloud,
+                    imageVector = Icons.Outlined.Badge,
                     contentDescription = null,
                     tint = colors.textMuted,
                     modifier = Modifier.size(20.dp)
                 )
                 Spacer(modifier = Modifier.width(14.dp))
                 Column(modifier = Modifier.weight(1f)) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Text(
-                            text = stringResource(R.string.account_firebase_sync),
-                            style = MaterialTheme.typography.titleMedium,
-                            color = colors.textMuted
-                        )
-                        Box(
-                            modifier = Modifier
-                                .clip(CircleShape)
-                                .background(colors.surfaceElevated)
-                                .border(1.dp, colors.hairline, CircleShape)
-                                .padding(horizontal = 8.dp, vertical = 2.dp)
-                                .testTag("account_firebase_sync_coming_soon_badge")
-                        ) {
-                            Text(
-                                text = stringResource(R.string.account_firebase_sync_coming_soon),
-                                style = MaterialTheme.typography.labelSmall.copy(
-                                    fontFamily = RobotoMonoFontFamily,
-                                    fontSize = 10.sp,
-                                    fontWeight = FontWeight.Medium
-                                ),
-                                color = colors.textMuted
-                            )
-                        }
-                    }
+                    Text(
+                        text = stringResource(R.string.account_git_identity_title),
+                        style = MaterialTheme.typography.titleMedium,
+                        color = colors.textPrimary
+                    )
                     Spacer(modifier = Modifier.height(2.dp))
                     Text(
-                        text = stringResource(R.string.account_firebase_sync_subtitle),
+                        text = resolvedIdentitySummary.ifBlank {
+                            stringResource(R.string.account_git_identity_placeholder)
+                        },
                         style = MaterialTheme.typography.bodySmall,
-                        color = colors.textMuted
+                        color = colors.textMuted,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
-                Spacer(modifier = Modifier.width(12.dp))
-                Switch(
-                    checked = false,
-                    onCheckedChange = null,
-                    enabled = false,
-                    colors = SwitchDefaults.colors(
-                        disabledCheckedThumbColor = colors.textDim,
-                        disabledCheckedTrackColor = colors.surfaceElevated,
-                        disabledCheckedBorderColor = Color.Transparent,
-                        disabledUncheckedThumbColor = colors.textDim,
-                        disabledUncheckedTrackColor = colors.surfaceSubtle,
-                        disabledUncheckedBorderColor = colors.hairline
-                    ),
-                    modifier = Modifier.testTag("account_firebase_sync_switch")
+                Spacer(modifier = Modifier.width(8.dp))
+                Icon(
+                    imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                    contentDescription = null,
+                    tint = colors.textMuted,
+                    modifier = Modifier.size(20.dp)
                 )
             }
 
@@ -281,13 +462,19 @@ fun AccountConnectionsSheet(
 
             // LOCAL SECURITY section
             CodeveanSectionLabel(text = stringResource(R.string.account_section_local_security))
-            Spacer(modifier = Modifier.height(10.dp))
+            Spacer(modifier = Modifier.height(8.dp))
 
-            // BYOK API keys row
+            // Actionable BYOK API keys row
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(vertical = 10.dp),
+                    .defaultMinSize(minHeight = 56.dp)
+                    .clickable(
+                        role = Role.Button,
+                        onClick = onOpenByokKeys
+                    )
+                    .padding(vertical = 12.dp)
+                    .testTag("account_byok_keys_row"),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Icon(
@@ -305,14 +492,31 @@ fun AccountConnectionsSheet(
                     )
                     Spacer(modifier = Modifier.height(2.dp))
                     Text(
-                        text = stringResource(R.string.account_byok_subtitle),
+                        text = accountState.byokProviderSummary,
                         style = MaterialTheme.typography.bodySmall,
-                        color = colors.textMuted
+                        color = if (accountState.hasStoredApiKey) colors.textPrimary else colors.textMuted,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Spacer(modifier = Modifier.height(1.dp))
+                    Text(
+                        text = stringResource(R.string.account_byok_subtitle),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = colors.textMuted,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
+                Spacer(modifier = Modifier.width(8.dp))
+                Icon(
+                    imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                    contentDescription = null,
+                    tint = colors.textMuted,
+                    modifier = Modifier.size(20.dp)
+                )
             }
 
-            Spacer(modifier = Modifier.height(8.dp))
+            Spacer(modifier = Modifier.height(4.dp))
             HairlineDivider()
 
             // App settings row
@@ -324,7 +528,7 @@ fun AccountConnectionsSheet(
                         role = Role.Button,
                         onClick = onOpenAppSettings
                     )
-                    .padding(vertical = 14.dp)
+                    .padding(vertical = 12.dp)
                     .testTag("account_app_settings_row"),
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -335,12 +539,22 @@ fun AccountConnectionsSheet(
                     modifier = Modifier.size(20.dp)
                 )
                 Spacer(modifier = Modifier.width(14.dp))
-                Text(
-                    text = stringResource(R.string.account_app_settings),
-                    style = MaterialTheme.typography.titleMedium,
-                    color = colors.textPrimary,
-                    modifier = Modifier.weight(1f)
-                )
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = stringResource(R.string.account_app_settings),
+                        style = MaterialTheme.typography.titleMedium,
+                        color = colors.textPrimary
+                    )
+                    Spacer(modifier = Modifier.height(2.dp))
+                    Text(
+                        text = stringResource(R.string.account_app_settings_subtitle),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.textMuted,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                Spacer(modifier = Modifier.width(8.dp))
                 Icon(
                     imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
                     contentDescription = null,
@@ -349,6 +563,149 @@ fun AccountConnectionsSheet(
                 )
             }
         }
+    }
+
+    if (showSignOutDialog) {
+        AlertDialog(
+            onDismissRequest = { showSignOutDialog = false },
+            containerColor = colors.surface,
+            titleContentColor = colors.textPrimary,
+            textContentColor = colors.textSecondary,
+            modifier = Modifier.testTag("account_sign_out_dialog"),
+            title = {
+                Text(
+                    text = stringResource(R.string.account_sign_out_dialog_title),
+                    style = MaterialTheme.typography.titleLarge
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Text(
+                        text = stringResource(R.string.account_sign_out_dialog_body),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = colors.textMuted
+                    )
+                    if (accountState.gitHubTokenSource == GitHubTokenSource.PAT) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .defaultMinSize(minHeight = 48.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable(role = Role.Checkbox) {
+                                    clearPatOnSignOut = !clearPatOnSignOut
+                                }
+                                .padding(vertical = 4.dp)
+                                .testTag("account_sign_out_clear_pat_checkbox"),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Checkbox(
+                                checked = clearPatOnSignOut,
+                                onCheckedChange = { clearPatOnSignOut = it },
+                                colors = CheckboxDefaults.colors(
+                                    checkedColor = colors.error,
+                                    uncheckedColor = colors.textMuted,
+                                    checkmarkColor = colors.canvas
+                                )
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = stringResource(R.string.account_sign_out_clear_pat),
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = colors.textPrimary
+                            )
+                        }
+                    }
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { showSignOutDialog = false },
+                    modifier = Modifier.testTag("account_sign_out_cancel_button")
+                ) {
+                    Text(
+                        text = stringResource(R.string.account_sign_out_cancel),
+                        color = colors.textMuted
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        val removePat = clearPatOnSignOut
+                        showSignOutDialog = false
+                        onSignOut(removePat)
+                    },
+                    modifier = Modifier.testTag("account_sign_out_confirm_button")
+                ) {
+                    Text(
+                        text = stringResource(R.string.account_sign_out),
+                        color = colors.error,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+            }
+        )
+    }
+
+    if (showGitIdentityDialog) {
+        AlertDialog(
+            onDismissRequest = { showGitIdentityDialog = false },
+            containerColor = colors.surface,
+            titleContentColor = colors.textPrimary,
+            textContentColor = colors.textSecondary,
+            modifier = Modifier.testTag("account_git_identity_dialog"),
+            title = {
+                Text(
+                    text = stringResource(R.string.account_git_identity_dialog_title),
+                    style = MaterialTheme.typography.titleLarge
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    OutlinedTextField(
+                        value = draftAuthorName,
+                        onValueChange = { draftAuthorName = it },
+                        singleLine = true,
+                        label = { Text(stringResource(R.string.account_git_identity_name_label)) },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("account_git_identity_name_input")
+                    )
+                    OutlinedTextField(
+                        value = draftAuthorEmail,
+                        onValueChange = { draftAuthorEmail = it },
+                        singleLine = true,
+                        label = { Text(stringResource(R.string.account_git_identity_email_label)) },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("account_git_identity_email_input")
+                    )
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showGitIdentityDialog = false }) {
+                    Text(
+                        text = stringResource(R.string.account_sign_out_cancel),
+                        color = colors.textMuted
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        onSaveGitAuthorIdentity(draftAuthorName, draftAuthorEmail)
+                        showGitIdentityDialog = false
+                    },
+                    modifier = Modifier.testTag("account_git_identity_save_button")
+                ) {
+                    Text(
+                        text = stringResource(R.string.account_git_identity_save),
+                        color = colors.textPrimary,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+            }
+        )
     }
 }
 
@@ -425,7 +782,7 @@ private fun SignedInProfileRow(
     signedIn: AuthMode.SignedIn,
     gitHubHandle: String,
     isBusy: Boolean,
-    onSignOut: () -> Unit
+    onSignOutClick: () -> Unit
 ) {
     val colors = LocalCodeveanColors.current
     val primaryTitle = when (signedIn.primaryProvider) {
@@ -440,45 +797,89 @@ private fun SignedInProfileRow(
         AuthProvider.GITHUB -> signedIn.email ?: stringResource(R.string.account_signed_in_github)
         AuthProvider.GOOGLE -> signedIn.email ?: stringResource(R.string.account_signed_in_google)
     }
+    val orderedProviders = remember(signedIn.linkedProviders, signedIn.primaryProvider) {
+        val base = signedIn.linkedProviders.ifEmpty { setOf(signedIn.primaryProvider) }
+        listOf(AuthProvider.GOOGLE, AuthProvider.GITHUB).filter { it in base }
+    }
 
-    Row(
+    Column(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(vertical = 6.dp),
-        verticalAlignment = Alignment.CenterVertically
+            .padding(vertical = 6.dp)
     ) {
-        if (signedIn.primaryProvider == AuthProvider.GITHUB) {
-            GitHubIdenticonAvatar(modifier = Modifier.size(40.dp))
-        } else {
-            ProfileMonogramAvatar(
-                label = primaryTitle,
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            RemoteAvatarImage(
+                avatarUrl = signedIn.avatarUrl,
+                fallbackLabel = primaryTitle,
                 modifier = Modifier.size(40.dp)
             )
-        }
-        Spacer(modifier = Modifier.width(12.dp))
-        Column(modifier = Modifier.weight(1f)) {
-            Text(
-                text = primaryTitle,
-                style = MaterialTheme.typography.titleMedium,
-                color = colors.textPrimary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
+            Spacer(modifier = Modifier.width(12.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = primaryTitle,
+                    style = MaterialTheme.typography.titleMedium,
+                    color = colors.textPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Spacer(modifier = Modifier.height(2.dp))
+                Text(
+                    text = secondarySubtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.textMuted,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            Spacer(modifier = Modifier.width(10.dp))
+            SheetCompactOutlinedButton(
+                text = stringResource(R.string.account_sign_out),
+                onClick = onSignOutClick,
+                enabled = !isBusy,
+                testTag = "account_sign_out_button"
             )
-            Spacer(modifier = Modifier.height(2.dp))
-            Text(
-                text = secondarySubtitle,
-                style = MaterialTheme.typography.bodySmall,
-                color = colors.textMuted,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
         }
-        Spacer(modifier = Modifier.width(10.dp))
-        SheetCompactOutlinedButton(
-            text = stringResource(R.string.account_sign_out),
-            onClick = onSignOut,
-            enabled = !isBusy,
-            testTag = "account_sign_out_button"
+
+        if (orderedProviders.isNotEmpty()) {
+            Spacer(modifier = Modifier.height(10.dp))
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.testTag("account_linked_provider_pills")
+            ) {
+                orderedProviders.forEach { provider ->
+                    val label = when (provider) {
+                        AuthProvider.GOOGLE -> stringResource(R.string.account_provider_google)
+                        AuthProvider.GITHUB -> stringResource(R.string.account_provider_github)
+                    }
+                    ProviderPill(label = label)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ProviderPill(label: String) {
+    val colors = LocalCodeveanColors.current
+    Box(
+        modifier = Modifier
+            .clip(CircleShape)
+            .background(colors.surfaceElevated)
+            .border(1.dp, colors.hairline, CircleShape)
+            .padding(horizontal = 10.dp, vertical = 3.dp)
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall.copy(
+                fontFamily = RobotoMonoFontFamily,
+                fontSize = 10.5.sp,
+                fontWeight = FontWeight.Medium
+            ),
+            color = colors.textSecondary
         )
     }
 }
@@ -487,10 +888,26 @@ private fun SignedInProfileRow(
 private fun GitHubConnectionPanel(
     accountState: AccountConnectionsState,
     signedInMode: AuthMode.SignedIn?,
+    onContinueWithGitHub: () -> Unit,
     onLinkGitHubAccount: () -> Unit,
     onOpenGitHubPatFallback: () -> Unit
 ) {
     val colors = LocalCodeveanColors.current
+    val isExpired = accountState.gitHubHealth == GitHubConnectionHealth.EXPIRED
+    val isOffline = accountState.gitHubHealth == GitHubConnectionHealth.OFFLINE
+
+    val missingScopes = remember(accountState.isGitHubConnected, accountState.gitHubScopes) {
+        if (!accountState.isGitHubConnected || accountState.gitHubScopes.isEmpty()) {
+            emptyList()
+        } else {
+            val lower = accountState.gitHubScopes.map { it.lowercase(Locale.US) }.toSet()
+            buildList {
+                if ("repo" !in lower) add("repo")
+                if ("workflow" !in lower) add("workflow")
+            }
+        }
+    }
+
     Column(modifier = Modifier.fillMaxWidth()) {
         Row(
             modifier = Modifier
@@ -514,24 +931,29 @@ private fun GitHubConnectionPanel(
                         style = MaterialTheme.typography.titleMedium,
                         color = colors.textPrimary,
                         maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false)
                     )
-                    if (accountState.isGitHubConnected) {
-                        GitHubConnectedBadge()
+                    if (accountState.isGitHubConnected || isExpired) {
+                        GitHubHealthBadge(
+                            health = accountState.gitHubHealth,
+                            tokenSource = accountState.gitHubTokenSource
+                        )
                     }
                 }
                 Spacer(modifier = Modifier.height(3.dp))
                 Text(
-                    text = if (accountState.isGitHubConnected) {
-                        stringResource(R.string.account_github_ready_subtitle)
-                    } else {
-                        stringResource(R.string.account_github_not_linked_subtitle)
+                    text = when {
+                        isExpired -> stringResource(R.string.account_github_expired_subtitle)
+                        isOffline -> stringResource(R.string.account_github_offline_subtitle)
+                        accountState.isGitHubConnected -> stringResource(R.string.account_github_ready_subtitle)
+                        else -> stringResource(R.string.account_github_not_linked_subtitle)
                     },
                     style = MaterialTheme.typography.bodySmall,
                     color = colors.textMuted
                 )
             }
-            if (accountState.isGitHubConnected) {
+            if (accountState.isGitHubConnected && !isExpired) {
                 Spacer(modifier = Modifier.width(10.dp))
                 SheetCompactOutlinedButton(
                     text = stringResource(R.string.account_manage_github),
@@ -542,8 +964,44 @@ private fun GitHubConnectionPanel(
             }
         }
 
-        // Signed in with Google (not yet linked to GitHub): prominent Link GitHub CTA + subtle PAT fallback
-        if (signedInMode?.primaryProvider == AuthProvider.GOOGLE && !accountState.isGitHubConnected) {
+        if (missingScopes.isNotEmpty() && !isExpired) {
+            Spacer(modifier = Modifier.height(4.dp))
+            Text(
+                text = stringResource(
+                    R.string.account_github_missing_scopes,
+                    missingScopes.joinToString(", ")
+                ),
+                style = MaterialTheme.typography.labelSmall,
+                color = colors.textMuted,
+                modifier = Modifier
+                    .padding(start = 48.dp, bottom = 4.dp)
+                    .testTag("account_github_missing_scopes_hint")
+            )
+        }
+
+        if (isExpired) {
+            Spacer(modifier = Modifier.height(10.dp))
+            PrimaryPillButton(
+                text = if (accountState.isAuthBusy) {
+                    stringResource(R.string.account_connecting)
+                } else {
+                    stringResource(R.string.account_github_reconnect)
+                },
+                onClick = {
+                    when {
+                        accountState.gitHubTokenSource == GitHubTokenSource.PAT -> onOpenGitHubPatFallback()
+                        signedInMode != null -> onLinkGitHubAccount()
+                        else -> onContinueWithGitHub()
+                    }
+                },
+                leadingIcon = CodeveanIcons.GitBranch,
+                enabled = !accountState.isAuthBusy,
+                minHeight = 44.dp,
+                modifier = Modifier.fillMaxWidth(),
+                testTag = "account_github_reconnect_button"
+            )
+        } else if (signedInMode?.primaryProvider == AuthProvider.GOOGLE && !accountState.isGitHubConnected) {
+            // Signed in with Google (not yet linked to GitHub): prominent Link GitHub CTA + subtle PAT fallback
             Spacer(modifier = Modifier.height(10.dp))
             PrimaryPillButton(
                 text = if (accountState.isAuthBusy) {
@@ -562,7 +1020,7 @@ private fun GitHubConnectionPanel(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .defaultMinSize(minHeight = 44.dp)
+                    .defaultMinSize(minHeight = 48.dp)
                     .clickable(role = Role.Button, onClick = onOpenGitHubPatFallback)
                     .testTag("account_paste_pat_fallback"),
                 contentAlignment = Alignment.Center
@@ -580,7 +1038,7 @@ private fun GitHubConnectionPanel(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .defaultMinSize(minHeight = 44.dp)
+                    .defaultMinSize(minHeight = 48.dp)
                     .clickable(role = Role.Button, onClick = onOpenGitHubPatFallback)
                     .testTag("account_paste_pat_fallback"),
                 contentAlignment = Alignment.CenterStart
@@ -598,38 +1056,69 @@ private fun GitHubConnectionPanel(
 }
 
 @Composable
-private fun GitHubConnectedBadge() {
+private fun GitHubHealthBadge(
+    health: GitHubConnectionHealth,
+    tokenSource: GitHubTokenSource
+) {
     val colors = LocalCodeveanColors.current
+    val (label, accentColor, tag) = when (health) {
+        GitHubConnectionHealth.EXPIRED -> Triple(
+            stringResource(R.string.account_github_expired_badge),
+            colors.error,
+            "account_github_expired_badge"
+        )
+        GitHubConnectionHealth.OFFLINE -> Triple(
+            stringResource(R.string.account_github_offline_badge),
+            colors.textMuted,
+            "account_github_offline_badge"
+        )
+        GitHubConnectionHealth.VALID,
+        GitHubConnectionHealth.UNKNOWN -> {
+            val sourceLabel = when (tokenSource) {
+                GitHubTokenSource.OAUTH -> stringResource(R.string.account_github_connected_oauth_badge)
+                GitHubTokenSource.PAT -> stringResource(R.string.account_github_connected_pat_badge)
+                GitHubTokenSource.NONE -> stringResource(R.string.account_github_connected_badge)
+            }
+            Triple(
+                sourceLabel,
+                if (health == GitHubConnectionHealth.VALID) colors.success else colors.textSecondary,
+                "account_github_connected_badge"
+            )
+        }
+        GitHubConnectionHealth.DISCONNECTED -> return
+    }
+
     Row(
         modifier = Modifier
             .clip(CircleShape)
-            .background(colors.success.copy(alpha = 0.14f))
-            .border(1.dp, colors.success.copy(alpha = 0.45f), CircleShape)
+            .background(accentColor.copy(alpha = 0.14f))
+            .border(1.dp, accentColor.copy(alpha = 0.45f), CircleShape)
             .padding(horizontal = 8.dp, vertical = 2.dp)
-            .testTag("account_github_connected_badge"),
+            .testTag(tag),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Box(
             modifier = Modifier
                 .size(6.dp)
                 .clip(CircleShape)
-                .background(colors.success)
+                .background(accentColor)
         )
         Spacer(modifier = Modifier.width(5.dp))
         Text(
-            text = stringResource(R.string.account_github_connected_badge),
+            text = label,
             style = MaterialTheme.typography.labelSmall.copy(
                 fontFamily = RobotoMonoFontFamily,
-                fontSize = 10.5.sp,
+                fontSize = 10.sp,
                 fontWeight = FontWeight.SemiBold
             ),
-            color = colors.success
+            color = accentColor,
+            maxLines = 1
         )
     }
 }
 
 @Composable
-private fun ProfileMonogramAvatar(
+internal fun ProfileMonogramAvatar(
     label: String,
     modifier: Modifier = Modifier
 ) {

@@ -1,5 +1,6 @@
 package com.sidvean.codevean.feature.projects
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -7,20 +8,24 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -53,7 +58,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -68,15 +75,15 @@ import com.sidvean.codevean.core.designsystem.CodeveanStatusBadge
 import com.sidvean.codevean.core.designsystem.CodeveanStatusGlyph
 import com.sidvean.codevean.core.designsystem.HairlineDivider
 import com.sidvean.codevean.core.designsystem.LocalCodeveanColors
-import com.sidvean.codevean.core.designsystem.LocalFloatingDockBottomPadding
 import com.sidvean.codevean.core.designsystem.PrimaryPillButton
+import com.sidvean.codevean.core.designsystem.RedDotIndicator
 import com.sidvean.codevean.core.designsystem.RobotoMonoFontFamily
 import com.sidvean.codevean.core.designsystem.SecondaryPillButton
 
 /**
- * Screen 01 — Projects Hub (stateless UDF composable).
- * Preserves Carbon + Red Dot proportions and all 4 UI states (Loading, Empty, Content, Error),
- * backed by Room + WorkspaceFileManager with ZIP export and delete confirmation.
+ * Projects Home Hub (stateless UDF composable).
+ * Full-screen Carbon + Red Dot hub with Hero "Continue Coding" card, substantial workspace cards
+ * (2-column grid on tablets >= 600dp), Quick-Start action & template cards, and Profile/Settings entry.
  */
 @Composable
 fun ProjectsScreen(
@@ -85,20 +92,23 @@ fun ProjectsScreen(
     onToggleSearch: (Boolean) -> Unit,
     onSearchQueryChanged: (String) -> Unit,
     onWorkspaceClick: (WorkspaceProject) -> Unit,
+    onOpenWorkspaceInCore: (WorkspaceProject) -> Unit = onWorkspaceClick,
     onExportWorkspaceZip: (WorkspaceProject) -> Unit,
     onRequestDeleteWorkspace: (WorkspaceProject) -> Unit,
     onCancelDeleteWorkspace: () -> Unit,
     onConfirmDeleteWorkspace: () -> Unit,
     onOpenAccountSheet: () -> Unit,
     onOpenCreateSheet: () -> Unit,
+    onOpenCreateSheetWithTemplate: (LanguageTemplate) -> Unit = { onOpenCreateSheet() },
     onOpenCloneSheet: () -> Unit,
     onDismissSheet: () -> Unit,
     onContinueWithGitHub: () -> Unit,
     onContinueWithGoogle: () -> Unit,
     onLinkGitHubAccount: () -> Unit,
     onOpenGitHubPatFallback: () -> Unit,
-    onSignOut: () -> Unit,
-    onToggleFirebaseSync: (Boolean) -> Unit,
+    onSignOut: (Boolean) -> Unit,
+    onOpenByokKeys: () -> Unit,
+    onSaveGitAuthorIdentity: (String, String) -> Unit,
     onOpenAppSettings: () -> Unit,
     onTemplateSelected: (LanguageTemplate) -> Unit,
     onCreateNameChanged: (String) -> Unit,
@@ -106,6 +116,13 @@ fun ProjectsScreen(
     onCloneRepoInputChanged: (String) -> Unit,
     onCloneBranchSelected: (String) -> Unit,
     onSubmitCloneRepo: () -> Unit,
+    onCloneSearchModeChanged: (GitHubSearchMode) -> Unit = {},
+    onGlobalSearchQueryChanged: (String) -> Unit = {},
+    onGlobalLanguageFilterChanged: (String?) -> Unit = {},
+    onGlobalSortChanged: (GitHubSearchSort) -> Unit = {},
+    onRetryGlobalSearch: () -> Unit = {},
+    onSelectGlobalSearchRepo: (com.sidvean.codevean.core.data.remote.GitHubRepoDto) -> Unit = {},
+    onQuickCloneGlobalSearchRepo: (com.sidvean.codevean.core.data.remote.GitHubRepoDto) -> Unit = {},
     onImportWorkspaceZipClick: () -> Unit = {},
     onRenameWorkspace: (WorkspaceProject, String) -> Unit = { _, _ -> },
     onDuplicateWorkspace: (WorkspaceProject) -> Unit = {},
@@ -114,64 +131,36 @@ fun ProjectsScreen(
     val colors = LocalCodeveanColors.current
     var renameCandidate by remember { mutableStateOf<WorkspaceProject?>(null) }
     var renameInput by remember { mutableStateOf("") }
+    val navBarBottomPadding = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
 
-    Box(
+    BackHandler(enabled = uiState.isSearchActive) {
+        onToggleSearch(false)
+    }
+
+    BoxWithConstraints(
         modifier = modifier
             .fillMaxSize()
             .background(colors.canvas),
         contentAlignment = Alignment.TopCenter
     ) {
+        val isTwoColumnGrid = maxWidth >= 600.dp
+        val maxContentWidth = if (isTwoColumnGrid) 840.dp else 640.dp
+
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .widthIn(max = 640.dp)
+                .widthIn(max = maxContentWidth)
         ) {
-            // Top bar (h >= 44dp)
             ProjectsTopBar(
                 isSearchActive = uiState.isSearchActive,
                 searchQuery = uiState.searchQuery,
+                accountState = uiState.account,
                 onToggleSearch = onToggleSearch,
                 onSearchQueryChanged = onSearchQueryChanged,
                 onAccountClick = onOpenAccountSheet
             )
-
-            // Quick project actions bar (kept at top so workspace list flows full-bleed behind the floating island)
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 8.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                PrimaryPillButton(
-                    text = stringResource(R.string.projects_action_new),
-                    onClick = onOpenCreateSheet,
-                    leadingIcon = Icons.Rounded.Add,
-                    minHeight = 44.dp,
-                    modifier = Modifier.weight(1f),
-                    testTag = "projects_new_button"
-                )
-                SecondaryPillButton(
-                    text = stringResource(R.string.projects_action_clone),
-                    onClick = onOpenCloneSheet,
-                    leadingIcon = CodeveanIcons.GitBranch,
-                    minHeight = 44.dp,
-                    modifier = Modifier.weight(1f),
-                    testTag = "projects_clone_button"
-                )
-                SecondaryPillButton(
-                    text = "Import .zip",
-                    onClick = onImportWorkspaceZipClick,
-                    leadingIcon = Icons.Outlined.Archive,
-                    minHeight = 44.dp,
-                    testTag = "projects_import_zip_button"
-                )
-            }
             HairlineDivider()
 
-            val dockBottomPadding = LocalFloatingDockBottomPadding.current
-
-            // Main scrollable body across Loading / Empty / Content / Error
             Box(
                 modifier = Modifier
                     .weight(1f)
@@ -190,23 +179,45 @@ fun ProjectsScreen(
                     }
 
                     ProjectsLoadState.Empty -> {
-                        Column(
+                        LazyColumn(
                             modifier = Modifier
                                 .fillMaxSize()
-                                .padding(horizontal = 16.dp)
-                                .padding(bottom = dockBottomPadding)
+                                .testTag("projects_empty_hub"),
+                            contentPadding = PaddingValues(
+                                start = 16.dp,
+                                end = 16.dp,
+                                top = 14.dp,
+                                bottom = navBarBottomPadding + 20.dp
+                            ),
+                            verticalArrangement = Arrangement.spacedBy(14.dp)
                         ) {
-                            ProjectsOverviewBlock(workspaceCount = 0)
-                            Box(
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .fillMaxWidth(),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                ProjectsEmptyView(
-                                    title = stringResource(R.string.projects_empty_title),
-                                    subtitle = stringResource(R.string.projects_empty_subtitle)
+                            item(key = "empty_start_hero") {
+                                StartProjectHeroCard(
+                                    onTemplateSelected = onOpenCreateSheetWithTemplate
                                 )
+                            }
+                            item(key = "empty_secondary_actions") {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                ) {
+                                    QuickStartActionCard(
+                                        icon = CodeveanIcons.GitBranch,
+                                        title = stringResource(R.string.projects_action_clone_github),
+                                        caption = stringResource(R.string.projects_action_clone_caption),
+                                        onClick = onOpenCloneSheet,
+                                        modifier = Modifier.weight(1f),
+                                        testTag = "projects_clone_button"
+                                    )
+                                    QuickStartActionCard(
+                                        icon = Icons.Outlined.Archive,
+                                        title = stringResource(R.string.projects_action_import_zip),
+                                        caption = stringResource(R.string.projects_action_import_caption),
+                                        onClick = onImportWorkspaceZipClick,
+                                        modifier = Modifier.weight(1f),
+                                        testTag = "projects_import_zip_button"
+                                    )
+                                }
                             }
                         }
                     }
@@ -214,7 +225,8 @@ fun ProjectsScreen(
                     is ProjectsLoadState.Content -> {
                         val workspaces = uiState.filteredWorkspaces
                         val recentProject = loadState.recentProject
-                        val showRecent = uiState.searchQuery.isBlank() && recentProject != null
+                        val isFiltering = uiState.searchQuery.isNotBlank()
+                        val showHero = !isFiltering && recentProject != null
 
                         LazyColumn(
                             modifier = Modifier
@@ -223,48 +235,67 @@ fun ProjectsScreen(
                             contentPadding = PaddingValues(
                                 start = 16.dp,
                                 end = 16.dp,
-                                bottom = dockBottomPadding + 16.dp
-                            )
+                                top = 14.dp,
+                                bottom = navBarBottomPadding + 20.dp
+                            ),
+                            verticalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
-                            item(key = "overview") {
-                                ProjectsOverviewBlock(workspaceCount = workspaces.size)
-                            }
-
-                            if (showRecent) {
-                                item(key = "recent_header") {
-                                    CodeveanIndexHeader(
-                                        index = "01",
-                                        title = stringResource(R.string.projects_section_recent),
-                                        modifier = Modifier.padding(top = 6.dp, bottom = 4.dp)
+                            if (showHero && recentProject != null) {
+                                item(key = "hero_continue_coding") {
+                                    ContinueCodingHeroCard(
+                                        project = recentProject,
+                                        onOpenInCode = { onWorkspaceClick(recentProject) },
+                                        onAskCore = { onOpenWorkspaceInCore(recentProject) }
                                     )
                                 }
-                                item(key = "recent_row") {
-                                    RecentWorkspaceRow(
-                                        project = recentProject,
-                                        onClick = { onWorkspaceClick(recentProject) }
-                                    )
-                                    HairlineDivider()
+                            }
+
+                            if (!isFiltering) {
+                                item(key = "quick_actions_row") {
+                                    Column(
+                                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                        ) {
+                                            QuickStartActionCard(
+                                                icon = Icons.Rounded.Add,
+                                                title = stringResource(R.string.projects_action_new),
+                                                caption = stringResource(R.string.projects_action_new_caption),
+                                                onClick = onOpenCreateSheet,
+                                                emphasizeIcon = true,
+                                                modifier = Modifier.weight(1f),
+                                                testTag = "projects_new_button"
+                                            )
+                                            QuickStartActionCard(
+                                                icon = CodeveanIcons.GitBranch,
+                                                title = stringResource(R.string.projects_action_clone_github),
+                                                caption = stringResource(R.string.projects_action_clone_caption),
+                                                onClick = onOpenCloneSheet,
+                                                modifier = Modifier.weight(1f),
+                                                testTag = "projects_clone_button"
+                                            )
+                                        }
+                                        ImportZipCompactRow(
+                                            onClick = onImportWorkspaceZipClick
+                                        )
+                                    }
                                 }
                             }
 
                             item(key = "all_workspaces_header") {
                                 CodeveanIndexHeader(
-                                    index = if (showRecent) "02" else "01",
+                                    index = if (showHero) "02" else "01",
                                     title = stringResource(R.string.projects_section_all_workspaces),
                                     trailing = {
-                                        Text(
-                                            text = "${workspaces.size}",
-                                            style = MaterialTheme.typography.labelSmall.copy(
-                                                fontFamily = RobotoMonoFontFamily,
-                                                fontSize = 11.sp
-                                            ),
-                                            color = colors.inkMuted
+                                        CodeveanStatusBadge(
+                                            label = if (workspaces.size == 1) "1 LOCAL" else "${workspaces.size} LOCAL",
+                                            state = if (workspaces.isNotEmpty()) CodeveanStatusGlyph.ACTIVE else CodeveanStatusGlyph.IDLE,
+                                            accentColor = if (workspaces.isNotEmpty()) colors.ink else colors.inkMuted
                                         )
                                     },
-                                    modifier = Modifier.padding(
-                                        top = if (showRecent) 20.dp else 8.dp,
-                                        bottom = 4.dp
-                                    )
+                                    modifier = Modifier.padding(top = 6.dp, bottom = 2.dp)
                                 )
                             }
 
@@ -273,15 +304,44 @@ fun ProjectsScreen(
                                     ProjectsEmptyView(
                                         title = stringResource(R.string.projects_search_empty_title),
                                         subtitle = stringResource(R.string.projects_search_empty_subtitle),
-                                        modifier = Modifier.padding(top = 32.dp)
+                                        modifier = Modifier.padding(top = 24.dp)
                                     )
                                 }
+                            } else if (isTwoColumnGrid) {
+                                val rows = workspaces.chunked(2)
+                                items(
+                                    items = rows,
+                                    key = { pair -> pair.joinToString("_") { it.id } }
+                                ) { rowItems ->
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                    ) {
+                                        rowItems.forEach { project ->
+                                            WorkspaceCard(
+                                                project = project,
+                                                onClick = { onWorkspaceClick(project) },
+                                                onRename = {
+                                                    renameCandidate = project
+                                                    renameInput = project.name
+                                                },
+                                                onDuplicate = { onDuplicateWorkspace(project) },
+                                                onExportZip = { onExportWorkspaceZip(project) },
+                                                onDelete = { onRequestDeleteWorkspace(project) },
+                                                modifier = Modifier.weight(1f)
+                                            )
+                                        }
+                                        if (rowItems.size == 1) {
+                                            Spacer(modifier = Modifier.weight(1f))
+                                        }
+                                    }
+                                }
                             } else {
-                                itemsIndexed(
+                                items(
                                     items = workspaces,
-                                    key = { _, item -> item.id }
-                                ) { _, project ->
-                                    WorkspaceListRow(
+                                    key = { it.id }
+                                ) { project ->
+                                    WorkspaceCard(
                                         project = project,
                                         onClick = { onWorkspaceClick(project) },
                                         onRename = {
@@ -292,7 +352,6 @@ fun ProjectsScreen(
                                         onExportZip = { onExportWorkspaceZip(project) },
                                         onDelete = { onRequestDeleteWorkspace(project) }
                                     )
-                                    HairlineDivider()
                                 }
                             }
                         }
@@ -375,7 +434,6 @@ fun ProjectsScreen(
         )
     }
 
-    // Delete workspace confirmation dialog
     val deleteCandidate = uiState.pendingDeleteProject
     if (deleteCandidate != null) {
         AlertDialog(
@@ -422,7 +480,6 @@ fun ProjectsScreen(
         )
     }
 
-    // Active ModalBottomSheet (Screens 16–18 — full-width, no bottom nav inside sheets)
     when (val sheet = uiState.activeSheet) {
         ProjectsSheetState.None -> Unit
 
@@ -438,7 +495,11 @@ fun ProjectsScreen(
                     onOpenGitHubPatFallback()
                 },
                 onSignOut = onSignOut,
-                onToggleFirebaseSync = onToggleFirebaseSync,
+                onOpenByokKeys = {
+                    onDismissSheet()
+                    onOpenByokKeys()
+                },
+                onSaveGitAuthorIdentity = onSaveGitAuthorIdentity,
                 onOpenAppSettings = {
                     onDismissSheet()
                     onOpenAppSettings()
@@ -465,7 +526,14 @@ fun ProjectsScreen(
                 onSwitchToCreateLocal = onOpenCreateSheet,
                 onRepositoryInputChanged = onCloneRepoInputChanged,
                 onBranchSelected = onCloneBranchSelected,
-                onSubmitClone = onSubmitCloneRepo
+                onSubmitClone = onSubmitCloneRepo,
+                onSearchModeChanged = onCloneSearchModeChanged,
+                onGlobalSearchQueryChanged = onGlobalSearchQueryChanged,
+                onGlobalLanguageFilterChanged = onGlobalLanguageFilterChanged,
+                onGlobalSortChanged = onGlobalSortChanged,
+                onRetryGlobalSearch = onRetryGlobalSearch,
+                onSelectGlobalSearchRepo = onSelectGlobalSearchRepo,
+                onQuickCloneGlobalSearchRepo = onQuickCloneGlobalSearchRepo
             )
         }
     }
@@ -475,6 +543,7 @@ fun ProjectsScreen(
 private fun ProjectsTopBar(
     isSearchActive: Boolean,
     searchQuery: String,
+    accountState: AccountConnectionsState,
     onToggleSearch: (Boolean) -> Unit,
     onSearchQueryChanged: (String) -> Unit,
     onAccountClick: () -> Unit
@@ -484,8 +553,8 @@ private fun ProjectsTopBar(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .defaultMinSize(minHeight = 52.dp)
-            .padding(start = 16.dp, end = 12.dp, top = 6.dp, bottom = 4.dp),
+            .defaultMinSize(minHeight = 56.dp)
+            .padding(start = 16.dp, end = 12.dp, top = 6.dp, bottom = 6.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         if (isSearchActive) {
@@ -493,9 +562,9 @@ private fun ProjectsTopBar(
                 modifier = Modifier
                     .weight(1f)
                     .height(44.dp)
-                    .clip(RoundedCornerShape(8.dp))
+                    .clip(RoundedCornerShape(10.dp))
                     .background(colors.surface)
-                    .border(1.dp, colors.hairlineStrong, RoundedCornerShape(8.dp))
+                    .border(1.dp, colors.hairlineStrong, RoundedCornerShape(10.dp))
                     .padding(horizontal = 12.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -511,7 +580,7 @@ private fun ProjectsTopBar(
                     onValueChange = onSearchQueryChanged,
                     singleLine = true,
                     textStyle = MaterialTheme.typography.bodyMedium.copy(color = colors.textPrimary),
-                    cursorBrush = SolidColor(colors.textPrimary),
+                    cursorBrush = SolidColor(colors.redDot),
                     modifier = Modifier
                         .weight(1f)
                         .testTag("projects_search_input"),
@@ -546,12 +615,23 @@ private fun ProjectsTopBar(
             }
             Spacer(modifier = Modifier.width(8.dp))
         } else {
-            Text(
-                text = stringResource(R.string.projects_brand),
-                style = MaterialTheme.typography.titleLarge,
-                color = colors.textPrimary,
-                modifier = Modifier.weight(1f)
-            )
+            Row(
+                modifier = Modifier.weight(1f),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = stringResource(R.string.projects_brand).uppercase(),
+                    style = MaterialTheme.typography.titleLarge.copy(
+                        fontFamily = RobotoMonoFontFamily,
+                        fontWeight = FontWeight.Bold,
+                        letterSpacing = 1.6.sp,
+                        fontSize = 18.sp
+                    ),
+                    color = colors.textPrimary
+                )
+                Spacer(modifier = Modifier.width(7.dp))
+                RedDotIndicator(size = 6.dp)
+            }
 
             IconButton(
                 onClick = { onToggleSearch(true) },
@@ -566,6 +646,15 @@ private fun ProjectsTopBar(
             }
         }
 
+        val statusDotColor = when {
+            accountState.gitHubHealth == com.sidvean.codevean.core.data.auth.GitHubConnectionHealth.EXPIRED ->
+                colors.error
+            accountState.isSignedIn ||
+                accountState.gitHubHealth == com.sidvean.codevean.core.data.auth.GitHubConnectionHealth.VALID ->
+                colors.success
+            else -> null
+        }
+
         Box(
             modifier = Modifier
                 .size(48.dp)
@@ -577,104 +666,373 @@ private fun ProjectsTopBar(
                 .testTag("projects_account_button"),
             contentAlignment = Alignment.Center
         ) {
-            Box(
-                modifier = Modifier
-                    .size(40.dp)
-                    .clip(CircleShape)
-                    .background(colors.surface)
-                    .border(1.dp, colors.hairlineStrong, CircleShape),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    imageVector = Icons.Outlined.Person,
-                    contentDescription = stringResource(R.string.projects_account_cd),
-                    tint = colors.textPrimary,
-                    modifier = Modifier.size(20.dp)
-                )
+            Box(modifier = Modifier.size(40.dp)) {
+                if (accountState.isSignedIn) {
+                    RemoteAvatarImage(
+                        avatarUrl = accountState.avatarUrl,
+                        fallbackLabel = accountState.displayName
+                            ?: accountState.accountEmail,
+                        contentDescription = stringResource(R.string.projects_account_cd),
+                        modifier = Modifier.size(40.dp)
+                    )
+                } else {
+                    Box(
+                        modifier = Modifier
+                            .size(40.dp)
+                            .clip(CircleShape)
+                            .background(colors.surface)
+                            .border(1.dp, colors.hairlineStrong, CircleShape),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.Person,
+                            contentDescription = stringResource(R.string.projects_account_cd),
+                            tint = colors.textPrimary,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                }
+                if (statusDotColor != null) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.BottomEnd)
+                            .size(9.dp)
+                            .clip(CircleShape)
+                            .background(statusDotColor)
+                            .border(1.5.dp, colors.canvas, CircleShape)
+                            .testTag("projects_account_status_dot")
+                    )
+                }
             }
         }
     }
 }
 
 @Composable
-private fun ProjectsOverviewBlock(
-    workspaceCount: Int = 0
+private fun ContinueCodingHeroCard(
+    project: WorkspaceProject,
+    onOpenInCode: () -> Unit,
+    onAskCore: () -> Unit
 ) {
     val colors = LocalCodeveanColors.current
+    val shape = RoundedCornerShape(16.dp)
+    val heroSubtitle = remember(project) {
+        if (!project.remoteSlug.isNullOrBlank()) {
+            "${project.remoteSlug} · ${project.branch}"
+        } else {
+            "Local workspace · ${project.branch} · ${project.lastOpenedLabel}"
+        }
+    }
+
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(top = 10.dp, bottom = 14.dp),
-        verticalArrangement = Arrangement.Center
+            .defaultMinSize(minHeight = 148.dp)
+            .clip(shape)
+            .background(
+                Brush.linearGradient(
+                    colors = listOf(colors.surfaceElevated, colors.surface)
+                )
+            )
+            .border(1.dp, colors.hairlineStrong, shape)
+            .clickable(role = Role.Button, onClick = onOpenInCode)
+            .padding(16.dp)
+            .testTag("recent_project_row_${project.id}"),
+        verticalArrangement = Arrangement.SpaceBetween
     ) {
-        CodeveanIndexHeader(
-            index = "00",
-            title = stringResource(R.string.projects_title),
-            isDisplay = true,
-            trailing = {
-                CodeveanStatusBadge(
-                    label = if (workspaceCount == 1) "1 LOCAL" else "$workspaceCount LOCAL",
-                    state = if (workspaceCount > 0) CodeveanStatusGlyph.ACTIVE else CodeveanStatusGlyph.IDLE,
-                    accentColor = if (workspaceCount > 0) colors.ink else colors.inkMuted
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                RedDotIndicator(size = 6.dp)
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    text = stringResource(R.string.projects_hero_continue_eyebrow),
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontFamily = RobotoMonoFontFamily,
+                        fontSize = 10.5.sp,
+                        letterSpacing = 1.2.sp,
+                        fontWeight = FontWeight.SemiBold
+                    ),
+                    color = colors.textMuted
                 )
             }
-        )
-        Spacer(modifier = Modifier.height(8.dp))
+            LanguagePillBadge(template = project.template)
+        }
+
+        Spacer(modifier = Modifier.height(12.dp))
+
         Text(
-            text = stringResource(R.string.projects_subtitle),
-            style = MaterialTheme.typography.bodyMedium,
-            color = colors.textMuted
+            text = project.name,
+            style = MaterialTheme.typography.headlineSmall.copy(
+                fontWeight = FontWeight.Bold
+            ),
+            color = colors.textPrimary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
         )
+        Spacer(modifier = Modifier.height(4.dp))
+        Text(
+            text = heroSubtitle,
+            style = MaterialTheme.typography.bodySmall.copy(
+                fontFamily = RobotoMonoFontFamily
+            ),
+            color = colors.textMuted,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+
+        Spacer(modifier = Modifier.height(16.dp))
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            PrimaryPillButton(
+                text = stringResource(R.string.projects_hero_open_code),
+                onClick = onOpenInCode,
+                leadingIcon = CodeveanIcons.CodeSlash,
+                minHeight = 44.dp,
+                modifier = Modifier.weight(1f),
+                testTag = "hero_open_in_code_button"
+            )
+            SecondaryPillButton(
+                text = stringResource(R.string.projects_hero_ask_core),
+                onClick = onAskCore,
+                leadingIcon = CodeveanIcons.CoreSparkle,
+                minHeight = 44.dp,
+                modifier = Modifier.weight(1f),
+                testTag = "hero_ask_core_button"
+            )
+        }
     }
 }
 
 @Composable
-private fun RecentWorkspaceRow(
-    project: WorkspaceProject,
-    onClick: () -> Unit
+private fun StartProjectHeroCard(
+    onTemplateSelected: (LanguageTemplate) -> Unit
 ) {
     val colors = LocalCodeveanColors.current
-    Row(
+    val shape = RoundedCornerShape(16.dp)
+    val templateItems = remember {
+        listOf(
+            LanguageTemplate.KOTLIN_ANDROID to "Kotlin Android",
+            LanguageTemplate.PYTHON to "Python",
+            LanguageTemplate.C to "C / C++",
+            LanguageTemplate.WEB to "Web"
+        )
+    }
+
+    Column(
         modifier = Modifier
             .fillMaxWidth()
-            .defaultMinSize(minHeight = 62.dp)
-            .clickable(role = Role.Button, onClick = onClick)
-            .padding(vertical = 12.dp)
-            .testTag("recent_project_row_${project.id}"),
-        verticalAlignment = Alignment.CenterVertically
+            .clip(shape)
+            .background(
+                Brush.linearGradient(
+                    colors = listOf(colors.surfaceElevated, colors.surface)
+                )
+            )
+            .border(1.dp, colors.hairlineStrong, shape)
+            .padding(18.dp)
+            .testTag("projects_start_hero_card")
     ) {
-        Icon(
-            imageVector = CodeveanIcons.CodeSlash,
-            contentDescription = null,
-            tint = colors.textMuted,
-            modifier = Modifier.size(20.dp)
-        )
-        Spacer(modifier = Modifier.width(14.dp))
-        Column(modifier = Modifier.weight(1f)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            RedDotIndicator(size = 6.dp)
+            Spacer(modifier = Modifier.width(8.dp))
             Text(
-                text = project.name,
-                style = MaterialTheme.typography.titleMedium,
+                text = stringResource(R.string.projects_start_hero_eyebrow),
+                style = MaterialTheme.typography.labelSmall.copy(
+                    fontFamily = RobotoMonoFontFamily,
+                    fontSize = 10.5.sp,
+                    letterSpacing = 1.2.sp,
+                    fontWeight = FontWeight.SemiBold
+                ),
+                color = colors.textMuted
+            )
+        }
+
+        Spacer(modifier = Modifier.height(12.dp))
+
+        Text(
+            text = stringResource(R.string.projects_start_hero_title),
+            style = MaterialTheme.typography.headlineSmall.copy(
+                fontWeight = FontWeight.Bold
+            ),
+            color = colors.textPrimary
+        )
+        Spacer(modifier = Modifier.height(6.dp))
+        Text(
+            text = stringResource(R.string.projects_start_hero_subtitle),
+            style = MaterialTheme.typography.bodySmall,
+            color = colors.textMuted
+        )
+
+        Spacer(modifier = Modifier.height(16.dp))
+
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            templateItems.chunked(2).forEach { pair ->
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    pair.forEach { (template, label) ->
+                        Row(
+                            modifier = Modifier
+                                .weight(1f)
+                                .defaultMinSize(minHeight = 48.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(colors.canvas)
+                                .border(1.dp, colors.hairlineStrong, RoundedCornerShape(12.dp))
+                                .clickable(role = Role.Button) { onTemplateSelected(template) }
+                                .padding(horizontal = 12.dp, vertical = 10.dp)
+                                .testTag("quick_template_${template.name.lowercase()}"),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Add,
+                                    contentDescription = null,
+                                    tint = colors.redDot,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = label,
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = colors.textPrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                                contentDescription = null,
+                                tint = colors.textMuted,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun QuickStartActionCard(
+    icon: ImageVector,
+    title: String,
+    caption: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    emphasizeIcon: Boolean = false,
+    testTag: String
+) {
+    val colors = LocalCodeveanColors.current
+    val shape = RoundedCornerShape(14.dp)
+
+    Column(
+        modifier = modifier
+            .defaultMinSize(minHeight = 102.dp)
+            .clip(shape)
+            .background(colors.surface)
+            .border(1.dp, colors.hairline, shape)
+            .clickable(role = Role.Button, onClick = onClick)
+            .padding(14.dp)
+            .testTag(testTag),
+        verticalArrangement = Arrangement.SpaceBetween
+    ) {
+        Box(
+            modifier = Modifier
+                .size(34.dp)
+                .clip(RoundedCornerShape(9.dp))
+                .background(if (emphasizeIcon) colors.redDot.copy(alpha = 0.14f) else colors.surfaceElevated)
+                .border(
+                    1.dp,
+                    if (emphasizeIcon) colors.redDot.copy(alpha = 0.35f) else colors.hairline,
+                    RoundedCornerShape(9.dp)
+                ),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = if (emphasizeIcon) colors.redDot else colors.textPrimary,
+                modifier = Modifier.size(18.dp)
+            )
+        }
+
+        Spacer(modifier = Modifier.height(10.dp))
+
+        Column {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
                 color = colors.textPrimary,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
-            Spacer(modifier = Modifier.height(3.dp))
+            Spacer(modifier = Modifier.height(2.dp))
             Text(
-                text = project.recentSubtitle,
+                text = caption,
                 style = MaterialTheme.typography.bodySmall,
                 color = colors.textMuted,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
         }
-        Spacer(modifier = Modifier.width(8.dp))
-        if (project.isOfflineReady) {
-            CodeveanStatusBadge(
-                label = stringResource(R.string.projects_badge_offline),
-                state = CodeveanStatusGlyph.ACTIVE,
-                accentColor = colors.ink
+    }
+}
+
+@Composable
+private fun ImportZipCompactRow(
+    onClick: () -> Unit
+) {
+    val colors = LocalCodeveanColors.current
+    val shape = RoundedCornerShape(12.dp)
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .defaultMinSize(minHeight = 48.dp)
+            .clip(shape)
+            .background(colors.surface)
+            .border(1.dp, colors.hairline, shape)
+            .clickable(role = Role.Button, onClick = onClick)
+            .padding(horizontal = 14.dp, vertical = 10.dp)
+            .testTag("projects_import_zip_button"),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.weight(1f)
+        ) {
+            Icon(
+                imageVector = Icons.Outlined.Archive,
+                contentDescription = null,
+                tint = colors.textSecondary,
+                modifier = Modifier.size(18.dp)
+            )
+            Spacer(modifier = Modifier.width(10.dp))
+            Text(
+                text = stringResource(R.string.projects_action_import_zip),
+                style = MaterialTheme.typography.labelLarge,
+                color = colors.textPrimary
             )
             Spacer(modifier = Modifier.width(8.dp))
+            Text(
+                text = "· ${stringResource(R.string.projects_action_import_caption)}",
+                style = MaterialTheme.typography.bodySmall,
+                color = colors.textMuted,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
         }
         Icon(
             imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
@@ -687,175 +1045,276 @@ private fun RecentWorkspaceRow(
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun WorkspaceListRow(
+private fun WorkspaceCard(
     project: WorkspaceProject,
     onClick: () -> Unit,
     onRename: () -> Unit,
     onDuplicate: () -> Unit,
     onExportZip: () -> Unit,
-    onDelete: () -> Unit
+    onDelete: () -> Unit,
+    modifier: Modifier = Modifier
 ) {
     val colors = LocalCodeveanColors.current
     var menuExpanded by remember { mutableStateOf(false) }
+    val shape = RoundedCornerShape(14.dp)
 
-    Row(
-        modifier = Modifier
+    val metadataText = remember(project) {
+        when (project.source) {
+            ProjectSource.GITHUB -> project.remoteSlug?.takeIf { it.isNotBlank() }
+                ?.let { "$it · ${project.branch}" }
+                ?: "GitHub · ${project.branch}"
+            ProjectSource.LOCAL -> "${project.template.label} · ${project.branch}"
+        }
+    }
+
+    Column(
+        modifier = modifier
             .fillMaxWidth()
-            .defaultMinSize(minHeight = 62.dp)
+            .defaultMinSize(minHeight = 108.dp)
+            .clip(shape)
+            .background(colors.surface)
+            .border(1.dp, colors.hairline, shape)
             .combinedClickable(
                 onClick = onClick,
                 onLongClick = { menuExpanded = true }
             )
-            .padding(vertical = 11.dp)
+            .padding(start = 14.dp, end = 6.dp, top = 10.dp, bottom = 12.dp)
             .testTag("workspace_row_${project.id}"),
-        verticalAlignment = Alignment.CenterVertically
+        verticalArrangement = Arrangement.SpaceBetween
     ) {
-        Icon(
-            imageVector = if (project.source == ProjectSource.GITHUB) {
-                CodeveanIcons.GitBranch
-            } else {
-                Icons.Outlined.Folder
-            },
-            contentDescription = null,
-            tint = colors.textMuted,
-            modifier = Modifier.size(20.dp)
-        )
-        Spacer(modifier = Modifier.width(14.dp))
-        Column(modifier = Modifier.weight(1f)) {
+        // Header row: language badge + project name + overflow menu
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            LanguagePillBadge(template = project.template)
+            Spacer(modifier = Modifier.width(10.dp))
             Text(
                 text = project.name,
-                style = MaterialTheme.typography.titleMedium,
+                style = MaterialTheme.typography.titleMedium.copy(
+                    fontWeight = FontWeight.SemiBold
+                ),
                 color = colors.textPrimary,
                 maxLines = 1,
-                overflow = TextOverflow.Ellipsis
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
             )
-            Spacer(modifier = Modifier.height(3.dp))
+            Box {
+                IconButton(
+                    onClick = { menuExpanded = true },
+                    modifier = Modifier
+                        .size(44.dp)
+                        .testTag("workspace_more_button_${project.id}")
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.MoreVert,
+                        contentDescription = stringResource(R.string.workspace_more_actions_cd),
+                        tint = colors.textMuted,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+                DropdownMenu(
+                    expanded = menuExpanded,
+                    onDismissRequest = { menuExpanded = false },
+                    modifier = Modifier.background(colors.surfaceElevated)
+                ) {
+                    DropdownMenuItem(
+                        leadingIcon = {
+                            Icon(
+                                imageVector = Icons.Outlined.Edit,
+                                contentDescription = null,
+                                tint = colors.textPrimary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        },
+                        text = {
+                            Text(
+                                text = "Rename workspace",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = colors.textPrimary
+                            )
+                        },
+                        onClick = {
+                            menuExpanded = false
+                            onRename()
+                        },
+                        modifier = Modifier.testTag("workspace_rename_${project.id}")
+                    )
+                    DropdownMenuItem(
+                        leadingIcon = {
+                            Icon(
+                                imageVector = Icons.Outlined.ContentCopy,
+                                contentDescription = null,
+                                tint = colors.textPrimary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        },
+                        text = {
+                            Text(
+                                text = "Duplicate workspace",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = colors.textPrimary
+                            )
+                        },
+                        onClick = {
+                            menuExpanded = false
+                            onDuplicate()
+                        },
+                        modifier = Modifier.testTag("workspace_duplicate_${project.id}")
+                    )
+                    DropdownMenuItem(
+                        leadingIcon = {
+                            Icon(
+                                imageVector = Icons.Outlined.Archive,
+                                contentDescription = null,
+                                tint = colors.textPrimary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        },
+                        text = {
+                            Text(
+                                text = stringResource(R.string.workspace_action_export_zip),
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = colors.textPrimary
+                            )
+                        },
+                        onClick = {
+                            menuExpanded = false
+                            onExportZip()
+                        },
+                        modifier = Modifier.testTag("workspace_export_zip_${project.id}")
+                    )
+                    DropdownMenuItem(
+                        leadingIcon = {
+                            Icon(
+                                imageVector = Icons.Outlined.DeleteOutline,
+                                contentDescription = null,
+                                tint = colors.error,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        },
+                        text = {
+                            Text(
+                                text = stringResource(R.string.workspace_action_delete),
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = colors.error
+                            )
+                        },
+                        onClick = {
+                            menuExpanded = false
+                            onDelete()
+                        },
+                        modifier = Modifier.testTag("workspace_delete_${project.id}")
+                    )
+                }
+            }
+        }
+
+        // Metadata row
+        Text(
+            text = metadataText,
+            style = MaterialTheme.typography.bodySmall.copy(
+                fontFamily = RobotoMonoFontFamily
+            ),
+            color = colors.textMuted,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.padding(end = 8.dp)
+        )
+
+        Spacer(modifier = Modifier.height(10.dp))
+
+        // Footer row: LOCAL / GITHUB pill + git badge + relative time
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(end = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                val isGitHub = project.source == ProjectSource.GITHUB
+                Row(
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .background(colors.canvas)
+                        .border(1.dp, colors.hairline, CircleShape)
+                        .padding(horizontal = 8.dp, vertical = 3.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        imageVector = if (isGitHub) CodeveanIcons.GitBranch else Icons.Outlined.Folder,
+                        contentDescription = null,
+                        tint = if (isGitHub) colors.textPrimary else colors.textMuted,
+                        modifier = Modifier.size(12.dp)
+                    )
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text(
+                        text = if (isGitHub) {
+                            "${stringResource(R.string.projects_badge_github)} · ${project.branch}"
+                        } else {
+                            stringResource(R.string.projects_badge_local)
+                        },
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontFamily = RobotoMonoFontFamily,
+                            fontSize = 10.sp
+                        ),
+                        color = if (isGitHub) colors.textPrimary else colors.textMuted,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                val gitBadge = project.gitBadge
+                if (gitBadge != null) {
+                    CodeveanStatusBadge(
+                        label = gitBadge.symbol,
+                        state = CodeveanStatusGlyph.ATTENTION,
+                        accentColor = colors.gitModified
+                    )
+                }
+            }
             Text(
-                text = project.workspaceSubtitle,
-                style = MaterialTheme.typography.bodySmall,
-                color = colors.textMuted,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
+                text = project.lastOpenedLabel,
+                style = MaterialTheme.typography.labelSmall.copy(
+                    fontFamily = RobotoMonoFontFamily,
+                    fontSize = 10.5.sp
+                ),
+                color = colors.textSubtle,
+                maxLines = 1
             )
         }
-        val gitBadge = project.gitBadge
-        if (gitBadge != null) {
-            Spacer(modifier = Modifier.width(8.dp))
-            CodeveanStatusBadge(
-                label = gitBadge.symbol,
-                state = CodeveanStatusGlyph.ATTENTION,
-                accentColor = colors.gitModified
-            )
-        }
-        Box {
-            IconButton(
-                onClick = { menuExpanded = true },
-                modifier = Modifier
-                    .size(48.dp)
-                    .testTag("workspace_more_button_${project.id}")
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.MoreVert,
-                    contentDescription = stringResource(R.string.workspace_more_actions_cd),
-                    tint = colors.textMuted,
-                    modifier = Modifier.size(18.dp)
-                )
-            }
-            DropdownMenu(
-                expanded = menuExpanded,
-                onDismissRequest = { menuExpanded = false },
-                modifier = Modifier.background(colors.surfaceElevated)
-            ) {
-                DropdownMenuItem(
-                    leadingIcon = {
-                        Icon(
-                            imageVector = Icons.Outlined.Edit,
-                            contentDescription = null,
-                            tint = colors.textPrimary,
-                            modifier = Modifier.size(18.dp)
-                        )
-                    },
-                    text = {
-                        Text(
-                            text = "Rename workspace",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = colors.textPrimary
-                        )
-                    },
-                    onClick = {
-                        menuExpanded = false
-                        onRename()
-                    },
-                    modifier = Modifier.testTag("workspace_rename_${project.id}")
-                )
-                DropdownMenuItem(
-                    leadingIcon = {
-                        Icon(
-                            imageVector = Icons.Outlined.ContentCopy,
-                            contentDescription = null,
-                            tint = colors.textPrimary,
-                            modifier = Modifier.size(18.dp)
-                        )
-                    },
-                    text = {
-                        Text(
-                            text = "Duplicate workspace",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = colors.textPrimary
-                        )
-                    },
-                    onClick = {
-                        menuExpanded = false
-                        onDuplicate()
-                    },
-                    modifier = Modifier.testTag("workspace_duplicate_${project.id}")
-                )
-                DropdownMenuItem(
-                    leadingIcon = {
-                        Icon(
-                            imageVector = Icons.Outlined.Archive,
-                            contentDescription = null,
-                            tint = colors.textPrimary,
-                            modifier = Modifier.size(18.dp)
-                        )
-                    },
-                    text = {
-                        Text(
-                            text = stringResource(R.string.workspace_action_export_zip),
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = colors.textPrimary
-                        )
-                    },
-                    onClick = {
-                        menuExpanded = false
-                        onExportZip()
-                    },
-                    modifier = Modifier.testTag("workspace_export_zip_${project.id}")
-                )
-                DropdownMenuItem(
-                    leadingIcon = {
-                        Icon(
-                            imageVector = Icons.Outlined.DeleteOutline,
-                            contentDescription = null,
-                            tint = colors.error,
-                            modifier = Modifier.size(18.dp)
-                        )
-                    },
-                    text = {
-                        Text(
-                            text = stringResource(R.string.workspace_action_delete),
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = colors.error
-                        )
-                    },
-                    onClick = {
-                        menuExpanded = false
-                        onDelete()
-                    },
-                    modifier = Modifier.testTag("workspace_delete_${project.id}")
-                )
-            }
-        }
+    }
+}
+
+@Composable
+private fun LanguagePillBadge(template: LanguageTemplate) {
+    val colors = LocalCodeveanColors.current
+    val shortLabel = when (template) {
+        LanguageTemplate.KOTLIN_ANDROID -> "Kotlin"
+        LanguageTemplate.PYTHON -> "Python"
+        LanguageTemplate.C -> "C"
+        LanguageTemplate.WEB -> "Web"
+    }
+    Box(
+        modifier = Modifier
+            .clip(RoundedCornerShape(7.dp))
+            .background(colors.canvas)
+            .border(1.dp, colors.hairlineStrong, RoundedCornerShape(7.dp))
+            .padding(horizontal = 8.dp, vertical = 3.dp)
+    ) {
+        Text(
+            text = shortLabel,
+            style = MaterialTheme.typography.labelSmall.copy(
+                fontFamily = RobotoMonoFontFamily,
+                fontSize = 10.5.sp,
+                fontWeight = FontWeight.SemiBold
+            ),
+            color = colors.textSecondary,
+            maxLines = 1
+        )
     }
 }
 
@@ -901,9 +1360,9 @@ private fun ProjectsEmptyView(
         Box(
             modifier = Modifier
                 .size(48.dp)
-                .clip(RoundedCornerShape(8.dp))
+                .clip(RoundedCornerShape(10.dp))
                 .background(colors.surface)
-                .border(1.dp, colors.hairlineStrong, RoundedCornerShape(8.dp)),
+                .border(1.dp, colors.hairlineStrong, RoundedCornerShape(10.dp)),
             contentAlignment = Alignment.Center
         ) {
             Icon(
@@ -944,9 +1403,9 @@ private fun ProjectsErrorView(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(10.dp))
+                .clip(RoundedCornerShape(12.dp))
                 .background(colors.surface)
-                .border(1.dp, colors.hairlineStrong, RoundedCornerShape(10.dp))
+                .border(1.dp, colors.hairlineStrong, RoundedCornerShape(12.dp))
                 .padding(20.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {

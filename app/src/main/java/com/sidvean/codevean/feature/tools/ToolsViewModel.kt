@@ -6,8 +6,11 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.sidvean.codevean.core.data.auth.AuthMode
+import com.sidvean.codevean.core.data.auth.AuthOutcome
 import com.sidvean.codevean.core.data.auth.AuthProvider
 import com.sidvean.codevean.core.data.auth.AuthRepository
+import com.sidvean.codevean.core.data.auth.GitHubConnectionHealth
+import com.sidvean.codevean.core.data.auth.GitHubTokenSource
 import com.sidvean.codevean.core.data.local.IssueDao
 import com.sidvean.codevean.core.data.local.IssueEntity
 import com.sidvean.codevean.core.data.preferences.EditorThemeMode
@@ -50,6 +53,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -155,11 +159,12 @@ class ToolsViewModel(
                         github = state.github.copy(
                             gitHubUserLogin = auth.gitHubUsername ?: state.github.gitHubUserLogin.takeIf { auth.isGitHubConnected },
                             isReconnectingAuth = auth.isBusy,
-                            isAuthExpired = if (auth.isGitHubConnected) false else state.github.isAuthExpired
+                            isAuthExpired = auth.gitHubHealth == GitHubConnectionHealth.EXPIRED
                         )
                     )
                 }
                 if (auth.isGitHubConnected &&
+                    auth.gitHubHealth != GitHubConnectionHealth.EXPIRED &&
                     secretVault.hasGitHubToken() &&
                     _uiState.value.github.userRepos.isEmpty() &&
                     !_uiState.value.github.isLoading
@@ -252,6 +257,19 @@ class ToolsViewModel(
                     val nextProjectId = project?.id
                     if (nextProjectId != observedProjectId) {
                         observedProjectId = nextProjectId
+                        workflowPollingJob?.cancel()
+                        workflowPollingJob = null
+                        workflowFailureFetchJob?.cancel()
+                        workflowFailureFetchJob = null
+                        _uiState.update { state ->
+                            state.copy(
+                                github = state.github.copy(
+                                    liveWorkflowStatus = null,
+                                    workflowRuns = emptyList(),
+                                    failureReportsByRunId = emptyMap()
+                                )
+                            )
+                        }
                         if (project != null) {
                             observeProjectIssues(project.id)
                             loadWorkspaceFilesForTools(project)
@@ -469,6 +487,32 @@ class ToolsViewModel(
 
     fun onCustomBaseUrlChanged(input: String) {
         _uiState.update { it.copy(customBaseUrlInput = input) }
+    }
+
+    fun saveCustomBaseUrl() {
+        val sanitized = SettingsRepository.sanitizeCustomProviderBaseUrl(_uiState.value.customBaseUrlInput)
+        if (sanitized == null) {
+            _uiState.update {
+                it.copy(
+                    modelsError = "Enter a valid HTTPS base URL (or http://localhost / 127.0.0.1 / 10.0.2.2).",
+                    statusMessage = "Invalid custom base URL."
+                )
+            }
+            return
+        }
+        viewModelScope.launch {
+            settingsRepository.setCustomProviderBaseUrl(sanitized)
+            _uiState.update {
+                it.copy(
+                    customBaseUrlInput = sanitized,
+                    modelsError = null,
+                    statusMessage = "Saved custom base URL."
+                )
+            }
+            if (_uiState.value.selectedAiProvider.requiresCustomBaseUrl) {
+                fetchAvailableModels()
+            }
+        }
     }
 
     fun onModelSearchQueryChanged(query: String) {
@@ -1078,7 +1122,7 @@ class ToolsViewModel(
             return
         }
         viewModelScope.launch {
-            secretVault.saveGitHubToken(raw)
+            secretVault.saveGitHubToken(raw, GitHubTokenSource.PAT)
             _uiState.update { state ->
                 state.copy(
                     github = state.github.copy(
@@ -1137,7 +1181,7 @@ class ToolsViewModel(
             }
             try {
                 val currentMode = authRepository.authState.value.mode
-                val result: Result<Any?> = if (
+                val outcome: AuthOutcome<Any?> = if (
                     currentMode is AuthMode.SignedIn &&
                     currentMode.primaryProvider == AuthProvider.GOOGLE
                 ) {
@@ -1146,30 +1190,42 @@ class ToolsViewModel(
                     authRepository.signInWithGitHub(activity)
                 }
 
-                result.onSuccess {
-                    _uiState.update { state ->
-                        state.copy(
-                            github = state.github.copy(
-                                isReconnectingAuth = false,
-                                isAuthExpired = false,
-                                errorBanner = null
-                            ),
-                            statusMessage = "GitHub reconnected."
-                        )
-                    }
-                    refreshGitHubTokenState()
-                    refreshGitHubData()
-                }.onFailure { err ->
-                    val message = authRepository.authState.value.errorMessage
-                        ?: err.localizedMessage?.takeIf { it.isNotBlank() }
-                        ?: "Could not reconnect GitHub. You can also update your Fine-Grained PAT below."
-                    _uiState.update { state ->
-                        state.copy(
-                            github = state.github.copy(
-                                isReconnectingAuth = false,
-                                errorBanner = message
+                when (outcome) {
+                    is AuthOutcome.Success -> {
+                        _uiState.update { state ->
+                            state.copy(
+                                github = state.github.copy(
+                                    isReconnectingAuth = false,
+                                    isAuthExpired = false,
+                                    errorBanner = null
+                                ),
+                                statusMessage = "GitHub reconnected."
                             )
-                        )
+                        }
+                        refreshGitHubTokenState()
+                        refreshGitHubData()
+                    }
+                    is AuthOutcome.Canceled -> {
+                        _uiState.update { state ->
+                            state.copy(
+                                github = state.github.copy(
+                                    isReconnectingAuth = false
+                                )
+                            )
+                        }
+                    }
+                    is AuthOutcome.Failure -> {
+                        val message = authRepository.authState.value.errorMessage
+                            ?: outcome.message.takeIf { it.isNotBlank() }
+                            ?: "Could not reconnect GitHub. You can also update your Fine-Grained PAT below."
+                        _uiState.update { state ->
+                            state.copy(
+                                github = state.github.copy(
+                                    isReconnectingAuth = false,
+                                    errorBanner = message
+                                )
+                            )
+                        }
                     }
                 }
             } catch (e: kotlinx.coroutines.CancellationException) {
@@ -1279,6 +1335,12 @@ class ToolsViewModel(
             val user = userResult.getOrElse { err ->
                 val apiErr = err as? GitHubApiException
                 val isExpired = apiErr is GitHubApiException.Unauthorized && apiErr.httpCode == 401
+                val isOffline = apiErr is GitHubApiException.NetworkFailure
+                when {
+                    isExpired -> authRepository.reportGitHubAuthExpired()
+                    isOffline -> authRepository.syncGitHubConnectionState(health = GitHubConnectionHealth.OFFLINE)
+                    else -> authRepository.syncGitHubConnectionState(health = GitHubConnectionHealth.UNKNOWN)
+                }
                 val msg = apiErr?.userMessage ?: err.message ?: "GitHub authentication failed."
                 _uiState.update { state ->
                     state.copy(
@@ -1294,7 +1356,11 @@ class ToolsViewModel(
                 return@launch
             }
 
-            authRepository.syncGitHubConnectionState(usernameHint = user.login)
+            authRepository.syncGitHubConnectionState(
+                usernameHint = user.login,
+                health = GitHubConnectionHealth.VALID,
+                scopes = user.scopes
+            )
             val repos = gitHubApiClient.listUserRepos().getOrDefault(emptyList())
             val slugParts = parseActiveOwnerRepo()
             if (slugParts == null) {
@@ -1336,6 +1402,9 @@ class ToolsViewModel(
                 }
             }
             val isAuthExpired = (rawError as? GitHubApiException.Unauthorized)?.httpCode == 401
+            if (isAuthExpired) {
+                authRepository.reportGitHubAuthExpired()
+            }
 
             val resolvedBranch = if (_uiState.value.github.currentBranch in branchNames) {
                 _uiState.value.github.currentBranch
@@ -2029,6 +2098,7 @@ class ToolsViewModel(
             val pollIntervalMs = 6_000L
 
             for (attempt in 0 until maxPollAttempts) {
+                if (parseActiveOwnerRepo() != (owner to repo)) break
                 val elapsedSec = ((System.currentTimeMillis() - startedMs) / 1000L).toInt().coerceAtLeast(0)
 
                 val runDto: GitHubWorkflowRunDto? = if (latchedRunId != null && latchedRunId > 0L) {
@@ -2057,6 +2127,8 @@ class ToolsViewModel(
                         isNew && branchMatches && wfMatches
                     }
                 }
+
+                if (parseActiveOwnerRepo() != (owner to repo)) break
 
                 if (runDto == null) {
                     _uiState.update { state ->
@@ -2128,6 +2200,8 @@ class ToolsViewModel(
                             runHint = runDto
                         ).getOrNull()
 
+                        if (parseActiveOwnerRepo() != (owner to repo)) break
+
                         _uiState.update { state ->
                             val updatedCache = if (report != null) {
                                 state.github.failureReportsByRunId + (runDto.id to report)
@@ -2180,6 +2254,8 @@ class ToolsViewModel(
                 runId = runDto.id,
                 runHint = runDto
             ).getOrNull() ?: return@launch
+
+            if (parseActiveOwnerRepo() != (owner to repo)) return@launch
 
             _uiState.update { state ->
                 val currentLive = state.github.liveWorkflowStatus
@@ -2562,13 +2638,24 @@ class ToolsViewModel(
                 return@launch
             }
 
+            val savedSettings = runCatching { settingsRepository.settingsFlow.first() }.getOrNull()
+            val currentAuth = authRepository.authState.value
+            val signedIn = currentAuth.mode as? AuthMode.SignedIn
+            val resolvedAuthorName = savedSettings?.gitAuthorName?.takeIf { it.isNotBlank() }
+                ?: signedIn?.displayName
+                ?: currentAuth.gitHubUsername
+            val resolvedAuthorEmail = savedSettings?.gitAuthorEmail?.takeIf { it.isNotBlank() }
+                ?: signedIn?.email
+
             gitHubApiClient.commitAndPushFiles(
                 owner = owner,
                 repo = repo,
                 branch = branch,
                 message = msg,
                 changedFiles = payloadMap,
-                deletedFiles = deletedPaths
+                deletedFiles = deletedPaths,
+                authorName = resolvedAuthorName,
+                authorEmail = resolvedAuthorEmail
             ).onSuccess { result ->
                 withContext(Dispatchers.IO) {
                     val committedTextFiles = linkedMapOf<String, String>()
@@ -2607,6 +2694,9 @@ class ToolsViewModel(
                 val isEmptyRepo = apiErr is GitHubApiException.EmptyRepository
                 val bannerText = if (isEmptyRepo) null else (apiErr?.userMessage ?: err.message ?: "Push failed.")
                 val isExpired = (apiErr as? GitHubApiException.Unauthorized)?.httpCode == 401
+                if (isExpired) {
+                    authRepository.reportGitHubAuthExpired()
+                }
                 _uiState.update { current ->
                     current.copy(
                         github = current.github.copy(

@@ -7,6 +7,7 @@ import android.graphics.Paint
 import android.graphics.RectF
 import android.graphics.Typeface
 import android.os.Bundle
+import android.view.MotionEvent
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -19,6 +20,8 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.res.ResourcesCompat
 import com.sidvean.codevean.R
 import com.sidvean.codevean.core.data.preferences.CodeveanSettings
+import com.sidvean.codevean.core.data.preferences.EditorThemeMode
+import kotlin.math.abs
 import io.github.rosemoe.sora.event.ContentChangeEvent
 import io.github.rosemoe.sora.event.ScrollEvent
 import io.github.rosemoe.sora.event.SelectionChangeEvent
@@ -52,6 +55,7 @@ class SoraEditorController {
     private var activeLanguage: EditorLanguage? = null
     private var isSwappingBuffer: Boolean = false
     internal var lastAppliedFontSizeSp: Int = -1
+    internal var lastAppliedThemeMode: EditorThemeMode? = null
     private val completionContextHolder = WeaveCompletionContextHolder()
 
     private val savedScrollByTab = mutableMapOf<String, Pair<Int, Int>>()
@@ -132,6 +136,7 @@ class SoraEditorController {
         activeTabKey = null
         activeLanguage = null
         lastAppliedFontSizeSp = -1
+        lastAppliedThemeMode = null
         recentEmittedTexts.clear()
         lastSyncedContent = null
         runCatching { current?.searcher?.stopSearch() }
@@ -407,6 +412,7 @@ fun SoraEditorHost(
     onSelectedTextChanged: (String) -> Unit = {},
     workspaceSymbols: List<CodeSymbol> = emptyList(),
     ghostSuggestion: GhostTextSuggestion? = null,
+    bottomPaddingPx: Int = 0,
     modifier: Modifier = Modifier
 ) {
     val latestOnContentChanged = rememberUpdatedState(onContentChanged)
@@ -432,13 +438,15 @@ fun SoraEditorHost(
             val monoTypeface = ResourcesCompat.getFont(context, R.font.roboto_mono)
                 ?: Typeface.MONOSPACE
             CodeveanCodeEditor(context).apply {
-                colorScheme = CodeveanEditorColorScheme()
+                colorScheme = CodeveanEditorColorScheme(settings.themeMode)
+                controller.lastAppliedThemeMode = settings.themeMode
                 typefaceText = monoTypeface
                 typefaceLineNumber = monoTypeface
                 setTextSize(settings.editorFontSizeSp.toFloat())
                 controller.lastAppliedFontSizeSp = settings.editorFontSizeSp
                 tabWidth = settings.tabWidth
                 isWordwrap = settings.wordWrap
+                setBottomOverlayClearancePx(bottomPaddingPx)
                 isLineNumberEnabled = true
                 setPinLineNumber(true)
                 isHighlightCurrentLine = true
@@ -508,6 +516,10 @@ fun SoraEditorHost(
             }
         },
         update = { editor ->
+            if (controller.lastAppliedThemeMode != settings.themeMode) {
+                editor.colorScheme = CodeveanEditorColorScheme(settings.themeMode)
+                controller.lastAppliedThemeMode = settings.themeMode
+            }
             if (controller.lastAppliedFontSizeSp != settings.editorFontSizeSp) {
                 editor.setTextSize(settings.editorFontSizeSp.toFloat())
                 controller.lastAppliedFontSizeSp = settings.editorFontSizeSp
@@ -518,6 +530,7 @@ fun SoraEditorHost(
             if (editor.isWordwrap != settings.wordWrap) {
                 editor.isWordwrap = settings.wordWrap
             }
+            editor.setBottomOverlayClearancePx(bottomPaddingPx)
             controller.updateCompletionContext(
                 relativePath = tabKey,
                 workspaceSymbols = workspaceSymbols,
@@ -555,6 +568,9 @@ internal class CodeveanCodeEditor(context: Context) : CodeEditor(context) {
     private var ghostText: String? = null
     private var ghostLineZeroBased: Int = -1
     private var ghostColumnZeroBased: Int = -1
+    private var bottomOverlayClearancePx: Int = 0
+    private var touchDownX: Float = 0f
+    private var touchDownY: Float = 0f
 
     private val ghostTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = GHOST_TEXT_COLOR
@@ -569,6 +585,51 @@ internal class CodeveanCodeEditor(context: Context) : CodeEditor(context) {
         color = GHOST_CARD_BORDER_COLOR
     }
     private val ghostCardRect = RectF()
+
+    fun setBottomOverlayClearancePx(clearancePx: Int) {
+        val clamped = clearancePx.coerceAtLeast(0)
+        if (bottomOverlayClearancePx == clamped && paddingBottom == clamped) return
+        bottomOverlayClearancePx = clamped
+        setPadding(paddingLeft, paddingTop, paddingRight, clamped)
+        invalidate()
+    }
+
+    override fun getScrollMaxY(): Int {
+        val baseMaxY = super.getScrollMaxY()
+        if (bottomOverlayClearancePx <= 0) return baseMaxY
+        val contentHeight = layout?.layoutHeight ?: (rowHeight * lineCount)
+        val neededMaxY = (contentHeight + bottomOverlayClearancePx - height).coerceAtLeast(0)
+        return maxOf(baseMaxY, neededMaxY)
+    }
+
+    private fun canEditorScrollHorizontally(): Boolean =
+        canScrollHorizontally(-1) ||
+            canScrollHorizontally(1) ||
+            (!isWordwrap && scrollMaxX > 0)
+
+    override fun dispatchTouchEvent(event: MotionEvent): Boolean {
+        when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                touchDownX = event.x
+                touchDownY = event.y
+                if (canEditorScrollHorizontally() || (isInTouchMode && cursor.isSelected)) {
+                    parent?.requestDisallowInterceptTouchEvent(true)
+                }
+            }
+            MotionEvent.ACTION_MOVE -> {
+                val dx = abs(event.x - touchDownX)
+                val dy = abs(event.y - touchDownY)
+                if ((isInTouchMode && cursor.isSelected) || (dx > dy && canEditorScrollHorizontally())) {
+                    parent?.requestDisallowInterceptTouchEvent(true)
+                }
+            }
+            MotionEvent.ACTION_UP,
+            MotionEvent.ACTION_CANCEL -> {
+                parent?.requestDisallowInterceptTouchEvent(false)
+            }
+        }
+        return super.dispatchTouchEvent(event)
+    }
 
     fun setGhostSuggestion(suggestion: GhostTextSuggestion?) {
         val nextText = suggestion?.text?.takeIf { it.isNotEmpty() }

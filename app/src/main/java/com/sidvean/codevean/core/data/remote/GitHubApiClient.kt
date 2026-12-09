@@ -36,8 +36,11 @@ import java.util.zip.ZipInputStream
 data class GitHubUserDto(
     val login: String,
     val name: String? = null,
+    val email: String? = null,
     @SerialName("avatar_url")
-    val avatarUrl: String? = null
+    val avatarUrl: String? = null,
+    @kotlinx.serialization.Transient
+    val scopes: Set<String> = emptySet()
 )
 
 @Serializable
@@ -50,7 +53,21 @@ data class GitHubRepoDto(
     @SerialName("default_branch")
     val defaultBranch: String = "main",
     val language: String? = null,
-    val description: String? = null
+    val description: String? = null,
+    @SerialName("stargazers_count")
+    val stargazersCount: Int = 0,
+    val size: Int = 0,
+    @SerialName("updated_at")
+    val updatedAt: String? = null
+)
+
+@Serializable
+data class GitHubRepoSearchResponseDto(
+    @SerialName("total_count")
+    val totalCount: Int = 0,
+    @SerialName("incomplete_results")
+    val incompleteResults: Boolean = false,
+    val items: List<GitHubRepoDto> = emptyList()
 )
 
 @Serializable
@@ -248,10 +265,17 @@ private data class CreateTreeResponse(
 )
 
 @Serializable
+private data class CreateCommitAuthor(
+    val name: String,
+    val email: String
+)
+
+@Serializable
 private data class CreateCommitRequest(
     val message: String,
     val tree: String,
-    val parents: List<String>
+    val parents: List<String>,
+    val author: CreateCommitAuthor? = null
 )
 
 @Serializable
@@ -283,7 +307,8 @@ private data class CreateRepositoryRequest(
 private data class PutContentFileRequest(
     val message: String,
     val content: String,
-    val branch: String
+    val branch: String,
+    val author: CreateCommitAuthor? = null
 )
 
 @Serializable
@@ -433,7 +458,7 @@ sealed class GitHubApiException(
  * and never logs or surfaces credential material.
  */
 class GitHubApiClient(
-    private val secretVault: SecretVault,
+    private val secretVault: SecretVault?,
     private val okHttpClient: OkHttpClient = defaultOkHttpClient(),
     private val tokenProvider: (suspend () -> String?)? = null
 ) {
@@ -448,12 +473,13 @@ class GitHubApiClient(
     suspend fun getAuthenticatedUser(): Result<GitHubUserDto> = withContext(Dispatchers.IO) {
         com.sidvean.codevean.core.util.suspendRunCatching {
             val token = requireToken()
-            val body = executeJsonRequest(
+            val response = executeJsonRequestWithHeaders(
                 method = "GET",
                 path = "/user",
                 token = token
             )
-            json.decodeFromString<GitHubUserDto>(body)
+            val parsedScopes = parseOAuthScopesHeader(response.headers["X-OAuth-Scopes"])
+            json.decodeFromString<GitHubUserDto>(response.body).copy(scopes = parsedScopes)
         }
     }
 
@@ -497,6 +523,66 @@ class GitHubApiClient(
         }
     }
 
+    /**
+     * Searches public GitHub repositories via `GET /search/repositories`.
+     * Attaches the user's GitHub token only if present so unauthenticated browsing works
+     * seamlessly (10 req/min unauthenticated, 30 req/min authenticated).
+     * If an attached token returns HTTP 401 Unauthorized (expired/revoked), notifies [onUnauthorized]
+     * and retries once without credentials so public repository search never breaks.
+     */
+    suspend fun searchPublicRepositories(
+        query: String,
+        language: String? = null,
+        sort: String = "stars",
+        perPage: Int = 20,
+        page: Int = 1,
+        onUnauthorized: (() -> Unit)? = null
+    ): Result<List<GitHubRepoDto>> = withContext(Dispatchers.IO) {
+        com.sidvean.codevean.core.util.suspendRunCatching {
+            val trimmed = query.trim()
+            if (trimmed.isEmpty()) return@suspendRunCatching emptyList()
+
+            val optionalToken = (tokenProvider?.invoke() ?: secretVault?.getGitHubToken())
+                ?.trim()
+                ?.takeIf { it.isNotEmpty() }
+            val path = buildSearchRepositoriesPath(
+                query = trimmed,
+                language = language,
+                sort = sort,
+                perPage = perPage,
+                page = page
+            )
+
+            fun executeSearch(tokenToUse: String?): String = try {
+                executeJsonRequest(
+                    method = "GET",
+                    path = path,
+                    token = tokenToUse
+                )
+            } catch (httpErr: GitHubApiException.HttpFailure) {
+                if (httpErr.httpCode == 403 || httpErr.httpCode == 429) {
+                    throw GitHubApiException.HttpFailure(
+                        httpCode = httpErr.httpCode,
+                        detail = SEARCH_RATE_LIMIT_MESSAGE
+                    )
+                }
+                throw httpErr
+            }
+
+            val body = try {
+                executeSearch(optionalToken)
+            } catch (unauthorized: GitHubApiException.Unauthorized) {
+                if (optionalToken != null) {
+                    onUnauthorized?.invoke()
+                    executeSearch(null)
+                } else {
+                    throw unauthorized
+                }
+            }
+            json.decodeFromString<GitHubRepoSearchResponseDto>(body).items
+        }
+    }
+
     suspend fun createRepository(
         name: String,
         description: String = "",
@@ -537,7 +623,7 @@ class GitHubApiClient(
         retryDelayMs: Long = 350L
     ): Result<String?> = withContext(Dispatchers.IO) {
         com.sidvean.codevean.core.util.suspendRunCatching {
-            val token = secretVault.getGitHubToken()?.trim()
+            val token = secretVault?.getGitHubToken()?.trim()
                 ?.takeIf { it.isNotEmpty() }
             val safeOwner = encodeSegment(owner)
             val safeRepo = encodeSegment(repo)
@@ -579,7 +665,7 @@ class GitHubApiClient(
             com.sidvean.codevean.core.util.suspendRunCatching {
                 val safeOwner = encodeSegment(owner)
                 val safeRepo = encodeSegment(repo)
-                val token = secretVault.getGitHubToken()?.trim()
+                val token = secretVault?.getGitHubToken()?.trim()
                     ?.takeIf { it.isNotEmpty() }
                 val body = executeJsonRequest(
                     method = "GET",
@@ -687,7 +773,7 @@ class GitHubApiClient(
                 else -> "all"
             }
             val safePerPage = perPage.coerceIn(1, 100)
-            val token = secretVault.getGitHubToken()?.trim()?.takeIf { it.isNotEmpty() }
+            val token = secretVault?.getGitHubToken()?.trim()?.takeIf { it.isNotEmpty() }
             val resp = executeJsonRequest(
                 method = "GET",
                 path = "/repos/$safeOwner/$safeRepo/issues?state=$safeState&per_page=$safePerPage",
@@ -768,7 +854,7 @@ class GitHubApiClient(
         branch: String
     ): Result<Map<String, String>> = withContext(Dispatchers.IO) {
         com.sidvean.codevean.core.util.suspendRunCatching {
-            val token = secretVault.getGitHubToken()?.trim()?.takeIf { it.isNotEmpty() }
+            val token = secretVault?.getGitHubToken()?.trim()?.takeIf { it.isNotEmpty() }
             val safeOwner = encodeSegment(owner)
             val safeRepo = encodeSegment(repo)
             val headSha = fetchBranchHeadSha(owner, repo, branch).getOrThrow()
@@ -810,7 +896,7 @@ class GitHubApiClient(
             val safeOwner = encodeSegment(owner)
             val safeRepo = encodeSegment(repo)
             val safeRef = encodeRefPath(branch.ifBlank { "main" })
-            val token = secretVault.getGitHubToken()?.trim()
+            val token = secretVault?.getGitHubToken()?.trim()
                 ?.takeIf { it.isNotEmpty() }
 
             val entries = runCatching {
@@ -877,7 +963,7 @@ class GitHubApiClient(
             val safeOwner = encodeSegment(owner)
             val safeRepo = encodeSegment(repo)
             val safeRef = encodeRefPath(branch.ifBlank { "main" })
-            val token = secretVault.getGitHubToken()?.trim()
+            val token = secretVault?.getGitHubToken()?.trim()
                 ?.takeIf { it.isNotEmpty() }
 
             val requestBuilder = Request.Builder()
@@ -1021,7 +1107,9 @@ class GitHubApiClient(
         branch: String,
         message: String,
         changedFiles: Map<String, ByteArray>,
-        deletedFiles: Set<String> = emptySet()
+        deletedFiles: Set<String> = emptySet(),
+        authorName: String? = null,
+        authorEmail: String? = null
     ): Result<GitHubCommitResult> = withContext(Dispatchers.IO) {
         com.sidvean.codevean.core.util.suspendRunCatching {
             require(changedFiles.isNotEmpty() || deletedFiles.isNotEmpty()) {
@@ -1143,11 +1231,13 @@ class GitHubApiClient(
             val newTreeSha = json.decodeFromString<CreateTreeResponse>(treeResp).sha
 
             // 5. Create commit object
+            val resolvedAuthor = buildCommitAuthor(authorName, authorEmail)
             val newCommitPayload = json.encodeToString(
                 CreateCommitRequest(
                     message = message.trim(),
                     tree = newTreeSha,
-                    parents = listOf(resolvedHeadSha)
+                    parents = listOf(resolvedHeadSha),
+                    author = resolvedAuthor
                 )
             )
             val newCommitResp = executeJsonRequest(
@@ -1831,17 +1921,29 @@ class GitHubApiClient(
     // -------------------------------------------------------------------------
 
     private suspend fun requireToken(): String {
-        val token = (tokenProvider?.invoke() ?: secretVault.getGitHubToken())?.trim().orEmpty()
+        val token = (tokenProvider?.invoke() ?: secretVault?.getGitHubToken())?.trim().orEmpty()
         if (token.isEmpty()) throw GitHubApiException.MissingToken
         return token
     }
+
+    private data class JsonHttpResponse(
+        val body: String,
+        val headers: okhttp3.Headers
+    )
 
     private fun executeJsonRequest(
         method: String,
         path: String,
         token: String?,
         jsonBody: String? = null
-    ): String {
+    ): String = executeJsonRequestWithHeaders(method, path, token, jsonBody).body
+
+    private fun executeJsonRequestWithHeaders(
+        method: String,
+        path: String,
+        token: String?,
+        jsonBody: String? = null
+    ): JsonHttpResponse {
         val url = (API_BASE + path).toHttpUrl()
         val builder = Request.Builder()
             .url(url)
@@ -1873,8 +1975,26 @@ class GitHubApiClient(
             if (!res.isSuccessful) {
                 throw mapHttpError(res, responseText)
             }
-            return responseText
+            return JsonHttpResponse(body = responseText, headers = res.headers)
         }
+    }
+
+    private fun buildCommitAuthor(name: String?, email: String?): CreateCommitAuthor? {
+        val cleanName = name?.trim()?.replace("\n", " ")?.replace("\r", " ").orEmpty()
+        val cleanEmail = email?.trim()?.replace("\n", "")?.replace("\r", "").orEmpty()
+        if (cleanName.isEmpty() || cleanEmail.isEmpty() || !cleanEmail.contains("@")) {
+            return null
+        }
+        return CreateCommitAuthor(name = cleanName, email = cleanEmail)
+    }
+
+    private fun parseOAuthScopesHeader(headerValue: String?): Set<String> {
+        if (headerValue.isNullOrBlank()) return emptySet()
+        return headerValue
+            .split(',')
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .toCollection(LinkedHashSet())
     }
 
     private fun mapHttpError(response: Response, cachedBody: String? = null): GitHubApiException {
@@ -1904,6 +2024,10 @@ class GitHubApiClient(
                     GitHubApiException.Unauthorized(code, parsedMsg)
                 }
             }
+            429 -> GitHubApiException.HttpFailure(
+                httpCode = 429,
+                detail = parsedMsg ?: SEARCH_RATE_LIMIT_MESSAGE
+            )
             404 -> GitHubApiException.NotFound(
                 parsedMsg ?: "Repository, branch, or resource not found (check repo slug or PAT access)."
             )
@@ -2327,6 +2451,44 @@ class GitHubApiClient(
                 host.endsWith(".msftauth.net") ||
                 host == "login.live.com" ||
                 host.endsWith(".live.com")
+        }
+
+        internal const val SEARCH_RATE_LIMIT_MESSAGE =
+            "GitHub search rate limit reached. Sign in with GitHub for higher limits or try again in a minute."
+
+        internal fun buildSearchRepositoriesPath(
+            query: String,
+            language: String? = null,
+            sort: String = "stars",
+            perPage: Int = 20,
+            page: Int = 1
+        ): String {
+            val cleanQuery = query.trim().replace("\n", " ").replace("\r", " ")
+            val normalizedLang = language?.trim()
+                ?.replace("\"", "")
+                ?.replace("\n", "")
+                ?.replace("\r", "")
+                ?.takeIf { it.isNotEmpty() }
+                ?.let { if (it.equals("Web", ignoreCase = true)) "JavaScript" else it }
+            val fullQuery = if (normalizedLang != null) {
+                val langQualifier = if (normalizedLang.contains(' ')) {
+                    "\"$normalizedLang\""
+                } else {
+                    normalizedLang
+                }
+                "$cleanQuery language:$langQualifier"
+            } else {
+                cleanQuery
+            }
+            val encodedQuery = URLEncoder.encode(fullQuery, StandardCharsets.UTF_8.name())
+            val safePerPage = perPage.coerceIn(1, 50)
+            val safePage = page.coerceAtLeast(1)
+            val safeSort = when (sort.trim().lowercase()) {
+                "stars", "updated" -> sort.trim().lowercase()
+                else -> ""
+            }
+            val sortClause = if (safeSort.isNotEmpty()) "&sort=$safeSort&order=desc" else ""
+            return "/search/repositories?q=$encodedQuery$sortClause&per_page=$safePerPage&page=$safePage"
         }
 
         private fun defaultOkHttpClient(): OkHttpClient = OkHttpClient.Builder()

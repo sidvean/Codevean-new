@@ -1,36 +1,94 @@
 package com.sidvean.codevean.feature.weave
 
 import android.graphics.Color
+import com.sidvean.codevean.core.data.preferences.EditorThemeMode
 import io.github.rosemoe.sora.widget.schemes.EditorColorScheme
 
 /**
- * Custom Sora Editor color scheme strictly following Codevean's Carbon + Red Dot palette:
- * - Editor background: #0A0A0A
- * - Current line highlight: #141414
- * - Gutter divider: #1E1E1E
- * - Line numbers: #8E8E98 (active #FFFFFF)
- * - Base text: #FFFFFF
- * - Keywords / types / annotations: #A8C9FF
- * - Strings / literals: #22C55E
- * - Comments: #595959
- * - Cursor / selection handle / error squiggles: #FF2A3C
+ * Custom Sora Editor color scheme adapting dynamically to Codevean's active [EditorThemeMode]:
+ * - [EditorThemeMode.OLED_BLACK]: Carbon OLED (#0A0A0A canvas, #141414 current line, #FFFFFF ink, #FF2A3C red)
+ * - [EditorThemeMode.DARK]: Elevated Graphite Dark (#121214 canvas, #1C1C20 current line, #F4F4F5 ink, #FF2A3C red)
+ * - [EditorThemeMode.PAPER]: Ryoku Warm Obsidian (#0D0D0C canvas, #161614 current line, #D7CFC6 bone ink, #E2342A red)
  */
-class CodeveanEditorColorScheme : EditorColorScheme(true) {
+class CodeveanEditorColorScheme(
+    val themeMode: EditorThemeMode = EditorThemeMode.OLED_BLACK
+) : EditorColorScheme(true) {
+
+    init {
+        applyThemeColors(themeMode)
+    }
 
     override fun applyDefault() {
         super.applyDefault()
+        // Base EditorColorScheme constructor calls applyDefault() before subclass fields initialize
+        applyThemeColors(EditorThemeMode.OLED_BLACK)
+    }
 
-        val canvas = Color.parseColor("#0A0A0A")
-        val surface = Color.parseColor("#141414")
-        val elevated = Color.parseColor("#232323")
-        val hairline = Color.parseColor("#1E1E1E")
-        val textPrimary = Color.parseColor("#FFFFFF")
-        val textMuted = Color.parseColor("#8E8E98")
-        val commentGray = Color.parseColor("#595959")
+    private fun applyThemeColors(mode: EditorThemeMode) {
+        val canvas: Int
+        val surface: Int
+        val elevated: Int
+        val hairline: Int
+        val blockCurrent: Int
+        val textPrimary: Int
+        val textMuted: Int
+        val commentGray: Int
+        val redDot: Int
+        val selectionBg: Int
+        val completionBg: Int
+        val completionCorner: Int
+        val completionCurrent: Int
+
+        when (mode) {
+            EditorThemeMode.OLED_BLACK -> {
+                canvas = Color.parseColor("#0A0A0A")
+                surface = Color.parseColor("#141414")
+                elevated = Color.parseColor("#232323")
+                hairline = Color.parseColor("#1E1E1E")
+                blockCurrent = Color.parseColor("#3A3A3A")
+                textPrimary = Color.parseColor("#FFFFFF")
+                textMuted = Color.parseColor("#8E8E98")
+                commentGray = Color.parseColor("#595959")
+                redDot = Color.parseColor("#FF2A3C")
+                selectionBg = Color.parseColor("#38FF2A3C")
+                completionBg = Color.parseColor("#141414")
+                completionCorner = Color.parseColor("#262626")
+                completionCurrent = Color.parseColor("#232323")
+            }
+            EditorThemeMode.DARK -> {
+                canvas = Color.parseColor("#121214")
+                surface = Color.parseColor("#1C1C20")
+                elevated = Color.parseColor("#2A2A30")
+                hairline = Color.parseColor("#26262C")
+                blockCurrent = Color.parseColor("#44444E")
+                textPrimary = Color.parseColor("#F4F4F5")
+                textMuted = Color.parseColor("#9A9AA6")
+                commentGray = Color.parseColor("#6B6B76")
+                redDot = Color.parseColor("#FF2A3C")
+                selectionBg = Color.parseColor("#38FF2A3C")
+                completionBg = Color.parseColor("#1C1C20")
+                completionCorner = Color.parseColor("#2E2E36")
+                completionCurrent = Color.parseColor("#2A2A30")
+            }
+            EditorThemeMode.PAPER -> {
+                canvas = Color.parseColor("#0D0D0C")
+                surface = Color.parseColor("#161614")
+                elevated = Color.parseColor("#23221F")
+                hairline = Color.parseColor("#242320")
+                blockCurrent = Color.parseColor("#3E3B36")
+                textPrimary = Color.parseColor("#D7CFC6")
+                textMuted = Color.parseColor("#7A746D")
+                commentGray = Color.parseColor("#59554F")
+                redDot = Color.parseColor("#E2342A")
+                selectionBg = Color.parseColor("#38E2342A")
+                completionBg = Color.parseColor("#0D0D0C")
+                completionCorner = Color.parseColor("#2A2825")
+                completionCurrent = Color.parseColor("#1D1C1A")
+            }
+        }
+
         val keywordBlue = Color.parseColor("#A8C9FF")
         val stringGreen = Color.parseColor("#22C55E")
-        val redDot = Color.parseColor("#FF2A3C")
-        val selectionBg = Color.parseColor("#38FF2A3C")
         val matchBg = Color.parseColor("#38A8C9FF")
         val warningAmber = Color.parseColor("#F59E0B")
 
@@ -46,7 +104,7 @@ class CodeveanEditorColorScheme : EditorColorScheme(true) {
 
         // Indent guides & scrollbars
         setColor(BLOCK_LINE, hairline)
-        setColor(BLOCK_LINE_CURRENT, Color.parseColor("#3A3A3A"))
+        setColor(BLOCK_LINE_CURRENT, blockCurrent)
         setColor(SCROLL_BAR_THUMB, elevated)
         setColor(SCROLL_BAR_THUMB_PRESSED, textMuted)
         setColor(SCROLL_BAR_TRACK, Color.TRANSPARENT)
@@ -79,11 +137,11 @@ class CodeveanEditorColorScheme : EditorColorScheme(true) {
         setColor(PROBLEM_TYPO, textMuted)
 
         // Floating windows / tooltips
-        setColor(COMPLETION_WND_BACKGROUND, Color.parseColor("#0D0D0C"))
-        setColor(COMPLETION_WND_CORNER, Color.parseColor("#2A2825"))
-        setColor(COMPLETION_WND_TEXT_PRIMARY, Color.parseColor("#D7CFC6"))
-        setColor(COMPLETION_WND_TEXT_SECONDARY, Color.parseColor("#7A746D"))
-        setColor(COMPLETION_WND_ITEM_CURRENT, Color.parseColor("#1D1C1A"))
+        setColor(COMPLETION_WND_BACKGROUND, completionBg)
+        setColor(COMPLETION_WND_CORNER, completionCorner)
+        setColor(COMPLETION_WND_TEXT_PRIMARY, textPrimary)
+        setColor(COMPLETION_WND_TEXT_SECONDARY, textMuted)
+        setColor(COMPLETION_WND_ITEM_CURRENT, completionCurrent)
         setColor(DIAGNOSTIC_TOOLTIP_BACKGROUND, surface)
         setColor(DIAGNOSTIC_TOOLTIP_BRIEF_MSG, textPrimary)
         setColor(DIAGNOSTIC_TOOLTIP_DETAILED_MSG, textMuted)

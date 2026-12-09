@@ -23,10 +23,15 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
+import androidx.compose.material.icons.outlined.CheckCircle
+import androidx.compose.material.icons.outlined.CloudQueue
 import androidx.compose.material.icons.outlined.Key
 import androidx.compose.material.icons.outlined.Link
 import androidx.compose.material.icons.rounded.Add
@@ -134,6 +139,10 @@ fun GitHubBuildsScreen(
     onViewWorkflowFailureLogs: (Long?) -> Unit = {},
     onDismissWorkflowFailureLogs: () -> Unit = {},
     onFixWorkflowWithCore: (Long?) -> Unit = {},
+    isWorkspaceTab: Boolean = false,
+    onOpenIssues: () -> Unit = {},
+    onOpenExecutionRuntime: () -> Unit = {},
+    onDismissExecutionRuntime: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val colors = LocalCodeveanColors.current
@@ -153,7 +162,7 @@ fun GitHubBuildsScreen(
                 .fillMaxSize()
                 .widthIn(max = 640.dp)
         ) {
-            // 55dp header: back + CONNECTED TOOLS / GITHUB + GitHub & builds + refresh icon
+            // Header: compact < Projects pill (workspace tab) or back arrow (standalone route)
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -161,30 +170,66 @@ fun GitHubBuildsScreen(
                     .padding(horizontal = 8.dp, vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                IconButton(
-                    onClick = onNavigateBack,
-                    modifier = Modifier.testTag("github_back_button")
-                ) {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                        contentDescription = stringResource(R.string.core_back_cd),
-                        tint = colors.textPrimary
-                    )
+                if (isWorkspaceTab) {
+                    Row(
+                        modifier = Modifier
+                            .defaultMinSize(minHeight = 40.dp)
+                            .clip(CircleShape)
+                            .background(colors.surface)
+                            .border(1.dp, colors.hairline, CircleShape)
+                            .clickable(role = Role.Button, onClick = onNavigateBack)
+                            .padding(start = 6.dp, end = 12.dp, top = 6.dp, bottom = 6.dp)
+                            .testTag("github_back_button"),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowLeft,
+                            contentDescription = stringResource(R.string.workspace_back_to_projects_cd),
+                            tint = colors.textSecondary,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(2.dp))
+                        Text(
+                            text = stringResource(R.string.workspace_back_to_projects),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = colors.textPrimary
+                        )
+                    }
+                    Spacer(modifier = Modifier.width(12.dp))
+                } else {
+                    IconButton(
+                        onClick = onNavigateBack,
+                        modifier = Modifier.testTag("github_back_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                            contentDescription = stringResource(R.string.core_back_cd),
+                            tint = colors.textPrimary
+                        )
+                    }
                 }
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = stringResource(R.string.tools_github_eyebrow),
+                        text = if (isWorkspaceTab) {
+                            (uiState.activeProject?.name ?: stringResource(R.string.nav_github)).uppercase()
+                        } else {
+                            stringResource(R.string.tools_github_eyebrow)
+                        },
                         style = MaterialTheme.typography.labelSmall.copy(
                             fontFamily = RobotoMonoFontFamily,
                             fontSize = 10.5.sp,
                             letterSpacing = 1.1.sp
                         ),
-                        color = colors.textMuted
+                        color = colors.textMuted,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                     Text(
                         text = stringResource(R.string.tools_github_title),
-                        style = MaterialTheme.typography.headlineMedium,
-                        color = colors.textPrimary
+                        style = MaterialTheme.typography.titleLarge,
+                        color = colors.textPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
                 IconButton(
@@ -200,6 +245,47 @@ fun GitHubBuildsScreen(
                 }
             }
 
+            if (isWorkspaceTab) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
+                        .padding(horizontal = 16.dp, vertical = 6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    GitHubQuickActionPill(
+                        icon = Icons.Outlined.CheckCircle,
+                        label = if (uiState.openIssuesCount > 0) {
+                            "${stringResource(R.string.github_tab_action_issues)} · ${uiState.openIssuesCount}"
+                        } else {
+                            stringResource(R.string.github_tab_action_issues)
+                        },
+                        onClick = onOpenIssues,
+                        highlightDot = uiState.openIssuesCount > 0,
+                        testTag = "github_tab_issues_pill"
+                    )
+                    GitHubQuickActionPill(
+                        icon = Icons.Outlined.CloudQueue,
+                        label = stringResource(R.string.github_tab_action_run_build),
+                        onClick = onOpenExecutionRuntime,
+                        testTag = "github_tab_run_build_pill"
+                    )
+                    GitHubQuickActionPill(
+                        icon = Icons.AutoMirrored.Rounded.OpenInNew,
+                        label = if (github.isStartingCodespace) {
+                            github.codespacePhaseLabel ?: stringResource(R.string.tools_github_starting_cloud_shell)
+                        } else {
+                            stringResource(R.string.github_tab_action_codespaces)
+                        },
+                        onClick = onOpenCloudShell,
+                        enabled = !github.isStartingCodespace,
+                        testTag = "github_tab_codespaces_pill"
+                    )
+                }
+                HairlineDivider()
+            }
+
             LazyColumn(
                 modifier = Modifier
                     .fillMaxSize()
@@ -207,9 +293,82 @@ fun GitHubBuildsScreen(
                 contentPadding = PaddingValues(
                     start = 16.dp,
                     end = 16.dp,
+                    top = 8.dp,
                     bottom = LocalFloatingDockBottomPadding.current + 16.dp
                 )
             ) {
+                // Local-only workspace publish/link hero card
+                if (isWorkspaceTab && !github.isLinkedToGitHub) {
+                    item(key = "local_only_publish_card") {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(colors.surface)
+                                .border(1.dp, colors.hairlineStrong, RoundedCornerShape(14.dp))
+                                .padding(16.dp)
+                                .testTag("github_local_publish_card")
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                RedDotIndicator(size = 6.dp)
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text(
+                                    text = stringResource(R.string.github_tab_local_card_eyebrow),
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontFamily = RobotoMonoFontFamily,
+                                        fontSize = 10.5.sp,
+                                        letterSpacing = 1.2.sp
+                                    ),
+                                    color = colors.textMuted
+                                )
+                            }
+                            Spacer(modifier = Modifier.height(8.dp))
+                            Text(
+                                text = stringResource(R.string.github_tab_local_card_title),
+                                style = MaterialTheme.typography.titleLarge,
+                                color = colors.textPrimary
+                            )
+                            Spacer(modifier = Modifier.height(4.dp))
+                            Text(
+                                text = stringResource(R.string.github_tab_local_card_subtitle),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.textMuted
+                            )
+                            Spacer(modifier = Modifier.height(14.dp))
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                PrimaryPillButton(
+                                    text = stringResource(R.string.github_tab_local_create_repo),
+                                    onClick = if (github.hasGitHubToken) onOpenCreateRepoSheet else onReconnectGitHub,
+                                    minHeight = 42.dp,
+                                    modifier = Modifier.weight(1f),
+                                    testTag = "github_local_create_repo_button"
+                                )
+                                SecondaryPillButton(
+                                    text = stringResource(R.string.github_tab_local_link_repo),
+                                    onClick = if (github.hasGitHubToken) onOpenRepoPicker else onOpenTokenEditor,
+                                    leadingIcon = Icons.Outlined.Link,
+                                    minHeight = 42.dp,
+                                    modifier = Modifier.weight(1f),
+                                    testTag = "github_local_link_repo_button"
+                                )
+                            }
+                            Spacer(modifier = Modifier.height(10.dp))
+                            SecondaryPillButton(
+                                text = stringResource(R.string.github_tab_local_run_build),
+                                onClick = onOpenExecutionRuntime,
+                                leadingIcon = Icons.Rounded.PlayArrow,
+                                minHeight = 40.dp,
+                                modifier = Modifier.fillMaxWidth(),
+                                testTag = "github_local_run_build_button"
+                            )
+                        }
+                        Spacer(modifier = Modifier.height(16.dp))
+                    }
+                }
+
                 // Repo slug subtitle + Link Repo action
                 item {
                     Spacer(modifier = Modifier.height(4.dp))
@@ -1240,6 +1399,67 @@ fun GitHubBuildsScreen(
             },
             onDismiss = onDismissWorkflowFailureLogs
         )
+    }
+
+    if (uiState.isRuntimeInfoSheetVisible) {
+        ExecutionRuntimeInfoSheet(
+            workspaceName = uiState.activeProject?.name ?: "Workspace",
+            isTermuxInstalled = uiState.isTermuxInstalled,
+            hasTermuxPermission = uiState.hasTermuxPermission,
+            isLinkedToGitHub = github.isLinkedToGitHub,
+            hasGitHubToken = github.hasGitHubToken,
+            gitHubUserLogin = github.gitHubUserLogin,
+            linkedRepoSlug = github.repoSlug.takeIf { github.isLinkedToGitHub },
+            isStartingCodespace = github.isStartingCodespace,
+            codespacePhaseLabel = github.codespacePhaseLabel,
+            activeCodespaceName = github.codespaceSession?.name,
+            isStoppingCodespace = github.isStoppingCodespace,
+            errorBanner = github.errorBanner,
+            onOpenCloudShell = onOpenCloudShell,
+            onStopCodespace = onStopCodespace,
+            onOpenGitHubBuilds = onDismissExecutionRuntime,
+            onDismiss = onDismissExecutionRuntime
+        )
+    }
+}
+
+@Composable
+private fun GitHubQuickActionPill(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    label: String,
+    onClick: () -> Unit,
+    highlightDot: Boolean = false,
+    enabled: Boolean = true,
+    testTag: String
+) {
+    val colors = LocalCodeveanColors.current
+    Row(
+        modifier = Modifier
+            .defaultMinSize(minHeight = 36.dp)
+            .clip(CircleShape)
+            .background(colors.surface)
+            .border(1.dp, colors.hairlineStrong, CircleShape)
+            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 7.dp)
+            .testTag(testTag),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = if (enabled) colors.textPrimary else colors.textMuted,
+            modifier = Modifier.size(15.dp)
+        )
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelMedium,
+            color = if (enabled) colors.textPrimary else colors.textMuted,
+            maxLines = 1
+        )
+        if (highlightDot) {
+            RedDotIndicator(size = 5.dp)
+        }
     }
 }
 

@@ -1,5 +1,6 @@
 package com.sidvean.codevean.feature.core
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.animateColor
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.FastOutSlowInEasing
@@ -43,6 +44,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.rounded.Sort
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Close
@@ -55,6 +57,8 @@ import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Fullscreen
+import androidx.compose.material.icons.rounded.FullscreenExit
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Restore
@@ -73,20 +77,27 @@ import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -172,12 +183,20 @@ fun CoreScreen(
     onDismissCheckpointsSheet: () -> Unit = {},
     onRestoreCheckpoint: (String) -> Unit = {},
     onDeleteCheckpoint: (String) -> Unit = {},
+    onNavigateToProjects: () -> Unit = {},
+    isDockHidden: Boolean = false,
     onToggleDockVisibility: () -> Unit = {},
+    onSetDockHidden: (Boolean) -> Unit = {},
+    isTabActive: Boolean = true,
     modifier: Modifier = Modifier
 ) {
     val colors = LocalCodeveanColors.current
     val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
     val scope = rememberCoroutineScope()
+
+    BackHandler(enabled = isTabActive && drawerState.isOpen) {
+        scope.launch { drawerState.close() }
+    }
 
     ModalNavigationDrawer(
         drawerState = drawerState,
@@ -207,10 +226,13 @@ fun CoreScreen(
             CoreTopBar(
                 modelPillLabel = uiState.modelPillLabel,
                 checkpointCount = uiState.checkpoints.size,
+                isDockHidden = isDockHidden,
+                onNavigateToProjects = onNavigateToProjects,
                 onOpenDrawer = { scope.launch { drawerState.open() } },
                 onOpenModelSheet = onOpenModelSheet,
                 onOpenCheckpointsSheet = onOpenCheckpointsSheet,
                 onOpenSplitView = onOpenSplitView,
+                onToggleDockVisibility = onToggleDockVisibility,
                 onNewChatClick = onNewChatClick
             )
             HairlineDivider()
@@ -218,23 +240,24 @@ fun CoreScreen(
             val density = LocalDensity.current
             val isImeVisible = WindowInsets.ime.getBottom(density) > 0
             val dockBottomPadding = if (isImeVisible) 0.dp else LocalFloatingDockBottomPadding.current
+            var composerOverlayHeightPx by remember { mutableIntStateOf(0) }
+            val dynamicBottomClearance = if (composerOverlayHeightPx > 0) {
+                with(density) { composerOverlayHeightPx.toDp() } + 12.dp
+            } else {
+                96.dp + dockBottomPadding
+            }
 
             Box(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth()
-                    .clickable(
-                        interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
-                        indication = null,
-                        onClick = onToggleDockVisibility
-                    )
             ) {
                 when (val state = uiState.screenState) {
                     is CoreScreenState.Loading -> CoreLoadingState()
                     is CoreScreenState.Empty -> CoreEmptyState(
                         workspaceName = uiState.workspaceName,
                         onQuickPromptClick = onQuickPromptClick,
-                        bottomClearance = 84.dp + dockBottomPadding
+                        bottomClearance = dynamicBottomClearance
                     )
                     is CoreScreenState.Error -> CoreErrorRecoveryState(
                         error = state,
@@ -245,7 +268,8 @@ fun CoreScreen(
                         messages = uiState.activeMessages,
                         isStreaming = uiState.isStreaming,
                         showThinking = uiState.showThinking,
-                        bottomContentPadding = 96.dp + dockBottomPadding,
+                        bottomContentPadding = dynamicBottomClearance,
+                        onSetDockHidden = onSetDockHidden,
                         onQuickPromptClick = onQuickPromptClick,
                         onToggleWriteInlineExpand = onToggleWriteInlineExpand,
                         onOpenFullReviewEdit = onOpenFullReviewEdit,
@@ -262,6 +286,7 @@ fun CoreScreen(
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
                         .fillMaxWidth()
+                        .onGloballyPositioned { composerOverlayHeightPx = it.size.height }
                         .padding(bottom = dockBottomPadding)
                 ) {
                     uiState.inlineError?.let { inlineError ->
@@ -425,10 +450,13 @@ private fun CoreInlineErrorBar(
 private fun CoreTopBar(
     modelPillLabel: String,
     checkpointCount: Int,
+    isDockHidden: Boolean,
+    onNavigateToProjects: () -> Unit,
     onOpenDrawer: () -> Unit,
     onOpenModelSheet: () -> Unit,
     onOpenCheckpointsSheet: () -> Unit,
     onOpenSplitView: () -> Unit,
+    onToggleDockVisibility: () -> Unit,
     onNewChatClick: () -> Unit
 ) {
     val colors = LocalCodeveanColors.current
@@ -436,24 +464,38 @@ private fun CoreTopBar(
         modifier = Modifier
             .fillMaxWidth()
             .defaultMinSize(minHeight = 48.dp)
-            .padding(horizontal = 8.dp, vertical = 2.dp),
+            .padding(horizontal = 4.dp, vertical = 2.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         IconButton(
+            onClick = onNavigateToProjects,
+            modifier = Modifier
+                .size(40.dp)
+                .testTag("core_back_to_projects_button")
+        ) {
+            Icon(
+                imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowLeft,
+                contentDescription = stringResource(R.string.workspace_back_to_projects_cd),
+                tint = colors.textSecondary,
+                modifier = Modifier.size(22.dp)
+            )
+        }
+
+        IconButton(
             onClick = onOpenDrawer,
             modifier = Modifier
-                .size(48.dp)
+                .size(40.dp)
                 .testTag("core_open_drawer_button")
         ) {
             Icon(
                 imageVector = Icons.AutoMirrored.Rounded.Sort,
                 contentDescription = stringResource(R.string.core_open_history_cd),
                 tint = colors.textPrimary,
-                modifier = Modifier.size(22.dp)
+                modifier = Modifier.size(21.dp)
             )
         }
 
-        Spacer(modifier = Modifier.width(4.dp))
+        Spacer(modifier = Modifier.width(2.dp))
 
         Row(
             modifier = Modifier
@@ -463,7 +505,7 @@ private fun CoreTopBar(
                 .background(colors.surface)
                 .border(1.dp, colors.hairline, CircleShape)
                 .clickable(role = Role.Button, onClick = onOpenModelSheet)
-                .padding(horizontal = 14.dp)
+                .padding(horizontal = 12.dp)
                 .testTag("core_model_pill_button"),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(4.dp)
@@ -488,7 +530,7 @@ private fun CoreTopBar(
         IconButton(
             onClick = onOpenCheckpointsSheet,
             modifier = Modifier
-                .size(48.dp)
+                .size(40.dp)
                 .testTag("core_checkpoints_button")
         ) {
             Box(contentAlignment = Alignment.Center) {
@@ -496,7 +538,7 @@ private fun CoreTopBar(
                     imageVector = Icons.Outlined.History,
                     contentDescription = stringResource(R.string.core_checkpoints_cd),
                     tint = if (checkpointCount > 0) colors.textPrimary else colors.textMuted,
-                    modifier = Modifier.size(20.dp)
+                    modifier = Modifier.size(19.dp)
                 )
                 if (checkpointCount > 0) {
                     Box(
@@ -513,13 +555,29 @@ private fun CoreTopBar(
         IconButton(
             onClick = onOpenSplitView,
             modifier = Modifier
-                .size(48.dp)
+                .size(40.dp)
                 .testTag("core_split_view_button")
         ) {
             Icon(
                 imageVector = Icons.Outlined.Splitscreen,
                 contentDescription = stringResource(R.string.core_open_split_cd),
                 tint = colors.textPrimary,
+                modifier = Modifier.size(19.dp)
+            )
+        }
+
+        IconButton(
+            onClick = onToggleDockVisibility,
+            modifier = Modifier
+                .size(40.dp)
+                .testTag("core_fullscreen_button")
+        ) {
+            Icon(
+                imageVector = if (isDockHidden) Icons.Rounded.FullscreenExit else Icons.Rounded.Fullscreen,
+                contentDescription = stringResource(
+                    if (isDockHidden) R.string.core_exit_fullscreen_cd else R.string.core_enter_fullscreen_cd
+                ),
+                tint = if (isDockHidden) colors.redDot else colors.textPrimary,
                 modifier = Modifier.size(20.dp)
             )
         }
@@ -527,14 +585,14 @@ private fun CoreTopBar(
         IconButton(
             onClick = onNewChatClick,
             modifier = Modifier
-                .size(48.dp)
+                .size(40.dp)
                 .testTag("core_new_chat_button")
         ) {
             Icon(
                 imageVector = Icons.Rounded.Add,
                 contentDescription = stringResource(R.string.core_new_chat_cd),
                 tint = colors.textPrimary,
-                modifier = Modifier.size(22.dp)
+                modifier = Modifier.size(21.dp)
             )
         }
     }
@@ -752,6 +810,7 @@ private fun CoreConversationFeed(
     isStreaming: Boolean,
     showThinking: Boolean,
     bottomContentPadding: androidx.compose.ui.unit.Dp = 16.dp,
+    onSetDockHidden: (Boolean) -> Unit = {},
     onQuickPromptClick: (String) -> Unit,
     onToggleWriteInlineExpand: (String) -> Unit,
     onOpenFullReviewEdit: (String) -> Unit,
@@ -763,15 +822,92 @@ private fun CoreConversationFeed(
     onRunOnceExecuteGate: (String) -> Unit
 ) {
     val listState = rememberLazyListState()
+    val density = LocalDensity.current
+    val hideThresholdPx = remember(density) { with(density) { 56.dp.toPx() } }
+    val revealThresholdPx = remember(density) { with(density) { 36.dp.toPx() } }
+    val scrollDockConnection = remember(hideThresholdPx, revealThresholdPx, onSetDockHidden) {
+        object : NestedScrollConnection {
+            private var accumulatedDeltaY = 0f
+
+            override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                if (source != NestedScrollSource.UserInput) return Offset.Zero
+                val dy = available.y
+                if (dy < 0f) {
+                    // User scrolling down through conversation -> hide floating dock after threshold
+                    if (accumulatedDeltaY > 0f) accumulatedDeltaY = 0f
+                    accumulatedDeltaY += dy
+                    if (accumulatedDeltaY <= -hideThresholdPx &&
+                        (listState.canScrollForward || listState.canScrollBackward)
+                    ) {
+                        onSetDockHidden(true)
+                        accumulatedDeltaY = 0f
+                    }
+                } else if (dy > 0f) {
+                    // User scrolling back up -> reveal floating dock
+                    if (accumulatedDeltaY < 0f) accumulatedDeltaY = 0f
+                    accumulatedDeltaY += dy
+                    if (accumulatedDeltaY >= revealThresholdPx) {
+                        onSetDockHidden(false)
+                        accumulatedDeltaY = 0f
+                    }
+                }
+                return Offset.Zero
+            }
+        }
+    }
     val lastMsg = messages.lastOrNull()
+    var isPinnedToBottom by remember { mutableStateOf(true) }
+    var previousMessageCount by remember { mutableIntStateOf(messages.size) }
+
+    LaunchedEffect(listState) {
+        snapshotFlow {
+            val info = listState.layoutInfo
+            val totalItems = info.totalItemsCount
+            val lastVisible = info.visibleItemsInfo.lastOrNull()
+            val isAtBottom = when {
+                totalItems == 0 -> true
+                lastVisible == null -> true
+                lastVisible.index >= totalItems - 1 -> {
+                    val itemBottom = lastVisible.offset + lastVisible.size
+                    itemBottom <= info.viewportEndOffset + 72
+                }
+                else -> false
+            }
+            listState.isScrollInProgress to isAtBottom
+        }.collect { (scrolling, atBottom) ->
+            if (atBottom) {
+                isPinnedToBottom = true
+            } else if (scrolling) {
+                isPinnedToBottom = false
+            }
+        }
+    }
+
+    val bottomAnchorIndex = messages.size + if (isStreaming) 1 else 0
     LaunchedEffect(
         messages.size,
         lastMsg?.text?.length,
         lastMsg?.thoughtText?.length,
-        lastMsg?.traceSteps?.size
+        lastMsg?.traceSteps?.size,
+        isStreaming
     ) {
-        if (messages.isNotEmpty()) {
-            listState.animateScrollToItem(messages.lastIndex)
+        if (messages.isEmpty()) {
+            previousMessageCount = 0
+            return@LaunchedEffect
+        }
+        val messageAdded = messages.size > previousMessageCount
+        val lastIsUser = messages.lastOrNull()?.role == CoreMessageRole.USER
+        previousMessageCount = messages.size
+        if (messageAdded && lastIsUser) {
+            isPinnedToBottom = true
+        }
+        if (isPinnedToBottom) {
+            val targetIndex = bottomAnchorIndex.coerceAtLeast(0)
+            if (messageAdded) {
+                listState.animateScrollToItem(targetIndex)
+            } else {
+                listState.scrollToItem(targetIndex)
+            }
         }
     }
 
@@ -779,6 +915,7 @@ private fun CoreConversationFeed(
         state = listState,
         modifier = Modifier
             .fillMaxSize()
+            .nestedScroll(scrollDockConnection)
             .testTag("core_chat_list"),
         contentPadding = PaddingValues(
             start = 16.dp,
@@ -822,6 +959,9 @@ private fun CoreConversationFeed(
             item(key = "streaming_footer") {
                 StreamingStatusRow()
             }
+        }
+        item(key = "core_chat_bottom_anchor") {
+            Spacer(modifier = Modifier.height(1.dp))
         }
     }
 }

@@ -1,5 +1,6 @@
 package com.sidvean.codevean.feature.weave
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.background
@@ -55,6 +56,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -63,6 +65,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -165,6 +168,7 @@ fun WeaveScreen(
     onDismissGhostSuggestion: () -> Unit = {},
     isDockHidden: Boolean = false,
     onToggleDockVisibility: () -> Unit = {},
+    isTabActive: Boolean = true,
     modifier: Modifier = Modifier
 ) {
     val project = uiState.activeProject
@@ -220,6 +224,7 @@ fun WeaveScreen(
                 WeaveEditorContent(
                     uiState = uiState,
                     editorController = editorController,
+                    onNavigateToProjects = onNavigateToProjects,
                     onOpenFiles = { onSetSurfaceMode(WeaveSurfaceMode.FILES) },
                     onRunClick = onStartRunAndBuild,
                     onOpenTerminal = onOpenTerminal,
@@ -244,7 +249,8 @@ fun WeaveScreen(
                     onAcceptGhostSuggestion = onAcceptGhostSuggestion,
                     onDismissGhostSuggestion = onDismissGhostSuggestion,
                     isDockHidden = isDockHidden,
-                    onToggleDockVisibility = onToggleDockVisibility
+                    onToggleDockVisibility = onToggleDockVisibility,
+                    isTabActive = isTabActive
                 )
             }
         }
@@ -354,6 +360,7 @@ fun WeaveScreen(
 private fun WeaveEditorContent(
     uiState: WeaveUiState,
     editorController: SoraEditorController,
+    onNavigateToProjects: () -> Unit,
     onOpenFiles: () -> Unit,
     onRunClick: () -> Unit,
     onOpenTerminal: (WeaveTerminalTab) -> Unit,
@@ -378,7 +385,8 @@ private fun WeaveEditorContent(
     onAcceptGhostSuggestion: () -> Unit,
     onDismissGhostSuggestion: () -> Unit,
     isDockHidden: Boolean = false,
-    onToggleDockVisibility: () -> Unit = {}
+    onToggleDockVisibility: () -> Unit = {},
+    isTabActive: Boolean = true
 ) {
     val colors = LocalCodeveanColors.current
     val density = LocalDensity.current
@@ -405,18 +413,34 @@ private fun WeaveEditorContent(
                 modifier = Modifier
                     .fillMaxWidth()
                     .defaultMinSize(minHeight = 52.dp)
-                    .padding(horizontal = 8.dp, vertical = 4.dp),
+                    .padding(horizontal = 6.dp, vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 IconButton(
+                    onClick = onNavigateToProjects,
+                    modifier = Modifier
+                        .size(44.dp)
+                        .testTag("weave_back_to_projects_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowLeft,
+                        contentDescription = stringResource(R.string.workspace_back_to_projects_cd),
+                        tint = colors.textSecondary,
+                        modifier = Modifier.size(22.dp)
+                    )
+                }
+
+                IconButton(
                     onClick = onOpenFiles,
-                    modifier = Modifier.testTag("weave_files_button")
+                    modifier = Modifier
+                        .size(44.dp)
+                        .testTag("weave_files_button")
                 ) {
                     Icon(
                         imageVector = Icons.Outlined.Folder,
                         contentDescription = stringResource(R.string.weave_open_files_cd),
                         tint = colors.textPrimary,
-                        modifier = Modifier.size(21.dp)
+                        modifier = Modifier.size(20.dp)
                     )
                 }
 
@@ -503,7 +527,12 @@ private fun WeaveEditorContent(
                                     shape = CircleShape
                                 )
                                 .clickable(role = Role.Tab) { onSelectTab(tab.relativePath) }
-                                .padding(horizontal = 12.dp, vertical = 6.dp)
+                                .padding(
+                                    start = 12.dp,
+                                    end = if (uiState.openTabs.size > 1) 4.dp else 12.dp,
+                                    top = 4.dp,
+                                    bottom = 4.dp
+                                )
                                 .testTag("editor_tab_${tab.relativePath}"),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
@@ -515,21 +544,33 @@ private fun WeaveEditorContent(
                                 color = if (isSelected) colors.textPrimary else colors.textMuted
                             )
                             if (uiState.openTabs.size > 1) {
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Icon(
-                                    imageVector = Icons.Rounded.Close,
-                                    contentDescription = stringResource(R.string.weave_close_tab_cd),
-                                    tint = colors.textSubtle,
+                                Spacer(modifier = Modifier.width(2.dp))
+                                Box(
                                     modifier = Modifier
-                                        .size(14.dp)
-                                        .clickable { onCloseTab(tab.relativePath) }
-                                )
+                                        .size(30.dp)
+                                        .clip(CircleShape)
+                                        .clickable(role = Role.Button) { onCloseTab(tab.relativePath) }
+                                        .testTag("editor_tab_close_${tab.relativePath}"),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Close,
+                                        contentDescription = stringResource(R.string.weave_close_tab_cd),
+                                        tint = colors.textSubtle,
+                                        modifier = Modifier.size(14.dp)
+                                    )
+                                }
                             }
                         }
                     }
                 }
             } else {
                 Spacer(modifier = Modifier.height(10.dp))
+            }
+
+            BackHandler(enabled = isTabActive && uiState.findReplace.visible) {
+                editorController.stopSearch()
+                onToggleFindReplace(false)
             }
 
             // Native Sora Find & Replace bar
@@ -552,6 +593,7 @@ private fun WeaveEditorContent(
             }
 
             val dockBottomPadding = if (isImeVisible) 0.dp else LocalFloatingDockBottomPadding.current
+            var bottomOverlayHeightPx by remember { mutableIntStateOf(0) }
 
             // Main Sora CodeEditor surface card extending full-bleed behind floating bottom controls & island
             Box(
@@ -797,16 +839,12 @@ private fun WeaveEditorContent(
                             onSelectedTextChanged = { selectedEditorText = it },
                             workspaceSymbols = uiState.symbols,
                             ghostSuggestion = uiState.ghostSuggestion,
+                            bottomPaddingPx = bottomOverlayHeightPx,
                             modifier = Modifier
                                 .weight(1f)
                                 .fillMaxWidth()
                                 .testTag("weave_sora_editor")
                         )
-
-                        // Reserve bottom space inside the card only above the accessory bar when keyboard is open
-                        if (isImeVisible) {
-                            Spacer(modifier = Modifier.height(58.dp))
-                        }
                     }
                 }
 
@@ -815,6 +853,7 @@ private fun WeaveEditorContent(
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
                         .fillMaxWidth()
+                        .onGloballyPositioned { bottomOverlayHeightPx = it.size.height }
                         .padding(bottom = dockBottomPadding)
                 ) {
                     // Floating Selection-to-Core action bar when text is highlighted
@@ -998,22 +1037,30 @@ private fun WeaveEditorContent(
                         )
                     }
 
-                    // Live 14.dp diagnostic footer: Ln X, Col Y · Language · N errors
+                    // Live 14.dp diagnostic footer: Ln X, Col Y · Language · errors / warnings (taps open Problems)
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clickable(
-                                interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
-                                indication = null,
-                                onClick = onToggleDockVisibility
+                                role = Role.Button,
+                                onClick = { onOpenTerminal(WeaveTerminalTab.PROBLEMS) }
                             )
                             .padding(horizontal = 16.dp, vertical = 4.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        val errorCount = uiState.diagnostics.size
-                        val errorLabel = if (errorCount == 1) "1 error" else "$errorCount errors"
+                        val errorCount = uiState.diagnostics.count { it.severity == DiagnosticSeverity.ERROR }
+                        val warningCount = uiState.diagnostics.count { it.severity == DiagnosticSeverity.WARNING }
+                        val diagLabel = when {
+                            warningCount > 0 -> {
+                                val errPart = if (errorCount == 1) "1 error" else "$errorCount errors"
+                                val warnPart = if (warningCount == 1) "1 warning" else "$warningCount warnings"
+                                "$errPart · $warnPart"
+                            }
+                            errorCount == 1 -> "1 error"
+                            else -> "$errorCount errors"
+                        }
                         Text(
-                            text = "Ln $cursorLine, Col $cursorCol   ·   ${activeTab?.language?.displayName ?: "Text"}   ·   $errorLabel",
+                            text = "Ln $cursorLine, Col $cursorCol   ·   ${activeTab?.language?.displayName ?: "Text"}   ·   $diagLabel",
                             style = MaterialTheme.typography.labelSmall.copy(
                                 fontSize = 11.sp,
                                 lineHeight = 14.sp,
