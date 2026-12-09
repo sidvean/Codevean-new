@@ -153,6 +153,11 @@ class SecretVault(context: Context) {
 
     fun hasGitHubToken(): Boolean = hasSecret(KEY_GITHUB_OAUTH_TOKEN)
 
+    fun hasGitHubModelsCredential(): Boolean =
+        hasSecret(KEY_GITHUB_MODELS_TOKEN) || hasSecret(KEY_GITHUB_OAUTH_TOKEN)
+
+    suspend fun getGitHubModelsToken(): String? = resolveGitHubModelsToken(::getSecret)
+
     suspend fun saveCustomRunnerToken(token: String) {
         val trimmed = token.trim()
         if (trimmed.isEmpty()) {
@@ -184,7 +189,8 @@ class SecretVault(context: Context) {
             hasSecret(KEY_OPENROUTER_API_KEY) ||
             hasSecret(KEY_ANTHROPIC_API_KEY) ||
             hasSecret(KEY_OPENAI_API_KEY) ||
-            hasSecret(KEY_CUSTOM_OPENAI_API_KEY)
+            hasSecret(KEY_CUSTOM_OPENAI_API_KEY) ||
+            hasGitHubModelsCredential()
 
     private fun getOrCreateAesKey(): SecretKey = synchronized(keyLock) {
         val keyStore = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
@@ -224,9 +230,16 @@ class SecretVault(context: Context) {
         const val KEY_ANTHROPIC_API_KEY = "byok_anthropic_api_key"
         const val KEY_OPENAI_API_KEY = "byok_openai_api_key"
         const val KEY_CUSTOM_OPENAI_API_KEY = "byok_custom_openai_api_key"
+        const val KEY_GITHUB_MODELS_TOKEN = "github_models_api_key"
         const val KEY_GITHUB_OAUTH_TOKEN = "github_oauth_token"
         const val KEY_GITHUB_TOKEN_SOURCE = "github_token_source"
         const val KEY_CUSTOM_RUNNER_TOKEN = "custom_runner_token"
+
+        internal suspend fun resolveGitHubModelsToken(
+            readSecret: suspend (String) -> String?
+        ): String? =
+            readSecret(KEY_GITHUB_MODELS_TOKEN)?.trim()?.takeIf { it.isNotEmpty() }
+                ?: readSecret(KEY_GITHUB_OAUTH_TOKEN)?.trim()?.takeIf { it.isNotEmpty() }
 
         internal fun isDeterministicDecryptionFailure(err: Throwable): Boolean =
             err is AEADBadTagException ||

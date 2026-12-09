@@ -374,6 +374,16 @@ fun AiBrainKeysScreen(
 
                 // BRING YOUR OWN KEY section (240dp+ container)
                 item {
+                    val isGitHubModels = activeProvider == AiProvider.GITHUB_MODELS
+                    val isUsingConnectedGitHubToken = isGitHubModels &&
+                        !uiState.hasGitHubModelsOverrideToken &&
+                        uiState.hasGitHubOAuthToken
+                    val canRemoveDedicatedKey = if (isGitHubModels) {
+                        uiState.hasGitHubModelsOverrideToken
+                    } else {
+                        uiState.hasGeminiApiKey
+                    }
+
                     CodeveanSectionLabel(text = stringResource(R.string.tools_byok_section_label))
                     Spacer(modifier = Modifier.height(10.dp))
 
@@ -391,7 +401,10 @@ fun AiBrainKeysScreen(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.SpaceBetween
                         ) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.weight(1f)
+                            ) {
                                 Icon(
                                     imageVector = Icons.Outlined.Key,
                                     contentDescription = null,
@@ -402,9 +415,11 @@ fun AiBrainKeysScreen(
                                 Text(
                                     text = activeProvider.keyTitle,
                                     style = MaterialTheme.typography.titleMedium,
-                                    color = colors.textPrimary
+                                    color = colors.textPrimary,
+                                    maxLines = 2
                                 )
                             }
+                            Spacer(modifier = Modifier.width(8.dp))
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Box(
                                     modifier = Modifier
@@ -417,6 +432,35 @@ fun AiBrainKeysScreen(
                                     text = if (uiState.hasGeminiApiKey) "Saved" else "Not set",
                                     style = MaterialTheme.typography.labelMedium,
                                     color = if (uiState.hasGeminiApiKey) colors.success else colors.textMuted
+                                )
+                            }
+                        }
+
+                        if (isUsingConnectedGitHubToken) {
+                            Spacer(modifier = Modifier.height(10.dp))
+                            Row(
+                                modifier = Modifier
+                                    .clip(CircleShape)
+                                    .background(colors.success.copy(alpha = 0.14f))
+                                    .border(1.dp, colors.success.copy(alpha = 0.45f), CircleShape)
+                                    .padding(horizontal = 10.dp, vertical = 5.dp)
+                                    .testTag("ai_brain_github_connected_token_pill"),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(6.dp)
+                                        .clip(CircleShape)
+                                        .background(colors.success)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = stringResource(R.string.tools_byok_using_connected_github_token),
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontFamily = RobotoMonoFontFamily,
+                                        fontWeight = FontWeight.SemiBold
+                                    ),
+                                    color = colors.success
                                 )
                             }
                         }
@@ -530,7 +574,7 @@ fun AiBrainKeysScreen(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
-                                if (uiState.hasGeminiApiKey) {
+                                if (canRemoveDedicatedKey) {
                                     SecondaryPillButton(
                                         text = stringResource(R.string.tools_byok_remove_key),
                                         onClick = onRemoveApiKey,
@@ -540,10 +584,13 @@ fun AiBrainKeysScreen(
                                     )
                                 }
                                 SecondaryPillButton(
-                                    text = if (uiState.hasGeminiApiKey) {
-                                        stringResource(R.string.tools_byok_replace_key)
-                                    } else {
-                                        stringResource(R.string.tools_byok_add_key)
+                                    text = when {
+                                        isUsingConnectedGitHubToken ->
+                                            stringResource(R.string.tools_byok_override_with_pat)
+                                        canRemoveDedicatedKey ->
+                                            stringResource(R.string.tools_byok_replace_key)
+                                        else ->
+                                            stringResource(R.string.tools_byok_add_key)
                                     },
                                     onClick = onOpenApiKeyEditor,
                                     minHeight = 42.dp,
@@ -628,6 +675,18 @@ fun AiBrainKeysScreen(
                                 }
                             }
                         }
+                    }
+
+                    if (isGitHubModels) {
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Text(
+                            text = stringResource(R.string.tools_byok_github_models_helper_note),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.textMuted,
+                            modifier = Modifier
+                                .padding(horizontal = 4.dp)
+                                .testTag("ai_brain_github_models_helper_note")
+                        )
                     }
 
                     Spacer(modifier = Modifier.height(24.dp))

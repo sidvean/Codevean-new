@@ -310,9 +310,11 @@ fun CodeveanAppShell(
         { projectId, initialTab ->
             projectsViewModel.openWorkspace(projectId)
             isImmersiveDockHidden = false
+            if (navController.currentBackStackEntry?.destination?.route != ROUTE_WORKSPACE) {
+                navController.navigate(ROUTE_WORKSPACE) { launchSingleTop = true }
+            }
             coroutineScope.launch {
                 pagerState.scrollToPage(initialTab.ordinal)
-                navController.navigate(ROUTE_WORKSPACE) { launchSingleTop = true }
             }
         }
     }
@@ -332,10 +334,10 @@ fun CodeveanAppShell(
         val projectId = projectsUiState.pendingOpenWorkspaceId ?: return@LaunchedEffect
         projectsViewModel.consumePendingOpenWorkspace()
         isImmersiveDockHidden = false
-        pagerState.scrollToPage(WorkspaceTab.CODE.ordinal)
         if (navController.currentBackStackEntry?.destination?.route != ROUTE_WORKSPACE) {
             navController.navigate(ROUTE_WORKSPACE) { launchSingleTop = true }
         }
+        pagerState.scrollToPage(WorkspaceTab.CODE.ordinal)
     }
 
     // Notification deep links -> ensure ROUTE_WORKSPACE is on stack, jump to WorkspaceTab.GITHUB
@@ -862,6 +864,7 @@ private fun CodeveanNavHost(
                                 onOpenModelSheet = coreViewModel::openModelPermissionsSheet,
                                 onDismissModelSheet = coreViewModel::dismissModelPermissionsSheet,
                                 onSelectProvider = coreViewModel::selectProvider,
+                                onUseGitHubModelsQuickSwitch = coreViewModel::useGitHubModelsQuickSwitch,
                                 onSaveCustomBaseUrl = coreViewModel::saveCustomBaseUrl,
                                 onSelectModel = coreViewModel::selectModel,
                                 onRefreshModels = coreViewModel::refreshAvailableModels,
@@ -1261,7 +1264,10 @@ private fun GitHubBuildsContent(
         isWorkspaceTab = isWorkspaceTab,
         onOpenIssues = { navController.navigate(ROUTE_TOOLS_ISSUES) { launchSingleTop = true } },
         onOpenExecutionRuntime = toolsViewModel::showRuntimeInfoSheet,
-        onDismissExecutionRuntime = toolsViewModel::dismissRuntimeInfoSheet
+        onDismissExecutionRuntime = toolsViewModel::dismissRuntimeInfoSheet,
+        onRefreshBackgroundJobs = toolsViewModel::refreshBackgroundJobs,
+        onApproveBackgroundJob = { jobId -> toolsViewModel.respondToBackgroundJobApproval(jobId, approved = true) },
+        onRejectBackgroundJob = { jobId -> toolsViewModel.respondToBackgroundJobApproval(jobId, approved = false) }
     )
 }
 

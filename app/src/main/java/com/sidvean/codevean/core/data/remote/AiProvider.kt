@@ -61,6 +61,16 @@ enum class AiProvider(
         keyTitle = "OpenAI API key",
         customModelPlaceholder = "e.g. gpt-4.1 or o4-mini"
     ),
+    GITHUB_MODELS(
+        displayName = "GitHub Models",
+        shortLabel = "GitHub",
+        vaultKey = SecretVault.KEY_GITHUB_MODELS_TOKEN,
+        defaultBaseUrl = "https://models.github.ai/inference",
+        defaultModelId = "openai/gpt-4.1-mini",
+        keyPlaceholder = "github_pat_…",
+        keyTitle = "GitHub Models PAT (optional if GitHub connected)",
+        customModelPlaceholder = "e.g. openai/gpt-4.1, deepseek/deepseek-r1"
+    ),
     CUSTOM_OPENAI(
         displayName = "Custom (OpenAI-compatible)",
         shortLabel = "Custom",
@@ -159,6 +169,38 @@ enum class AiProvider(
                 description = "General-purpose multimodal assistant"
             )
         )
+        GITHUB_MODELS -> listOf(
+            CoreModelOption(
+                id = "openai/gpt-4.1-mini",
+                displayName = "GPT-4.1 mini (GitHub Models)",
+                contextWindowTokens = 8_000,
+                description = "Default free-tier coding model (~150 req/day)"
+            ),
+            CoreModelOption(
+                id = "openai/gpt-4.1",
+                displayName = "GPT-4.1 (GitHub Models)",
+                contextWindowTokens = 8_000,
+                description = "High-capability code reasoning via GitHub Models"
+            ),
+            CoreModelOption(
+                id = "openai/gpt-4o",
+                displayName = "GPT-4o (GitHub Models)",
+                contextWindowTokens = 8_000,
+                description = "Multimodal coding assistant via GitHub Models"
+            ),
+            CoreModelOption(
+                id = "meta/meta-llama-3.3-70b-instruct",
+                displayName = "Llama 3.3 70B (GitHub Models)",
+                contextWindowTokens = 8_000,
+                description = "Fast open-weights coding model via GitHub Models"
+            ),
+            CoreModelOption(
+                id = "deepseek/deepseek-r1",
+                displayName = "DeepSeek R1 (GitHub Models)",
+                contextWindowTokens = 8_000,
+                description = "Step-by-step reasoning model via GitHub Models"
+            )
+        )
         CUSTOM_OPENAI -> listOf(
             CoreModelOption(
                 id = "deepseek-chat",
@@ -182,6 +224,9 @@ enum class AiProvider(
     }
 
     fun maskedPrefixFor(rawKey: String): String = when {
+        rawKey.startsWith("github_pat_") -> "github_pat_"
+        rawKey.startsWith("ghp_") -> "ghp_"
+        rawKey.startsWith("gho_") -> "gho_"
         rawKey.startsWith("sk-or-v1-") -> "sk-or-v1-"
         rawKey.startsWith("sk-or-") -> "sk-or-"
         rawKey.startsWith("sk-ant-") -> "sk-ant-"

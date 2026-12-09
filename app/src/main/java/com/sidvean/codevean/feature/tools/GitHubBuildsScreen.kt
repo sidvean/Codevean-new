@@ -41,6 +41,7 @@ import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.DownloadDone
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Sync
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -68,9 +69,12 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.sidvean.codevean.R
 import com.sidvean.codevean.core.data.remote.GitHubRepoDto
+import com.sidvean.codevean.core.data.runtime.BackgroundJobRecord
 import com.sidvean.codevean.core.designsystem.CodeveanFieldCard
 import com.sidvean.codevean.core.designsystem.CodeveanIcons
 import com.sidvean.codevean.core.designsystem.CodeveanSectionLabel
+import com.sidvean.codevean.core.designsystem.CodeveanStatusBadge
+import com.sidvean.codevean.core.designsystem.CodeveanStatusGlyph
 import com.sidvean.codevean.core.designsystem.HairlineDivider
 import com.sidvean.codevean.core.designsystem.LocalCodeveanColors
 import com.sidvean.codevean.core.designsystem.LocalFloatingDockBottomPadding
@@ -80,6 +84,9 @@ import com.sidvean.codevean.core.designsystem.RobotoMonoFontFamily
 import com.sidvean.codevean.core.designsystem.SecondaryPillButton
 import com.sidvean.codevean.feature.projects.CodeveanSheetDragHandle
 import java.io.File
+import java.time.Duration
+import java.time.Instant
+import java.util.Locale
 
 /**
  * Screen 11 — GitHub & builds.
@@ -143,6 +150,9 @@ fun GitHubBuildsScreen(
     onOpenIssues: () -> Unit = {},
     onOpenExecutionRuntime: () -> Unit = {},
     onDismissExecutionRuntime: () -> Unit = {},
+    onRefreshBackgroundJobs: () -> Unit = {},
+    onApproveBackgroundJob: (String) -> Unit = {},
+    onRejectBackgroundJob: (String) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val colors = LocalCodeveanColors.current
@@ -520,6 +530,22 @@ fun GitHubBuildsScreen(
                             }
                         }
                         Spacer(modifier = Modifier.height(14.dp))
+                    }
+                }
+
+                // Compact Background Jobs section (restored from retired Tools hub for Workspace GitHub tab)
+                if (isWorkspaceTab && (uiState.backgroundJobs.isNotEmpty() || uiState.settings.customRunnerUrl.isNotBlank())) {
+                    item(key = "workspace_background_jobs_section") {
+                        CompactBackgroundJobsSection(
+                            jobs = uiState.backgroundJobs,
+                            isLoading = uiState.isLoadingBackgroundJobs,
+                            errorMessage = uiState.backgroundJobsError,
+                            activeApprovalJobId = uiState.activeApprovalJobId,
+                            onRefresh = onRefreshBackgroundJobs,
+                            onApprove = onApproveBackgroundJob,
+                            onReject = onRejectBackgroundJob
+                        )
+                        Spacer(modifier = Modifier.height(16.dp))
                     }
                 }
 
@@ -1837,3 +1863,247 @@ private fun BranchSelectorSheet(
         }
     }
 }
+
+@Composable
+private fun CompactBackgroundJobsSection(
+    jobs: List<BackgroundJobRecord>,
+    isLoading: Boolean,
+    errorMessage: String?,
+    activeApprovalJobId: String?,
+    onRefresh: () -> Unit,
+    onApprove: (String) -> Unit,
+    onReject: (String) -> Unit
+) {
+    val colors = LocalCodeveanColors.current
+    val hasNeedsApproval = jobs.any { it.status.trim().equals("needs_approval", ignoreCase = true) }
+    val hasRunning = jobs.any { it.status.trim().equals("running", ignoreCase = true) }
+    val headerBadgeLabel = when {
+        hasNeedsApproval -> "APPROVAL"
+        hasRunning -> "LIVE"
+        jobs.isNotEmpty() -> "${jobs.size}"
+        else -> "IDLE"
+    }
+    val headerBadgeState = when {
+        hasNeedsApproval -> CodeveanStatusGlyph.ATTENTION
+        hasRunning -> CodeveanStatusGlyph.ACTIVE
+        else -> CodeveanStatusGlyph.IDLE
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(colors.surface)
+            .border(1.dp, colors.hairlineStrong, RoundedCornerShape(12.dp))
+            .padding(14.dp)
+            .testTag("github_bg_jobs_section")
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.weight(1f)
+            ) {
+                CodeveanSectionLabel(text = stringResource(R.string.tools_bg_jobs_title))
+                CodeveanStatusBadge(
+                    label = headerBadgeLabel,
+                    state = headerBadgeState
+                )
+            }
+            IconButton(
+                onClick = onRefresh,
+                enabled = !isLoading,
+                modifier = Modifier
+                    .size(40.dp)
+                    .testTag("github_bg_jobs_refresh_button")
+            ) {
+                if (isLoading) {
+                    CircularProgressIndicator(
+                        color = colors.textPrimary,
+                        strokeWidth = 2.dp,
+                        modifier = Modifier.size(16.dp)
+                    )
+                } else {
+                    Icon(
+                        imageVector = Icons.Rounded.Refresh,
+                        contentDescription = stringResource(R.string.tools_bg_jobs_refresh_cd),
+                        tint = colors.textPrimary,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+            }
+        }
+
+        Spacer(modifier = Modifier.height(8.dp))
+        HairlineDivider()
+        Spacer(modifier = Modifier.height(10.dp))
+
+        when {
+            !errorMessage.isNullOrBlank() -> {
+                Text(
+                    text = errorMessage,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.error
+                )
+            }
+
+            jobs.isEmpty() -> {
+                Text(
+                    text = stringResource(R.string.tools_bg_jobs_empty),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.textMuted
+                )
+            }
+
+            else -> {
+                val visibleJobs = jobs.take(5)
+                visibleJobs.forEachIndexed { index, job ->
+                    val normalizedStatus = job.status.trim().lowercase(Locale.US)
+                    val needsApproval = normalizedStatus == "needs_approval"
+                    val statusGlyph = when (normalizedStatus) {
+                        "done", "completed", "running" -> CodeveanStatusGlyph.ACTIVE
+                        "failed", "error", "needs_approval" -> CodeveanStatusGlyph.ATTENTION
+                        else -> CodeveanStatusGlyph.IDLE
+                    }
+                    val statusAccent = when (normalizedStatus) {
+                        "done", "completed" -> colors.success
+                        "failed", "error", "needs_approval" -> colors.redDot
+                        "running" -> colors.sun
+                        else -> null
+                    }
+                    val statusLabel = when (normalizedStatus) {
+                        "needs_approval" -> "APPROVAL"
+                        "" -> "QUEUED"
+                        else -> normalizedStatus.uppercase(Locale.US)
+                    }
+                    val commandOrDetail = job.error?.takeIf { it.isNotBlank() }
+                        ?: job.resultSummary?.takeIf { it.isNotBlank() }
+                        ?: job.logs.lastOrNull { it.isNotBlank() }
+                        ?: job.type.takeIf { it.isNotBlank() }
+                    val timeLabel = formatBackgroundJobTimeLabel(
+                        updatedAt = job.updatedAt,
+                        createdAt = job.createdAt
+                    )
+
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("github_bg_job_row_${job.jobId}")
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = job.title.ifBlank { job.jobId },
+                                style = MaterialTheme.typography.titleSmall,
+                                color = colors.textPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            CodeveanStatusBadge(
+                                label = statusLabel,
+                                state = statusGlyph,
+                                accentColor = statusAccent
+                            )
+                        }
+
+                        if (!commandOrDetail.isNullOrBlank()) {
+                            Spacer(modifier = Modifier.height(3.dp))
+                            Text(
+                                text = commandOrDetail,
+                                style = MaterialTheme.typography.bodySmall.copy(
+                                    fontFamily = RobotoMonoFontFamily,
+                                    fontSize = 11.5.sp
+                                ),
+                                color = if (!job.error.isNullOrBlank()) colors.error else colors.textSecondary,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+
+                        if (timeLabel != null) {
+                            Spacer(modifier = Modifier.height(3.dp))
+                            Text(
+                                text = timeLabel,
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontFamily = RobotoMonoFontFamily,
+                                    fontSize = 10.5.sp
+                                ),
+                                color = colors.textMuted,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+
+                        if (needsApproval) {
+                            Spacer(modifier = Modifier.height(8.dp))
+                            val isSubmitting = activeApprovalJobId == job.jobId
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                PrimaryPillButton(
+                                    text = stringResource(R.string.tools_bg_jobs_approve_cta),
+                                    onClick = { onApprove(job.jobId) },
+                                    enabled = !isSubmitting,
+                                    minHeight = 36.dp,
+                                    modifier = Modifier.weight(1f),
+                                    testTag = "github_bg_job_approve_${job.jobId}"
+                                )
+                                SecondaryPillButton(
+                                    text = stringResource(R.string.tools_bg_jobs_reject_cta),
+                                    onClick = { onReject(job.jobId) },
+                                    enabled = !isSubmitting,
+                                    minHeight = 36.dp,
+                                    modifier = Modifier.weight(1f),
+                                    testTag = "github_bg_job_reject_${job.jobId}"
+                                )
+                            }
+                        }
+                    }
+
+                    if (index < visibleJobs.lastIndex) {
+                        Spacer(modifier = Modifier.height(10.dp))
+                        HairlineDivider()
+                        Spacer(modifier = Modifier.height(10.dp))
+                    }
+                }
+            }
+        }
+    }
+}
+
+private fun formatBackgroundJobTimeLabel(
+    updatedAt: String?,
+    createdAt: String?
+): String? {
+    val raw = updatedAt?.trim()?.takeIf { it.isNotEmpty() }
+        ?: createdAt?.trim()?.takeIf { it.isNotEmpty() }
+        ?: return null
+    val parsedInstant = runCatching {
+        val numeric = raw.toLongOrNull()
+        when {
+            numeric != null && numeric > 10_000_000_000L -> Instant.ofEpochMilli(numeric)
+            numeric != null -> Instant.ofEpochSecond(numeric)
+            else -> Instant.parse(raw)
+        }
+    }.getOrNull() ?: return "Updated $raw"
+
+    val elapsedSeconds = Duration.between(parsedInstant, Instant.now()).seconds.coerceAtLeast(0L)
+    val relative = when {
+        elapsedSeconds < 60L -> "${elapsedSeconds}s ago"
+        elapsedSeconds < 3600L -> "${elapsedSeconds / 60L}m ago"
+        elapsedSeconds < 86400L -> "${elapsedSeconds / 3600L}h ago"
+        else -> "${elapsedSeconds / 86400L}d ago"
+    }
+    return "Updated $relative"
+}
+

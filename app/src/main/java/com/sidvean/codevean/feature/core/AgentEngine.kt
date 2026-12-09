@@ -480,8 +480,14 @@ class AgentEngine(
                 executionRuntimeManager.hasTermuxRunCommandPermission()
         }.getOrDefault(false)
         val effectiveAllowRawShell = termuxReady && (allowRawShellCommand == true || userRequestedShell)
+        val isSmallContextProvider = maxPromptCharBudget(provider) != null
+        val maxFilesForPrompt = if (isSmallContextProvider) {
+            GITHUB_MODELS_MAX_WORKSPACE_FILES
+        } else {
+            MAX_PROMPT_WORKSPACE_FILES
+        }
         val topWorkspaceFiles = (workspaceFilesPreview ?: collectTopWorkspaceFiles(workspacePath))
-            .take(MAX_PROMPT_WORKSPACE_FILES)
+            .take(maxFilesForPrompt)
         val effectiveBackend = executionBackend?.takeIf { it.isNotBlank() }
             ?: resolveExecutionBackendLabel(
                 workspacePath = workspacePath,
@@ -491,27 +497,37 @@ class AgentEngine(
             )
         var currentWorkspaceName = workspaceName
 
+        val activeFileSnippetForBudget = if (isSmallContextProvider &&
+            !activeFilePath.isNullOrBlank() &&
+            !workspacePath.isNullOrBlank() &&
+            !latestUserPrompt.contains(activeFilePath, ignoreCase = true)
+        ) {
+            loadCompactActiveFileSnippet(workspacePath, activeFilePath)
+        } else {
+            null
+        }
+
         val turnTools = declaredTools(
             includeRunCommand = effectiveAllowRawShell,
             intent = detectedIntent
         )
         val hasRawShellInTurn = turnTools.any { it.name == TOOL_RUN_COMMAND }
         val tools = listOf(GeminiTool(functionDeclarations = turnTools))
-        val systemInstruction = GeminiContent(
-            parts = listOf(
-                GeminiPart(
-                    text = buildSystemPrompt(
-                        workspaceName = currentWorkspaceName,
-                        permissionMode = permissionMode,
-                        projectTemplate = projectTemplate,
-                        topWorkspaceFiles = topWorkspaceFiles,
-                        activeFilePath = activeFilePath,
-                        executionBackend = effectiveBackend,
-                        hasRawShellTool = hasRawShellInTurn
-                    )
-                )
-            )
+        val baseSystemPromptText = buildSystemPrompt(
+            workspaceName = currentWorkspaceName,
+            permissionMode = permissionMode,
+            projectTemplate = projectTemplate,
+            topWorkspaceFiles = topWorkspaceFiles,
+            activeFilePath = activeFilePath,
+            executionBackend = effectiveBackend,
+            hasRawShellTool = hasRawShellInTurn,
+            compactForSmallContext = isSmallContextProvider
         )
+        val maxOutputTokens = if (provider == AiProvider.GITHUB_MODELS) {
+            GITHUB_MODELS_MAX_OUTPUT_TOKENS
+        } else {
+            8192
+        }
 
         val accumulatedAssistantText = StringBuilder()
         val accumulatedThoughtText = StringBuilder()
@@ -536,13 +552,21 @@ class AgentEngine(
         try {
             for (turn in 0 until MAX_TOOL_TURNS) {
                 currentCoroutineContext().ensureActive()
-                val request = GeminiGenerateRequest(
-                    systemInstruction = systemInstruction,
+                val (budgetedSystemText, budgetedContents) = applyPromptCharBudget(
+                    provider = provider,
+                    systemPromptText = baseSystemPromptText,
                     contents = workingContents,
+                    activeFileSnippet = activeFileSnippetForBudget
+                )
+                val request = GeminiGenerateRequest(
+                    systemInstruction = GeminiContent(
+                        parts = listOf(GeminiPart(text = budgetedSystemText))
+                    ),
+                    contents = budgetedContents,
                     tools = tools,
                     generationConfig = GeminiGenerationConfig(
                         temperature = 0.25,
-                        maxOutputTokens = 8192
+                        maxOutputTokens = maxOutputTokens
                     )
                 )
 
@@ -4715,7 +4739,8 @@ class AgentEngine(
         topWorkspaceFiles: List<String> = emptyList(),
         activeFilePath: String? = null,
         executionBackend: String? = null,
-        hasRawShellTool: Boolean = false
+        hasRawShellTool: Boolean = false,
+        compactForSmallContext: Boolean = false
     ): String {
         val modeGuidance = when (permissionMode) {
             CorePermissionMode.DEFAULT ->
@@ -4728,15 +4753,38 @@ class AgentEngine(
         val stackLabel = projectTemplate?.takeIf { it.isNotBlank() } ?: "Unknown"
         val activeFileLabel = activeFilePath?.takeIf { it.isNotBlank() } ?: "(none open in Weave)"
         val backendLabel = executionBackend?.takeIf { it.isNotBlank() } ?: "Local Web Preview"
+        val fileLimit = if (compactForSmallContext) {
+            GITHUB_MODELS_MAX_WORKSPACE_FILES
+        } else {
+            MAX_PROMPT_WORKSPACE_FILES
+        }
         val filesBlock = if (topWorkspaceFiles.isEmpty()) {
             "(workspace empty or not yet indexed)"
         } else {
-            topWorkspaceFiles.take(MAX_PROMPT_WORKSPACE_FILES).joinToString("\n") { "  - $it" }
+            topWorkspaceFiles.take(fileLimit).joinToString("\n") { "  - $it" }
         }
         val shellAvailabilityNote = if (hasRawShellTool) {
             "Termux shell is installed and permitted, so run_command is available ONLY for specialized CLI/Gradle tasks that native tools cannot perform."
         } else {
             "Termux is unavailable; run_command is disabled. Rely exclusively on native workspace tools, run_code, and dispatch_background_job."
+        }
+        if (compactForSmallContext) {
+            return """
+                You are Core, the coding assistant inside Codevean IDE for workspace "$workspaceName".
+                Be concise, accurate, and grounded in workspace files.
+                Permission policy: $modeGuidance
+
+                <active_workspace_context>
+                Project: $workspaceName | Stack: $stackLabel | Active file: $activeFileLabel | Backend: $backendLabel
+                Workspace tree (path-only, up to $fileLimit):
+                $filesBlock
+                </active_workspace_context>
+
+                Rules:
+                - Always use native workspace tools (`read_file`, `list_files`, `search_files`, `get_file_symbols`, `propose_edit`, `replace_in_workspace`, `get_diagnostics`, `run_code`, `start_web_preview`, `git_status`, `git_diff`, `git_commit_and_push`) rather than shell file commands.
+                - $shellAvailabilityNote
+                - Format clearly with Markdown headings, fenced code blocks with language tags, and concise bullet points. Never invent tool output.
+            """.trimIndent()
         }
         return """
             You are Core, the native coding assistant inside Codevean IDE for workspace "$workspaceName".
@@ -4768,6 +4816,171 @@ class AgentEngine(
             - Never invent command output if a tool returns `runtime_unavailable` or `runtime_permission_missing`; state the exact setup requirement returned by the tool.
             - For long-running cloud tasks that should continue after closing the app, call `dispatch_background_job` and once queued, inform the user they can close Codevean and wait for the push notification.
         """.trimIndent()
+    }
+
+    private suspend fun loadCompactActiveFileSnippet(
+        workspacePath: String,
+        activeFilePath: String
+    ): String? = suspendRunCatching {
+        val load = workspaceFileManager.readEditorFileSafe(workspacePath, activeFilePath)
+        if (load is EditorFileLoadResult.Success && load.text.isNotBlank()) {
+            val trimmed = load.text.take(GITHUB_MODELS_ACTIVE_FILE_SNIPPET_CHARS)
+            val suffix = if (load.text.length > trimmed.length) "\n…(truncated)" else ""
+            "\n\n[Active file snippet: $activeFilePath]\n$trimmed$suffix"
+        } else {
+            null
+        }
+    }.getOrNull()
+
+    internal fun maxPromptCharBudget(provider: AiProvider): Int? = when (provider) {
+        AiProvider.GITHUB_MODELS -> GITHUB_MODELS_MAX_PROMPT_CHARS
+        else -> null
+    }
+
+    /**
+     * Enforces [maxPromptCharBudget] for small-context providers (e.g. GitHub Models ~8K free tier).
+     * Priority order:
+     * 1. Current user prompt (+ active file snippet) & active tool-turn messages
+     * 2. Last 4–6 conversation turns (most recent kept first)
+     * 3. Compact system prompt + truncated path-only workspace tree
+     */
+    internal fun applyPromptCharBudget(
+        provider: AiProvider,
+        systemPromptText: String,
+        contents: List<GeminiContent>,
+        activeFileSnippet: String? = null
+    ): Pair<String, List<GeminiContent>> {
+        val budget = maxPromptCharBudget(provider) ?: return systemPromptText to contents
+        if (contents.isEmpty()) {
+            return systemPromptText.take(budget) to contents
+        }
+
+        // Priority 3: bound system prompt + path-only workspace tree first so room remains for prompt & history
+        val maxSystemChars = minOf(GITHUB_MODELS_MAX_SYSTEM_CHARS, budget / 4)
+        val boundedSystem = if (systemPromptText.length > maxSystemChars) {
+            systemPromptText.take(maxSystemChars - 16) + "\n…(truncated)"
+        } else {
+            systemPromptText
+        }
+
+        var remaining = (budget - boundedSystem.length).coerceAtLeast(1_000)
+
+        // Identify the latest user prompt turn (not a functionResponse-only user message)
+        val latestUserIdx = contents.indexOfLast { content ->
+            content.role == "user" && content.parts.any { !it.text.isNullOrBlank() && it.functionResponse == null }
+        }.let { idx -> if (idx >= 0) idx else contents.lastIndex }
+
+        val priorHistory = contents.subList(0, latestUserIdx)
+        val currentTurnTail = contents.subList(latestUserIdx, contents.size).toMutableList()
+
+        // Attach compact active file snippet to latest user message if space permits
+        if (!activeFileSnippet.isNullOrBlank() && currentTurnTail.isNotEmpty()) {
+            val firstUser = currentTurnTail[0]
+            val currentChars = estimateContentsCharCount(currentTurnTail)
+            val snippetRoom = (remaining - currentChars).coerceAtMost(GITHUB_MODELS_ACTIVE_FILE_SNIPPET_CHARS)
+            if (snippetRoom > 120) {
+                val boundedSnippet = if (activeFileSnippet.length > snippetRoom) {
+                    activeFileSnippet.take(snippetRoom - 14) + "\n…(truncated)"
+                } else {
+                    activeFileSnippet
+                }
+                currentTurnTail[0] = firstUser.copy(
+                    parts = firstUser.parts + GeminiPart(text = boundedSnippet)
+                )
+            }
+        }
+
+        // Priority 1: ensure the current user turn (+ active tool responses) fits within remaining budget
+        val boundedCurrentTurn = fitCurrentTurnToBudget(currentTurnTail, remaining)
+        val currentTurnChars = estimateContentsCharCount(boundedCurrentTurn)
+        remaining = (remaining - currentTurnChars).coerceAtLeast(0)
+
+        // Priority 2: keep last 4–6 recent conversation turns (newest first) within remaining budget
+        val keptHistory = mutableListOf<GeminiContent>()
+        if (remaining > 200 && priorHistory.isNotEmpty()) {
+            val recentSlice = priorHistory.takeLast(GITHUB_MODELS_MAX_HISTORY_TURNS)
+            for (msg in recentSlice.asReversed()) {
+                val truncatedMsg = truncateContentMessage(msg, GITHUB_MODELS_MAX_SINGLE_HISTORY_MSG_CHARS)
+                val msgChars = estimateContentCharCount(truncatedMsg)
+                if (msgChars <= remaining) {
+                    keptHistory.add(0, truncatedMsg)
+                    remaining -= msgChars
+                } else {
+                    break
+                }
+            }
+            // Drop any leading orphaned tool-response or model-only message if history was sliced mid-pair
+            while (keptHistory.isNotEmpty() && isFunctionResponseOnly(keptHistory.first())) {
+                keptHistory.removeAt(0)
+            }
+        }
+
+        return boundedSystem to (keptHistory + boundedCurrentTurn)
+    }
+
+    private fun fitCurrentTurnToBudget(
+        currentTurn: List<GeminiContent>,
+        maxChars: Int
+    ): List<GeminiContent> {
+        if (estimateContentsCharCount(currentTurn) <= maxChars) return currentTurn
+        if (currentTurn.size == 1) {
+            return listOf(truncateContentMessage(currentTurn[0], maxChars.coerceAtLeast(512)))
+        }
+        val result = currentTurn.toMutableList()
+        // First compact tool responses in the current turn if any are large
+        for (i in 1 until result.size) {
+            if (estimateContentsCharCount(result) <= maxChars) break
+            result[i] = truncateContentMessage(result[i], 2_000)
+        }
+        // If still over budget, trim the oldest intermediate tool call/response pairs (keeping user prompt at index 0 and latest messages)
+        while (result.size > 2 && estimateContentsCharCount(result) > maxChars) {
+            result.removeAt(1)
+            while (result.size > 2 && isFunctionResponseOnly(result[1])) {
+                result.removeAt(1)
+            }
+        }
+        if (estimateContentsCharCount(result) > maxChars) {
+            val perMsgCap = (maxChars / result.size).coerceAtLeast(512)
+            for (i in result.indices) {
+                result[i] = truncateContentMessage(result[i], perMsgCap)
+            }
+        }
+        return result
+    }
+
+    private fun isFunctionResponseOnly(content: GeminiContent): Boolean =
+        content.parts.isNotEmpty() && content.parts.all { it.functionResponse != null }
+
+    private fun estimateContentsCharCount(contents: List<GeminiContent>): Int =
+        contents.sumOf { estimateContentCharCount(it) }
+
+    private fun estimateContentCharCount(content: GeminiContent): Int =
+        content.parts.sumOf { part ->
+            (part.text?.length ?: 0) +
+                (part.functionCall?.let { it.name.length + it.args.toString().length } ?: 0) +
+                (part.functionResponse?.let { it.name.length + it.response.toString().length } ?: 0)
+        } + 24
+
+    private fun truncateContentMessage(content: GeminiContent, maxChars: Int): GeminiContent {
+        if (estimateContentCharCount(content) <= maxChars) return content
+        val budgetPerPart = (maxChars / content.parts.size.coerceAtLeast(1)).coerceAtLeast(256)
+        val trimmedParts = content.parts.map { part ->
+            when {
+                part.text != null && part.text.length > budgetPerPart ->
+                    part.copy(text = part.text.take(budgetPerPart - 16) + "\n…(truncated)")
+                part.functionResponse != null && part.functionResponse.response.toString().length > budgetPerPart -> {
+                    val summary = part.functionResponse.response.toString()
+                        .take(budgetPerPart - 32) + "…(truncated)"
+                    part.copy(
+                        functionResponse = part.functionResponse.copy(
+                            response = buildJsonObject { put("truncated_output", summary) }
+                        )
+                    )
+                }
+                else -> part
+            }
+        }
+        return content.copy(parts = trimmedParts)
     }
 
     internal fun declaredTools(
@@ -5524,6 +5737,13 @@ class AgentEngine(
         private const val MAX_TOOL_TURNS = 12
         private const val MAX_LIST_ENTRIES = 120
         private const val MAX_PROMPT_WORKSPACE_FILES = 25
+        internal const val GITHUB_MODELS_MAX_PROMPT_CHARS = 22_000
+        private const val GITHUB_MODELS_MAX_SYSTEM_CHARS = 4_000
+        private const val GITHUB_MODELS_MAX_WORKSPACE_FILES = 15
+        private const val GITHUB_MODELS_MAX_HISTORY_TURNS = 6
+        private const val GITHUB_MODELS_MAX_SINGLE_HISTORY_MSG_CHARS = 2_400
+        private const val GITHUB_MODELS_ACTIVE_FILE_SNIPPET_CHARS = 2_400
+        private const val GITHUB_MODELS_MAX_OUTPUT_TOKENS = 2_048
         private const val MAX_DIAGNOSTIC_SCAN_FILES = 15
         private const val MAX_DIAGNOSTICS_RETURNED = 80
         private const val MAX_SYMBOLS_RETURNED = 200

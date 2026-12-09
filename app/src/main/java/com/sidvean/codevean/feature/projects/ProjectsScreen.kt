@@ -286,7 +286,7 @@ fun ProjectsScreen(
 
                             item(key = "all_workspaces_header") {
                                 CodeveanIndexHeader(
-                                    index = if (showHero) "02" else "01",
+                                    index = "01",
                                     title = stringResource(R.string.projects_section_all_workspaces),
                                     trailing = {
                                         CodeveanStatusBadge(

@@ -200,6 +200,10 @@ fun WeaveScreen(
         }
     }
 
+    BackHandler(enabled = isTabActive && uiState.surfaceMode == WeaveSurfaceMode.FILES) {
+        onSetSurfaceMode(WeaveSurfaceMode.EDITOR)
+    }
+
     Box(modifier = modifier.fillMaxSize()) {
         when (uiState.surfaceMode) {
             WeaveSurfaceMode.FILES -> {
@@ -216,7 +220,8 @@ fun WeaveScreen(
                     onDeleteClick = onDeleteEntryClick,
                     onDialogInputChanged = onFilesDialogInputChanged,
                     onDismissDialog = onDismissFilesDialog,
-                    onSubmitDialog = onSubmitFilesDialog
+                    onSubmitDialog = onSubmitFilesDialog,
+                    isBackEnabled = false
                 )
             }
 
@@ -265,7 +270,8 @@ fun WeaveScreen(
                 onQueryChanged = onCommandsQueryChanged,
                 onFilterSelected = onCommandsFilterSelected,
                 onItemSelected = onQuickAccessItemSelected,
-                onDismiss = onDismissCommands
+                onDismiss = onDismissCommands,
+                isBackEnabled = isTabActive
             )
         }
 
@@ -284,7 +290,8 @@ fun WeaveScreen(
                     onDismissWorkspaceSearch()
                     onOpenFile(filePath, line)
                 },
-                onDismiss = onDismissWorkspaceSearch
+                onDismiss = onDismissWorkspaceSearch,
+                isBackEnabled = isTabActive
             )
         }
     }

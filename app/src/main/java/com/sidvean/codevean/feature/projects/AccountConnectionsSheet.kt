@@ -1033,6 +1033,9 @@ private fun GitHubConnectionPanel(
                     color = colors.textMuted
                 )
             }
+            FineGrainedPatChecklist(
+                modifier = Modifier.padding(top = 2.dp, bottom = 4.dp)
+            )
         } else if (signedInMode == null && !accountState.isGitHubConnected) {
             // Offline mode subtle PAT fallback link
             Box(
@@ -1051,7 +1054,38 @@ private fun GitHubConnectionPanel(
                     color = colors.textMuted
                 )
             }
+            FineGrainedPatChecklist(
+                modifier = Modifier.padding(top = 2.dp, bottom = 4.dp)
+            )
         }
+    }
+}
+
+@Composable
+private fun FineGrainedPatChecklist(
+    modifier: Modifier = Modifier
+) {
+    val colors = LocalCodeveanColors.current
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(10.dp))
+            .background(colors.canvas.copy(alpha = 0.65f))
+            .border(1.dp, colors.hairline, RoundedCornerShape(10.dp))
+            .padding(horizontal = 10.dp, vertical = 8.dp)
+            .testTag("account_pat_permissions_checklist"),
+        verticalArrangement = Arrangement.spacedBy(2.dp)
+    ) {
+        Text(
+            text = stringResource(R.string.account_pat_permissions_checklist_title),
+            style = MaterialTheme.typography.labelSmall,
+            color = colors.textSecondary
+        )
+        Text(
+            text = stringResource(R.string.account_pat_permissions_checklist_items),
+            style = MaterialTheme.typography.bodySmall,
+            color = colors.textMuted
+        )
     }
 }
 

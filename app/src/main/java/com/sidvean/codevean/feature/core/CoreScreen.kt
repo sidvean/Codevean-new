@@ -45,6 +45,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowLeft
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.rounded.Sort
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Close
@@ -153,6 +154,7 @@ fun CoreScreen(
     onOpenModelSheet: () -> Unit,
     onDismissModelSheet: () -> Unit,
     onSelectProvider: (AiProvider) -> Unit,
+    onUseGitHubModelsQuickSwitch: () -> Unit = {},
     onSaveCustomBaseUrl: (String) -> Unit,
     onSelectModel: (CoreModelOption) -> Unit,
     onRefreshModels: () -> Unit,
@@ -289,6 +291,13 @@ fun CoreScreen(
                         .onGloballyPositioned { composerOverlayHeightPx = it.size.height }
                         .padding(bottom = dockBottomPadding)
                 ) {
+                    if (uiState.showGitHubModelsQuickSwitchBanner) {
+                        CoreGitHubModelsQuickSwitchBanner(
+                            onClick = onUseGitHubModelsQuickSwitch,
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)
+                        )
+                    }
+
                     uiState.inlineError?.let { inlineError ->
                         CoreInlineErrorBar(
                             error = inlineError,
@@ -365,6 +374,43 @@ fun CoreScreen(
             onRestoreCheckpoint = onRestoreCheckpoint,
             onDeleteCheckpoint = onDeleteCheckpoint,
             onDismiss = onDismissCheckpointsSheet
+        )
+    }
+}
+
+@Composable
+private fun CoreGitHubModelsQuickSwitchBanner(
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val colors = LocalCodeveanColors.current
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .defaultMinSize(minHeight = 48.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .background(colors.surface)
+            .border(1.dp, colors.redDot.copy(alpha = 0.45f), RoundedCornerShape(12.dp))
+            .clickable(role = Role.Button, onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 10.dp)
+            .testTag("core_github_models_quick_switch_banner"),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        RedDotIndicator(size = 7.dp)
+        Text(
+            text = stringResource(R.string.core_github_models_quick_switch_banner),
+            style = MaterialTheme.typography.labelLarge,
+            color = colors.textPrimary,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f)
+        )
+        Icon(
+            imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+            contentDescription = null,
+            tint = colors.redDot,
+            modifier = Modifier.size(18.dp)
         )
     }
 }

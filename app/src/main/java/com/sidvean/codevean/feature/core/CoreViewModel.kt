@@ -103,13 +103,23 @@ class CoreViewModel(
     private fun observeSecretVaultChanges() {
         viewModelScope.launch {
             secretVault.vaultChanges.collect { changedKey ->
-                if (AiProvider.entries.any { it.vaultKey == changedKey }) {
+                if (changedKey == SecretVault.KEY_GITHUB_OAUTH_TOKEN ||
+                    AiProvider.entries.any { it.vaultKey == changedKey }
+                ) {
                     val activeProvider = _uiState.value.selectedProvider
-                    val fetchModels = changedKey == activeProvider.vaultKey && secretVault.hasSecret(changedKey)
+                    val affectsActiveProvider = changedKey == activeProvider.vaultKey ||
+                        (activeProvider == AiProvider.GITHUB_MODELS &&
+                            changedKey == SecretVault.KEY_GITHUB_OAUTH_TOKEN)
+                    val fetchModels = affectsActiveProvider && hasProviderCredential(activeProvider)
                     refreshLocalApiKeyStatus(fetchModelsIfKeyPresent = fetchModels)
                 }
             }
         }
+    }
+
+    private fun hasProviderCredential(provider: AiProvider): Boolean = when (provider) {
+        AiProvider.GITHUB_MODELS -> secretVault.hasGitHubModelsCredential()
+        else -> secretVault.hasSecret(provider.vaultKey)
     }
 
     private fun observeWorkspaceAndSettings() {
@@ -296,10 +306,19 @@ class CoreViewModel(
         viewModelScope.launch {
             val provider = _uiState.value.selectedProvider
             val configured = AiProvider.entries
-                .filter { secretVault.hasSecret(it.vaultKey) }
+                .filter { hasProviderCredential(it) }
                 .toSet()
             val hasKey = provider in configured
-            val suffix = if (hasKey) secretVault.getMaskedSuffix(provider.vaultKey) else null
+            val suffix = if (hasKey) {
+                if (provider == AiProvider.GITHUB_MODELS) {
+                    secretVault.getMaskedSuffix(SecretVault.KEY_GITHUB_MODELS_TOKEN)
+                        ?: secretVault.getMaskedSuffix(SecretVault.KEY_GITHUB_OAUTH_TOKEN)
+                } else {
+                    secretVault.getMaskedSuffix(provider.vaultKey)
+                }
+            } else {
+                null
+            }
             _uiState.update {
                 it.copy(
                     configuredProviders = configured,
@@ -359,6 +378,28 @@ class CoreViewModel(
         if (provider == _uiState.value.selectedProvider) return
         viewModelScope.launch {
             settingsRepository.setSelectedAiProvider(provider, resetModelToDefault = true)
+        }
+    }
+
+    fun useGitHubModelsQuickSwitch() {
+        viewModelScope.launch {
+            settingsRepository.setSelectedAiProvider(
+                AiProvider.GITHUB_MODELS,
+                resetModelToDefault = true
+            )
+            settingsRepository.setSelectedModelId(AiProvider.GITHUB_MODELS.defaultModelId)
+            _uiState.update { state ->
+                val recoveredState = if (state.screenState is CoreScreenState.Error && state.screenState.isKeyIssue) {
+                    if (state.activeMessages.isEmpty()) CoreScreenState.Empty else CoreScreenState.Content
+                } else {
+                    state.screenState
+                }
+                state.copy(
+                    screenState = recoveredState,
+                    inlineError = state.inlineError?.takeUnless { it.isKeyIssue },
+                    statusMessage = "Switched to GitHub Models (${AiProvider.GITHUB_MODELS.defaultModelId})."
+                )
+            }
         }
     }
 
@@ -1233,7 +1274,7 @@ class CoreViewModel(
 
         // Check active provider BYOK API key upfront without losing the user's draft prompt or attachments
         val activeProvider = stateSnapshot.selectedProvider
-        if (activeProvider != AiProvider.CUSTOM_OPENAI && !secretVault.hasSecret(activeProvider.vaultKey)) {
+        if (activeProvider != AiProvider.CUSTOM_OPENAI && !hasProviderCredential(activeProvider)) {
             val missing = GeminiApiException.MissingProviderApiKey(activeProvider.displayName)
             showRecoverableError(
                 title = missing.userTitle,

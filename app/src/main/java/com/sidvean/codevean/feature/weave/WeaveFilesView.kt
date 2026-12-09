@@ -90,9 +90,10 @@ fun WeaveFilesView(
     onDialogInputChanged: (String) -> Unit,
     onDismissDialog: () -> Unit,
     onSubmitDialog: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    isBackEnabled: Boolean = true
 ) {
-    BackHandler(onBack = onBackToEditor)
+    BackHandler(enabled = isBackEnabled, onBack = onBackToEditor)
 
     val colors = LocalCodeveanColors.current
     val project = uiState.activeProject ?: return

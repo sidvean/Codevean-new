@@ -68,9 +68,10 @@ fun WeaveCommandsOverlay(
     onFilterSelected: (CommandFilter) -> Unit,
     onItemSelected: (QuickAccessItem) -> Unit,
     onDismiss: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    isBackEnabled: Boolean = true
 ) {
-    BackHandler(onBack = onDismiss)
+    BackHandler(enabled = isBackEnabled, onBack = onDismiss)
 
     val colors = LocalCodeveanColors.current
 

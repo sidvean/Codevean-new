@@ -103,6 +103,7 @@ class ToolsViewModel(
     private var backgroundJobsRefreshJob: Job? = null
     private var workflowPollingJob: Job? = null
     private var workflowFailureFetchJob: Job? = null
+    private var pendingWorkflowRunIdToWatch: Long? = null
     private var lastCodespaceRequest: Pair<String, String>? = null
     private var latestLocalRoomIssues: List<ProjectIssueItem> = emptyList()
 
@@ -125,18 +126,29 @@ class ToolsViewModel(
                 when {
                     changedKey == SecretVault.KEY_GITHUB_OAUTH_TOKEN -> {
                         refreshGitHubTokenState()
+                        val activeProvider = _uiState.value.selectedAiProvider
+                        refreshApiKeyState(
+                            fetchModelsIfKeyPresent = activeProvider == AiProvider.GITHUB_MODELS &&
+                                secretVault.hasGitHubModelsCredential()
+                        )
                     }
                     changedKey == SecretVault.KEY_CUSTOM_RUNNER_TOKEN -> {
                         refreshCustomRunnerTokenState()
                     }
                     AiProvider.entries.any { it.vaultKey == changedKey } -> {
                         val activeProvider = _uiState.value.selectedAiProvider
-                        val fetchModels = changedKey == activeProvider.vaultKey && secretVault.hasSecret(changedKey)
+                        val fetchModels = changedKey == activeProvider.vaultKey &&
+                            hasProviderCredential(activeProvider)
                         refreshApiKeyState(fetchModelsIfKeyPresent = fetchModels)
                     }
                 }
             }
         }
+    }
+
+    private fun hasProviderCredential(provider: AiProvider): Boolean = when (provider) {
+        AiProvider.GITHUB_MODELS -> secretVault.hasGitHubModelsCredential()
+        else -> secretVault.hasSecret(provider.vaultKey)
     }
 
     private fun observeWorkspaceFileMutations() {
@@ -282,6 +294,12 @@ class ToolsViewModel(
                                 )
                             }
                         }
+                    }
+
+                    val pendingRunId = pendingWorkflowRunIdToWatch
+                    if (project != null && pendingRunId != null && parseActiveOwnerRepo() != null) {
+                        pendingWorkflowRunIdToWatch = null
+                        watchWorkflowRun(pendingRunId)
                     }
                 }
         }
@@ -523,18 +541,29 @@ class ToolsViewModel(
         apiKeyRefreshJob?.cancel()
         apiKeyRefreshJob = viewModelScope.launch {
             val provider = _uiState.value.selectedAiProvider
+            val hasOverrideToken = secretVault.hasSecret(SecretVault.KEY_GITHUB_MODELS_TOKEN)
+            val hasGitHubOAuth = secretVault.hasSecret(SecretVault.KEY_GITHUB_OAUTH_TOKEN)
             val configured = AiProvider.entries
-                .filter { secretVault.hasSecret(it.vaultKey) }
+                .filter { hasProviderCredential(it) }
                 .toSet()
             val hasKey = provider in configured
             val maskedDisplay = if (hasKey) {
-                val raw = secretVault.getSecret(provider.vaultKey)?.trim().orEmpty()
+                val raw = if (provider == AiProvider.GITHUB_MODELS) {
+                    secretVault.getGitHubModelsToken().orEmpty()
+                } else {
+                    secretVault.getSecret(provider.vaultKey)?.trim().orEmpty()
+                }
                 val prefix = provider.maskedPrefixFor(raw)
-                if (raw.length <= 4) {
+                val formatted = if (raw.length <= 4) {
                     "$prefix••••••••"
                 } else {
                     val suffix = raw.takeLast(4)
                     "$prefix••••$suffix"
+                }
+                if (provider == AiProvider.GITHUB_MODELS && !hasOverrideToken) {
+                    "$formatted (GitHub)"
+                } else {
+                    formatted
                 }
             } else {
                 null
@@ -544,6 +573,8 @@ class ToolsViewModel(
                 state.copy(
                     configuredAiProviders = configured,
                     hasGeminiApiKey = hasKey,
+                    hasGitHubModelsOverrideToken = hasOverrideToken,
+                    hasGitHubOAuthToken = hasGitHubOAuth,
                     maskedGeminiKeyDisplay = maskedDisplay
                 )
             }
@@ -698,21 +729,36 @@ class ToolsViewModel(
     fun removeGeminiApiKey() {
         val provider = _uiState.value.selectedAiProvider
         viewModelScope.launch {
+            // For GITHUB_MODELS, provider.vaultKey is KEY_GITHUB_MODELS_TOKEN only —
+            // never clears KEY_GITHUB_OAUTH_TOKEN or signs the user out of GitHub.
             secretVault.removeSecret(provider.vaultKey)
+            val hasOverrideToken = secretVault.hasSecret(SecretVault.KEY_GITHUB_MODELS_TOKEN)
+            val hasGitHubOAuth = secretVault.hasSecret(SecretVault.KEY_GITHUB_OAUTH_TOKEN)
             val configured = AiProvider.entries
-                .filter { secretVault.hasSecret(it.vaultKey) }
+                .filter { hasProviderCredential(it) }
                 .toSet()
+            val stillConfigured = provider in configured
+            val removalMessage = if (provider == AiProvider.GITHUB_MODELS && hasGitHubOAuth) {
+                "Removed GitHub Models override PAT. Now using connected GitHub token."
+            } else {
+                "Removed ${provider.shortLabel} API key from Android Keystore."
+            }
             _uiState.update {
                 it.copy(
                     configuredAiProviders = configured,
-                    hasGeminiApiKey = false,
+                    hasGeminiApiKey = stillConfigured,
+                    hasGitHubModelsOverrideToken = hasOverrideToken,
+                    hasGitHubOAuthToken = hasGitHubOAuth,
                     maskedGeminiKeyDisplay = null,
                     apiKeyEditorVisible = false,
                     apiKeyDraftInput = "",
                     apiKeyTestState = ApiKeyTestState.Idle,
                     availableModels = provider.fallbackModels(),
-                    statusMessage = "Removed ${provider.shortLabel} API key from Android Keystore."
+                    statusMessage = removalMessage
                 )
+            }
+            if (stillConfigured) {
+                refreshApiKeyState(fetchModelsIfKeyPresent = false)
             }
         }
     }
@@ -724,7 +770,7 @@ class ToolsViewModel(
             if (provider.requiresCustomBaseUrl && baseUrl.isNotEmpty()) {
                 settingsRepository.setCustomProviderBaseUrl(baseUrl)
             }
-            if (provider != AiProvider.CUSTOM_OPENAI && !secretVault.hasSecret(provider.vaultKey)) {
+            if (provider != AiProvider.CUSTOM_OPENAI && !hasProviderCredential(provider)) {
                 _uiState.update {
                     it.copy(
                         apiKeyTestState = ApiKeyTestState.Failure("Save a ${provider.displayName} API key first.")
@@ -2040,7 +2086,12 @@ class ToolsViewModel(
      */
     fun watchWorkflowRun(runId: Long) {
         if (runId <= 0L) return
-        val slugParts = parseActiveOwnerRepo() ?: return
+        val slugParts = parseActiveOwnerRepo()
+        if (slugParts == null) {
+            pendingWorkflowRunIdToWatch = runId
+            return
+        }
+        pendingWorkflowRunIdToWatch = null
         val (owner, repo) = slugParts
         val branch = _uiState.value.github.currentBranch.ifBlank { "main" }
         startLiveWorkflowPolling(

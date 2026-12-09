@@ -86,9 +86,10 @@ fun WorkspaceSearchOverlay(
     onToggleShowReplace: () -> Unit,
     onReplaceAllInWorkspace: () -> Unit,
     onMatchSelected: (filePath: String, line: Int, col: Int) -> Unit,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    isBackEnabled: Boolean = true
 ) {
-    BackHandler(onBack = onDismiss)
+    BackHandler(enabled = isBackEnabled, onBack = onDismiss)
     val colors = LocalCodeveanColors.current
     val groupedMatches = remember(state.matches) {
         state.matches.groupBy { it.relativePath }

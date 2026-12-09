@@ -194,10 +194,12 @@ sealed class GeminiApiException(
 
     data class InvalidApiKey(
         val httpCode: Int,
-        val providerName: String = "Gemini"
+        val providerName: String = "Gemini",
+        val customMessage: String? = null
     ) : GeminiApiException(
         userTitle = "$providerName API key rejected (HTTP $httpCode)",
-        userMessage = "Your local $providerName API key was rejected or lacks permission. Check your key in Model & permissions.",
+        userMessage = customMessage
+            ?: "Your local $providerName API key was rejected or lacks permission. Check your key in Model & permissions.",
         isKeyIssue = true
     )
 

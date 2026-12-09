@@ -100,10 +100,20 @@ class ProjectsViewModel(
     }
 
     private fun buildByokProviderSummary(selectedProvider: AiProvider): String {
-        if (secretVault.hasSecret(selectedProvider.vaultKey)) {
-            return "${selectedProvider.shortLabel} · Key saved"
+        fun hasCredential(provider: AiProvider): Boolean = when (provider) {
+            AiProvider.GITHUB_MODELS -> secretVault.hasGitHubModelsCredential()
+            else -> secretVault.hasSecret(provider.vaultKey)
         }
-        val otherConfigured = AiProvider.entries.firstOrNull { secretVault.hasSecret(it.vaultKey) }
+        if (hasCredential(selectedProvider)) {
+            return if (selectedProvider == AiProvider.GITHUB_MODELS &&
+                !secretVault.hasSecret(SecretVault.KEY_GITHUB_MODELS_TOKEN)
+            ) {
+                "${selectedProvider.shortLabel} · Connected"
+            } else {
+                "${selectedProvider.shortLabel} · Key saved"
+            }
+        }
+        val otherConfigured = AiProvider.entries.firstOrNull { hasCredential(it) }
         return if (otherConfigured != null) {
             "${otherConfigured.shortLabel} · Key saved"
         } else {
