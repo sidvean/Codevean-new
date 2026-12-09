@@ -1,9 +1,8 @@
-&lt;div align=&quot;center&quot;&gt;
+<div align="center">
 
-&lt;!-- Save `codevean-hero.svg` into `docs/assets/codevean-hero.svg` --&gt;
-&lt;img src=&quot;docs/assets/codevean-hero.svg&quot; alt=&quot;Codevean — Offline-First Android IDE&quot; width=&quot;100%&quot; /&gt;
+<img src="docs/assets/codevean-hero.svg" alt="Codevean — Offline-First Android IDE" width="100%" />
 
-&lt;br /&gt;
+<br />
 
 [](https://kotlinlang.org/)
 [](https://developer.android.com/compose)
@@ -11,13 +10,13 @@
 [](#security--offline-first-design)
 [](#)
 
-&lt;p align=&quot;center&quot;&gt;
-  &lt;b&gt;Codevean&lt;/b&gt; is a native, offline-first Android IDE featuring a real code editor (&lt;b&gt;Code&lt;/b&gt;), a human-in-the-loop AI coding agent (&lt;b&gt;Core&lt;/b&gt;), and full GitHub sync + Actions build monitoring (&lt;b&gt;GitHub&lt;/b&gt;)—wrapped in a Carbon OLED &amp;amp; Red Dot interface.
-&lt;/p&gt;
+<p align="center">
+  <b>Codevean</b> is a native, offline-first Android IDE featuring a real code editor (<b>Code</b>), a human-in-the-loop AI coding agent (<b>Core</b>), and full GitHub sync + Actions build monitoring (<b>GitHub</b>)—wrapped in a Carbon OLED &amp; Red Dot interface.
+</p>
 
 [Features](#-core-features) • [Screenshots & Demos](#-screenshots--animations) • [Architecture](#-architecture) • [Security](#-security--offline-first-design) • [Build & Run](#-build--run-locally)
 
-&lt;/div&gt;
+</div>
 
 ---
 
@@ -33,20 +32,20 @@ Most mobile coding apps are either basic text pads or cloud-only wrappers that b
 
 ## 📸 Screenshots & Animations
 
-> **Tip for your repo:** Drop your phone screen recordings (converted to `.gif`) and screenshots into `docs/assets/` using the filenames below and GitHub will render this entire showcase automatically.
+> Screenshots and recordings will appear here once they are added to `docs/assets/`.
 
 ### 🎞️ Live UI & Interaction Demos
 
 | Elastic 3-Tab Floating Island (`Code · Core · GitHub`) | Core AI Agent → Unified Diff Approval |
 | :---: | :---: |
-| &lt;img src=&quot;docs/assets/demo-floating-island.gif&quot; alt=&quot;Floating Island Animation&quot; width=&quot;320&quot; /&gt; | &lt;img src=&quot;docs/assets/demo-core-diff.gif&quot; alt=&quot;Core AI Diff Review&quot; width=&quot;320&quot; /&gt; |
+| *Placeholder: add `docs/assets/demo-floating-island.gif`* | *Placeholder: add `docs/assets/demo-core-diff.gif`* |
 | *Spring-physics pill stretch (`travelStretch`, `swipeMidStretch`, `tapPulse`), haptic scrubbing, and immersive hide/reveal.* | *Streaming AI reasoning, inline write gates, side-by-side/unified diff review, and 1-tap rollback.* |
 
 ### 🖼️ App Screens
 
 | Projects Home Hub | Code Editor (Weave) | Core AI Agent | GitHub & Actions |
 | :---: | :---: | :---: | :---: |
-| &lt;img src=&quot;docs/assets/screen-projects.png&quot; alt=&quot;Projects Home&quot; width=&quot;200&quot; /&gt; | &lt;img src=&quot;docs/assets/screen-code.png&quot; alt=&quot;Weave Code Editor&quot; width=&quot;200&quot; /&gt; | &lt;img src=&quot;docs/assets/screen-core.png&quot; alt=&quot;Core AI Chat&quot; width=&quot;200&quot; /&gt; | &lt;img src=&quot;docs/assets/screen-github.png&quot; alt=&quot;GitHub &amp; Builds&quot; width=&quot;200&quot; /&gt; |
+| *Placeholder: add `docs/assets/screen-projects.png`* | *Placeholder: add `docs/assets/screen-code.png`* | *Placeholder: add `docs/assets/screen-core.png`* | *Placeholder: add `docs/assets/screen-github.png`* |
 | Hero card, starter templates & 2-col tablet grid | Sora editor, IntelliSense, ghost text & symbol bar | Multi-provider BYOK chat, diffs & checkpoints | Commit/push, live CI logs & OTA APK install |
 
 ---
@@ -175,6 +174,6 @@ cd codevean
 
 ---
 
-&lt;div align=&quot;center&quot;&gt;
-  &lt;sub&gt;Designed and built by &lt;b&gt;Siddharth Mahida&lt;/b&gt; • Carbon OLED &amp;amp; Red Dot Mobile IDE&lt;/sub&gt;
-&lt;/div&gt;
+<div align="center">
+  <sub>Designed and built by <b>Siddharth Mahida</b> • Carbon OLED &amp; Red Dot Mobile IDE</sub>
+</div>

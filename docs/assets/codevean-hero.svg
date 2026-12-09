@@ -1,0 +1,76 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="420" viewBox="0 0 1200 420" role="img" aria-labelledby="title description">
+  <title id="title">Codevean — Offline-First Android IDE</title>
+  <desc id="description">Codevean brings a code editor, AI coding agent, and GitHub workflow together in an offline-first Android IDE.</desc>
+  <defs>
+    <linearGradient id="background" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#090b0d"/>
+      <stop offset="1" stop-color="#171a1d"/>
+    </linearGradient>
+    <linearGradient id="accent" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#ff6a5e"/>
+      <stop offset="1" stop-color="#ff303f"/>
+    </linearGradient>
+    <filter id="glow" x="-80%" y="-80%" width="260%" height="260%">
+      <feGaussianBlur stdDeviation="12"/>
+    </filter>
+    <style>
+      text { font-family: Inter, ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif; }
+      .pulse { animation: pulse 3s ease-in-out infinite; transform-box: fill-box; transform-origin: center; }
+      .float { animation: float 5s ease-in-out infinite; }
+      .float-delay { animation: float 5s ease-in-out 1s infinite; }
+      @keyframes pulse {
+        0%, 100% { opacity: .48; transform: scale(.92); }
+        50% { opacity: .9; transform: scale(1.08); }
+      }
+      @keyframes float {
+        0%, 100% { transform: translateY(0); }
+        50% { transform: translateY(-8px); }
+      }
+    </style>
+  </defs>
+  <rect width="1200" height="420" rx="28" fill="url(#background)"/>
+  <path d="M0 330C210 260 360 420 590 340s390-140 610-70v150H0z" fill="#101315"/>
+  <circle class="pulse" cx="930" cy="170" r="118" fill="#ff3845" opacity=".22" filter="url(#glow)"/>
+  <g fill="none" stroke="#262b2f">
+    <path d="M760 64h370M760 88h290M760 112h335M760 312h350"/>
+    <path d="M812 45v325M1110 45v325"/>
+  </g>
+  <g class="float">
+    <rect x="792" y="126" width="316" height="174" rx="20" fill="#111517" stroke="#343a3e" stroke-width="2"/>
+    <rect x="792" y="126" width="316" height="38" rx="20" fill="#1b2023"/>
+    <path d="M792 146h316v18H792z" fill="#1b2023"/>
+    <circle cx="816" cy="145" r="5" fill="#ff5c55"/>
+    <circle cx="834" cy="145" r="5" fill="#f3bf4f"/>
+    <circle cx="852" cy="145" r="5" fill="#57c785"/>
+    <text x="814" y="196" fill="#69747a" font-size="12">01</text>
+    <text x="846" y="196" fill="#f1f3f4" font-size="13">fun main() {</text>
+    <text x="846" y="222" fill="#ff7168" font-size="13">  launch</text>
+    <text x="904" y="222" fill="#f1f3f4" font-size="13"> { workspace }</text>
+    <text x="846" y="248" fill="#69c8a0" font-size="13">  // build anywhere</text>
+    <text x="846" y="274" fill="#f1f3f4" font-size="13">}</text>
+    <rect x="1008" y="183" width="76" height="26" rx="13" fill="#252a2d"/>
+    <circle cx="1023" cy="196" r="4" fill="url(#accent)"/>
+    <text x="1034" y="200" fill="#cbd0d3" font-size="10">CORE</text>
+  </g>
+  <g class="float-delay">
+    <rect x="875" y="306" width="214" height="52" rx="26" fill="#f3f4f4"/>
+    <circle cx="904" cy="332" r="13" fill="url(#accent)"/>
+    <path d="m900 332 3 3 6-7" fill="none" stroke="#fff" stroke-linecap="round" stroke-linejoin="round" stroke-width="2"/>
+    <text x="927" y="336" fill="#202427" font-size="13" font-weight="600">Offline-first. Ship anywhere.</text>
+  </g>
+  <g>
+    <rect x="78" y="82" width="42" height="42" rx="13" fill="url(#accent)"/>
+    <path d="m96 93-8 10 8 10m7-20 8 10-8 10" fill="none" stroke="#fff" stroke-linecap="round" stroke-linejoin="round" stroke-width="2.5"/>
+    <text x="78" y="190" fill="#f7f8f8" font-size="60" font-weight="700" letter-spacing="-2">Codevean</text>
+    <text x="81" y="231" fill="#b9c0c4" font-size="21">Your Android phone, a real local development workspace.</text>
+    <g transform="translate(80 278)">
+      <rect width="100" height="34" rx="17" fill="#202528"/>
+      <text x="50" y="22" text-anchor="middle" fill="#f0f2f3" font-size="12" font-weight="600">CODE</text>
+      <rect x="112" width="100" height="34" rx="17" fill="#202528"/>
+      <text x="162" y="22" text-anchor="middle" fill="#f0f2f3" font-size="12" font-weight="600">CORE</text>
+      <rect x="224" width="100" height="34" rx="17" fill="#202528"/>
+      <text x="274" y="22" text-anchor="middle" fill="#f0f2f3" font-size="12" font-weight="600">GITHUB</text>
+      <circle class="pulse" cx="340" cy="17" r="4" fill="#ff514d"/>
+    </g>
+  </g>
+</svg>
