@@ -482,7 +482,7 @@ class AgentEngine(
         val effectiveAllowRawShell = termuxReady && (allowRawShellCommand == true || userRequestedShell)
         val isSmallContextProvider = maxPromptCharBudget(provider) != null
         val maxFilesForPrompt = if (isSmallContextProvider) {
-            GITHUB_MODELS_MAX_WORKSPACE_FILES
+            SMALL_CONTEXT_MAX_WORKSPACE_FILES
         } else {
             MAX_PROMPT_WORKSPACE_FILES
         }
@@ -523,11 +523,7 @@ class AgentEngine(
             hasRawShellTool = hasRawShellInTurn,
             compactForSmallContext = isSmallContextProvider
         )
-        val maxOutputTokens = if (provider == AiProvider.GITHUB_MODELS) {
-            GITHUB_MODELS_MAX_OUTPUT_TOKENS
-        } else {
-            8192
-        }
+        val maxOutputTokens = 8192
 
         val accumulatedAssistantText = StringBuilder()
         val accumulatedThoughtText = StringBuilder()
@@ -4754,7 +4750,7 @@ class AgentEngine(
         val activeFileLabel = activeFilePath?.takeIf { it.isNotBlank() } ?: "(none open in Weave)"
         val backendLabel = executionBackend?.takeIf { it.isNotBlank() } ?: "Local Web Preview"
         val fileLimit = if (compactForSmallContext) {
-            GITHUB_MODELS_MAX_WORKSPACE_FILES
+            SMALL_CONTEXT_MAX_WORKSPACE_FILES
         } else {
             MAX_PROMPT_WORKSPACE_FILES
         }
@@ -4824,7 +4820,7 @@ class AgentEngine(
     ): String? = suspendRunCatching {
         val load = workspaceFileManager.readEditorFileSafe(workspacePath, activeFilePath)
         if (load is EditorFileLoadResult.Success && load.text.isNotBlank()) {
-            val trimmed = load.text.take(GITHUB_MODELS_ACTIVE_FILE_SNIPPET_CHARS)
+            val trimmed = load.text.take(SMALL_CONTEXT_ACTIVE_FILE_SNIPPET_CHARS)
             val suffix = if (load.text.length > trimmed.length) "\n…(truncated)" else ""
             "\n\n[Active file snippet: $activeFilePath]\n$trimmed$suffix"
         } else {
@@ -4832,13 +4828,10 @@ class AgentEngine(
         }
     }.getOrNull()
 
-    internal fun maxPromptCharBudget(provider: AiProvider): Int? = when (provider) {
-        AiProvider.GITHUB_MODELS -> GITHUB_MODELS_MAX_PROMPT_CHARS
-        else -> null
-    }
+    internal fun maxPromptCharBudget(@Suppress("UNUSED_PARAMETER") provider: AiProvider): Int? = null
 
     /**
-     * Enforces [maxPromptCharBudget] for small-context providers (e.g. GitHub Models ~8K free tier).
+     * Enforces [maxPromptCharBudget] for small-context providers.
      * Priority order:
      * 1. Current user prompt (+ active file snippet) & active tool-turn messages
      * 2. Last 4–6 conversation turns (most recent kept first)
@@ -4856,7 +4849,7 @@ class AgentEngine(
         }
 
         // Priority 3: bound system prompt + path-only workspace tree first so room remains for prompt & history
-        val maxSystemChars = minOf(GITHUB_MODELS_MAX_SYSTEM_CHARS, budget / 4)
+        val maxSystemChars = minOf(SMALL_CONTEXT_MAX_SYSTEM_CHARS, budget / 4)
         val boundedSystem = if (systemPromptText.length > maxSystemChars) {
             systemPromptText.take(maxSystemChars - 16) + "\n…(truncated)"
         } else {
@@ -4877,7 +4870,7 @@ class AgentEngine(
         if (!activeFileSnippet.isNullOrBlank() && currentTurnTail.isNotEmpty()) {
             val firstUser = currentTurnTail[0]
             val currentChars = estimateContentsCharCount(currentTurnTail)
-            val snippetRoom = (remaining - currentChars).coerceAtMost(GITHUB_MODELS_ACTIVE_FILE_SNIPPET_CHARS)
+            val snippetRoom = (remaining - currentChars).coerceAtMost(SMALL_CONTEXT_ACTIVE_FILE_SNIPPET_CHARS)
             if (snippetRoom > 120) {
                 val boundedSnippet = if (activeFileSnippet.length > snippetRoom) {
                     activeFileSnippet.take(snippetRoom - 14) + "\n…(truncated)"
@@ -4898,9 +4891,9 @@ class AgentEngine(
         // Priority 2: keep last 4–6 recent conversation turns (newest first) within remaining budget
         val keptHistory = mutableListOf<GeminiContent>()
         if (remaining > 200 && priorHistory.isNotEmpty()) {
-            val recentSlice = priorHistory.takeLast(GITHUB_MODELS_MAX_HISTORY_TURNS)
+            val recentSlice = priorHistory.takeLast(SMALL_CONTEXT_MAX_HISTORY_TURNS)
             for (msg in recentSlice.asReversed()) {
-                val truncatedMsg = truncateContentMessage(msg, GITHUB_MODELS_MAX_SINGLE_HISTORY_MSG_CHARS)
+                val truncatedMsg = truncateContentMessage(msg, SMALL_CONTEXT_MAX_SINGLE_HISTORY_MSG_CHARS)
                 val msgChars = estimateContentCharCount(truncatedMsg)
                 if (msgChars <= remaining) {
                     keptHistory.add(0, truncatedMsg)
@@ -5737,13 +5730,11 @@ class AgentEngine(
         private const val MAX_TOOL_TURNS = 12
         private const val MAX_LIST_ENTRIES = 120
         private const val MAX_PROMPT_WORKSPACE_FILES = 25
-        internal const val GITHUB_MODELS_MAX_PROMPT_CHARS = 22_000
-        private const val GITHUB_MODELS_MAX_SYSTEM_CHARS = 4_000
-        private const val GITHUB_MODELS_MAX_WORKSPACE_FILES = 15
-        private const val GITHUB_MODELS_MAX_HISTORY_TURNS = 6
-        private const val GITHUB_MODELS_MAX_SINGLE_HISTORY_MSG_CHARS = 2_400
-        private const val GITHUB_MODELS_ACTIVE_FILE_SNIPPET_CHARS = 2_400
-        private const val GITHUB_MODELS_MAX_OUTPUT_TOKENS = 2_048
+        private const val SMALL_CONTEXT_MAX_SYSTEM_CHARS = 4_000
+        private const val SMALL_CONTEXT_MAX_WORKSPACE_FILES = 15
+        private const val SMALL_CONTEXT_MAX_HISTORY_TURNS = 6
+        private const val SMALL_CONTEXT_MAX_SINGLE_HISTORY_MSG_CHARS = 2_400
+        private const val SMALL_CONTEXT_ACTIVE_FILE_SNIPPET_CHARS = 2_400
         private const val MAX_DIAGNOSTIC_SCAN_FILES = 15
         private const val MAX_DIAGNOSTICS_RETURNED = 80
         private const val MAX_SYMBOLS_RETURNED = 200

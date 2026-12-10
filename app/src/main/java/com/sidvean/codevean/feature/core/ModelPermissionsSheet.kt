@@ -80,7 +80,8 @@ fun ModelPermissionsSheet(
     onSelectPermissionMode: (CorePermissionMode) -> Unit,
     onToggleShowThinking: (Boolean) -> Unit = {},
     onSaveLocalApiKey: (String) -> Unit,
-    onClearLocalApiKey: () -> Unit
+    onClearLocalApiKey: () -> Unit,
+    onConnectGitHub: () -> Unit = {}
 ) {
     val colors = LocalCodeveanColors.current
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -90,6 +91,7 @@ fun ModelPermissionsSheet(
         mutableStateOf(uiState.customBaseUrl)
     }
     val activeProvider = uiState.selectedProvider
+    val isCodeveanCloud = activeProvider == AiProvider.CODEVEAN_CLOUD
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -181,25 +183,27 @@ fun ModelPermissionsSheet(
                 CodeveanSectionLabel(
                     text = "${stringResource(R.string.core_model_section_label)} · ${activeProvider.shortLabel.uppercase()}"
                 )
-                if (uiState.isFetchingModels) {
-                    CircularProgressIndicator(
-                        modifier = Modifier.size(16.dp),
-                        strokeWidth = 2.dp,
-                        color = colors.textMuted
-                    )
-                } else if (uiState.hasLocalApiKey) {
-                    IconButton(
-                        onClick = onRefreshModels,
-                        modifier = Modifier
-                            .size(36.dp)
-                            .testTag("model_refresh_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Refresh,
-                            contentDescription = stringResource(R.string.core_refresh_models_cd),
-                            tint = colors.textMuted,
-                            modifier = Modifier.size(18.dp)
+                if (!isCodeveanCloud) {
+                    if (uiState.isFetchingModels) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(16.dp),
+                            strokeWidth = 2.dp,
+                            color = colors.textMuted
                         )
+                    } else if (uiState.hasLocalApiKey) {
+                        IconButton(
+                            onClick = onRefreshModels,
+                            modifier = Modifier
+                                .size(36.dp)
+                                .testTag("model_refresh_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Refresh,
+                                contentDescription = stringResource(R.string.core_refresh_models_cd),
+                                tint = colors.textMuted,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
                     }
                 }
             }
@@ -219,10 +223,10 @@ fun ModelPermissionsSheet(
                 val selected = model.id == uiState.selectedModel.id
                 CarbonRedDotRadioRow(
                     title = model.displayName,
-                    subtitle = if (selected) {
-                        stringResource(R.string.core_model_current)
-                    } else {
-                        model.id
+                    subtitle = when {
+                        isCodeveanCloud && model.description.isNotBlank() -> model.description
+                        selected -> stringResource(R.string.core_model_current)
+                        else -> model.id
                     },
                     selected = selected,
                     onClick = { onSelectModel(model) },
@@ -231,39 +235,71 @@ fun ModelPermissionsSheet(
                 HairlineDivider()
             }
 
-            // Manage local API keys (wired to SecretVault)
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .defaultMinSize(minHeight = 52.dp)
-                    .clickable(role = Role.Button) { showKeyEditor = !showKeyEditor }
-                    .padding(vertical = 12.dp)
-                    .testTag("manage_local_api_keys_row"),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Text(
-                    text = "${activeProvider.shortLabel} API key",
-                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
-                    color = colors.textPrimary
-                )
-                val keyStatusLabel = if (uiState.hasLocalApiKey) {
-                    val suffix = uiState.maskedApiKeySuffix ?: "••••"
-                    stringResource(R.string.core_key_stored_status, suffix)
-                } else {
-                    stringResource(R.string.core_key_not_set_status)
-                }
-                Text(
-                    text = keyStatusLabel,
-                    style = TextStyle(
-                        fontFamily = RobotoMonoFontFamily,
-                        fontSize = 11.5.sp,
-                        color = if (uiState.hasLocalApiKey) colors.success else colors.textMuted
+            if (isCodeveanCloud) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .defaultMinSize(minHeight = 52.dp)
+                        .then(
+                            if (!uiState.hasLocalApiKey) {
+                                Modifier.clickable(role = Role.Button) {
+                                    onDismiss()
+                                    onConnectGitHub()
+                                }
+                            } else {
+                                Modifier
+                            }
+                        )
+                        .padding(vertical = 12.dp)
+                        .testTag("codevean_cloud_sheet_status_row"),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = if (uiState.hasLocalApiKey) {
+                            stringResource(R.string.tools_codevean_cloud_connected_generic)
+                        } else {
+                            stringResource(R.string.tools_codevean_cloud_sign_in_github)
+                        },
+                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                        color = if (uiState.hasLocalApiKey) colors.success else colors.textPrimary
                     )
-                )
+                }
+            } else {
+                // Manage local API keys (wired to SecretVault)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .defaultMinSize(minHeight = 52.dp)
+                        .clickable(role = Role.Button) { showKeyEditor = !showKeyEditor }
+                        .padding(vertical = 12.dp)
+                        .testTag("manage_local_api_keys_row"),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = "${activeProvider.shortLabel} API key",
+                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                        color = colors.textPrimary
+                    )
+                    val keyStatusLabel = if (uiState.hasLocalApiKey) {
+                        val suffix = uiState.maskedApiKeySuffix ?: "••••"
+                        stringResource(R.string.core_key_stored_status, suffix)
+                    } else {
+                        stringResource(R.string.core_key_not_set_status)
+                    }
+                    Text(
+                        text = keyStatusLabel,
+                        style = TextStyle(
+                            fontFamily = RobotoMonoFontFamily,
+                            fontSize = 11.5.sp,
+                            color = if (uiState.hasLocalApiKey) colors.success else colors.textMuted
+                        )
+                    )
+                }
             }
 
-            if (showKeyEditor) {
+            if (!isCodeveanCloud && showKeyEditor) {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()

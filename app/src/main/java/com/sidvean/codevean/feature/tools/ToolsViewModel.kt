@@ -128,8 +128,8 @@ class ToolsViewModel(
                         refreshGitHubTokenState()
                         val activeProvider = _uiState.value.selectedAiProvider
                         refreshApiKeyState(
-                            fetchModelsIfKeyPresent = activeProvider == AiProvider.GITHUB_MODELS &&
-                                secretVault.hasGitHubModelsCredential()
+                            fetchModelsIfKeyPresent = activeProvider == AiProvider.CODEVEAN_CLOUD &&
+                                secretVault.hasGitHubToken()
                         )
                     }
                     changedKey == SecretVault.KEY_CUSTOM_RUNNER_TOKEN -> {
@@ -146,10 +146,8 @@ class ToolsViewModel(
         }
     }
 
-    private fun hasProviderCredential(provider: AiProvider): Boolean = when (provider) {
-        AiProvider.GITHUB_MODELS -> secretVault.hasGitHubModelsCredential()
-        else -> secretVault.hasSecret(provider.vaultKey)
-    }
+    private fun hasProviderCredential(provider: AiProvider): Boolean =
+        secretVault.hasSecret(provider.vaultKey)
 
     private fun observeWorkspaceFileMutations() {
         viewModelScope.launch {
@@ -541,32 +539,22 @@ class ToolsViewModel(
         apiKeyRefreshJob?.cancel()
         apiKeyRefreshJob = viewModelScope.launch {
             val provider = _uiState.value.selectedAiProvider
-            val (hasOverrideToken, hasGitHubOAuth, configured) = withContext(Dispatchers.IO) {
-                val overrideToken = secretVault.hasSecret(SecretVault.KEY_GITHUB_MODELS_TOKEN)
+            val (hasGitHubOAuth, configured) = withContext(Dispatchers.IO) {
                 val oauthToken = secretVault.hasSecret(SecretVault.KEY_GITHUB_OAUTH_TOKEN)
                 val configuredSet = AiProvider.entries
                     .filter { hasProviderCredential(it) }
                     .toSet()
-                Triple(overrideToken, oauthToken, configuredSet)
+                oauthToken to configuredSet
             }
             val hasKey = provider in configured
-            val maskedDisplay = if (hasKey) {
-                val raw = if (provider == AiProvider.GITHUB_MODELS) {
-                    secretVault.getGitHubModelsToken().orEmpty()
-                } else {
-                    secretVault.getSecret(provider.vaultKey)?.trim().orEmpty()
-                }
+            val maskedDisplay = if (hasKey && provider != AiProvider.CODEVEAN_CLOUD) {
+                val raw = secretVault.getSecret(provider.vaultKey)?.trim().orEmpty()
                 val prefix = provider.maskedPrefixFor(raw)
-                val formatted = if (raw.length <= 4) {
+                if (raw.length <= 4) {
                     "$prefix••••••••"
                 } else {
                     val suffix = raw.takeLast(4)
                     "$prefix••••$suffix"
-                }
-                if (provider == AiProvider.GITHUB_MODELS && !hasOverrideToken) {
-                    "$formatted (GitHub)"
-                } else {
-                    formatted
                 }
             } else {
                 null
@@ -576,12 +564,11 @@ class ToolsViewModel(
                 state.copy(
                     configuredAiProviders = configured,
                     hasGeminiApiKey = hasKey,
-                    hasGitHubModelsOverrideToken = hasOverrideToken,
                     hasGitHubOAuthToken = hasGitHubOAuth,
                     maskedGeminiKeyDisplay = maskedDisplay
                 )
             }
-            if (fetchModelsIfKeyPresent && (hasKey || provider == AiProvider.CUSTOM_OPENAI)) {
+            if (fetchModelsIfKeyPresent && (hasKey || provider == AiProvider.CUSTOM_OPENAI || provider == AiProvider.CODEVEAN_CLOUD)) {
                 fetchAvailableModels()
             }
         }
@@ -651,7 +638,11 @@ class ToolsViewModel(
     fun saveSelectedModel() {
         val state = _uiState.value
         val provider = state.selectedAiProvider
-        val targetModelId = state.customModelIdInput.trim().ifEmpty { state.draftSelectedModelId }
+        val targetModelId = if (provider == AiProvider.CODEVEAN_CLOUD) {
+            state.draftSelectedModelId.trim().ifEmpty { provider.defaultModelId }
+        } else {
+            state.customModelIdInput.trim().ifEmpty { state.draftSelectedModelId }
+        }
         if (targetModelId.isBlank()) {
             _uiState.update { it.copy(statusMessage = "Choose a model or enter a valid model ID.") }
             return
@@ -683,6 +674,7 @@ class ToolsViewModel(
     }
 
     fun openApiKeyEditor() {
+        if (_uiState.value.selectedAiProvider == AiProvider.CODEVEAN_CLOUD) return
         _uiState.update {
             it.copy(
                 apiKeyEditorVisible = true,
@@ -707,6 +699,7 @@ class ToolsViewModel(
 
     fun saveGeminiApiKey() {
         val provider = _uiState.value.selectedAiProvider
+        if (provider == AiProvider.CODEVEAN_CLOUD) return
         val trimmed = _uiState.value.apiKeyDraftInput.trim()
         if (trimmed.length < 8) {
             _uiState.update { it.copy(statusMessage = "Enter a valid ${provider.displayName} API key (8+ characters).") }
@@ -731,37 +724,26 @@ class ToolsViewModel(
 
     fun removeGeminiApiKey() {
         val provider = _uiState.value.selectedAiProvider
+        // Never allow wiping KEY_GITHUB_OAUTH_TOKEN from AI Brain.
+        if (provider == AiProvider.CODEVEAN_CLOUD) return
         viewModelScope.launch {
-            // For GITHUB_MODELS, provider.vaultKey is KEY_GITHUB_MODELS_TOKEN only —
-            // never clears KEY_GITHUB_OAUTH_TOKEN or signs the user out of GitHub.
             secretVault.removeSecret(provider.vaultKey)
-            val hasOverrideToken = secretVault.hasSecret(SecretVault.KEY_GITHUB_MODELS_TOKEN)
             val hasGitHubOAuth = secretVault.hasSecret(SecretVault.KEY_GITHUB_OAUTH_TOKEN)
             val configured = AiProvider.entries
                 .filter { hasProviderCredential(it) }
                 .toSet()
-            val stillConfigured = provider in configured
-            val removalMessage = if (provider == AiProvider.GITHUB_MODELS && hasGitHubOAuth) {
-                "Removed GitHub Models override PAT. Now using connected GitHub token."
-            } else {
-                "Removed ${provider.shortLabel} API key from Android Keystore."
-            }
             _uiState.update {
                 it.copy(
                     configuredAiProviders = configured,
-                    hasGeminiApiKey = stillConfigured,
-                    hasGitHubModelsOverrideToken = hasOverrideToken,
+                    hasGeminiApiKey = false,
                     hasGitHubOAuthToken = hasGitHubOAuth,
                     maskedGeminiKeyDisplay = null,
                     apiKeyEditorVisible = false,
                     apiKeyDraftInput = "",
                     apiKeyTestState = ApiKeyTestState.Idle,
                     availableModels = provider.fallbackModels(),
-                    statusMessage = removalMessage
+                    statusMessage = "Removed ${provider.shortLabel} API key from Android Keystore."
                 )
-            }
-            if (stillConfigured) {
-                refreshApiKeyState(fetchModelsIfKeyPresent = false)
             }
         }
     }

@@ -11,12 +11,15 @@ import okhttp3.Request
 import okhttp3.Response
 import okhttp3.ResponseBody.Companion.toResponseBody
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Test
 
 class MultiProviderAiClientTest {
+
+    private val testWorkerBaseUrl = "https://codevean-beta.example.workers.dev/v1"
 
     private fun sampleRequest(): GeminiGenerateRequest = GeminiGenerateRequest(
         contents = listOf(
@@ -29,6 +32,7 @@ class MultiProviderAiClientTest {
 
     private fun clientWithResponder(
         secrets: Map<String, String>,
+        codeveanCloudBaseUrl: String? = testWorkerBaseUrl,
         onRequest: (Request) -> Response
     ): MultiProviderAiClient {
         val okHttp = OkHttpClient.Builder()
@@ -36,11 +40,12 @@ class MultiProviderAiClientTest {
             .build()
         return MultiProviderAiClient.forTesting(
             secrets = secrets,
-            okHttpClient = okHttp
+            okHttpClient = okHttp,
+            codeveanCloudBaseUrl = codeveanCloudBaseUrl
         )
     }
 
-    private fun sseSuccessResponse(request: Request, textDelta: String = "Hello from GitHub Models"): Response {
+    private fun sseSuccessResponse(request: Request, textDelta: String = "Hello from Codevean Cloud"): Response {
         val ssePayload = buildString {
             append("data: {\"choices\":[{\"delta\":{\"content\":\"")
             append(textDelta)
@@ -71,166 +76,148 @@ class MultiProviderAiClientTest {
     }
 
     @Test
-    fun githubModelsHitsInferenceEndpointWithApiVersionHeader() = runBlocking {
+    fun codeveanCloudStreamsUsingGitHubOAuthBearerToken() = runBlocking {
         var capturedRequest: Request? = null
         val client = clientWithResponder(
-            secrets = mapOf(SecretVault.KEY_GITHUB_MODELS_TOKEN to "github_pat_models_1234")
+            secrets = mapOf(SecretVault.KEY_GITHUB_OAUTH_TOKEN to "gho_connected_user_1234")
         ) { request ->
             capturedRequest = request
-            sseSuccessResponse(request, "Ready")
+            sseSuccessResponse(request, "Ready from Cloud Beta")
         }
 
         val events = client.streamGenerateContent(
-            provider = AiProvider.GITHUB_MODELS,
-            modelId = "openai/gpt-4.1-mini",
+            provider = AiProvider.CODEVEAN_CLOUD,
+            modelId = "auto",
             requestPayload = sampleRequest()
         ).toList()
 
         val request = capturedRequest
         assertNotNull("Expected HTTP request to be issued", request)
-        assertEquals(
-            "https://models.github.ai/inference/chat/completions",
-            request!!.url.toString()
-        )
-        assertEquals("2022-11-28", request.header("X-GitHub-Api-Version"))
-        assertEquals("Bearer github_pat_models_1234", request.header("Authorization"))
+        assertEquals("$testWorkerBaseUrl/chat/completions", request!!.url.toString())
+        assertEquals("Bearer gho_connected_user_1234", request.header("Authorization"))
         assertTrue(
             "Expected streamed text chunk",
-            events.filterIsInstance<GeminiStreamEvent.TextChunk>().any { it.text == "Ready" }
+            events.filterIsInstance<GeminiStreamEvent.TextChunk>().any { it.text == "Ready from Cloud Beta" }
         )
+        assertTrue(events.any { it is GeminiStreamEvent.Completed })
     }
 
     @Test
-    fun githubModelsTokenResolutionPrefersModelsTokenOverOAuthToken() = runBlocking {
-        var capturedAuthHeader: String? = null
-        val secrets = mapOf(
-            SecretVault.KEY_GITHUB_MODELS_TOKEN to "github_pat_override_9999",
-            SecretVault.KEY_GITHUB_OAUTH_TOKEN to "gho_connected_oauth_1111"
-        )
-        val client = clientWithResponder(secrets = secrets) { request ->
-            capturedAuthHeader = request.header("Authorization")
-            sseSuccessResponse(request)
-        }
-
-        client.streamGenerateContent(
-            provider = AiProvider.GITHUB_MODELS,
-            modelId = "openai/gpt-4.1-mini",
-            requestPayload = sampleRequest()
-        ).toList()
-
-        assertEquals("Bearer github_pat_override_9999", capturedAuthHeader)
-        assertEquals(
-            "github_pat_override_9999",
-            SecretVault.resolveGitHubModelsToken { secrets[it] }
-        )
-    }
-
-    @Test
-    fun githubModelsTokenResolutionFallsBackToOAuthTokenWhenOverrideMissingOrBlank() = runBlocking {
-        var capturedAuthHeader: String? = null
-        val secrets = mapOf(
-            SecretVault.KEY_GITHUB_MODELS_TOKEN to "   ",
-            SecretVault.KEY_GITHUB_OAUTH_TOKEN to "gho_connected_oauth_5678"
-        )
-        val client = clientWithResponder(secrets = secrets) { request ->
-            capturedAuthHeader = request.header("Authorization")
-            sseSuccessResponse(request)
-        }
-
-        client.streamGenerateContent(
-            provider = AiProvider.GITHUB_MODELS,
-            modelId = "openai/gpt-4.1-mini",
-            requestPayload = sampleRequest()
-        ).toList()
-
-        assertEquals("Bearer gho_connected_oauth_5678", capturedAuthHeader)
-        assertEquals(
-            "gho_connected_oauth_5678",
-            SecretVault.resolveGitHubModelsToken { secrets[it] }
-        )
-    }
-
-    @Test
-    fun githubModelsHttp403MapsToModelsPermissionError() = runBlocking {
+    fun codeveanCloudFetchAvailableModelsSkipsRemoteHttpAndReturnsThreeModes() = runBlocking {
+        var httpCalled = false
         val client = clientWithResponder(
-            secrets = mapOf(SecretVault.KEY_GITHUB_OAUTH_TOKEN to "gho_missing_models_scope")
+            secrets = emptyMap()
         ) { request ->
-            jsonErrorResponse(request, 403, "Forbidden: missing models:read")
+            httpCalled = true
+            sseSuccessResponse(request)
+        }
+
+        val result = client.fetchAvailableModels(AiProvider.CODEVEAN_CLOUD)
+
+        assertFalse("CODEVEAN_CLOUD must skip remote /models discovery", httpCalled)
+        assertTrue("Expected success result", result.isSuccess)
+        val models = result.getOrThrow()
+        assertEquals(listOf("auto", "fast", "deep"), models.map { it.id })
+        assertEquals(listOf("Auto", "Fast", "Deep"), models.map { it.displayName })
+    }
+
+    @Test
+    fun codeveanCloudMissingGitHubTokenMapsTo401SignInPrompt() = runBlocking {
+        val client = clientWithResponder(secrets = emptyMap()) { request ->
+            sseSuccessResponse(request)
         }
 
         try {
             client.streamGenerateContent(
-                provider = AiProvider.GITHUB_MODELS,
-                modelId = "openai/gpt-4.1-mini",
+                provider = AiProvider.CODEVEAN_CLOUD,
+                modelId = "auto",
                 requestPayload = sampleRequest()
             ).toList()
-            fail("Expected GeminiApiException.InvalidApiKey for HTTP 403")
+            fail("Expected GeminiApiException.InvalidApiKey when GitHub token is missing")
         } catch (err: GeminiApiException.InvalidApiKey) {
-            assertEquals(403, err.httpCode)
-            assertTrue(
-                "Expected Models: Read-only guidance, got: ${err.userMessage}",
-                err.userMessage.contains("Models: Read-only", ignoreCase = true)
-            )
-            assertTrue(
-                "Expected Fine-Grained PAT guidance, got: ${err.userMessage}",
-                err.userMessage.contains("Fine-Grained", ignoreCase = true)
+            assertEquals(401, err.httpCode)
+            assertEquals(
+                "Sign in with GitHub in Profile to use Codevean Cloud Beta.",
+                err.userMessage
             )
         }
     }
 
     @Test
-    fun githubModelsHttp413MapsToFreeTierInputLimitError() = runBlocking {
+    fun codeveanCloudHttp401MapsToSignInWithGitHubMessage() = runBlocking {
         val client = clientWithResponder(
-            secrets = mapOf(SecretVault.KEY_GITHUB_MODELS_TOKEN to "github_pat_models_1234")
+            secrets = mapOf(SecretVault.KEY_GITHUB_OAUTH_TOKEN to "gho_expired_token")
         ) { request ->
-            jsonErrorResponse(request, 413, "Payload too large")
+            jsonErrorResponse(request, 401, "Unauthorized")
         }
 
         try {
             client.streamGenerateContent(
-                provider = AiProvider.GITHUB_MODELS,
-                modelId = "openai/gpt-4.1-mini",
+                provider = AiProvider.CODEVEAN_CLOUD,
+                modelId = "fast",
                 requestPayload = sampleRequest()
             ).toList()
-            fail("Expected GeminiApiException.ServerError for HTTP 413")
-        } catch (err: GeminiApiException.ServerError) {
-            assertEquals(413, err.httpCode)
-            assertTrue(
-                "Expected ~8K free-tier input limit guidance, got: ${err.userMessage}",
-                err.userMessage.contains("~8K") && err.userMessage.contains("input limit", ignoreCase = true)
+            fail("Expected GeminiApiException.InvalidApiKey for HTTP 401")
+        } catch (err: GeminiApiException.InvalidApiKey) {
+            assertEquals(401, err.httpCode)
+            assertEquals(
+                "Sign in with GitHub in Profile to use Codevean Cloud Beta.",
+                err.userMessage
             )
         }
     }
 
     @Test
-    fun githubModelsHttp429MapsToRateLimitedWithMiniGuidance() = runBlocking {
+    fun codeveanCloudHttp429MapsToDailyBetaLimitMessage() = runBlocking {
         val client = clientWithResponder(
-            secrets = mapOf(SecretVault.KEY_GITHUB_MODELS_TOKEN to "github_pat_models_1234")
+            secrets = mapOf(SecretVault.KEY_GITHUB_OAUTH_TOKEN to "gho_valid_token")
         ) { request ->
             jsonErrorResponse(request, 429, "Too Many Requests")
         }
 
         try {
             client.streamGenerateContent(
-                provider = AiProvider.GITHUB_MODELS,
-                modelId = "openai/gpt-4.1",
+                provider = AiProvider.CODEVEAN_CLOUD,
+                modelId = "deep",
                 requestPayload = sampleRequest()
             ).toList()
             fail("Expected GeminiApiException.RateLimited for HTTP 429")
         } catch (err: GeminiApiException.RateLimited) {
-            assertTrue(
-                "Expected openai/gpt-4.1-mini guidance, got: ${err.userMessage}",
-                err.userMessage.contains("openai/gpt-4.1-mini")
-            )
-            assertTrue(
-                "Expected BYOK fallback guidance, got: ${err.userMessage}",
-                err.userMessage.contains("BYOK", ignoreCase = true)
+            assertEquals(
+                "Daily beta limit reached. Add your own Gemini or OpenRouter key in AI Brain.",
+                err.userMessage
             )
         }
     }
 
     @Test
-    fun githubModelsHttp200JsonCompletionParsesMessageAndToolCalls() = runBlocking {
+    fun codeveanCloudHttp502And503MapToTemporarilyBusyMessage() = runBlocking {
+        for (statusCode in listOf(502, 503)) {
+            val client = clientWithResponder(
+                secrets = mapOf(SecretVault.KEY_GITHUB_OAUTH_TOKEN to "gho_valid_token")
+            ) { request ->
+                jsonErrorResponse(request, statusCode, "Upstream unavailable")
+            }
+
+            try {
+                client.streamGenerateContent(
+                    provider = AiProvider.CODEVEAN_CLOUD,
+                    modelId = "auto",
+                    requestPayload = sampleRequest()
+                ).toList()
+                fail("Expected GeminiApiException.ServerError for HTTP $statusCode")
+            } catch (err: GeminiApiException.ServerError) {
+                assertEquals(statusCode, err.httpCode)
+                assertEquals(
+                    "Codevean Cloud Beta is temporarily busy — tap Retry or switch to a BYOK key.",
+                    err.userMessage
+                )
+            }
+        }
+    }
+
+    @Test
+    fun codeveanCloudHttp200JsonCompletionParsesMessageAndToolCalls() = runBlocking {
         val jsonCompletion = """
             {
               "id": "chatcmpl-123",
@@ -262,7 +249,7 @@ class MultiProviderAiClientTest {
             }
         """.trimIndent()
         val client = clientWithResponder(
-            secrets = mapOf(SecretVault.KEY_GITHUB_MODELS_TOKEN to "github_pat_models_1234")
+            secrets = mapOf(SecretVault.KEY_GITHUB_OAUTH_TOKEN to "gho_valid_token")
         ) { request ->
             Response.Builder()
                 .request(request)
@@ -275,8 +262,8 @@ class MultiProviderAiClientTest {
         }
 
         val events = client.streamGenerateContent(
-            provider = AiProvider.GITHUB_MODELS,
-            modelId = "openai/gpt-4.1-mini",
+            provider = AiProvider.CODEVEAN_CLOUD,
+            modelId = "auto",
             requestPayload = sampleRequest()
         ).toList()
 
@@ -290,14 +277,14 @@ class MultiProviderAiClientTest {
     }
 
     @Test
-    fun githubModelsHttp200OctetStreamSseChunksStreamCleanly() = runBlocking {
+    fun codeveanCloudHttp200OctetStreamSseChunksStreamCleanly() = runBlocking {
         val ssePayload = buildString {
             append("data: {\"choices\":[{\"delta\":{\"content\":\"Chunk 1 \"},\"finish_reason\":null}]}\n\n")
             append("data: {\"choices\":[{\"delta\":{\"content\":\"Chunk 2\"},\"finish_reason\":\"stop\"}]}\n\n")
             append("data: [DONE]\n\n")
         }
         val client = clientWithResponder(
-            secrets = mapOf(SecretVault.KEY_GITHUB_MODELS_TOKEN to "github_pat_models_1234")
+            secrets = mapOf(SecretVault.KEY_GITHUB_OAUTH_TOKEN to "gho_valid_token")
         ) { request ->
             Response.Builder()
                 .request(request)
@@ -310,8 +297,8 @@ class MultiProviderAiClientTest {
         }
 
         val events = client.streamGenerateContent(
-            provider = AiProvider.GITHUB_MODELS,
-            modelId = "openai/gpt-4.1-mini",
+            provider = AiProvider.CODEVEAN_CLOUD,
+            modelId = "fast",
             requestPayload = sampleRequest()
         ).toList()
 
@@ -321,41 +308,9 @@ class MultiProviderAiClientTest {
     }
 
     @Test
-    fun githubModelsHttp200RetiredPlainTextOkReportsRetirementNotice() = runBlocking {
+    fun codeveanCloudHttp200NonStreamPlainTextReportsDiagnostic() = runBlocking {
         val client = clientWithResponder(
-            secrets = mapOf(SecretVault.KEY_GITHUB_MODELS_TOKEN to "github_pat_models_1234")
-        ) { request ->
-            Response.Builder()
-                .request(request)
-                .protocol(Protocol.HTTP_1_1)
-                .code(200)
-                .message("OK")
-                .header("Content-Type", "text/plain")
-                .body("OK\r\n".toResponseBody("text/plain".toMediaType()))
-                .build()
-        }
-
-        try {
-            client.streamGenerateContent(
-                provider = AiProvider.GITHUB_MODELS,
-                modelId = "openai/gpt-4.1-mini",
-                requestPayload = sampleRequest()
-            ).toList()
-            fail("Expected GeminiApiException.ServerError for retired plain text OK response")
-        } catch (err: GeminiApiException.ServerError) {
-            assertEquals(0, err.httpCode)
-            assertTrue(
-                "Expected clear retirement notice, got: ${err.userMessage}",
-                err.userMessage.contains("retired", ignoreCase = true) &&
-                    err.userMessage.contains("July 30, 2026", ignoreCase = true)
-            )
-        }
-    }
-
-    @Test
-    fun githubModelsHttp200NonStreamPlainTextReportsDiagnosticInsteadOfHttp200() = runBlocking {
-        val client = clientWithResponder(
-            secrets = mapOf(SecretVault.KEY_GITHUB_MODELS_TOKEN to "github_pat_models_1234")
+            secrets = mapOf(SecretVault.KEY_GITHUB_OAUTH_TOKEN to "gho_valid_token")
         ) { request ->
             Response.Builder()
                 .request(request)
@@ -369,8 +324,8 @@ class MultiProviderAiClientTest {
 
         try {
             client.streamGenerateContent(
-                provider = AiProvider.GITHUB_MODELS,
-                modelId = "openai/gpt-4.1-mini",
+                provider = AiProvider.CODEVEAN_CLOUD,
+                modelId = "auto",
                 requestPayload = sampleRequest()
             ).toList()
             fail("Expected GeminiApiException.ServerError for non-stream plain text HTTP 200")

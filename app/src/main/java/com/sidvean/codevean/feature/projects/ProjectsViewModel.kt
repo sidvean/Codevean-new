@@ -116,24 +116,19 @@ class ProjectsViewModel(
     }
 
     private fun buildByokProviderSummary(selectedProvider: AiProvider): String {
-        fun hasCredential(provider: AiProvider): Boolean = when (provider) {
-            AiProvider.GITHUB_MODELS -> secretVault.hasGitHubModelsCredential()
-            else -> secretVault.hasSecret(provider.vaultKey)
-        }
+        fun hasCredential(provider: AiProvider): Boolean = secretVault.hasSecret(provider.vaultKey)
         if (hasCredential(selectedProvider)) {
-            return if (selectedProvider == AiProvider.GITHUB_MODELS &&
-                !secretVault.hasSecret(SecretVault.KEY_GITHUB_MODELS_TOKEN)
-            ) {
-                "${selectedProvider.shortLabel} · Connected"
+            return if (selectedProvider == AiProvider.CODEVEAN_CLOUD) {
+                "${selectedProvider.shortLabel} · Free Beta"
             } else {
                 "${selectedProvider.shortLabel} · Key saved"
             }
         }
         val otherConfigured = AiProvider.entries.firstOrNull { hasCredential(it) }
-        return if (otherConfigured != null) {
-            "${otherConfigured.shortLabel} · Key saved"
-        } else {
-            "No API key set"
+        return when {
+            otherConfigured == AiProvider.CODEVEAN_CLOUD -> "${otherConfigured.shortLabel} · Free Beta"
+            otherConfigured != null -> "${otherConfigured.shortLabel} · Key saved"
+            else -> "No API key set"
         }
     }
 

@@ -48,9 +48,9 @@ import java.io.IOException
  */
 class MultiProviderAiClient private constructor(
     private val secretLookup: suspend (String) -> String?,
-    private val gitHubModelsTokenLookup: suspend () -> String?,
     private val geminiApiClient: GeminiApiClient?,
-    private val okHttpClient: OkHttpClient
+    private val okHttpClient: OkHttpClient,
+    private val codeveanCloudBaseUrlOverride: String? = null
 ) {
 
     constructor(
@@ -59,9 +59,9 @@ class MultiProviderAiClient private constructor(
         okHttpClient: OkHttpClient = GeminiApiClient.defaultOkHttpClient()
     ) : this(
         secretLookup = secretVault::getSecret,
-        gitHubModelsTokenLookup = secretVault::getGitHubModelsToken,
         geminiApiClient = geminiApiClient,
-        okHttpClient = okHttpClient
+        okHttpClient = okHttpClient,
+        codeveanCloudBaseUrlOverride = null
     )
 
     private val json = Json {
@@ -91,9 +91,9 @@ class MultiProviderAiClient private constructor(
             enableThinking = enableThinking
         )
         AiProvider.ANTHROPIC -> streamAnthropicMessages(modelId, requestPayload, enableThinking)
+        AiProvider.CODEVEAN_CLOUD,
         AiProvider.OPENROUTER,
         AiProvider.OPENAI,
-        AiProvider.GITHUB_MODELS,
         AiProvider.CUSTOM_OPENAI -> streamOpenAiCompatible(
             provider = provider,
             modelId = modelId,
@@ -107,23 +107,30 @@ class MultiProviderAiClient private constructor(
         provider: AiProvider,
         customBaseUrl: String? = null
     ): Result<List<GeminiModelDescriptor>> = when (provider) {
+        AiProvider.CODEVEAN_CLOUD -> Result.success(
+            AiProvider.CODEVEAN_CLOUD.fallbackModels().map { model ->
+                GeminiModelDescriptor(
+                    id = model.id,
+                    displayName = model.displayName,
+                    contextWindowTokens = model.contextWindowTokens,
+                    description = model.description
+                )
+            }
+        )
         AiProvider.GEMINI -> requireNotNull(geminiApiClient) {
             "GeminiApiClient is required for AiProvider.GEMINI"
         }.fetchAvailableModels()
         AiProvider.ANTHROPIC -> fetchAnthropicModels()
         AiProvider.OPENROUTER,
         AiProvider.OPENAI,
-        AiProvider.GITHUB_MODELS,
         AiProvider.CUSTOM_OPENAI -> fetchOpenAiCompatibleModels(provider, customBaseUrl)
     }
 
-    private suspend fun resolveBearerToken(provider: AiProvider): String = when (provider) {
-        AiProvider.GITHUB_MODELS -> gitHubModelsTokenLookup().orEmpty()
-        else -> secretLookup(provider.vaultKey)?.trim().orEmpty()
-    }
+    private suspend fun resolveBearerToken(provider: AiProvider): String =
+        secretLookup(provider.vaultKey)?.trim().orEmpty()
 
     // -------------------------------------------------------------------------
-    // OpenRouter / OpenAI / GitHub Models / Custom OpenAI-compatible SSE Streaming
+    // Codevean Cloud / OpenRouter / OpenAI / Custom OpenAI-compatible SSE Streaming
     // -------------------------------------------------------------------------
 
     private fun streamOpenAiCompatible(
@@ -134,15 +141,30 @@ class MultiProviderAiClient private constructor(
         enableThinking: Boolean
     ): Flow<GeminiStreamEvent> = flow {
         val apiKey = resolveBearerToken(provider)
-        if (apiKey.isEmpty() && provider != AiProvider.CUSTOM_OPENAI) {
-            throw GeminiApiException.MissingProviderApiKey(provider.displayName)
+        if (apiKey.isEmpty()) {
+            when (provider) {
+                AiProvider.CODEVEAN_CLOUD -> throw GeminiApiException.InvalidApiKey(
+                    httpCode = 401,
+                    providerName = provider.displayName,
+                    customMessage = CODEVEAN_CLOUD_401_MESSAGE
+                )
+                AiProvider.CUSTOM_OPENAI -> Unit
+                else -> throw GeminiApiException.MissingProviderApiKey(provider.displayName)
+            }
         }
 
         val baseUrl = resolveBaseUrl(provider, customBaseUrl)
-            ?: throw GeminiApiException.ServerError(
-                httpCode = 0,
-                detail = "Invalid base URL. Use an https:// endpoint (cleartext http:// is only allowed for localhost, 127.0.0.1, or 10.0.2.2)."
-            )
+            ?: if (provider == AiProvider.CODEVEAN_CLOUD && provider.defaultBaseUrl.contains("<YOUR_WORKER_URL>")) {
+                throw GeminiApiException.ServerError(
+                    httpCode = 0,
+                    detail = "Codevean Cloud Beta endpoint is not configured yet. Set your worker URL in AiProvider.kt or switch to a BYOK key."
+                )
+            } else {
+                throw GeminiApiException.ServerError(
+                    httpCode = 0,
+                    detail = "Invalid base URL. Use an https:// endpoint (cleartext http:// is only allowed for localhost, 127.0.0.1, or 10.0.2.2)."
+                )
+            }
 
         val normalizedModel = modelId.trim().ifEmpty { provider.defaultModelId }
         val payloadJson = buildOpenAiChatPayload(
@@ -166,8 +188,6 @@ class MultiProviderAiClient private constructor(
             requestBuilder
                 .header("HTTP-Referer", OPENROUTER_REFERER)
                 .header("X-Title", OPENROUTER_TITLE)
-        } else if (provider == AiProvider.GITHUB_MODELS) {
-            requestBuilder.header("X-GitHub-Api-Version", GITHUB_API_VERSION)
         }
 
         val pendingToolCalls = linkedMapOf<Int, MutableOpenAiToolCall>()
@@ -513,14 +533,6 @@ class MultiProviderAiClient private constructor(
                         }.getOrNull()
                         if (parsedFallback != null) {
                             processOpenAiJsonObject(parsedFallback)
-                        } else if (
-                            provider == AiProvider.GITHUB_MODELS &&
-                            fallbackText.equals("OK", ignoreCase = true)
-                        ) {
-                            throw GeminiApiException.ServerError(
-                                httpCode = 0,
-                                detail = GITHUB_MODELS_RETIRED_MESSAGE
-                            )
                         } else {
                             val ctLabel = contentType?.toString() ?: "unknown content-type"
                             throw GeminiApiException.ServerError(
@@ -593,8 +605,6 @@ class MultiProviderAiClient private constructor(
             requestBuilder
                 .header("HTTP-Referer", OPENROUTER_REFERER)
                 .header("X-Title", OPENROUTER_TITLE)
-        } else if (provider == AiProvider.GITHUB_MODELS) {
-            requestBuilder.header("X-GitHub-Api-Version", GITHUB_API_VERSION)
         }
 
         try {
@@ -603,15 +613,6 @@ class MultiProviderAiClient private constructor(
                 if (!response.isSuccessful) {
                     return@withContext Result.failure(
                         mapProviderHttpError(provider, response.code, rawBody)
-                    )
-                }
-
-                if (provider == AiProvider.GITHUB_MODELS && rawBody.trim().equals("OK", ignoreCase = true)) {
-                    return@withContext Result.failure(
-                        GeminiApiException.ServerError(
-                            httpCode = 0,
-                            detail = GITHUB_MODELS_RETIRED_MESSAGE
-                        )
                     )
                 }
 
@@ -630,9 +631,6 @@ class MultiProviderAiClient private constructor(
                     if (provider == AiProvider.OPENAI && !isChatCapableOpenAiModel(id)) {
                         return@mapNotNull null
                     }
-                    if (provider == AiProvider.GITHUB_MODELS && !id.contains('/')) {
-                        return@mapNotNull null
-                    }
                     val displayName = (obj["name"] as? JsonPrimitive)?.contentOrNull
                         ?.trim()
                         ?.ifEmpty { id }
@@ -648,7 +646,7 @@ class MultiProviderAiClient private constructor(
                                 (it.jsonObject["context_length"] as? JsonPrimitive)?.intOrNull
                             }.getOrNull()
                         }
-                        ?: if (provider == AiProvider.GITHUB_MODELS) 8_000 else defaultContextForModel(id)
+                        ?: defaultContextForModel(id)
                     val description = (
                         (obj["description"] as? JsonPrimitive)?.contentOrNull
                             ?: (obj["summary"] as? JsonPrimitive)?.contentOrNull
@@ -658,11 +656,10 @@ class MultiProviderAiClient private constructor(
                         ?.take(120)
                         .orEmpty()
 
-                    val minContext = if (provider == AiProvider.GITHUB_MODELS) 4_000 else 16_000
                     GeminiModelDescriptor(
                         id = id,
                         displayName = displayName,
-                        contextWindowTokens = ctx.coerceAtLeast(minContext),
+                        contextWindowTokens = ctx.coerceAtLeast(16_000),
                         description = description.ifEmpty { id }
                     )
                 }
@@ -1276,7 +1273,7 @@ class MultiProviderAiClient private constructor(
                 requestPayload.generationConfig?.temperature?.let { put("temperature", it) }
             }
             requestPayload.generationConfig?.maxOutputTokens?.let { maxTokens ->
-                if ((provider == AiProvider.OPENAI || provider == AiProvider.GITHUB_MODELS) && isReasoningModel) {
+                if (provider == AiProvider.OPENAI && isReasoningModel) {
                     put("max_completion_tokens", maxTokens)
                 } else {
                     put("max_tokens", maxTokens)
@@ -1607,10 +1604,12 @@ class MultiProviderAiClient private constructor(
     // -------------------------------------------------------------------------
 
     internal fun resolveBaseUrl(provider: AiProvider, customBaseUrl: String?): String? {
-        val raw = if (provider.requiresCustomBaseUrl) {
-            customBaseUrl?.trim().orEmpty().ifEmpty { provider.defaultBaseUrl }
-        } else {
-            provider.defaultBaseUrl
+        val raw = when {
+            provider.requiresCustomBaseUrl ->
+                customBaseUrl?.trim().orEmpty().ifEmpty { provider.defaultBaseUrl }
+            provider == AiProvider.CODEVEAN_CLOUD && !codeveanCloudBaseUrlOverride.isNullOrBlank() ->
+                codeveanCloudBaseUrlOverride.trim()
+            else -> provider.defaultBaseUrl
         }
         val cleaned = raw.trim().trimEnd('/')
         val parsed = okhttp3.HttpUrl.run { cleaned.toHttpUrlOrNull() } ?: return null
@@ -1661,24 +1660,17 @@ class MultiProviderAiClient private constructor(
                 ?: (root["message"] as? JsonPrimitive)?.contentOrNull
         }.getOrNull()?.let(::sanitizeErrorReason)
 
-        if (provider == AiProvider.GITHUB_MODELS) {
+        if (provider == AiProvider.CODEVEAN_CLOUD) {
             return when (code) {
                 401 -> GeminiApiException.InvalidApiKey(
                     httpCode = 401,
                     providerName = provider.displayName,
-                    customMessage = "Your GitHub token was rejected by GitHub Models. Reconnect GitHub or paste a valid Fine-Grained PAT with Models (Read-only) access in AI Brain."
+                    customMessage = CODEVEAN_CLOUD_401_MESSAGE
                 )
-                403 -> GeminiApiException.InvalidApiKey(
-                    httpCode = 403,
-                    providerName = provider.displayName,
-                    customMessage = "Your GitHub token lacks the \"Models: Read-only\" permission. Create a Fine-Grained Personal Access Token with Models read access and save it under GitHub Models in AI Brain."
-                )
-                413 -> GeminiApiException.ServerError(
-                    httpCode = 413,
-                    detail = "Prompt exceeded GitHub Models' ~8K free-tier input limit. Start a new thread, reduce attached files, or switch to a BYOK provider key."
-                )
-                429 -> GeminiApiException.RateLimited(
-                    "GitHub Models rate limit reached. Switch to openai/gpt-4.1-mini (~150 req/day), wait a moment, or switch to a BYOK provider."
+                429 -> GeminiApiException.RateLimited(CODEVEAN_CLOUD_429_MESSAGE)
+                502, 503 -> GeminiApiException.ServerError(
+                    httpCode = code,
+                    detail = CODEVEAN_CLOUD_BUSY_MESSAGE
                 )
                 else -> GeminiApiException.ServerError(
                     httpCode = code,
@@ -1724,7 +1716,7 @@ class MultiProviderAiClient private constructor(
             extractErrorMessage(errElem)
                 ?: "${provider.displayName} returned an error."
         )
-        if (provider == AiProvider.GITHUB_MODELS && rawCode in setOf(401, 403, 413, 429)) {
+        if (provider == AiProvider.CODEVEAN_CLOUD && rawCode in setOf(401, 429, 502, 503)) {
             return mapProviderHttpError(provider, rawCode!!, "")
         }
         return when (rawCode) {
@@ -1874,17 +1866,7 @@ class MultiProviderAiClient private constructor(
                 lower.startsWith("gpt-4o") -> 80
                 else -> 40
             }
-            AiProvider.GITHUB_MODELS -> when {
-                lower == "openai/gpt-4.1-mini" -> 120
-                lower == "openai/gpt-4.1" -> 115
-                lower == "openai/gpt-4o" -> 110
-                lower == "deepseek/deepseek-r1" -> 105
-                lower == "meta/meta-llama-3.3-70b-instruct" -> 100
-                lower.startsWith("openai/") -> 85
-                lower.startsWith("deepseek/") -> 80
-                lower.startsWith("meta/") -> 75
-                else -> 50
-            }
+            AiProvider.CODEVEAN_CLOUD,
             AiProvider.GEMINI,
             AiProvider.CUSTOM_OPENAI -> 50
         }
@@ -1915,22 +1897,27 @@ class MultiProviderAiClient private constructor(
     companion object {
         private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
         private const val ANTHROPIC_VERSION = "2023-06-01"
-        private const val GITHUB_API_VERSION = "2022-11-28"
-        private const val GITHUB_MODELS_RETIRED_MESSAGE =
-            "GitHub Models (models.github.ai) was retired by GitHub on July 30, 2026 and now only returns 'OK'. Switch to Gemini, OpenRouter, Claude, OpenAI, or a Custom endpoint in AI Brain."
         private const val OPENROUTER_REFERER = "https://codevean.app"
         private const val OPENROUTER_TITLE = "Codevean"
 
+        internal const val CODEVEAN_CLOUD_401_MESSAGE =
+            "Sign in with GitHub in Profile to use Codevean Cloud Beta."
+        internal const val CODEVEAN_CLOUD_429_MESSAGE =
+            "Daily beta limit reached. Add your own Gemini or OpenRouter key in AI Brain."
+        internal const val CODEVEAN_CLOUD_BUSY_MESSAGE =
+            "Codevean Cloud Beta is temporarily busy — tap Retry or switch to a BYOK key."
+
         internal fun forTesting(
             secrets: Map<String, String>,
-            okHttpClient: OkHttpClient
+            okHttpClient: OkHttpClient,
+            codeveanCloudBaseUrl: String? = null
         ): MultiProviderAiClient {
             val readSecret: suspend (String) -> String? = { key -> secrets[key] }
             return MultiProviderAiClient(
                 secretLookup = readSecret,
-                gitHubModelsTokenLookup = { SecretVault.resolveGitHubModelsToken(readSecret) },
                 geminiApiClient = null,
-                okHttpClient = okHttpClient
+                okHttpClient = okHttpClient,
+                codeveanCloudBaseUrlOverride = codeveanCloudBaseUrl
             )
         }
     }

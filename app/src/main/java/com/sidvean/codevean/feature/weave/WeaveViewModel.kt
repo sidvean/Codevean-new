@@ -103,10 +103,6 @@ class WeaveViewModel(
             false
         } else if (provider == AiProvider.CUSTOM_OPENAI) {
             true
-        } else if (provider == AiProvider.GITHUB_MODELS) {
-            withContext(Dispatchers.IO) {
-                runCatching { vault.hasGitHubModelsCredential() }.getOrDefault(false)
-            }
         } else {
             withContext(Dispatchers.IO) {
                 runCatching { vault.hasSecret(provider.vaultKey) }.getOrDefault(false)

@@ -1,6 +1,7 @@
 package com.sidvean.codevean.core.data.preferences
 
 import com.sidvean.codevean.core.data.remote.AiProvider
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -8,70 +9,58 @@ import org.junit.Test
 class SettingsRepositoryTest {
 
     @Test
-    fun githubModelsAcceptsPublisherSlashModelIds() {
+    fun codeveanCloudAcceptsAutoFastAndDeepModes() {
         assertTrue(
             SettingsRepository.isModelCompatibleWithProvider(
-                modelId = "openai/gpt-4.1-mini",
-                provider = AiProvider.GITHUB_MODELS
+                modelId = "auto",
+                provider = AiProvider.CODEVEAN_CLOUD
             )
         )
         assertTrue(
             SettingsRepository.isModelCompatibleWithProvider(
-                modelId = "openai/gpt-4.1",
-                provider = AiProvider.GITHUB_MODELS
+                modelId = "fast",
+                provider = AiProvider.CODEVEAN_CLOUD
             )
         )
         assertTrue(
             SettingsRepository.isModelCompatibleWithProvider(
-                modelId = "deepseek/deepseek-r1",
-                provider = AiProvider.GITHUB_MODELS
-            )
-        )
-        assertTrue(
-            SettingsRepository.isModelCompatibleWithProvider(
-                modelId = "meta/meta-llama-3.3-70b-instruct",
-                provider = AiProvider.GITHUB_MODELS
+                modelId = "deep",
+                provider = AiProvider.CODEVEAN_CLOUD
             )
         )
     }
 
     @Test
-    fun githubModelsRejectsGeminiAndMalformedModelIds() {
+    fun codeveanCloudRejectsOtherModelIds() {
         assertFalse(
             SettingsRepository.isModelCompatibleWithProvider(
                 modelId = "gemini-2.5-flash",
-                provider = AiProvider.GITHUB_MODELS
+                provider = AiProvider.CODEVEAN_CLOUD
             )
         )
         assertFalse(
             SettingsRepository.isModelCompatibleWithProvider(
-                modelId = "gpt-4.1-mini",
-                provider = AiProvider.GITHUB_MODELS
+                modelId = "openai/gpt-4.1-mini",
+                provider = AiProvider.CODEVEAN_CLOUD
             )
         )
         assertFalse(
             SettingsRepository.isModelCompatibleWithProvider(
                 modelId = "",
-                provider = AiProvider.GITHUB_MODELS
+                provider = AiProvider.CODEVEAN_CLOUD
             )
         )
-        assertFalse(
-            SettingsRepository.isModelCompatibleWithProvider(
-                modelId = "openai/",
-                provider = AiProvider.GITHUB_MODELS
-            )
+    }
+
+    @Test
+    fun codeveanCloudProviderResolvesByNameAndUnknownFallsBackToGemini() {
+        assertEquals(
+            AiProvider.CODEVEAN_CLOUD,
+            AiProvider.fromNameOrDefault("CODEVEAN_CLOUD")
         )
-        assertFalse(
-            SettingsRepository.isModelCompatibleWithProvider(
-                modelId = "/gpt-4.1-mini",
-                provider = AiProvider.GITHUB_MODELS
-            )
-        )
-        assertFalse(
-            SettingsRepository.isModelCompatibleWithProvider(
-                modelId = "a/b/c",
-                provider = AiProvider.GITHUB_MODELS
-            )
+        assertEquals(
+            AiProvider.GEMINI,
+            AiProvider.fromNameOrDefault("UNKNOWN_PROVIDER")
         )
     }
 

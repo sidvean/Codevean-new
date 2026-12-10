@@ -320,7 +320,4 @@ data class CoreUiState(
             }
             return "${selectedModel.displayName} • $modeShort"
         }
-
-    val showGitHubModelsQuickSwitchBanner: Boolean
-        get() = false
 }

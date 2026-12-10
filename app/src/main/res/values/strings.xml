@@ -73,7 +73,7 @@
     <string name="account_connect_github_account">Connect GitHub account</string>
     <string name="account_paste_pat_fallback">or paste Personal Access Token</string>
     <string name="account_pat_permissions_checklist_title">Fine-Grained PAT permissions:</string>
-    <string name="account_pat_permissions_checklist_items">Contents (Read/Write) · Actions (Read/Write) · Codespaces · Models (Read-only)</string>
+    <string name="account_pat_permissions_checklist_items">Contents (Read/Write) · Actions (Read/Write) · Codespaces</string>
     <string name="account_github_connected_badge">Connected</string>
     <string name="account_github_connected_oauth_badge">CONNECTED · OAuth</string>
     <string name="account_github_connected_pat_badge">CONNECTED · PAT</string>
@@ -427,10 +427,11 @@
     <string name="tools_byok_testing">Testing connection…</string>
     <string name="tools_byok_testing_hint">Querying %1$s /models…</string>
     <string name="tools_byok_test_success">Verified · %1$d %2$s models reachable</string>
-    <string name="tools_byok_using_connected_github_token">Using connected GitHub token</string>
-    <string name="tools_byok_override_with_pat">Override with Fine-Grained PAT</string>
-    <string name="tools_byok_github_models_helper_note">GitHub retired models.github.ai on July 30, 2026. Switch to Gemini, OpenRouter, Claude, OpenAI, or a Custom endpoint.</string>
-    <string name="core_github_models_quick_switch_banner">GitHub connected — Use GitHub Models (free)</string>
+    <string name="tools_codevean_cloud_section_label">CODEVEAN CLOUD BETA</string>
+    <string name="tools_codevean_cloud_connected_handle">Connected via GitHub (@%1$s) · Free Beta (40 prompts/day)</string>
+    <string name="tools_codevean_cloud_connected_generic">Connected via GitHub · Free Beta (40 prompts/day)</string>
+    <string name="tools_codevean_cloud_not_connected">Sign in with GitHub to use Codevean Cloud Beta (40 prompts/day).</string>
+    <string name="tools_codevean_cloud_sign_in_github">Sign in with GitHub</string>
 
     <!-- Batch 4: Issues & milestones -->
     <string name="tools_issues_eyebrow">CONNECTED TOOLS / %1$s</string>
@@ -482,7 +483,7 @@
     <string name="tools_github_add_pat">Add PAT</string>
     <string name="tools_github_pat_input_label">GITHUB PERSONAL ACCESS TOKEN</string>
     <string name="tools_github_pat_placeholder">github_pat_… or ghp_…</string>
-    <string name="tools_github_pat_scopes_hint">Stored encrypted via AES-256-GCM in Android Keystore. Required scopes: Contents (Read/Write), Actions (Read/Write), Codespaces, Models (Read-only).</string>
+    <string name="tools_github_pat_scopes_hint">Stored encrypted via AES-256-GCM in Android Keystore. Required scopes: Contents (Read/Write), Actions (Read/Write), Codespaces.</string>
     <string name="tools_github_conflict_title">PULL / SYNC REQUIRED</string>
     <string name="tools_github_notice_title">GITHUB STATUS</string>
     <string name="tools_github_auth_expired_title">GITHUB SESSION EXPIRED</string>

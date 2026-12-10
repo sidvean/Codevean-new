@@ -53,6 +53,7 @@ import androidx.compose.ui.unit.sp
 import com.sidvean.codevean.R
 import com.sidvean.codevean.core.data.remote.AiProvider
 import com.sidvean.codevean.core.designsystem.CodeveanFieldCard
+import com.sidvean.codevean.core.designsystem.CodeveanIcons
 import com.sidvean.codevean.core.designsystem.CodeveanSectionLabel
 import com.sidvean.codevean.core.designsystem.HairlineDivider
 import com.sidvean.codevean.core.designsystem.JetBrainsMonoFontFamily
@@ -87,11 +88,13 @@ fun AiBrainKeysScreen(
     onSaveApiKey: () -> Unit,
     onRemoveApiKey: () -> Unit,
     onTestConnection: () -> Unit,
+    onSignInWithGitHub: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val colors = LocalCodeveanColors.current
     val activeProvider = uiState.selectedAiProvider
     val activeModelId = uiState.settings.selectedModelId
+    val isCodeveanCloud = activeProvider == AiProvider.CODEVEAN_CLOUD
 
     Box(
         modifier = modifier
@@ -276,26 +279,28 @@ fun AiBrainKeysScreen(
                         CodeveanSectionLabel(
                             text = "${stringResource(R.string.core_model_section_label)} · ${activeProvider.shortLabel.uppercase()}"
                         )
-                        IconButton(
-                            onClick = onRefreshModels,
-                            enabled = !uiState.isFetchingModels,
-                            modifier = Modifier
-                                .size(48.dp)
-                                .testTag("ai_brain_refresh_models_button")
-                        ) {
-                            if (uiState.isFetchingModels) {
-                                CircularProgressIndicator(
-                                    color = colors.textPrimary,
-                                    strokeWidth = 2.dp,
-                                    modifier = Modifier.size(16.dp)
-                                )
-                            } else {
-                                Icon(
-                                    imageVector = Icons.Rounded.Refresh,
-                                    contentDescription = stringResource(R.string.core_refresh_models_cd),
-                                    tint = colors.textMuted,
-                                    modifier = Modifier.size(18.dp)
-                                )
+                        if (!isCodeveanCloud) {
+                            IconButton(
+                                onClick = onRefreshModels,
+                                enabled = !uiState.isFetchingModels,
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .testTag("ai_brain_refresh_models_button")
+                            ) {
+                                if (uiState.isFetchingModels) {
+                                    CircularProgressIndicator(
+                                        color = colors.textPrimary,
+                                        strokeWidth = 2.dp,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                } else {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Refresh,
+                                        contentDescription = stringResource(R.string.core_refresh_models_cd),
+                                        tint = colors.textMuted,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
                             }
                         }
                     }
@@ -352,354 +357,379 @@ fun AiBrainKeysScreen(
                     items = uiState.filteredAvailableModels,
                     key = { "${activeProvider.name}_${it.id}" }
                 ) { model ->
-                    val isSelected = uiState.customModelIdInput.isBlank() &&
+                    val isSelected = (isCodeveanCloud || uiState.customModelIdInput.isBlank()) &&
                         uiState.draftSelectedModelId == model.id
                     ModelRadioRow(
                         model = model,
                         selected = isSelected,
+                        showDescriptionSubtitle = isCodeveanCloud,
                         onClick = { onSelectModelId(model.id) }
                     )
                     HairlineDivider()
                 }
 
-                // Custom model ID override input
-                item(key = "custom_model_input") {
-                    Spacer(modifier = Modifier.height(14.dp))
-                    CodeveanFieldCard(
-                        label = stringResource(R.string.tools_ai_custom_model_label),
-                        value = uiState.customModelIdInput,
-                        onValueChange = onCustomModelIdChanged,
-                        placeholder = activeProvider.customModelPlaceholder,
-                        monospaceValue = true,
-                        testTag = "ai_brain_custom_model_input"
-                    )
-                    Spacer(modifier = Modifier.height(26.dp))
+                // Custom model ID override input (hidden for Codevean Cloud fixed modes)
+                if (!isCodeveanCloud) {
+                    item(key = "custom_model_input") {
+                        Spacer(modifier = Modifier.height(14.dp))
+                        CodeveanFieldCard(
+                            label = stringResource(R.string.tools_ai_custom_model_label),
+                            value = uiState.customModelIdInput,
+                            onValueChange = onCustomModelIdChanged,
+                            placeholder = activeProvider.customModelPlaceholder,
+                            monospaceValue = true,
+                            testTag = "ai_brain_custom_model_input"
+                        )
+                        Spacer(modifier = Modifier.height(26.dp))
+                    }
+                } else {
+                    item(key = "codevean_cloud_spacer") {
+                        Spacer(modifier = Modifier.height(22.dp))
+                    }
                 }
 
-                // BRING YOUR OWN KEY section (240dp+ container)
+                // Credentials section: Codevean Cloud GitHub status card vs BYOK key editor
                 item {
-                    val isGitHubModels = activeProvider == AiProvider.GITHUB_MODELS
-                    val isUsingConnectedGitHubToken = isGitHubModels &&
-                        !uiState.hasGitHubModelsOverrideToken &&
-                        uiState.hasGitHubOAuthToken
-                    val canRemoveDedicatedKey = if (isGitHubModels) {
-                        uiState.hasGitHubModelsOverrideToken
-                    } else {
-                        uiState.hasGeminiApiKey
-                    }
+                    if (isCodeveanCloud) {
+                        CodeveanSectionLabel(
+                            text = stringResource(R.string.tools_codevean_cloud_section_label)
+                        )
+                        Spacer(modifier = Modifier.height(10.dp))
 
-                    CodeveanSectionLabel(text = stringResource(R.string.tools_byok_section_label))
-                    Spacer(modifier = Modifier.height(10.dp))
-
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(colors.surface)
-                            .border(1.dp, colors.hairline, RoundedCornerShape(10.dp))
-                            .padding(16.dp)
-                            .testTag("ai_brain_byok_card")
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                modifier = Modifier.weight(1f)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Outlined.Key,
-                                    contentDescription = null,
-                                    tint = colors.textPrimary,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                                Spacer(modifier = Modifier.width(8.dp))
-                                Text(
-                                    text = activeProvider.keyTitle,
-                                    style = MaterialTheme.typography.titleMedium,
-                                    color = colors.textPrimary,
-                                    maxLines = 2
-                                )
-                            }
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(6.dp)
-                                        .clip(CircleShape)
-                                        .background(if (uiState.hasGeminiApiKey) colors.success else colors.textDim)
-                                )
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text(
-                                    text = if (uiState.hasGeminiApiKey) "Saved" else "Not set",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = if (uiState.hasGeminiApiKey) colors.success else colors.textMuted
-                                )
-                            }
-                        }
-
-                        if (isUsingConnectedGitHubToken) {
-                            Spacer(modifier = Modifier.height(10.dp))
-                            Row(
-                                modifier = Modifier
-                                    .clip(CircleShape)
-                                    .background(colors.success.copy(alpha = 0.14f))
-                                    .border(1.dp, colors.success.copy(alpha = 0.45f), CircleShape)
-                                    .padding(horizontal = 10.dp, vertical = 5.dp)
-                                    .testTag("ai_brain_github_connected_token_pill"),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(6.dp)
-                                        .clip(CircleShape)
-                                        .background(colors.success)
-                                )
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text(
-                                    text = stringResource(R.string.tools_byok_using_connected_github_token),
-                                    style = MaterialTheme.typography.labelSmall.copy(
-                                        fontFamily = JetBrainsMonoFontFamily,
-                                        fontWeight = FontWeight.SemiBold
-                                    ),
-                                    color = colors.success
-                                )
-                            }
-                        }
-
-                        Spacer(modifier = Modifier.height(12.dp))
-
-                        // Strictly masked saved key box (NEVER raw plaintext)
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clip(RoundedCornerShape(8.dp))
-                                .background(colors.canvas)
-                                .border(1.dp, colors.hairline, RoundedCornerShape(8.dp))
-                                .padding(horizontal = 12.dp, vertical = 10.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(colors.surface)
+                                .border(1.dp, colors.hairline, RoundedCornerShape(10.dp))
+                                .padding(16.dp)
+                                .testTag("ai_brain_codevean_cloud_card")
+                        ) {
+                            if (uiState.hasGitHubOAuthToken) {
+                                val handle = uiState.github.gitHubUserLogin?.trim().orEmpty()
+                                val statusText = if (handle.isNotEmpty()) {
+                                    stringResource(R.string.tools_codevean_cloud_connected_handle, handle)
+                                } else {
+                                    stringResource(R.string.tools_codevean_cloud_connected_generic)
+                                }
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = CodeveanIcons.GitHubMark,
+                                        contentDescription = null,
+                                        tint = colors.textPrimary,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                    Box(
+                                        modifier = Modifier
+                                            .size(7.dp)
+                                            .clip(CircleShape)
+                                            .background(colors.success)
+                                    )
+                                    Text(
+                                        text = statusText,
+                                        style = MaterialTheme.typography.bodyMedium.copy(
+                                            fontWeight = FontWeight.Medium
+                                        ),
+                                        color = colors.textPrimary,
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .testTag("ai_brain_codevean_cloud_status_text")
+                                    )
+                                }
+                            } else {
+                                Text(
+                                    text = stringResource(R.string.tools_codevean_cloud_not_connected),
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = colors.textMuted,
+                                    modifier = Modifier.testTag("ai_brain_codevean_cloud_not_connected_text")
+                                )
+                                Spacer(modifier = Modifier.height(14.dp))
+                                PrimaryPillButton(
+                                    text = stringResource(R.string.tools_codevean_cloud_sign_in_github),
+                                    onClick = onSignInWithGitHub,
+                                    leadingIcon = CodeveanIcons.GitHubMark,
+                                    minHeight = 48.dp,
+                                    modifier = Modifier.fillMaxWidth(),
+                                    testTag = "ai_brain_sign_in_github_button"
+                                )
+                            }
+                        }
+
+                        Spacer(modifier = Modifier.height(24.dp))
+                    } else {
+                        CodeveanSectionLabel(text = stringResource(R.string.tools_byok_section_label))
+                        Spacer(modifier = Modifier.height(10.dp))
+
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(colors.surface)
+                                .border(1.dp, colors.hairline, RoundedCornerShape(10.dp))
+                                .padding(16.dp)
+                                .testTag("ai_brain_byok_card")
                         ) {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.SpaceBetween
                             ) {
-                                Text(
-                                    text = stringResource(R.string.tools_byok_saved_key_label),
-                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-                                    color = colors.textMuted
-                                )
-                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier.weight(1f)
+                                ) {
                                     Icon(
-                                        imageVector = Icons.Outlined.Lock,
+                                        imageVector = Icons.Outlined.Key,
                                         contentDescription = null,
-                                        tint = colors.textSubtle,
-                                        modifier = Modifier.size(12.dp)
+                                        tint = colors.textPrimary,
+                                        modifier = Modifier.size(18.dp)
                                     )
-                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Spacer(modifier = Modifier.width(8.dp))
                                     Text(
-                                        text = "AES-256",
-                                        style = MaterialTheme.typography.labelSmall.copy(
-                                            fontFamily = JetBrainsMonoFontFamily,
-                                            fontSize = 10.sp
-                                        ),
-                                        color = colors.textSubtle
+                                        text = activeProvider.keyTitle,
+                                        style = MaterialTheme.typography.titleMedium,
+                                        color = colors.textPrimary,
+                                        maxLines = 2
+                                    )
+                                }
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(6.dp)
+                                            .clip(CircleShape)
+                                            .background(if (uiState.hasGeminiApiKey) colors.success else colors.textDim)
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(
+                                        text = if (uiState.hasGeminiApiKey) "Saved" else "Not set",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = if (uiState.hasGeminiApiKey) colors.success else colors.textMuted
                                     )
                                 }
                             }
-                            Spacer(modifier = Modifier.height(4.dp))
-                            Text(
-                                text = uiState.maskedGeminiKeyDisplay
-                                    ?: stringResource(R.string.tools_byok_no_key_placeholder),
-                                style = MaterialTheme.typography.bodyMedium.copy(
-                                    fontFamily = JetBrainsMonoFontFamily
-                                ),
-                                color = if (uiState.hasGeminiApiKey) colors.textPrimary else colors.textDim,
-                                modifier = Modifier.testTag("ai_brain_masked_key_text")
-                            )
-                        }
 
-                        // Inline masked key entry editor when adding or replacing
-                        if (uiState.apiKeyEditorVisible) {
-                            Spacer(modifier = Modifier.height(14.dp))
-                            Box(
+                            Spacer(modifier = Modifier.height(12.dp))
+
+                            // Strictly masked saved key box (NEVER raw plaintext)
+                            Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .clip(RoundedCornerShape(8.dp))
                                     .background(colors.canvas)
-                                    .border(1.dp, colors.textMuted.copy(alpha = 0.45f), RoundedCornerShape(8.dp))
-                                    .padding(horizontal = 12.dp, vertical = 12.dp)
+                                    .border(1.dp, colors.hairline, RoundedCornerShape(8.dp))
+                                    .padding(horizontal = 12.dp, vertical = 10.dp)
                             ) {
-                                BasicTextField(
-                                    value = uiState.apiKeyDraftInput,
-                                    onValueChange = onApiKeyDraftChanged,
-                                    singleLine = true,
-                                    visualTransformation = PasswordVisualTransformation(),
-                                    textStyle = MaterialTheme.typography.bodyMedium.copy(
-                                        fontFamily = JetBrainsMonoFontFamily,
-                                        color = colors.textPrimary
-                                    ),
-                                    cursorBrush = SolidColor(colors.textPrimary),
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .testTag("ai_brain_key_input"),
-                                    decorationBox = { inner ->
-                                        if (uiState.apiKeyDraftInput.isEmpty()) {
-                                            Text(
-                                                text = activeProvider.keyPlaceholder,
-                                                style = MaterialTheme.typography.bodyMedium.copy(
-                                                    fontFamily = JetBrainsMonoFontFamily
-                                                ),
-                                                color = colors.textDim
-                                            )
-                                        }
-                                        inner()
-                                    }
-                                )
-                            }
-                            Spacer(modifier = Modifier.height(10.dp))
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(10.dp)
-                            ) {
-                                SecondaryPillButton(
-                                    text = stringResource(R.string.workspace_delete_cancel),
-                                    onClick = onCloseApiKeyEditor,
-                                    minHeight = 42.dp,
-                                    modifier = Modifier.weight(1f),
-                                    testTag = "ai_brain_cancel_key_button"
-                                )
-                                PrimaryPillButton(
-                                    text = stringResource(R.string.core_byok_save),
-                                    onClick = onSaveApiKey,
-                                    minHeight = 42.dp,
-                                    modifier = Modifier.weight(1f),
-                                    testTag = "ai_brain_save_key_button"
-                                )
-                            }
-                        } else {
-                            Spacer(modifier = Modifier.height(14.dp))
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(10.dp)
-                            ) {
-                                if (canRemoveDedicatedKey) {
-                                    SecondaryPillButton(
-                                        text = stringResource(R.string.tools_byok_remove_key),
-                                        onClick = onRemoveApiKey,
-                                        minHeight = 42.dp,
-                                        modifier = Modifier.weight(1f),
-                                        testTag = "ai_brain_remove_key_button"
-                                    )
-                                }
-                                SecondaryPillButton(
-                                    text = when {
-                                        isUsingConnectedGitHubToken ->
-                                            stringResource(R.string.tools_byok_override_with_pat)
-                                        canRemoveDedicatedKey ->
-                                            stringResource(R.string.tools_byok_replace_key)
-                                        else ->
-                                            stringResource(R.string.tools_byok_add_key)
-                                    },
-                                    onClick = onOpenApiKeyEditor,
-                                    minHeight = 42.dp,
-                                    modifier = Modifier.weight(1f),
-                                    testTag = "ai_brain_edit_key_button"
-                                )
-                            }
-                        }
-
-                        // Live Test Connection button + honest inline status
-                        Spacer(modifier = Modifier.height(10.dp))
-                        SecondaryPillButton(
-                            text = if (uiState.apiKeyTestState is ApiKeyTestState.Testing) {
-                                stringResource(R.string.tools_byok_testing)
-                            } else {
-                                stringResource(R.string.tools_byok_test_connection)
-                            },
-                            onClick = onTestConnection,
-                            enabled = uiState.hasGeminiApiKey && uiState.apiKeyTestState !is ApiKeyTestState.Testing,
-                            minHeight = 42.dp,
-                            modifier = Modifier.fillMaxWidth(),
-                            testTag = "ai_brain_test_connection_button"
-                        )
-
-                        when (val test = uiState.apiKeyTestState) {
-                            ApiKeyTestState.Idle -> Unit
-                            ApiKeyTestState.Testing -> {
-                                Spacer(modifier = Modifier.height(10.dp))
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    CircularProgressIndicator(
-                                        color = colors.textPrimary,
-                                        strokeWidth = 2.dp,
-                                        modifier = Modifier.size(14.dp)
-                                    )
-                                    Spacer(modifier = Modifier.width(8.dp))
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
                                     Text(
-                                        text = stringResource(
-                                            R.string.tools_byok_testing_hint,
-                                            activeProvider.shortLabel
-                                        ),
-                                        style = MaterialTheme.typography.bodySmall,
+                                        text = stringResource(R.string.tools_byok_saved_key_label),
+                                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
                                         color = colors.textMuted
                                     )
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Icon(
+                                            imageVector = Icons.Outlined.Lock,
+                                            contentDescription = null,
+                                            tint = colors.textSubtle,
+                                            modifier = Modifier.size(12.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(4.dp))
+                                        Text(
+                                            text = "AES-256",
+                                            style = MaterialTheme.typography.labelSmall.copy(
+                                                fontFamily = JetBrainsMonoFontFamily,
+                                                fontSize = 10.sp
+                                            ),
+                                            color = colors.textSubtle
+                                        )
+                                    }
                                 }
+                                Spacer(modifier = Modifier.height(4.dp))
+                                Text(
+                                    text = uiState.maskedGeminiKeyDisplay
+                                        ?: stringResource(R.string.tools_byok_no_key_placeholder),
+                                    style = MaterialTheme.typography.bodyMedium.copy(
+                                        fontFamily = JetBrainsMonoFontFamily
+                                    ),
+                                    color = if (uiState.hasGeminiApiKey) colors.textPrimary else colors.textDim,
+                                    modifier = Modifier.testTag("ai_brain_masked_key_text")
+                                )
                             }
-                            is ApiKeyTestState.Success -> {
-                                Spacer(modifier = Modifier.height(10.dp))
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.CheckCircle,
-                                        contentDescription = null,
-                                        tint = colors.success,
-                                        modifier = Modifier.size(16.dp)
-                                    )
-                                    Spacer(modifier = Modifier.width(6.dp))
-                                    Text(
-                                        text = stringResource(
-                                            R.string.tools_byok_test_success,
-                                            test.modelsCount,
-                                            activeProvider.shortLabel
+
+                            // Inline masked key entry editor when adding or replacing
+                            if (uiState.apiKeyEditorVisible) {
+                                Spacer(modifier = Modifier.height(14.dp))
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(colors.canvas)
+                                        .border(1.dp, colors.textMuted.copy(alpha = 0.45f), RoundedCornerShape(8.dp))
+                                        .padding(horizontal = 12.dp, vertical = 12.dp)
+                                ) {
+                                    BasicTextField(
+                                        value = uiState.apiKeyDraftInput,
+                                        onValueChange = onApiKeyDraftChanged,
+                                        singleLine = true,
+                                        visualTransformation = PasswordVisualTransformation(),
+                                        textStyle = MaterialTheme.typography.bodyMedium.copy(
+                                            fontFamily = JetBrainsMonoFontFamily,
+                                            color = colors.textPrimary
                                         ),
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = colors.success
+                                        cursorBrush = SolidColor(colors.textPrimary),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .testTag("ai_brain_key_input"),
+                                        decorationBox = { inner ->
+                                            if (uiState.apiKeyDraftInput.isEmpty()) {
+                                                Text(
+                                                    text = activeProvider.keyPlaceholder,
+                                                    style = MaterialTheme.typography.bodyMedium.copy(
+                                                        fontFamily = JetBrainsMonoFontFamily
+                                                    ),
+                                                    color = colors.textDim
+                                                )
+                                            }
+                                            inner()
+                                        }
+                                    )
+                                }
+                                Spacer(modifier = Modifier.height(10.dp))
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    SecondaryPillButton(
+                                        text = stringResource(R.string.workspace_delete_cancel),
+                                        onClick = onCloseApiKeyEditor,
+                                        minHeight = 42.dp,
+                                        modifier = Modifier.weight(1f),
+                                        testTag = "ai_brain_cancel_key_button"
+                                    )
+                                    PrimaryPillButton(
+                                        text = stringResource(R.string.core_byok_save),
+                                        onClick = onSaveApiKey,
+                                        minHeight = 42.dp,
+                                        modifier = Modifier.weight(1f),
+                                        testTag = "ai_brain_save_key_button"
+                                    )
+                                }
+                            } else {
+                                Spacer(modifier = Modifier.height(14.dp))
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    if (uiState.hasGeminiApiKey) {
+                                        SecondaryPillButton(
+                                            text = stringResource(R.string.tools_byok_remove_key),
+                                            onClick = onRemoveApiKey,
+                                            minHeight = 42.dp,
+                                            modifier = Modifier.weight(1f),
+                                            testTag = "ai_brain_remove_key_button"
+                                        )
+                                    }
+                                    SecondaryPillButton(
+                                        text = if (uiState.hasGeminiApiKey) {
+                                            stringResource(R.string.tools_byok_replace_key)
+                                        } else {
+                                            stringResource(R.string.tools_byok_add_key)
+                                        },
+                                        onClick = onOpenApiKeyEditor,
+                                        minHeight = 42.dp,
+                                        modifier = Modifier.weight(1f),
+                                        testTag = "ai_brain_edit_key_button"
                                     )
                                 }
                             }
-                            is ApiKeyTestState.Failure -> {
-                                Spacer(modifier = Modifier.height(10.dp))
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.ErrorOutline,
-                                        contentDescription = null,
-                                        tint = colors.error,
-                                        modifier = Modifier.size(16.dp)
-                                    )
-                                    Spacer(modifier = Modifier.width(6.dp))
-                                    Text(
-                                        text = test.message,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = colors.error
-                                    )
+
+                            // Live Test Connection button + honest inline status
+                            Spacer(modifier = Modifier.height(10.dp))
+                            SecondaryPillButton(
+                                text = if (uiState.apiKeyTestState is ApiKeyTestState.Testing) {
+                                    stringResource(R.string.tools_byok_testing)
+                                } else {
+                                    stringResource(R.string.tools_byok_test_connection)
+                                },
+                                onClick = onTestConnection,
+                                enabled = uiState.hasGeminiApiKey && uiState.apiKeyTestState !is ApiKeyTestState.Testing,
+                                minHeight = 42.dp,
+                                modifier = Modifier.fillMaxWidth(),
+                                testTag = "ai_brain_test_connection_button"
+                            )
+
+                            when (val test = uiState.apiKeyTestState) {
+                                ApiKeyTestState.Idle -> Unit
+                                ApiKeyTestState.Testing -> {
+                                    Spacer(modifier = Modifier.height(10.dp))
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        CircularProgressIndicator(
+                                            color = colors.textPrimary,
+                                            strokeWidth = 2.dp,
+                                            modifier = Modifier.size(14.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(8.dp))
+                                        Text(
+                                            text = stringResource(
+                                                R.string.tools_byok_testing_hint,
+                                                activeProvider.shortLabel
+                                            ),
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = colors.textMuted
+                                        )
+                                    }
+                                }
+                                is ApiKeyTestState.Success -> {
+                                    Spacer(modifier = Modifier.height(10.dp))
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.CheckCircle,
+                                            contentDescription = null,
+                                            tint = colors.success,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text(
+                                            text = stringResource(
+                                                R.string.tools_byok_test_success,
+                                                test.modelsCount,
+                                                activeProvider.shortLabel
+                                            ),
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = colors.success
+                                        )
+                                    }
+                                }
+                                is ApiKeyTestState.Failure -> {
+                                    Spacer(modifier = Modifier.height(10.dp))
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.ErrorOutline,
+                                            contentDescription = null,
+                                            tint = colors.error,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text(
+                                            text = test.message,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = colors.error
+                                        )
+                                    }
                                 }
                             }
                         }
-                    }
 
-                    if (isGitHubModels) {
-                        Spacer(modifier = Modifier.height(8.dp))
-                        Text(
-                            text = stringResource(R.string.tools_byok_github_models_helper_note),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = colors.error,
-                            modifier = Modifier
-                                .padding(horizontal = 4.dp)
-                                .testTag("ai_brain_github_models_helper_note")
-                        )
+                        Spacer(modifier = Modifier.height(24.dp))
                     }
-
-                    Spacer(modifier = Modifier.height(24.dp))
                 }
             }
 
@@ -727,6 +757,7 @@ fun AiBrainKeysScreen(
 private fun ModelRadioRow(
     model: CoreModelOption,
     selected: Boolean,
+    showDescriptionSubtitle: Boolean = false,
     onClick: () -> Unit
 ) {
     val colors = LocalCodeveanColors.current
@@ -749,7 +780,16 @@ private fun ModelRadioRow(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
-            if (!model.id.equals(model.displayName, ignoreCase = true)) {
+            if (showDescriptionSubtitle && model.description.isNotBlank()) {
+                Spacer(modifier = Modifier.height(2.dp))
+                Text(
+                    text = model.description,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.textMuted,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            } else if (!model.id.equals(model.displayName, ignoreCase = true)) {
                 Spacer(modifier = Modifier.height(2.dp))
                 Text(
                     text = model.id,

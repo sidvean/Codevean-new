@@ -89,6 +89,7 @@ class CoreViewModel(
     private var observedProjectId: String? = null
     private var observedProvider: AiProvider? = null
     private var hasInitializedFirstThread: Boolean = false
+    private var hasEvaluatedDefaultCodeveanCloud: Boolean = false
 
     private val sessionAllowedCommands: MutableSet<String> = ConcurrentHashMap.newKeySet()
     private val pendingWriteDeferreds = ConcurrentHashMap<String, CompletableDeferred<WriteGateDecision>>()
@@ -106,10 +107,11 @@ class CoreViewModel(
                 if (changedKey == SecretVault.KEY_GITHUB_OAUTH_TOKEN ||
                     AiProvider.entries.any { it.vaultKey == changedKey }
                 ) {
+                    if (changedKey == SecretVault.KEY_GITHUB_OAUTH_TOKEN) {
+                        maybeDefaultToCodeveanCloud()
+                    }
                     val activeProvider = _uiState.value.selectedProvider
-                    val affectsActiveProvider = changedKey == activeProvider.vaultKey ||
-                        (activeProvider == AiProvider.GITHUB_MODELS &&
-                            changedKey == SecretVault.KEY_GITHUB_OAUTH_TOKEN)
+                    val affectsActiveProvider = changedKey == activeProvider.vaultKey
                     val fetchModels = affectsActiveProvider && hasProviderCredential(activeProvider)
                     refreshLocalApiKeyStatus(fetchModelsIfKeyPresent = fetchModels)
                 }
@@ -117,10 +119,36 @@ class CoreViewModel(
         }
     }
 
-    private fun hasProviderCredential(provider: AiProvider): Boolean = when (provider) {
-        AiProvider.GITHUB_MODELS -> secretVault.hasGitHubModelsCredential()
-        else -> secretVault.hasSecret(provider.vaultKey)
+    private suspend fun maybeDefaultToCodeveanCloud(currentProviderOverride: AiProvider? = null) {
+        val (hasGitHub, hasByok) = withContext(Dispatchers.IO) {
+            secretVault.hasGitHubToken() to secretVault.hasAnyByokApiKey()
+        }
+        val currentProvider = currentProviderOverride ?: _uiState.value.selectedProvider
+        if (hasGitHub && !hasByok &&
+            currentProvider != AiProvider.CODEVEAN_CLOUD &&
+            currentProvider != AiProvider.CUSTOM_OPENAI
+        ) {
+            settingsRepository.setSelectedAiProvider(
+                AiProvider.CODEVEAN_CLOUD,
+                resetModelToDefault = true
+            )
+            settingsRepository.setSelectedModelId(AiProvider.CODEVEAN_CLOUD.defaultModelId)
+            _uiState.update { state ->
+                val recoveredState = if (state.screenState is CoreScreenState.Error && state.screenState.isKeyIssue) {
+                    if (state.activeMessages.isEmpty()) CoreScreenState.Empty else CoreScreenState.Content
+                } else {
+                    state.screenState
+                }
+                state.copy(
+                    screenState = recoveredState,
+                    inlineError = state.inlineError?.takeUnless { it.isKeyIssue }
+                )
+            }
+        }
     }
+
+    private fun hasProviderCredential(provider: AiProvider): Boolean =
+        secretVault.hasSecret(provider.vaultKey)
 
     private fun observeWorkspaceAndSettings() {
         viewModelScope.launch {
@@ -169,6 +197,11 @@ class CoreViewModel(
 
                 if (providerChanged) {
                     refreshLocalApiKeyStatus(fetchModelsIfKeyPresent = true)
+                }
+
+                if (!hasEvaluatedDefaultCodeveanCloud) {
+                    hasEvaluatedDefaultCodeveanCloud = true
+                    maybeDefaultToCodeveanCloud(currentProviderOverride = settings.selectedAiProvider)
                 }
 
                 val nextProjectId = project?.id
@@ -311,13 +344,8 @@ class CoreViewModel(
                     .toSet()
             }
             val hasKey = provider in configured
-            val suffix = if (hasKey) {
-                if (provider == AiProvider.GITHUB_MODELS) {
-                    secretVault.getMaskedSuffix(SecretVault.KEY_GITHUB_MODELS_TOKEN)
-                        ?: secretVault.getMaskedSuffix(SecretVault.KEY_GITHUB_OAUTH_TOKEN)
-                } else {
-                    secretVault.getMaskedSuffix(provider.vaultKey)
-                }
+            val suffix = if (hasKey && provider != AiProvider.CODEVEAN_CLOUD) {
+                secretVault.getMaskedSuffix(provider.vaultKey)
             } else {
                 null
             }
@@ -328,7 +356,7 @@ class CoreViewModel(
                     maskedApiKeySuffix = suffix
                 )
             }
-            if (fetchModelsIfKeyPresent && (hasKey || provider == AiProvider.CUSTOM_OPENAI)) {
+            if (fetchModelsIfKeyPresent && (hasKey || provider == AiProvider.CUSTOM_OPENAI || provider == AiProvider.CODEVEAN_CLOUD)) {
                 refreshAvailableModels()
             }
         }
@@ -383,28 +411,6 @@ class CoreViewModel(
         }
     }
 
-    fun useGitHubModelsQuickSwitch() {
-        viewModelScope.launch {
-            settingsRepository.setSelectedAiProvider(
-                AiProvider.GITHUB_MODELS,
-                resetModelToDefault = true
-            )
-            settingsRepository.setSelectedModelId(AiProvider.GITHUB_MODELS.defaultModelId)
-            _uiState.update { state ->
-                val recoveredState = if (state.screenState is CoreScreenState.Error && state.screenState.isKeyIssue) {
-                    if (state.activeMessages.isEmpty()) CoreScreenState.Empty else CoreScreenState.Content
-                } else {
-                    state.screenState
-                }
-                state.copy(
-                    screenState = recoveredState,
-                    inlineError = state.inlineError?.takeUnless { it.isKeyIssue },
-                    statusMessage = "Switched to GitHub Models (${AiProvider.GITHUB_MODELS.defaultModelId})."
-                )
-            }
-        }
-    }
-
     fun saveCustomBaseUrl(baseUrl: String) {
         val cleaned = baseUrl.trim().trimEnd('/')
         val validated = SettingsRepository.sanitizeCustomProviderBaseUrl(cleaned)
@@ -431,6 +437,7 @@ class CoreViewModel(
     fun saveLocalApiKey(rawKey: String) {
         val trimmed = rawKey.trim()
         val provider = _uiState.value.selectedProvider
+        if (provider == AiProvider.CODEVEAN_CLOUD) return
         if (trimmed.length < 8) {
             _uiState.update { it.copy(statusMessage = "Enter a valid ${provider.displayName} API key (8+ chars).") }
             return
@@ -455,6 +462,8 @@ class CoreViewModel(
 
     fun clearLocalApiKey() {
         val provider = _uiState.value.selectedProvider
+        // Never allow wiping KEY_GITHUB_OAUTH_TOKEN from the model sheet.
+        if (provider == AiProvider.CODEVEAN_CLOUD) return
         viewModelScope.launch {
             secretVault.removeSecret(provider.vaultKey)
             refreshLocalApiKeyStatus(fetchModelsIfKeyPresent = false)

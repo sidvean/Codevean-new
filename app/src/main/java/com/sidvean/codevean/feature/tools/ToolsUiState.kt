@@ -195,7 +195,6 @@ data class ToolsUiState(
     val isFetchingModels: Boolean = false,
     val modelsError: String? = null,
     val hasGeminiApiKey: Boolean = false,
-    val hasGitHubModelsOverrideToken: Boolean = false,
     val hasGitHubOAuthToken: Boolean = false,
     val maskedGeminiKeyDisplay: String? = null,
     val apiKeyEditorVisible: Boolean = false,

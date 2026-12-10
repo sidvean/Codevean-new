@@ -21,6 +21,16 @@ enum class AiProvider(
     val customModelPlaceholder: String,
     val requiresCustomBaseUrl: Boolean = false
 ) {
+    CODEVEAN_CLOUD(
+        displayName = "Codevean Cloud (Beta)",
+        shortLabel = "Codevean",
+        vaultKey = SecretVault.KEY_GITHUB_OAUTH_TOKEN,
+        defaultBaseUrl = "<YOUR_WORKER_URL>/v1",
+        defaultModelId = "auto",
+        keyPlaceholder = "",
+        keyTitle = "GitHub account",
+        customModelPlaceholder = "auto, fast, or deep"
+    ),
     GEMINI(
         displayName = "Google Gemini",
         shortLabel = "Gemini",
@@ -61,16 +71,6 @@ enum class AiProvider(
         keyTitle = "OpenAI API key",
         customModelPlaceholder = "e.g. gpt-4.1 or o4-mini"
     ),
-    GITHUB_MODELS(
-        displayName = "GitHub Models",
-        shortLabel = "GitHub",
-        vaultKey = SecretVault.KEY_GITHUB_MODELS_TOKEN,
-        defaultBaseUrl = "https://models.github.ai/inference",
-        defaultModelId = "openai/gpt-4.1-mini",
-        keyPlaceholder = "github_pat_…",
-        keyTitle = "GitHub Models PAT (optional if GitHub connected)",
-        customModelPlaceholder = "e.g. openai/gpt-4.1, deepseek/deepseek-r1"
-    ),
     CUSTOM_OPENAI(
         displayName = "Custom (OpenAI-compatible)",
         shortLabel = "Custom",
@@ -84,6 +84,26 @@ enum class AiProvider(
     );
 
     fun fallbackModels(): List<CoreModelOption> = when (this) {
+        CODEVEAN_CLOUD -> listOf(
+            CoreModelOption(
+                id = "auto",
+                displayName = "Auto",
+                contextWindowTokens = 200_000,
+                description = "Smart routing across Gemini & OpenRouter with automatic failover"
+            ),
+            CoreModelOption(
+                id = "fast",
+                displayName = "Fast",
+                contextWindowTokens = 200_000,
+                description = "Low-latency Gemini Flash for quick edits & questions"
+            ),
+            CoreModelOption(
+                id = "deep",
+                displayName = "Deep",
+                contextWindowTokens = 200_000,
+                description = "Stronger coding & refactoring chain via OpenRouter + Gemini"
+            )
+        )
         GEMINI -> CoreModelOption.FALLBACK_MODELS
         OPENROUTER -> listOf(
             CoreModelOption(
@@ -167,38 +187,6 @@ enum class AiProvider(
                 displayName = "GPT-4o",
                 contextWindowTokens = 128_000,
                 description = "General-purpose multimodal assistant"
-            )
-        )
-        GITHUB_MODELS -> listOf(
-            CoreModelOption(
-                id = "openai/gpt-4.1-mini",
-                displayName = "GPT-4.1 mini (GitHub Models)",
-                contextWindowTokens = 8_000,
-                description = "Default free-tier coding model (~150 req/day)"
-            ),
-            CoreModelOption(
-                id = "openai/gpt-4.1",
-                displayName = "GPT-4.1 (GitHub Models)",
-                contextWindowTokens = 8_000,
-                description = "High-capability code reasoning via GitHub Models"
-            ),
-            CoreModelOption(
-                id = "openai/gpt-4o",
-                displayName = "GPT-4o (GitHub Models)",
-                contextWindowTokens = 8_000,
-                description = "Multimodal coding assistant via GitHub Models"
-            ),
-            CoreModelOption(
-                id = "meta/meta-llama-3.3-70b-instruct",
-                displayName = "Llama 3.3 70B (GitHub Models)",
-                contextWindowTokens = 8_000,
-                description = "Fast open-weights coding model via GitHub Models"
-            ),
-            CoreModelOption(
-                id = "deepseek/deepseek-r1",
-                displayName = "DeepSeek R1 (GitHub Models)",
-                contextWindowTokens = 8_000,
-                description = "Step-by-step reasoning model via GitHub Models"
             )
         )
         CUSTOM_OPENAI -> listOf(

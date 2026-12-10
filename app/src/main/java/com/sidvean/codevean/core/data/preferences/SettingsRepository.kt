@@ -249,9 +249,8 @@ class SettingsRepository(context: Context) {
                             bare.startsWith("learnlm-", ignoreCase = true)
                         )
                 }
-                AiProvider.GITHUB_MODELS -> {
-                    val parts = cleaned.split('/')
-                    parts.size == 2 && parts[0].isNotBlank() && parts[1].isNotBlank()
+                AiProvider.CODEVEAN_CLOUD -> {
+                    cleaned.lowercase(java.util.Locale.US) in setOf("auto", "fast", "deep")
                 }
                 else -> true
             }

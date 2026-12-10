@@ -869,7 +869,6 @@ private fun CodeveanNavHost(
                                 onOpenModelSheet = coreViewModel::openModelPermissionsSheet,
                                 onDismissModelSheet = coreViewModel::dismissModelPermissionsSheet,
                                 onSelectProvider = coreViewModel::selectProvider,
-                                onUseGitHubModelsQuickSwitch = coreViewModel::useGitHubModelsQuickSwitch,
                                 onSaveCustomBaseUrl = coreViewModel::saveCustomBaseUrl,
                                 onSelectModel = coreViewModel::selectModel,
                                 onRefreshModels = coreViewModel::refreshAvailableModels,
@@ -1050,7 +1049,15 @@ private fun CodeveanNavHost(
                 onApiKeyDraftChanged = toolsViewModel::onApiKeyDraftChanged,
                 onSaveApiKey = toolsViewModel::saveGeminiApiKey,
                 onRemoveApiKey = toolsViewModel::removeGeminiApiKey,
-                onTestConnection = toolsViewModel::testApiKeyConnection
+                onTestConnection = toolsViewModel::testApiKeyConnection,
+                onSignInWithGitHub = {
+                    val activity = context.findActivity()
+                    if (activity != null) {
+                        projectsViewModel.signInWithGitHub(activity)
+                    } else {
+                        projectsViewModel.reportAuthError("Unable to launch GitHub sign-in from this window.")
+                    }
+                }
             )
         }
 
