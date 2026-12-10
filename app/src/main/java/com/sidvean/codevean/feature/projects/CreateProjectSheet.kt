@@ -107,15 +107,7 @@ fun CreateProjectSheet(
                 }
             }
 
-            Spacer(modifier = Modifier.height(6.dp))
-
-            Text(
-                text = stringResource(R.string.create_sheet_subtitle),
-                style = MaterialTheme.typography.bodyMedium,
-                color = colors.textMuted
-            )
-
-            Spacer(modifier = Modifier.height(14.dp))
+            Spacer(modifier = Modifier.height(12.dp))
 
             SheetTwoTabSwitcher(
                 firstLabel = stringResource(R.string.sheet_tab_new_local),

@@ -228,4 +228,126 @@ class MultiProviderAiClientTest {
             )
         }
     }
+
+    @Test
+    fun githubModelsHttp200JsonCompletionParsesMessageAndToolCalls() = runBlocking {
+        val jsonCompletion = """
+            {
+              "id": "chatcmpl-123",
+              "choices": [
+                {
+                  "index": 0,
+                  "message": {
+                    "role": "assistant",
+                    "content": "Here is the summary.",
+                    "tool_calls": [
+                      {
+                        "id": "call_read_1",
+                        "type": "function",
+                        "function": {
+                          "name": "read_file",
+                          "arguments": "{\"path\":\"MainActivity.kt\"}"
+                        }
+                      }
+                    ]
+                  },
+                  "finish_reason": "tool_calls"
+                }
+              ],
+              "usage": {
+                "prompt_tokens": 120,
+                "completion_tokens": 25,
+                "total_tokens": 145
+              }
+            }
+        """.trimIndent()
+        val client = clientWithResponder(
+            secrets = mapOf(SecretVault.KEY_GITHUB_MODELS_TOKEN to "github_pat_models_1234")
+        ) { request ->
+            Response.Builder()
+                .request(request)
+                .protocol(Protocol.HTTP_1_1)
+                .code(200)
+                .message("OK")
+                .header("Content-Type", "application/json")
+                .body(jsonCompletion.toResponseBody("application/json".toMediaType()))
+                .build()
+        }
+
+        val events = client.streamGenerateContent(
+            provider = AiProvider.GITHUB_MODELS,
+            modelId = "openai/gpt-4.1-mini",
+            requestPayload = sampleRequest()
+        ).toList()
+
+        assertTrue(
+            events.filterIsInstance<GeminiStreamEvent.TextChunk>().any { it.text == "Here is the summary." }
+        )
+        val fnCall = events.filterIsInstance<GeminiStreamEvent.FunctionCallReceived>().singleOrNull()
+        assertNotNull("Expected parsed tool call from HTTP 200 JSON completion", fnCall)
+        assertEquals("read_file", fnCall!!.call.name)
+        assertTrue(events.any { it is GeminiStreamEvent.Completed })
+    }
+
+    @Test
+    fun githubModelsHttp200OctetStreamSseChunksStreamCleanly() = runBlocking {
+        val ssePayload = buildString {
+            append("data: {\"choices\":[{\"delta\":{\"content\":\"Chunk 1 \"},\"finish_reason\":null}]}\n\n")
+            append("data: {\"choices\":[{\"delta\":{\"content\":\"Chunk 2\"},\"finish_reason\":\"stop\"}]}\n\n")
+            append("data: [DONE]\n\n")
+        }
+        val client = clientWithResponder(
+            secrets = mapOf(SecretVault.KEY_GITHUB_MODELS_TOKEN to "github_pat_models_1234")
+        ) { request ->
+            Response.Builder()
+                .request(request)
+                .protocol(Protocol.HTTP_1_1)
+                .code(200)
+                .message("OK")
+                .header("Content-Type", "application/octet-stream")
+                .body(ssePayload.toResponseBody("application/octet-stream".toMediaType()))
+                .build()
+        }
+
+        val events = client.streamGenerateContent(
+            provider = AiProvider.GITHUB_MODELS,
+            modelId = "openai/gpt-4.1-mini",
+            requestPayload = sampleRequest()
+        ).toList()
+
+        val text = events.filterIsInstance<GeminiStreamEvent.TextChunk>().joinToString("") { it.text }
+        assertEquals("Chunk 1 Chunk 2", text)
+        assertTrue(events.any { it is GeminiStreamEvent.Completed })
+    }
+
+    @Test
+    fun githubModelsHttp200NonStreamPlainTextReportsDiagnosticInsteadOfHttp200() = runBlocking {
+        val client = clientWithResponder(
+            secrets = mapOf(SecretVault.KEY_GITHUB_MODELS_TOKEN to "github_pat_models_1234")
+        ) { request ->
+            Response.Builder()
+                .request(request)
+                .protocol(Protocol.HTTP_1_1)
+                .code(200)
+                .message("OK")
+                .header("Content-Type", "text/plain")
+                .body("OK".toResponseBody("text/plain".toMediaType()))
+                .build()
+        }
+
+        try {
+            client.streamGenerateContent(
+                provider = AiProvider.GITHUB_MODELS,
+                modelId = "openai/gpt-4.1-mini",
+                requestPayload = sampleRequest()
+            ).toList()
+            fail("Expected GeminiApiException.ServerError for non-stream plain text HTTP 200")
+        } catch (err: GeminiApiException.ServerError) {
+            assertEquals(0, err.httpCode)
+            assertTrue(
+                "Expected clear non-stream diagnostic, got: ${err.userMessage}",
+                err.userMessage.contains("non-stream response", ignoreCase = true)
+            )
+        }
+    }
 }

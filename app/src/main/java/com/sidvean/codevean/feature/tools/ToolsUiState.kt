@@ -226,6 +226,7 @@ data class ToolsUiState(
     val customRunnerTokenInput: String = "",
     val hasCustomRunnerToken: Boolean = false,
     val isTestingCustomRunner: Boolean = false,
+    val isCustomRunnerHealthy: Boolean = false,
     val customRunnerHealthMessage: String? = null,
     val isCustomRunnerHealthError: Boolean = false,
 

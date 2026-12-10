@@ -183,10 +183,12 @@ class AppUpdateManager(
     private val installedPackageUpdateTimeMsProvider: (() -> Long)? = null
 ) {
     private val appContext: Context = context.applicationContext
-    private val prefs: SharedPreferences = appContext.getSharedPreferences(
-        PREFS_NAME,
-        Context.MODE_PRIVATE
-    )
+    private val prefs: SharedPreferences by lazy {
+        appContext.getSharedPreferences(
+            PREFS_NAME,
+            Context.MODE_PRIVATE
+        )
+    }
     private val json = Json {
         ignoreUnknownKeys = true
         isLenient = true
@@ -209,11 +211,13 @@ class AppUpdateManager(
             val currentState = _uiState.value
             if (currentState is UpdateUiState.Downloading) return
 
-            reconcilePendingInstallMarker()
-
-            val now = clockMs()
-            val lastChecked = prefs.getLong(KEY_LAST_CHECKED_MS, 0L)
-            if (!force && lastChecked > 0L && (now - lastChecked) in 0L until CHECK_THROTTLE_MS) {
+            val shouldSkipThrottledCheck = withContext(Dispatchers.IO) {
+                reconcilePendingInstallMarker()
+                val now = clockMs()
+                val lastChecked = prefs.getLong(KEY_LAST_CHECKED_MS, 0L)
+                !force && lastChecked > 0L && (now - lastChecked) in 0L until CHECK_THROTTLE_MS
+            }
+            if (shouldSkipThrottledCheck) {
                 return
             }
 
@@ -229,8 +233,11 @@ class AppUpdateManager(
 
             result.fold(
                 onSuccess = { remoteInfo ->
-                    prefs.edit().putLong(KEY_LAST_CHECKED_MS, clockMs()).apply()
-                    if (remoteInfo != null && isRemoteUpdateNewer(remoteInfo)) {
+                    val isNewer = withContext(Dispatchers.IO) {
+                        prefs.edit().putLong(KEY_LAST_CHECKED_MS, clockMs()).apply()
+                        remoteInfo != null && isRemoteUpdateNewer(remoteInfo)
+                    }
+                    if (remoteInfo != null && isNewer) {
                         val effectiveInfo = if (remoteInfo.remoteVersionCode <= currentVersionCode) {
                             remoteInfo.copy(remoteVersionCode = currentVersionCode + 1)
                         } else {

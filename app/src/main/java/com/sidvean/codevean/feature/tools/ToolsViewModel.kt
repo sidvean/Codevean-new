@@ -541,11 +541,14 @@ class ToolsViewModel(
         apiKeyRefreshJob?.cancel()
         apiKeyRefreshJob = viewModelScope.launch {
             val provider = _uiState.value.selectedAiProvider
-            val hasOverrideToken = secretVault.hasSecret(SecretVault.KEY_GITHUB_MODELS_TOKEN)
-            val hasGitHubOAuth = secretVault.hasSecret(SecretVault.KEY_GITHUB_OAUTH_TOKEN)
-            val configured = AiProvider.entries
-                .filter { hasProviderCredential(it) }
-                .toSet()
+            val (hasOverrideToken, hasGitHubOAuth, configured) = withContext(Dispatchers.IO) {
+                val overrideToken = secretVault.hasSecret(SecretVault.KEY_GITHUB_MODELS_TOKEN)
+                val oauthToken = secretVault.hasSecret(SecretVault.KEY_GITHUB_OAUTH_TOKEN)
+                val configuredSet = AiProvider.entries
+                    .filter { hasProviderCredential(it) }
+                    .toSet()
+                Triple(overrideToken, oauthToken, configuredSet)
+            }
             val hasKey = provider in configured
             val maskedDisplay = if (hasKey) {
                 val raw = if (provider == AiProvider.GITHUB_MODELS) {
@@ -1100,7 +1103,7 @@ class ToolsViewModel(
 
     fun refreshGitHubTokenState() {
         viewModelScope.launch {
-            val hasToken = secretVault.hasGitHubToken()
+            val hasToken = withContext(Dispatchers.IO) { secretVault.hasGitHubToken() }
             val masked = if (hasToken) {
                 val raw = secretVault.getGitHubToken()?.trim().orEmpty()
                 val prefix = when {
@@ -3602,11 +3605,17 @@ class ToolsViewModel(
     }
 
     fun refreshRuntimeCapabilities() {
-        _uiState.update {
-            it.copy(
-                isTermuxInstalled = executionRuntimeManager.isTermuxInstalled(),
-                hasTermuxPermission = executionRuntimeManager.hasTermuxRunCommandPermission()
-            )
+        viewModelScope.launch {
+            val (termuxInstalled, termuxPerm) = withContext(Dispatchers.IO) {
+                executionRuntimeManager.isTermuxInstalled() to
+                    executionRuntimeManager.hasTermuxRunCommandPermission()
+            }
+            _uiState.update {
+                it.copy(
+                    isTermuxInstalled = termuxInstalled,
+                    hasTermuxPermission = termuxPerm
+                )
+            }
         }
     }
 
@@ -3760,13 +3769,17 @@ class ToolsViewModel(
     }
 
     private fun refreshCustomRunnerTokenState() {
-        _uiState.update { it.copy(hasCustomRunnerToken = secretVault.hasCustomRunnerToken()) }
+        viewModelScope.launch {
+            val hasToken = withContext(Dispatchers.IO) { secretVault.hasCustomRunnerToken() }
+            _uiState.update { it.copy(hasCustomRunnerToken = hasToken) }
+        }
     }
 
     fun onCustomRunnerUrlChanged(url: String) {
         _uiState.update {
             it.copy(
                 customRunnerUrlInput = url,
+                isCustomRunnerHealthy = false,
                 customRunnerHealthMessage = null,
                 isCustomRunnerHealthError = false
             )
@@ -3774,7 +3787,23 @@ class ToolsViewModel(
     }
 
     fun onCustomRunnerTokenChanged(token: String) {
-        _uiState.update { it.copy(customRunnerTokenInput = token) }
+        _uiState.update {
+            it.copy(
+                customRunnerTokenInput = token,
+                isCustomRunnerHealthy = false
+            )
+        }
+    }
+
+    fun resetCustomRunnerDraft() {
+        _uiState.update {
+            it.copy(
+                customRunnerUrlInput = it.settings.customRunnerUrl,
+                customRunnerTokenInput = "",
+                isCustomRunnerHealthError = false,
+                customRunnerHealthMessage = if (it.isCustomRunnerHealthy) it.customRunnerHealthMessage else null
+            )
+        }
     }
 
     fun saveCustomRunnerConfig() {
@@ -3789,6 +3818,7 @@ class ToolsViewModel(
                 onFailure = { err ->
                     _uiState.update {
                         it.copy(
+                            isCustomRunnerHealthy = false,
                             customRunnerHealthMessage = err.message ?: "Invalid Cloud Runner URL.",
                             isCustomRunnerHealthError = true
                         )
@@ -3814,9 +3844,30 @@ class ToolsViewModel(
                     customRunnerUrlInput = normalizedUrl,
                     customRunnerTokenInput = "",
                     hasCustomRunnerToken = hasToken,
+                    isCustomRunnerHealthy = if (normalizedUrl.isEmpty()) false else it.isCustomRunnerHealthy,
                     customRunnerHealthMessage = message,
                     isCustomRunnerHealthError = false,
                     statusMessage = message
+                )
+            }
+        }
+    }
+
+    fun clearCustomRunnerConfig() {
+        customRunnerHealthJob?.cancel()
+        viewModelScope.launch {
+            settingsRepository.setCustomRunnerUrl("")
+            secretVault.clearCustomRunnerToken()
+            _uiState.update {
+                it.copy(
+                    customRunnerUrlInput = "",
+                    customRunnerTokenInput = "",
+                    hasCustomRunnerToken = false,
+                    isTestingCustomRunner = false,
+                    isCustomRunnerHealthy = false,
+                    customRunnerHealthMessage = null,
+                    isCustomRunnerHealthError = false,
+                    statusMessage = "Custom runner cleared."
                 )
             }
         }
@@ -3829,6 +3880,7 @@ class ToolsViewModel(
                 it.copy(
                     customRunnerTokenInput = "",
                     hasCustomRunnerToken = false,
+                    isCustomRunnerHealthy = false,
                     statusMessage = "Cloud runner token cleared."
                 )
             }
@@ -3841,6 +3893,7 @@ class ToolsViewModel(
         if (rawUrl.isEmpty()) {
             _uiState.update {
                 it.copy(
+                    isCustomRunnerHealthy = false,
                     customRunnerHealthMessage = "Enter a Cloud Runner URL first.",
                     isCustomRunnerHealthError = true
                 )
@@ -3867,6 +3920,7 @@ class ToolsViewModel(
                     _uiState.update {
                         it.copy(
                             isTestingCustomRunner = false,
+                            isCustomRunnerHealthy = true,
                             customRunnerHealthMessage = okMessage,
                             isCustomRunnerHealthError = false
                         )
@@ -3876,6 +3930,7 @@ class ToolsViewModel(
                     _uiState.update {
                         it.copy(
                             isTestingCustomRunner = false,
+                            isCustomRunnerHealthy = false,
                             customRunnerHealthMessage = err.message ?: "Cloud runner health check failed.",
                             isCustomRunnerHealthError = true
                         )
@@ -3886,8 +3941,12 @@ class ToolsViewModel(
     }
 
     fun refreshNotificationPermissionState() {
-        val granted = CodeveanMessagingService.hasPostNotificationsPermission(appContext)
-        _uiState.update { it.copy(hasNotificationPermission = granted) }
+        viewModelScope.launch {
+            val granted = withContext(Dispatchers.IO) {
+                CodeveanMessagingService.hasPostNotificationsPermission(appContext)
+            }
+            _uiState.update { it.copy(hasNotificationPermission = granted) }
+        }
     }
 
     fun refreshBackgroundJobs() {

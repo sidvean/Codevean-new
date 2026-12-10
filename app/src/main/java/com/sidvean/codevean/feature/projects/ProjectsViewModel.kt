@@ -74,13 +74,29 @@ class ProjectsViewModel(
             )
         }
     )
+    private val homeGitHubSearchCoordinator = GlobalRepoSearchCoordinator(
+        scope = viewModelScope,
+        searchFn = { query, language, sortApiValue ->
+            gitHubApiClient.searchPublicRepositories(
+                query = query,
+                language = language,
+                sort = sortApiValue,
+                perPage = 20,
+                page = 1,
+                onUnauthorized = { authRepository.reportGitHubAuthExpired() }
+            )
+        }
+    )
 
     init {
         observeProjects()
         observeAuthState()
         observeSecretVaultChanges()
-        if (secretVault.hasGitHubToken()) {
-            refreshGitHubAccountStatus()
+        viewModelScope.launch {
+            val hasToken = withContext(Dispatchers.IO) { secretVault.hasGitHubToken() }
+            if (hasToken) {
+                refreshGitHubAccountStatus()
+            }
         }
     }
 
@@ -228,16 +244,269 @@ class ProjectsViewModel(
     }
 
     fun toggleSearch(active: Boolean) {
-        _uiState.update {
-            it.copy(
-                isSearchActive = active,
-                searchQuery = if (active) it.searchQuery else ""
-            )
+        if (!active) {
+            homeGitHubSearchCoordinator.cancel()
+        }
+        _uiState.update { state ->
+            if (active) {
+                state.copy(isSearchActive = true)
+            } else {
+                state.copy(
+                    isSearchActive = false,
+                    searchQuery = "",
+                    searchScope = ProjectsSearchScope.LOCAL,
+                    isSearchingHomeGitHub = false,
+                    homeGitHubResults = emptyList(),
+                    homeGitHubSearchError = null
+                )
+            }
+        }
+        if (active && secretVault.hasGitHubToken() && _uiState.value.account.authorizedRepos.isEmpty()) {
+            refreshGitHubAccountStatus()
+        }
+    }
+
+    fun onSearchScopeChanged(scope: ProjectsSearchScope) {
+        var shouldSearch = false
+        var queryToRun = ""
+        var langToRun: String? = null
+        var sortToRun = GitHubSearchSort.STARS
+        _uiState.update { state ->
+            if (state.searchScope == scope) return@update state
+            if (scope == ProjectsSearchScope.GITHUB) {
+                val trimmed = state.searchQuery.trim()
+                if (trimmed.length >= 2) {
+                    shouldSearch = true
+                    queryToRun = trimmed
+                    langToRun = state.homeGitHubLanguageFilter
+                    sortToRun = state.homeGitHubSort
+                }
+                state.copy(
+                    searchScope = scope,
+                    homeGitHubSearchError = null
+                )
+            } else {
+                state.copy(
+                    searchScope = scope,
+                    isSearchingHomeGitHub = false
+                )
+            }
+        }
+        if (scope == ProjectsSearchScope.LOCAL) {
+            homeGitHubSearchCoordinator.cancel()
+        } else {
+            if (secretVault.hasGitHubToken() && _uiState.value.account.authorizedRepos.isEmpty()) {
+                refreshGitHubAccountStatus()
+            }
+            if (shouldSearch) {
+                triggerHomeGitHubSearch(
+                    query = queryToRun,
+                    language = langToRun,
+                    sort = sortToRun,
+                    immediate = true
+                )
+            }
         }
     }
 
     fun onSearchQueryChanged(query: String) {
-        _uiState.update { it.copy(searchQuery = query) }
+        val trimmed = query.trim()
+        var shouldSearchGitHub = false
+        var langToRun: String? = null
+        var sortToRun = GitHubSearchSort.STARS
+        var cancelGitHub = false
+        _uiState.update { state ->
+            if (state.searchScope == ProjectsSearchScope.GITHUB) {
+                langToRun = state.homeGitHubLanguageFilter
+                sortToRun = state.homeGitHubSort
+                if (trimmed.length < 2) {
+                    cancelGitHub = true
+                    state.copy(
+                        searchQuery = query,
+                        isSearchingHomeGitHub = false,
+                        homeGitHubResults = emptyList(),
+                        homeGitHubSearchError = null
+                    )
+                } else {
+                    shouldSearchGitHub = true
+                    state.copy(
+                        searchQuery = query,
+                        homeGitHubSearchError = null
+                    )
+                }
+            } else {
+                state.copy(searchQuery = query)
+            }
+        }
+        if (cancelGitHub) {
+            homeGitHubSearchCoordinator.cancel()
+        } else if (shouldSearchGitHub) {
+            triggerHomeGitHubSearch(
+                query = trimmed,
+                language = langToRun,
+                sort = sortToRun,
+                immediate = false
+            )
+        }
+    }
+
+    fun onHomeGitHubLanguageFilterChanged(language: String?) {
+        var queryToRun = ""
+        var sortToRun = GitHubSearchSort.STARS
+        _uiState.update { state ->
+            queryToRun = state.searchQuery.trim()
+            sortToRun = state.homeGitHubSort
+            state.copy(
+                homeGitHubLanguageFilter = language,
+                homeGitHubSearchError = null
+            )
+        }
+        if (_uiState.value.searchScope == ProjectsSearchScope.GITHUB && queryToRun.length >= 2) {
+            triggerHomeGitHubSearch(
+                query = queryToRun,
+                language = language,
+                sort = sortToRun,
+                immediate = true
+            )
+        }
+    }
+
+    fun onHomeGitHubSortChanged(sort: GitHubSearchSort) {
+        var queryToRun = ""
+        var langToRun: String? = null
+        _uiState.update { state ->
+            queryToRun = state.searchQuery.trim()
+            langToRun = state.homeGitHubLanguageFilter
+            state.copy(
+                homeGitHubSort = sort,
+                homeGitHubSearchError = null
+            )
+        }
+        if (_uiState.value.searchScope == ProjectsSearchScope.GITHUB && queryToRun.length >= 2) {
+            triggerHomeGitHubSearch(
+                query = queryToRun,
+                language = langToRun,
+                sort = sort,
+                immediate = true
+            )
+        }
+    }
+
+    fun onRetryHomeGitHubSearch() {
+        val state = _uiState.value
+        val trimmed = state.searchQuery.trim()
+        if (trimmed.length < 2) return
+        triggerHomeGitHubSearch(
+            query = trimmed,
+            language = state.homeGitHubLanguageFilter,
+            sort = state.homeGitHubSort,
+            immediate = true
+        )
+    }
+
+    fun onSelectHomeGitHubRepo(repo: GitHubRepoDto) {
+        val resolvedBranch = repo.defaultBranch.trim().ifEmpty { "main" }
+        val warningMessage = if (repo.size > LARGE_REPO_WARNING_KB) {
+            "Large repository (~${repo.size / 1024} MB) — cloning may take extra time and storage on mobile."
+        } else {
+            null
+        }
+        globalRepoSearchCoordinator.cancel()
+        _uiState.update { state ->
+            state.copy(
+                activeSheet = ProjectsSheetState.CloneGitHubRepo(
+                    repositoryInput = repo.fullName,
+                    selectedBranch = resolvedBranch,
+                    availableBranches = listOf(resolvedBranch, "main", "develop").distinct(),
+                    workspacePath = workspaceFileManager.previewWorkspacePath(repo.name),
+                    validationError = null,
+                    infoMessage = warningMessage,
+                    searchMode = GitHubSearchMode.ALL_GITHUB,
+                    globalQuery = state.searchQuery.trim(),
+                    selectedLanguageFilter = state.homeGitHubLanguageFilter,
+                    selectedSort = state.homeGitHubSort,
+                    globalResults = state.homeGitHubResults
+                )
+            )
+        }
+    }
+
+    fun onQuickCloneHomeGitHubRepo(repo: GitHubRepoDto) {
+        onSelectHomeGitHubRepo(repo)
+        submitCloneRepository()
+    }
+
+    fun onSelectHomeAuthorizedRepo(repo: AuthorizedGitHubRepo) {
+        val resolvedBranch = repo.defaultBranch.trim().ifEmpty { "main" }
+        globalRepoSearchCoordinator.cancel()
+        _uiState.update { state ->
+            state.copy(
+                activeSheet = ProjectsSheetState.CloneGitHubRepo(
+                    repositoryInput = repo.slug,
+                    selectedBranch = resolvedBranch,
+                    availableBranches = repo.branches.ifEmpty { listOf(resolvedBranch, "main") },
+                    workspacePath = workspaceFileManager.previewWorkspacePath(repo.defaultDirectoryName),
+                    validationError = null,
+                    infoMessage = null,
+                    searchMode = GitHubSearchMode.MY_REPOS
+                )
+            )
+        }
+    }
+
+    fun onQuickCloneHomeAuthorizedRepo(repo: AuthorizedGitHubRepo) {
+        onSelectHomeAuthorizedRepo(repo)
+        submitCloneRepository()
+    }
+
+    private fun triggerHomeGitHubSearch(
+        query: String,
+        language: String?,
+        sort: GitHubSearchSort,
+        immediate: Boolean
+    ) {
+        homeGitHubSearchCoordinator.schedule(
+            query = query,
+            language = language,
+            sortApiValue = sort.apiValue,
+            immediate = immediate,
+            onStart = {
+                _uiState.update { state ->
+                    if (!state.isSearchActive || state.searchScope != ProjectsSearchScope.GITHUB) {
+                        return@update state
+                    }
+                    state.copy(
+                        isSearchingHomeGitHub = true,
+                        homeGitHubSearchError = null
+                    )
+                }
+            },
+            onResult = { result ->
+                _uiState.update { state ->
+                    if (!state.isSearchActive || state.searchScope != ProjectsSearchScope.GITHUB) {
+                        return@update state.copy(isSearchingHomeGitHub = false)
+                    }
+                    result.fold(
+                        onSuccess = { repos ->
+                            state.copy(
+                                isSearchingHomeGitHub = false,
+                                homeGitHubResults = repos,
+                                homeGitHubSearchError = null
+                            )
+                        },
+                        onFailure = { err ->
+                            val friendlyMessage = (err as? GitHubApiException)?.userMessage
+                                ?: err.message?.takeIf { it.isNotBlank() }
+                                ?: "Unable to search GitHub right now."
+                            state.copy(
+                                isSearchingHomeGitHub = false,
+                                homeGitHubSearchError = friendlyMessage
+                            )
+                        }
+                    )
+                }
+            }
+        )
     }
 
     fun openWorkspace(projectId: String) {
@@ -973,6 +1242,12 @@ class ProjectsViewModel(
                     }.onSuccess { project ->
                         _uiState.update { state ->
                             state.copy(
+                                isSearchActive = false,
+                                searchQuery = "",
+                                searchScope = ProjectsSearchScope.LOCAL,
+                                isSearchingHomeGitHub = false,
+                                homeGitHubResults = emptyList(),
+                                homeGitHubSearchError = null,
                                 activeWorkspaceId = project.id,
                                 pendingOpenWorkspaceId = project.id,
                                 activeSheet = ProjectsSheetState.None,

@@ -335,14 +335,8 @@ fun GitHubBuildsScreen(
                             Spacer(modifier = Modifier.height(8.dp))
                             Text(
                                 text = stringResource(R.string.github_tab_local_card_title),
-                                style = MaterialTheme.typography.titleLarge,
+                                style = MaterialTheme.typography.headlineSmall,
                                 color = colors.textPrimary
-                            )
-                            Spacer(modifier = Modifier.height(4.dp))
-                            Text(
-                                text = stringResource(R.string.github_tab_local_card_subtitle),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = colors.textMuted
                             )
                             Spacer(modifier = Modifier.height(14.dp))
                             Row(
@@ -503,7 +497,7 @@ fun GitHubBuildsScreen(
                                         stringResource(R.string.tools_github_reconnect_cta)
                                     },
                                     onClick = onReconnectGitHub,
-                                    leadingIcon = CodeveanIcons.GitBranch,
+                                    leadingIcon = CodeveanIcons.GitHubMark,
                                     enabled = !github.isReconnectingAuth,
                                     minHeight = 40.dp,
                                     modifier = Modifier.fillMaxWidth(),
@@ -617,7 +611,7 @@ fun GitHubBuildsScreen(
                                     stringResource(R.string.account_continue_with_github)
                                 },
                                 onClick = onReconnectGitHub,
-                                leadingIcon = CodeveanIcons.GitBranch,
+                                leadingIcon = CodeveanIcons.GitHubMark,
                                 enabled = !github.isReconnectingAuth,
                                 minHeight = 42.dp,
                                 modifier = Modifier.fillMaxWidth(),

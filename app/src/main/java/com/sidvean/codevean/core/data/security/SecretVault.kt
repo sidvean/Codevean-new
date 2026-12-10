@@ -28,10 +28,14 @@ import javax.crypto.spec.GCMParameterSpec
  */
 class SecretVault(context: Context) {
 
-    private val prefs: SharedPreferences = context.applicationContext.getSharedPreferences(
-        PREFS_NAME,
-        Context.MODE_PRIVATE
-    )
+    private val appContext: Context = context.applicationContext
+
+    private val prefs: SharedPreferences by lazy {
+        appContext.getSharedPreferences(
+            PREFS_NAME,
+            Context.MODE_PRIVATE
+        )
+    }
 
     private val _vaultChanges = MutableSharedFlow<String>(extraBufferCapacity = 16)
     val vaultChanges: SharedFlow<String> = _vaultChanges.asSharedFlow()

@@ -31,7 +31,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.outlined.AccountCircle
 import androidx.compose.material.icons.outlined.Badge
-import androidx.compose.material.icons.outlined.Shield
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.AlertDialog
@@ -84,7 +83,6 @@ import com.sidvean.codevean.core.designsystem.LocalCodeveanColors
 import com.sidvean.codevean.core.designsystem.PrimaryPillButton
 import com.sidvean.codevean.core.designsystem.RedDotIndicator
 import com.sidvean.codevean.core.designsystem.RobotoMonoFontFamily
-import com.sidvean.codevean.core.designsystem.SecondaryPillButton
 import com.sidvean.codevean.core.designsystem.codeveanQuickSpring
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -229,7 +227,7 @@ internal fun RemoteAvatarImage(
 /**
  * Screen 16 — Account & connections modal bottom sheet.
  * Full-width Carbon surface without bottom navigation.
- * Supports Offline-first default, Sign in with GitHub, Sign in with Google,
+ * Supports Local-first / Offline default, Sign in with GitHub,
  * independent GitHub PAT/OAuth connection health & scopes, Git commit identity,
  * actionable BYOK API keys, and safe sign-out confirmation.
  */
@@ -314,22 +312,13 @@ fun AccountConnectionsSheet(
                 }
             }
 
-            Spacer(modifier = Modifier.height(6.dp))
-
-            Text(
-                text = stringResource(R.string.account_sheet_subtitle),
-                style = MaterialTheme.typography.bodyMedium,
-                color = colors.textMuted
-            )
-
-            Spacer(modifier = Modifier.height(18.dp))
+            Spacer(modifier = Modifier.height(14.dp))
 
             // Primary Auth State Section (Offline vs Signed In)
             if (signedInMode == null) {
                 OfflineAuthBlock(
                     isBusy = accountState.isAuthBusy,
-                    onContinueWithGitHub = onContinueWithGitHub,
-                    onContinueWithGoogle = onContinueWithGoogle
+                    onContinueWithGitHub = onContinueWithGitHub
                 )
             } else {
                 SignedInProfileRow(
@@ -478,9 +467,9 @@ fun AccountConnectionsSheet(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Icon(
-                    imageVector = Icons.Outlined.Shield,
+                    imageVector = CodeveanIcons.CoreSparkle,
                     contentDescription = null,
-                    tint = colors.textMuted,
+                    tint = colors.redDot,
                     modifier = Modifier.size(20.dp)
                 )
                 Spacer(modifier = Modifier.width(14.dp))
@@ -495,14 +484,6 @@ fun AccountConnectionsSheet(
                         text = accountState.byokProviderSummary,
                         style = MaterialTheme.typography.bodySmall,
                         color = if (accountState.hasStoredApiKey) colors.textPrimary else colors.textMuted,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Spacer(modifier = Modifier.height(1.dp))
-                    Text(
-                        text = stringResource(R.string.account_byok_subtitle),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = colors.textMuted,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
@@ -539,21 +520,12 @@ fun AccountConnectionsSheet(
                     modifier = Modifier.size(20.dp)
                 )
                 Spacer(modifier = Modifier.width(14.dp))
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = stringResource(R.string.account_app_settings),
-                        style = MaterialTheme.typography.titleMedium,
-                        color = colors.textPrimary
-                    )
-                    Spacer(modifier = Modifier.height(2.dp))
-                    Text(
-                        text = stringResource(R.string.account_app_settings_subtitle),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = colors.textMuted,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
+                Text(
+                    text = stringResource(R.string.account_app_settings),
+                    style = MaterialTheme.typography.titleMedium,
+                    color = colors.textPrimary,
+                    modifier = Modifier.weight(1f)
+                )
                 Spacer(modifier = Modifier.width(8.dp))
                 Icon(
                     imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
@@ -712,41 +684,9 @@ fun AccountConnectionsSheet(
 @Composable
 private fun OfflineAuthBlock(
     isBusy: Boolean,
-    onContinueWithGitHub: () -> Unit,
-    onContinueWithGoogle: () -> Unit
+    onContinueWithGitHub: () -> Unit
 ) {
-    val colors = LocalCodeveanColors.current
     Column(modifier = Modifier.fillMaxWidth()) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
-        ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = stringResource(R.string.account_continue_offline),
-                    style = MaterialTheme.typography.titleMedium,
-                    color = colors.textPrimary
-                )
-                Spacer(modifier = Modifier.height(3.dp))
-                Text(
-                    text = stringResource(R.string.account_not_signed_in),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = colors.textMuted
-                )
-            }
-            if (isBusy) {
-                CircularProgressIndicator(
-                    color = colors.textPrimary,
-                    trackColor = colors.surfaceElevated,
-                    strokeWidth = 2.dp,
-                    modifier = Modifier.size(20.dp)
-                )
-            }
-        }
-
-        Spacer(modifier = Modifier.height(14.dp))
-
         // Crisp white primary pill CTA: Continue with GitHub
         PrimaryPillButton(
             text = if (isBusy) {
@@ -755,24 +695,11 @@ private fun OfflineAuthBlock(
                 stringResource(R.string.account_continue_with_github)
             },
             onClick = onContinueWithGitHub,
-            leadingIcon = CodeveanIcons.GitBranch,
+            leadingIcon = CodeveanIcons.GitHubMark,
             enabled = !isBusy,
             minHeight = 46.dp,
             modifier = Modifier.fillMaxWidth(),
             testTag = "account_continue_github_button"
-        )
-
-        Spacer(modifier = Modifier.height(10.dp))
-
-        // Charcoal hairline secondary pill: Continue with Google
-        SecondaryPillButton(
-            text = stringResource(R.string.account_continue_with_google),
-            onClick = onContinueWithGoogle,
-            leadingIcon = Icons.Outlined.AccountCircle,
-            enabled = !isBusy,
-            minHeight = 46.dp,
-            modifier = Modifier.fillMaxWidth(),
-            testTag = "account_continue_google_button"
         )
     }
 }
@@ -941,17 +868,19 @@ private fun GitHubConnectionPanel(
                         )
                     }
                 }
-                Spacer(modifier = Modifier.height(3.dp))
-                Text(
-                    text = when {
-                        isExpired -> stringResource(R.string.account_github_expired_subtitle)
-                        isOffline -> stringResource(R.string.account_github_offline_subtitle)
-                        accountState.isGitHubConnected -> stringResource(R.string.account_github_ready_subtitle)
-                        else -> stringResource(R.string.account_github_not_linked_subtitle)
-                    },
-                    style = MaterialTheme.typography.bodySmall,
-                    color = colors.textMuted
-                )
+                val statusSubtitle = when {
+                    isExpired -> stringResource(R.string.account_github_expired_subtitle)
+                    isOffline -> stringResource(R.string.account_github_offline_subtitle)
+                    else -> null
+                }
+                if (statusSubtitle != null) {
+                    Spacer(modifier = Modifier.height(3.dp))
+                    Text(
+                        text = statusSubtitle,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.textMuted
+                    )
+                }
             }
             if (accountState.isGitHubConnected && !isExpired) {
                 Spacer(modifier = Modifier.width(10.dp))
@@ -994,7 +923,7 @@ private fun GitHubConnectionPanel(
                         else -> onContinueWithGitHub()
                     }
                 },
-                leadingIcon = CodeveanIcons.GitBranch,
+                leadingIcon = CodeveanIcons.GitHubMark,
                 enabled = !accountState.isAuthBusy,
                 minHeight = 44.dp,
                 modifier = Modifier.fillMaxWidth(),
@@ -1010,7 +939,7 @@ private fun GitHubConnectionPanel(
                     stringResource(R.string.account_connect_github_account)
                 },
                 onClick = onLinkGitHubAccount,
-                leadingIcon = CodeveanIcons.GitBranch,
+                leadingIcon = CodeveanIcons.GitHubMark,
                 enabled = !accountState.isAuthBusy,
                 minHeight = 44.dp,
                 modifier = Modifier.fillMaxWidth(),

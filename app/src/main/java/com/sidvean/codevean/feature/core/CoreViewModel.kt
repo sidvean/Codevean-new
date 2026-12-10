@@ -305,9 +305,11 @@ class CoreViewModel(
     fun refreshLocalApiKeyStatus(fetchModelsIfKeyPresent: Boolean = false) {
         viewModelScope.launch {
             val provider = _uiState.value.selectedProvider
-            val configured = AiProvider.entries
-                .filter { hasProviderCredential(it) }
-                .toSet()
+            val configured = withContext(Dispatchers.IO) {
+                AiProvider.entries
+                    .filter { hasProviderCredential(it) }
+                    .toSet()
+            }
             val hasKey = provider in configured
             val suffix = if (hasKey) {
                 if (provider == AiProvider.GITHUB_MODELS) {

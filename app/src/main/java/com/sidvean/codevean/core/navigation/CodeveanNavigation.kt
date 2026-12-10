@@ -169,18 +169,14 @@ fun CodeveanAppShell(
     onConsumePendingWorkflowRunId: () -> Unit = {}
 ) {
     val navController = rememberNavController()
-    val projectsViewModel: ProjectsViewModel = viewModel(
-        factory = appContainer.provideProjectsViewModelFactory()
-    )
-    val weaveViewModel: WeaveViewModel = viewModel(
-        factory = appContainer.provideWeaveViewModelFactory()
-    )
-    val coreViewModel: CoreViewModel = viewModel(
-        factory = appContainer.provideCoreViewModelFactory()
-    )
-    val toolsViewModel: ToolsViewModel = viewModel(
-        factory = appContainer.provideToolsViewModelFactory()
-    )
+    val projectsFactory = remember(appContainer) { appContainer.provideProjectsViewModelFactory() }
+    val weaveFactory = remember(appContainer) { appContainer.provideWeaveViewModelFactory() }
+    val coreFactory = remember(appContainer) { appContainer.provideCoreViewModelFactory() }
+    val toolsFactory = remember(appContainer) { appContainer.provideToolsViewModelFactory() }
+    val projectsViewModel: ProjectsViewModel = viewModel(factory = projectsFactory)
+    val weaveViewModel: WeaveViewModel = viewModel(factory = weaveFactory)
+    val coreViewModel: CoreViewModel = viewModel(factory = coreFactory)
+    val toolsViewModel: ToolsViewModel = viewModel(factory = toolsFactory)
     val projectsUiState by projectsViewModel.uiState.collectAsStateWithLifecycle()
     val weaveUiState by weaveViewModel.uiState.collectAsStateWithLifecycle()
     val coreUiState by coreViewModel.uiState.collectAsStateWithLifecycle()
@@ -192,8 +188,9 @@ fun CodeveanAppShell(
     val colors = LocalCodeveanColors.current
     val shellContext = androidx.compose.ui.platform.LocalContext.current
 
-    // Trigger silent background OTA update check once when the app opens (30-minute throttle)
+    // Trigger silent background OTA update check after the initial frame settles (30-minute throttle)
     LaunchedEffect(appUpdateManager) {
+        kotlinx.coroutines.delay(1_200L)
         appUpdateManager.checkForUpdate(force = false)
     }
 
@@ -591,6 +588,14 @@ private fun CodeveanNavHost(
                 onRetryLoad = projectsViewModel::observeProjects,
                 onToggleSearch = projectsViewModel::toggleSearch,
                 onSearchQueryChanged = projectsViewModel::onSearchQueryChanged,
+                onSearchScopeChanged = projectsViewModel::onSearchScopeChanged,
+                onHomeGitHubLanguageFilterChanged = projectsViewModel::onHomeGitHubLanguageFilterChanged,
+                onHomeGitHubSortChanged = projectsViewModel::onHomeGitHubSortChanged,
+                onRetryHomeGitHubSearch = projectsViewModel::onRetryHomeGitHubSearch,
+                onSelectHomeAuthorizedRepo = projectsViewModel::onSelectHomeAuthorizedRepo,
+                onQuickCloneHomeAuthorizedRepo = projectsViewModel::onQuickCloneHomeAuthorizedRepo,
+                onSelectHomeGitHubRepo = projectsViewModel::onSelectHomeGitHubRepo,
+                onQuickCloneHomeGitHubRepo = projectsViewModel::onQuickCloneHomeGitHubRepo,
                 onWorkspaceClick = { project ->
                     onOpenWorkspace(project.id, WorkspaceTab.CODE)
                 },
@@ -1100,6 +1105,8 @@ private fun CodeveanNavHost(
                 onCustomRunnerUrlChanged = toolsViewModel::onCustomRunnerUrlChanged,
                 onCustomRunnerTokenChanged = toolsViewModel::onCustomRunnerTokenChanged,
                 onSaveCustomRunner = toolsViewModel::saveCustomRunnerConfig,
+                onClearCustomRunner = toolsViewModel::clearCustomRunnerConfig,
+                onResetCustomRunnerDraft = toolsViewModel::resetCustomRunnerDraft,
                 onClearCustomRunnerToken = toolsViewModel::clearCustomRunnerToken,
                 onTestCustomRunnerHealth = toolsViewModel::testCustomRunnerHealth,
                 updateUiState = updateUiState,

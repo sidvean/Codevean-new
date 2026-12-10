@@ -1,10 +1,15 @@
 package com.sidvean.codevean.core.data.remote
 
 import com.sidvean.codevean.core.data.security.SecretVault
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.awaitClose
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
@@ -127,23 +132,17 @@ class MultiProviderAiClient private constructor(
         requestPayload: GeminiGenerateRequest,
         customBaseUrl: String?,
         enableThinking: Boolean
-    ): Flow<GeminiStreamEvent> = callbackFlow {
+    ): Flow<GeminiStreamEvent> = flow {
         val apiKey = resolveBearerToken(provider)
         if (apiKey.isEmpty() && provider != AiProvider.CUSTOM_OPENAI) {
-            close(GeminiApiException.MissingProviderApiKey(provider.displayName))
-            return@callbackFlow
+            throw GeminiApiException.MissingProviderApiKey(provider.displayName)
         }
 
         val baseUrl = resolveBaseUrl(provider, customBaseUrl)
-            ?: run {
-                close(
-                    GeminiApiException.ServerError(
-                        httpCode = 0,
-                        detail = "Invalid base URL. Use an https:// endpoint (cleartext http:// is only allowed for localhost, 127.0.0.1, or 10.0.2.2)."
-                    )
-                )
-                return@callbackFlow
-            }
+            ?: throw GeminiApiException.ServerError(
+                httpCode = 0,
+                detail = "Invalid base URL. Use an https:// endpoint (cleartext http:// is only allowed for localhost, 127.0.0.1, or 10.0.2.2)."
+            )
 
         val normalizedModel = modelId.trim().ifEmpty { provider.defaultModelId }
         val payloadJson = buildOpenAiChatPayload(
@@ -155,7 +154,7 @@ class MultiProviderAiClient private constructor(
 
         val requestBuilder = Request.Builder()
             .url("$baseUrl/chat/completions")
-            .header("Accept", "text/event-stream")
+            .header("Accept", "text/event-stream, application/json")
             .header("Content-Type", "application/json")
             .post(payloadJson.toString().toRequestBody(JSON_MEDIA_TYPE))
 
@@ -178,26 +177,27 @@ class MultiProviderAiClient private constructor(
         var emittedReasoningDetails = false
         var completedSent = false
         var receivedAnyEvent = false
+        var sawDone = false
         var lastFinishReason: String? = null
 
-        fun flushReasoningDetailsOnce() {
+        suspend fun flushReasoningDetailsOnce() {
             if (emittedReasoningDetails || reasoningDetailsAccumulator.isEmpty()) return
             emittedReasoningDetails = true
-            trySend(
+            emit(
                 GeminiStreamEvent.ReasoningDetailsReceived(
                     reasoningDetailsAccumulator.toList()
                 )
             )
         }
 
-        fun flushToolCallsOnce() {
+        suspend fun flushToolCallsOnce() {
             if (emittedToolCalls || pendingToolCalls.isEmpty()) return
             emittedToolCalls = true
             pendingToolCalls.entries.sortedBy { it.key }.forEach { (idx, acc) ->
                 val fnName = acc.name.trim()
                 if (fnName.isNotEmpty()) {
                     val parsedArgs = parseToolArgsJsonObject(acc.argumentsBuffer.toString())
-                    trySend(
+                    emit(
                         GeminiStreamEvent.FunctionCallReceived(
                             GeminiFunctionCall(
                                 name = fnName,
@@ -212,191 +212,346 @@ class MultiProviderAiClient private constructor(
             }
         }
 
-        fun emitCompletedOnce() {
+        suspend fun emitCompletedOnce() {
             if (!completedSent) {
                 completedSent = true
-                trySend(GeminiStreamEvent.Completed(lastFinishReason))
+                emit(GeminiStreamEvent.Completed(lastFinishReason))
             }
         }
 
-        val eventSource = EventSources.createFactory(okHttpClient).newEventSource(
-            requestBuilder.build(),
-            object : EventSourceListener() {
-                override fun onEvent(
-                    eventSource: EventSource,
-                    id: String?,
-                    type: String?,
-                    data: String
-                ) {
-                    val payload = data.trim()
-                    if (payload.isEmpty()) return
-                    receivedAnyEvent = true
-                    if (payload == "[DONE]") {
-                        flushReasoningDetailsOnce()
-                        flushToolCallsOnce()
-                        return
-                    }
+        suspend fun processOpenAiJsonObject(root: JsonObject) {
+            // Parse embedded SSE/JSON error payloads (top-level error or choices[0].error)
+            parseEmbeddedSseError(provider, root)?.let { embeddedError ->
+                throw embeddedError
+            }
 
-                    val root = runCatching { json.parseToJsonElement(payload).jsonObject }
-                        .getOrNull() ?: return
-
-                    // Parse embedded SSE error JSON payloads (top-level error or choices[0].error)
-                    parseEmbeddedSseError(provider, root)?.let { embeddedError ->
-                        close(embeddedError)
-                        eventSource.cancel()
-                        return
-                    }
-
-                    // Extract usage if present
-                    root["usage"]?.let { usageElem ->
-                        runCatching { usageElem.jsonObject }.getOrNull()?.let { u ->
-                            val prompt = (u["prompt_tokens"] as? JsonPrimitive)?.intOrNull ?: 0
-                            val completion = (u["completion_tokens"] as? JsonPrimitive)?.intOrNull ?: 0
-                            val total = (u["total_tokens"] as? JsonPrimitive)?.intOrNull
-                                ?: (prompt + completion)
-                            if (total > 0) {
-                                trySend(
-                                    GeminiStreamEvent.UsageUpdated(
-                                        promptTokens = prompt,
-                                        candidatesTokens = completion,
-                                        totalTokens = total
-                                    )
-                                )
-                            }
-                        }
-                    }
-
-                    val choices = root["choices"]?.let { runCatching { it.jsonArray }.getOrNull() }
-                        ?: return
-                    for (choiceElem in choices) {
-                        val choice = runCatching { choiceElem.jsonObject }.getOrNull() ?: continue
-                        val finish = (choice["finish_reason"] as? JsonPrimitive)?.contentOrNull
-                        if (!finish.isNullOrBlank()) {
-                            lastFinishReason = finish
-                        }
-
-                        val delta = choice["delta"]?.let { runCatching { it.jsonObject }.getOrNull() }
-                            ?: choice["message"]?.let { runCatching { it.jsonObject }.getOrNull() }
-                            ?: continue
-
-                        // Capture provider-specific reasoning_details (OpenRouter Gemini/Claude/o-series)
-                        delta["reasoning_details"]
-                            ?.let { runCatching { it.jsonArray }.getOrNull() }
-                            ?.let { rdArray ->
-                                appendReasoningDetails(reasoningDetailsAccumulator, rdArray)
-                            }
-
-                        if (enableThinking) {
-                            val reasoningDelta = (delta["reasoning_content"] as? JsonPrimitive)?.contentOrNull
-                                ?: (delta["reasoning"] as? JsonPrimitive)?.contentOrNull
-                            if (!reasoningDelta.isNullOrEmpty()) {
-                                trySend(GeminiStreamEvent.ThoughtChunk(reasoningDelta))
-                            }
-                        }
-
-                        val textDelta = (delta["content"] as? JsonPrimitive)?.contentOrNull
-                        if (!textDelta.isNullOrEmpty()) {
-                            trySend(GeminiStreamEvent.TextChunk(textDelta))
-                        }
-
-                        val toolCalls = delta["tool_calls"]
-                            ?.let { runCatching { it.jsonArray }.getOrNull() }
-                        if (toolCalls != null) {
-                            for (tcElem in toolCalls) {
-                                val tc = runCatching { tcElem.jsonObject }.getOrNull() ?: continue
-                                val explicitIndex = (tc["index"] as? JsonPrimitive)?.intOrNull
-                                val incomingId = (tc["id"] as? JsonPrimitive)?.contentOrNull
-                                    ?.takeIf { it.isNotBlank() }
-                                val index = when {
-                                    explicitIndex != null -> explicitIndex
-                                    incomingId != null -> {
-                                        pendingToolCalls.entries.firstOrNull { it.value.id == incomingId }?.key
-                                            ?: ((pendingToolCalls.keys.maxOrNull() ?: -1) + 1)
-                                    }
-                                    pendingToolCalls.isNotEmpty() -> lastToolCallIndex
-                                    else -> 0
-                                }
-                                lastToolCallIndex = index
-                                val acc = pendingToolCalls.getOrPut(index) { MutableOpenAiToolCall() }
-                                if (incomingId != null) {
-                                    acc.id = incomingId
-                                }
-                                val fn = tc["function"]?.let { runCatching { it.jsonObject }.getOrNull() }
-                                (fn?.get("name") as? JsonPrimitive)?.contentOrNull
-                                    ?.takeIf { it.isNotBlank() }
-                                    ?.let { acc.name += it }
-                                (fn?.get("arguments") as? JsonPrimitive)?.contentOrNull
-                                    ?.let { acc.argumentsBuffer.append(it) }
-                                val incomingSig = (tc["thought_signature"] as? JsonPrimitive)?.contentOrNull
-                                    ?.takeIf { it.isNotBlank() }
-                                    ?: (fn?.get("thought_signature") as? JsonPrimitive)?.contentOrNull
-                                        ?.takeIf { it.isNotBlank() }
-                                if (incomingSig != null) {
-                                    acc.thoughtSignature = incomingSig
-                                }
-                                tc["extra_content"]
-                                    ?.let { runCatching { it.jsonObject }.getOrNull() }
-                                    ?.let { acc.extraContent = it }
-                            }
-                        }
-                    }
-                }
-
-                override fun onClosed(eventSource: EventSource) {
-                    flushReasoningDetailsOnce()
-                    flushToolCallsOnce()
-                    emitCompletedOnce()
-                    close()
-                }
-
-                override fun onFailure(
-                    eventSource: EventSource,
-                    t: Throwable?,
-                    response: Response?
-                ) {
-                    if (response != null) {
-                        val code = response.code
-                        val rawError = runCatching { response.body?.string().orEmpty() }.getOrDefault("")
-                        response.close()
-                        val embedded = runCatching {
-                            json.parseToJsonElement(rawError).jsonObject
-                        }.getOrNull()?.let { parsedRoot ->
-                            parseEmbeddedSseError(provider, parsedRoot)
-                        }
-                        if (embedded != null) {
-                            close(embedded)
-                        } else {
-                            close(mapProviderHttpError(provider, code, rawError))
-                        }
-                    } else if (t is IOException) {
-                        close(
-                            GeminiApiException.NetworkUnavailable(
-                                sanitizeErrorReason(t.message ?: "connection interrupted")
-                            )
-                        )
-                    } else if (t != null) {
-                        close(
-                            GeminiApiException.NetworkUnavailable(
-                                sanitizeErrorReason(t.message ?: "request cancelled")
-                            )
-                        )
-                    } else if (receivedAnyEvent) {
-                        flushReasoningDetailsOnce()
-                        flushToolCallsOnce()
-                        emitCompletedOnce()
-                        close()
-                    } else {
-                        close(
-                            GeminiApiException.NetworkUnavailable(
-                                "Stream terminated without response."
+            // Extract usage if present
+            root["usage"]?.let { usageElem ->
+                runCatching { usageElem.jsonObject }.getOrNull()?.let { u ->
+                    val prompt = (u["prompt_tokens"] as? JsonPrimitive)?.intOrNull ?: 0
+                    val completion = (u["completion_tokens"] as? JsonPrimitive)?.intOrNull ?: 0
+                    val total = (u["total_tokens"] as? JsonPrimitive)?.intOrNull
+                        ?: (prompt + completion)
+                    if (total > 0) {
+                        receivedAnyEvent = true
+                        emit(
+                            GeminiStreamEvent.UsageUpdated(
+                                promptTokens = prompt,
+                                candidatesTokens = completion,
+                                totalTokens = total
                             )
                         )
                     }
                 }
             }
-        )
 
-        awaitClose { eventSource.cancel() }
+            val choices = root["choices"]?.let { runCatching { it.jsonArray }.getOrNull() }
+                ?: return
+            receivedAnyEvent = true
+            for (choiceElem in choices) {
+                val choice = runCatching { choiceElem.jsonObject }.getOrNull() ?: continue
+                val finish = (choice["finish_reason"] as? JsonPrimitive)?.contentOrNull
+                if (!finish.isNullOrBlank()) {
+                    lastFinishReason = finish
+                }
+
+                val delta = choice["delta"]?.let { runCatching { it.jsonObject }.getOrNull() }
+                    ?: choice["message"]?.let { runCatching { it.jsonObject }.getOrNull() }
+                    ?: continue
+
+                // Capture provider-specific reasoning_details (OpenRouter Gemini/Claude/o-series)
+                delta["reasoning_details"]
+                    ?.let { runCatching { it.jsonArray }.getOrNull() }
+                    ?.let { rdArray ->
+                        appendReasoningDetails(reasoningDetailsAccumulator, rdArray)
+                    }
+
+                if (enableThinking) {
+                    val reasoningDelta = (delta["reasoning_content"] as? JsonPrimitive)?.contentOrNull
+                        ?: (delta["reasoning"] as? JsonPrimitive)?.contentOrNull
+                    if (!reasoningDelta.isNullOrEmpty()) {
+                        emit(GeminiStreamEvent.ThoughtChunk(reasoningDelta))
+                    }
+                }
+
+                when (val contentElem = delta["content"]) {
+                    is JsonPrimitive -> {
+                        val textDelta = contentElem.contentOrNull
+                        if (!textDelta.isNullOrEmpty()) {
+                            emit(GeminiStreamEvent.TextChunk(textDelta))
+                        }
+                    }
+                    is JsonArray -> {
+                        val combined = contentElem.mapNotNull { partElem ->
+                            val partObj = runCatching { partElem.jsonObject }.getOrNull()
+                            (partObj?.get("text") as? JsonPrimitive)?.contentOrNull
+                        }.joinToString("")
+                        if (combined.isNotEmpty()) {
+                            emit(GeminiStreamEvent.TextChunk(combined))
+                        }
+                    }
+                    else -> Unit
+                }
+
+                val toolCalls = delta["tool_calls"]
+                    ?.let { runCatching { it.jsonArray }.getOrNull() }
+                if (toolCalls != null) {
+                    for (tcElem in toolCalls) {
+                        val tc = runCatching { tcElem.jsonObject }.getOrNull() ?: continue
+                        val explicitIndex = (tc["index"] as? JsonPrimitive)?.intOrNull
+                        val incomingId = (tc["id"] as? JsonPrimitive)?.contentOrNull
+                            ?.takeIf { it.isNotBlank() }
+                        val index = when {
+                            explicitIndex != null -> explicitIndex
+                            incomingId != null -> {
+                                pendingToolCalls.entries.firstOrNull { it.value.id == incomingId }?.key
+                                    ?: ((pendingToolCalls.keys.maxOrNull() ?: -1) + 1)
+                            }
+                            pendingToolCalls.isNotEmpty() -> lastToolCallIndex
+                            else -> 0
+                        }
+                        lastToolCallIndex = index
+                        val acc = pendingToolCalls.getOrPut(index) { MutableOpenAiToolCall() }
+                        if (incomingId != null) {
+                            acc.id = incomingId
+                        }
+                        val fn = tc["function"]?.let { runCatching { it.jsonObject }.getOrNull() }
+                        (fn?.get("name") as? JsonPrimitive)?.contentOrNull
+                            ?.takeIf { it.isNotBlank() }
+                            ?.let { acc.name += it }
+                        (fn?.get("arguments") as? JsonPrimitive)?.contentOrNull
+                            ?.let { acc.argumentsBuffer.append(it) }
+                        val incomingSig = (tc["thought_signature"] as? JsonPrimitive)?.contentOrNull
+                            ?.takeIf { it.isNotBlank() }
+                            ?: (fn?.get("thought_signature") as? JsonPrimitive)?.contentOrNull
+                                ?.takeIf { it.isNotBlank() }
+                        if (incomingSig != null) {
+                            acc.thoughtSignature = incomingSig
+                        }
+                        tc["extra_content"]
+                            ?.let { runCatching { it.jsonObject }.getOrNull() }
+                            ?.let { acc.extraContent = it }
+                    }
+                }
+            }
+        }
+
+        suspend fun dispatchSseData(rawPayload: String): Boolean {
+            val payload = rawPayload.trim()
+            if (payload.isEmpty()) return false
+            if (payload == "[DONE]") {
+                sawDone = true
+                receivedAnyEvent = true
+                flushReasoningDetailsOnce()
+                flushToolCallsOnce()
+                return true
+            }
+            val root = runCatching { json.parseToJsonElement(payload).jsonObject }
+                .getOrNull() ?: return false
+            processOpenAiJsonObject(root)
+            return false
+        }
+
+        suspend fun parseBufferedSseText(rawText: String) {
+            val dataBuffer = StringBuilder()
+            for (rawLine in rawText.lineSequence()) {
+                val line = rawLine.trimEnd('\r')
+                when {
+                    line.isEmpty() -> {
+                        if (dataBuffer.isNotEmpty()) {
+                            val done = dispatchSseData(dataBuffer.toString())
+                            dataBuffer.setLength(0)
+                            if (done) return
+                        }
+                    }
+                    line.startsWith(":") -> Unit
+                    line.startsWith("data:") -> {
+                        val value = line.substring(5).removePrefix(" ")
+                        if (dataBuffer.isNotEmpty()) {
+                            val existing = dataBuffer.toString().trim()
+                            if (existing == "[DONE]" || (existing.startsWith("{") && existing.endsWith("}"))) {
+                                val done = dispatchSseData(existing)
+                                dataBuffer.setLength(0)
+                                if (done) return
+                            } else {
+                                dataBuffer.append('\n')
+                            }
+                        }
+                        dataBuffer.append(value)
+                    }
+                }
+            }
+            if (dataBuffer.isNotEmpty()) {
+                dispatchSseData(dataBuffer.toString())
+            }
+        }
+
+        val call = okHttpClient.newCall(requestBuilder.build())
+        val cancelHandle = currentCoroutineContext()[Job]?.invokeOnCompletion {
+            call.cancel()
+        }
+
+        try {
+            call.execute().use { response ->
+                val body = response.body
+                if (!response.isSuccessful) {
+                    val code = response.code
+                    val rawError = runCatching { body?.string().orEmpty() }.getOrDefault("")
+                    val embedded = runCatching {
+                        json.parseToJsonElement(rawError).jsonObject
+                    }.getOrNull()?.let { parsedRoot ->
+                        parseEmbeddedSseError(provider, parsedRoot)
+                    }
+                    throw embedded ?: mapProviderHttpError(provider, code, rawError)
+                }
+
+                if (body == null) {
+                    throw GeminiApiException.ServerError(
+                        httpCode = 0,
+                        detail = "${provider.displayName} returned an empty response body."
+                    )
+                }
+
+                val contentType = body.contentType()
+                val isExplicitJson = contentType?.subtype?.contains("json", ignoreCase = true) == true
+
+                if (isExplicitJson) {
+                    val rawBody = body.string().trimStart('\uFEFF').trim()
+                    if (rawBody.isEmpty()) {
+                        throw GeminiApiException.ServerError(
+                            httpCode = 0,
+                            detail = "${provider.displayName} returned an empty JSON response."
+                        )
+                    }
+                    if (rawBody.startsWith("data:") || rawBody.startsWith("event:") || rawBody.startsWith(":")) {
+                        parseBufferedSseText(rawBody)
+                    } else {
+                        val root = runCatching { json.parseToJsonElement(rawBody).jsonObject }
+                            .getOrNull()
+                            ?: throw GeminiApiException.ServerError(
+                                httpCode = 0,
+                                detail = "${provider.displayName} returned an invalid JSON payload: ${sanitizeErrorReason(rawBody)}"
+                            )
+                        processOpenAiJsonObject(root)
+                    }
+                    flushReasoningDetailsOnce()
+                    flushToolCallsOnce()
+                    emitCompletedOnce()
+                } else {
+                    val source = body.source()
+                    val dataBuffer = StringBuilder()
+                    val fallbackBodyBuffer = StringBuilder()
+                    var isFirstLine = true
+                    var sawSseFrame = false
+                    var bufferingFallbackJson = false
+
+                    while (true) {
+                        currentCoroutineContext().ensureActive()
+                        val rawLine = source.readUtf8Line() ?: break
+                        val line = if (isFirstLine) {
+                            isFirstLine = false
+                            rawLine.removePrefix("\uFEFF")
+                        } else {
+                            rawLine
+                        }
+
+                        if (bufferingFallbackJson) {
+                            if (fallbackBodyBuffer.length < 512_000) {
+                                fallbackBodyBuffer.append(line).append('\n')
+                            }
+                            continue
+                        }
+
+                        when {
+                            line.isEmpty() -> {
+                                if (dataBuffer.isNotEmpty()) {
+                                    val done = dispatchSseData(dataBuffer.toString())
+                                    dataBuffer.setLength(0)
+                                    if (done) break
+                                }
+                            }
+                            line.startsWith(":") -> {
+                                sawSseFrame = true
+                            }
+                            line.startsWith("data:") -> {
+                                sawSseFrame = true
+                                val value = line.substring(5).removePrefix(" ")
+                                if (dataBuffer.isNotEmpty()) {
+                                    val existing = dataBuffer.toString().trim()
+                                    if (existing == "[DONE]" || (existing.startsWith("{") && existing.endsWith("}"))) {
+                                        val done = dispatchSseData(existing)
+                                        dataBuffer.setLength(0)
+                                        if (done) break
+                                    } else {
+                                        dataBuffer.append('\n')
+                                    }
+                                }
+                                dataBuffer.append(value)
+                            }
+                            line.startsWith("event:") || line.startsWith("id:") || line.startsWith("retry:") -> {
+                                sawSseFrame = true
+                            }
+                            !sawSseFrame && line.trimStart().startsWith("{") -> {
+                                // Some OpenAI-compatible gateways return raw JSON without application/json Content-Type
+                                bufferingFallbackJson = true
+                                fallbackBodyBuffer.append(line).append('\n')
+                            }
+                            !sawSseFrame && fallbackBodyBuffer.length < 4_096 -> {
+                                fallbackBodyBuffer.append(line).append('\n')
+                            }
+                        }
+                    }
+
+                    if (!sawDone && dataBuffer.isNotEmpty()) {
+                        dispatchSseData(dataBuffer.toString())
+                    }
+
+                    if (!receivedAnyEvent && fallbackBodyBuffer.isNotEmpty()) {
+                        val fallbackText = fallbackBodyBuffer.toString().trim()
+                        val parsedFallback = runCatching {
+                            json.parseToJsonElement(fallbackText).jsonObject
+                        }.getOrNull()
+                        if (parsedFallback != null) {
+                            processOpenAiJsonObject(parsedFallback)
+                        } else {
+                            val ctLabel = contentType?.toString() ?: "unknown content-type"
+                            throw GeminiApiException.ServerError(
+                                httpCode = 0,
+                                detail = "${provider.displayName} returned a non-stream response ($ctLabel): ${sanitizeErrorReason(fallbackText)}"
+                            )
+                        }
+                    }
+
+                    if (!receivedAnyEvent && !sawDone) {
+                        throw GeminiApiException.NetworkUnavailable(
+                            "Stream terminated without response."
+                        )
+                    }
+
+                    flushReasoningDetailsOnce()
+                    flushToolCallsOnce()
+                    emitCompletedOnce()
+                }
+            }
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (apiErr: GeminiApiException) {
+            throw apiErr
+        } catch (ioe: IOException) {
+            currentCoroutineContext().ensureActive()
+            if (sawDone || lastFinishReason != null || receivedAnyEvent) {
+                flushReasoningDetailsOnce()
+                flushToolCallsOnce()
+                emitCompletedOnce()
+            } else {
+                throw GeminiApiException.NetworkUnavailable(
+                    sanitizeErrorReason(ioe.message ?: "connection interrupted")
+                )
+            }
+        } finally {
+            cancelHandle?.dispose()
+            call.cancel()
+        }
     }.flowOn(Dispatchers.IO)
 
     private suspend fun fetchOpenAiCompatibleModels(
@@ -781,27 +936,31 @@ class MultiProviderAiClient private constructor(
                     t: Throwable?,
                     response: Response?
                 ) {
-                    if (response != null) {
+                    if (response != null && !response.isSuccessful) {
                         val code = response.code
                         val rawError = runCatching { response.body?.string().orEmpty() }.getOrDefault("")
                         response.close()
                         close(mapProviderHttpError(AiProvider.ANTHROPIC, code, rawError))
+                    } else if (receivedAnyEvent) {
+                        response?.close()
+                        emitCompletedOnce()
+                        close()
                     } else if (t is IOException) {
+                        response?.close()
                         close(
                             GeminiApiException.NetworkUnavailable(
                                 sanitizeErrorReason(t.message ?: "connection interrupted")
                             )
                         )
                     } else if (t != null) {
+                        response?.close()
                         close(
                             GeminiApiException.NetworkUnavailable(
                                 sanitizeErrorReason(t.message ?: "request cancelled")
                             )
                         )
-                    } else if (receivedAnyEvent) {
-                        emitCompletedOnce()
-                        close()
                     } else {
+                        response?.close()
                         close(
                             GeminiApiException.NetworkUnavailable(
                                 "Stream terminated without response."
@@ -1100,7 +1259,7 @@ class MultiProviderAiClient private constructor(
                 requestPayload.generationConfig?.temperature?.let { put("temperature", it) }
             }
             requestPayload.generationConfig?.maxOutputTokens?.let { maxTokens ->
-                if (provider == AiProvider.OPENAI && isReasoningModel) {
+                if ((provider == AiProvider.OPENAI || provider == AiProvider.GITHUB_MODELS) && isReasoningModel) {
                     put("max_completion_tokens", maxTokens)
                 } else {
                     put("max_tokens", maxTokens)

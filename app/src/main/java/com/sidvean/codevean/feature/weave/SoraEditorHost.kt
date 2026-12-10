@@ -435,7 +435,7 @@ fun SoraEditorHost(
     AndroidView(
         modifier = modifier.fillMaxSize(),
         factory = { context ->
-            val monoTypeface = ResourcesCompat.getFont(context, R.font.roboto_mono)
+            val monoTypeface = ResourcesCompat.getFont(context, R.font.jetbrains_mono)
                 ?: Typeface.MONOSPACE
             CodeveanCodeEditor(context).apply {
                 colorScheme = CodeveanEditorColorScheme(settings.themeMode)

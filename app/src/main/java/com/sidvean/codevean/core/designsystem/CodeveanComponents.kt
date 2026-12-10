@@ -215,7 +215,7 @@ fun CodeveanIndexHeader(
                 Text(
                     text = formattedIndex,
                     style = MaterialTheme.typography.labelSmall.copy(
-                        fontFamily = RobotoMonoFontFamily,
+                        fontFamily = JetBrainsMonoFontFamily,
                         fontWeight = FontWeight.Medium,
                         fontSize = 11.sp,
                         letterSpacing = 1.2.sp
@@ -227,8 +227,7 @@ fun CodeveanIndexHeader(
                     text = if (isDisplay) title else title.uppercase(),
                     style = if (isDisplay) {
                         MaterialTheme.typography.headlineLarge.copy(
-                            fontSize = 28.sp,
-                            letterSpacing = (-0.5).sp
+                            fontSize = 28.sp
                         )
                     } else {
                         MaterialTheme.typography.labelMedium.copy(
@@ -304,7 +303,7 @@ fun CodeveanStatusBadge(
             Text(
                 text = label,
                 style = MaterialTheme.typography.labelSmall.copy(
-                    fontFamily = RobotoMonoFontFamily,
+                    fontFamily = JetBrainsMonoFontFamily,
                     fontWeight = FontWeight.Medium,
                     fontSize = 10.sp,
                     letterSpacing = 0.3.sp
@@ -345,7 +344,7 @@ fun CodeveanStatusBadge(
         Text(
             text = state.glyph,
             style = MaterialTheme.typography.labelSmall.copy(
-                fontFamily = RobotoMonoFontFamily,
+                fontFamily = JetBrainsMonoFontFamily,
                 fontSize = 9.5.sp,
                 letterSpacing = 0.sp
             ),
@@ -355,7 +354,7 @@ fun CodeveanStatusBadge(
         Text(
             text = label.uppercase(),
             style = MaterialTheme.typography.labelSmall.copy(
-                fontFamily = RobotoMonoFontFamily,
+                fontFamily = JetBrainsMonoFontFamily,
                 fontWeight = FontWeight.Medium,
                 fontSize = 10.sp,
                 letterSpacing = 0.5.sp
@@ -428,7 +427,7 @@ fun CodeveanStatusPill(
         Text(
             text = text,
             style = MaterialTheme.typography.labelSmall.copy(
-                fontFamily = RobotoMonoFontFamily,
+                fontFamily = JetBrainsMonoFontFamily,
                 fontSize = 10.sp,
                 letterSpacing = 0.5.sp
             ),
@@ -439,7 +438,7 @@ fun CodeveanStatusPill(
 }
 
 /**
- * Minimal Carbon input container with uppercase Roboto Mono field label and optional trailing icon.
+ * Minimal Carbon input container with uppercase JetBrains Mono field label and optional trailing icon.
  */
 @Composable
 fun CodeveanFieldCard(
@@ -459,7 +458,7 @@ fun CodeveanFieldCard(
     val shape = RoundedCornerShape(8.dp)
     val valueStyle = if (monospaceValue) {
         TextStyle(
-            fontFamily = RobotoMonoFontFamily,
+            fontFamily = JetBrainsMonoFontFamily,
             fontWeight = FontWeight.Normal,
             fontSize = 13.5.sp,
             lineHeight = 20.sp,

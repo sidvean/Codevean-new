@@ -157,7 +157,7 @@ class WeaveCompletionAdapter : EditorCompletionAdapter() {
 
     private fun resolveMonoTypeface(ctx: Context): Typeface {
         cachedMonoTypeface?.let { return it }
-        val loaded = ResourcesCompat.getFont(ctx, R.font.roboto_mono) ?: Typeface.MONOSPACE
+        val loaded = ResourcesCompat.getFont(ctx, R.font.jetbrains_mono) ?: Typeface.MONOSPACE
         cachedMonoTypeface = loaded
         return loaded
     }

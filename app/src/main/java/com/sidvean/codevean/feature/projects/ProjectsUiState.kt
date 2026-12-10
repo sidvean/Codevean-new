@@ -139,6 +139,11 @@ enum class GitHubSearchMode {
     ALL_GITHUB
 }
 
+enum class ProjectsSearchScope {
+    LOCAL,
+    GITHUB
+}
+
 enum class GitHubSearchSort(val apiValue: String, val label: String) {
     STARS(apiValue = "stars", label = "★ Stars"),
     UPDATED(apiValue = "updated", label = "Updated"),
@@ -199,6 +204,12 @@ data class ProjectsUiState(
     val loadState: ProjectsLoadState = ProjectsLoadState.Loading,
     val searchQuery: String = "",
     val isSearchActive: Boolean = false,
+    val searchScope: ProjectsSearchScope = ProjectsSearchScope.LOCAL,
+    val homeGitHubLanguageFilter: String? = null,
+    val homeGitHubSort: GitHubSearchSort = GitHubSearchSort.STARS,
+    val isSearchingHomeGitHub: Boolean = false,
+    val homeGitHubResults: List<GitHubRepoDto> = emptyList(),
+    val homeGitHubSearchError: String? = null,
     val activeWorkspaceId: String? = null,
     val account: AccountConnectionsState = AccountConnectionsState(),
     val activeSheet: ProjectsSheetState = ProjectsSheetState.None,
@@ -226,6 +237,14 @@ data class ProjectsUiState(
                     project.branch.contains(query, ignoreCase = true) ||
                     (project.remoteSlug?.contains(query, ignoreCase = true) == true)
             }
+        }
+
+    val filteredAuthorizedReposForHomeSearch: List<AuthorizedGitHubRepo>
+        get() {
+            if (!account.isGitHubConnected || account.authorizedRepos.isEmpty()) return emptyList()
+            val query = searchQuery.trim()
+            if (query.isEmpty()) return account.authorizedRepos.take(6)
+            return filterAuthorizedRepos(account.authorizedRepos, query)
         }
 }
 

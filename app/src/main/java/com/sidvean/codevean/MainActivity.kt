@@ -14,6 +14,7 @@ import com.sidvean.codevean.core.data.preferences.CodeveanSettings
 import com.sidvean.codevean.core.designsystem.CodeveanTheme
 import com.sidvean.codevean.core.navigation.CodeveanAppShell
 import com.sidvean.codevean.core.notifications.CodeveanMessagingService
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 
@@ -28,7 +29,9 @@ class MainActivity : ComponentActivity() {
             statusBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
             navigationBarStyle = SystemBarStyle.dark(Color.TRANSPARENT)
         )
-        CodeveanMessagingService.ensureNotificationChannel(this)
+        lifecycleScope.launch(Dispatchers.IO) {
+            CodeveanMessagingService.ensureNotificationChannel(applicationContext)
+        }
         extractBackgroundJobId(intent)
         extractWorkflowRunId(intent)
         val appContainer = (application as CodeveanApplication).appContainer
@@ -59,7 +62,7 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         val appContainer = (application as CodeveanApplication).appContainer
-        lifecycleScope.launch {
+        lifecycleScope.launch(Dispatchers.IO) {
             appContainer.authRepository.consumePendingAuthResult()
         }
     }

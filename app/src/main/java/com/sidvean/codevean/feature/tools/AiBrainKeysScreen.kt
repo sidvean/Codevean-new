@@ -55,11 +55,11 @@ import com.sidvean.codevean.core.data.remote.AiProvider
 import com.sidvean.codevean.core.designsystem.CodeveanFieldCard
 import com.sidvean.codevean.core.designsystem.CodeveanSectionLabel
 import com.sidvean.codevean.core.designsystem.HairlineDivider
+import com.sidvean.codevean.core.designsystem.JetBrainsMonoFontFamily
 import com.sidvean.codevean.core.designsystem.LocalCodeveanColors
 import com.sidvean.codevean.core.designsystem.LocalFloatingDockBottomPadding
 import com.sidvean.codevean.core.designsystem.PrimaryPillButton
 import com.sidvean.codevean.core.designsystem.RedDotIndicator
-import com.sidvean.codevean.core.designsystem.RobotoMonoFontFamily
 import com.sidvean.codevean.core.designsystem.SecondaryPillButton
 import com.sidvean.codevean.feature.core.CoreModelOption
 
@@ -90,8 +90,8 @@ fun AiBrainKeysScreen(
     modifier: Modifier = Modifier
 ) {
     val colors = LocalCodeveanColors.current
-    val workspaceName = uiState.activeProject?.name ?: "Workspace"
     val activeProvider = uiState.selectedAiProvider
+    val activeModelId = uiState.settings.selectedModelId
 
     Box(
         modifier = modifier
@@ -125,7 +125,7 @@ fun AiBrainKeysScreen(
                 Text(
                     text = stringResource(R.string.tools_ai_brain_eyebrow),
                     style = MaterialTheme.typography.labelSmall.copy(
-                        fontFamily = RobotoMonoFontFamily,
+                        fontFamily = JetBrainsMonoFontFamily,
                         fontSize = 11.sp,
                         letterSpacing = 1.2.sp
                     ),
@@ -144,20 +144,24 @@ fun AiBrainKeysScreen(
                     bottom = LocalFloatingDockBottomPadding.current + 16.dp
                 )
             ) {
-                // 38dp title + 18dp subtitle
+                // Editorial Newsreader title + live provider/model metadata
                 item {
                     Text(
                         text = stringResource(R.string.tools_row_ai_brain_title),
-                        style = MaterialTheme.typography.displayLarge.copy(fontSize = 28.sp),
+                        style = MaterialTheme.typography.displayMedium,
                         color = colors.textPrimary
                     )
                     Spacer(modifier = Modifier.height(6.dp))
                     Text(
-                        text = stringResource(R.string.tools_ai_brain_subtitle, workspaceName),
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = colors.textMuted
+                        text = "${activeProvider.displayName} · $activeModelId",
+                        style = MaterialTheme.typography.bodySmall.copy(
+                            fontFamily = JetBrainsMonoFontFamily
+                        ),
+                        color = colors.textMuted,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
-                    Spacer(modifier = Modifier.height(22.dp))
+                    Spacer(modifier = Modifier.height(20.dp))
                 }
 
                 // AI PROVIDER selector (Gemini, OpenRouter, Claude, OpenAI, Custom)
@@ -318,7 +322,7 @@ fun AiBrainKeysScreen(
                                 onValueChange = onModelSearchQueryChanged,
                                 singleLine = true,
                                 textStyle = MaterialTheme.typography.bodyMedium.copy(
-                                    fontFamily = RobotoMonoFontFamily,
+                                    fontFamily = JetBrainsMonoFontFamily,
                                     color = colors.textPrimary
                                 ),
                                 cursorBrush = SolidColor(colors.textPrimary),
@@ -330,7 +334,7 @@ fun AiBrainKeysScreen(
                                         Text(
                                             text = stringResource(R.string.tools_ai_search_models_placeholder),
                                             style = MaterialTheme.typography.bodySmall.copy(
-                                                fontFamily = RobotoMonoFontFamily
+                                                fontFamily = JetBrainsMonoFontFamily
                                             ),
                                             color = colors.textDim
                                         )
@@ -457,7 +461,7 @@ fun AiBrainKeysScreen(
                                 Text(
                                     text = stringResource(R.string.tools_byok_using_connected_github_token),
                                     style = MaterialTheme.typography.labelSmall.copy(
-                                        fontFamily = RobotoMonoFontFamily,
+                                        fontFamily = JetBrainsMonoFontFamily,
                                         fontWeight = FontWeight.SemiBold
                                     ),
                                     color = colors.success
@@ -476,37 +480,43 @@ fun AiBrainKeysScreen(
                                 .border(1.dp, colors.hairline, RoundedCornerShape(8.dp))
                                 .padding(horizontal = 12.dp, vertical = 10.dp)
                         ) {
-                            Text(
-                                text = stringResource(R.string.tools_byok_saved_key_label),
-                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-                                color = colors.textMuted
-                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.tools_byok_saved_key_label),
+                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                                    color = colors.textMuted
+                                )
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.Lock,
+                                        contentDescription = null,
+                                        tint = colors.textSubtle,
+                                        modifier = Modifier.size(12.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text(
+                                        text = "AES-256",
+                                        style = MaterialTheme.typography.labelSmall.copy(
+                                            fontFamily = JetBrainsMonoFontFamily,
+                                            fontSize = 10.sp
+                                        ),
+                                        color = colors.textSubtle
+                                    )
+                                }
+                            }
                             Spacer(modifier = Modifier.height(4.dp))
                             Text(
                                 text = uiState.maskedGeminiKeyDisplay
                                     ?: stringResource(R.string.tools_byok_no_key_placeholder),
                                 style = MaterialTheme.typography.bodyMedium.copy(
-                                    fontFamily = RobotoMonoFontFamily
+                                    fontFamily = JetBrainsMonoFontFamily
                                 ),
                                 color = if (uiState.hasGeminiApiKey) colors.textPrimary else colors.textDim,
                                 modifier = Modifier.testTag("ai_brain_masked_key_text")
-                            )
-                        }
-
-                        Spacer(modifier = Modifier.height(10.dp))
-
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Icon(
-                                imageVector = Icons.Outlined.Lock,
-                                contentDescription = null,
-                                tint = colors.textMuted,
-                                modifier = Modifier.size(14.dp)
-                            )
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text(
-                                text = stringResource(R.string.tools_byok_privacy_note),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = colors.textMuted
                             )
                         }
 
@@ -527,7 +537,7 @@ fun AiBrainKeysScreen(
                                     singleLine = true,
                                     visualTransformation = PasswordVisualTransformation(),
                                     textStyle = MaterialTheme.typography.bodyMedium.copy(
-                                        fontFamily = RobotoMonoFontFamily,
+                                        fontFamily = JetBrainsMonoFontFamily,
                                         color = colors.textPrimary
                                     ),
                                     cursorBrush = SolidColor(colors.textPrimary),
@@ -539,7 +549,7 @@ fun AiBrainKeysScreen(
                                             Text(
                                                 text = activeProvider.keyPlaceholder,
                                                 style = MaterialTheme.typography.bodyMedium.copy(
-                                                    fontFamily = RobotoMonoFontFamily
+                                                    fontFamily = JetBrainsMonoFontFamily
                                                 ),
                                                 color = colors.textDim
                                             )
@@ -739,16 +749,18 @@ private fun ModelRadioRow(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
-            Spacer(modifier = Modifier.height(2.dp))
-            Text(
-                text = model.description.ifBlank { model.id },
-                style = MaterialTheme.typography.bodySmall.copy(
-                    fontFamily = if (model.description.isBlank()) RobotoMonoFontFamily else MaterialTheme.typography.bodySmall.fontFamily
-                ),
-                color = colors.textMuted,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
+            if (!model.id.equals(model.displayName, ignoreCase = true)) {
+                Spacer(modifier = Modifier.height(2.dp))
+                Text(
+                    text = model.id,
+                    style = MaterialTheme.typography.bodySmall.copy(
+                        fontFamily = JetBrainsMonoFontFamily
+                    ),
+                    color = colors.textMuted,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
         }
         Spacer(modifier = Modifier.width(12.dp))
         // Surgical Red Dot radio indicator

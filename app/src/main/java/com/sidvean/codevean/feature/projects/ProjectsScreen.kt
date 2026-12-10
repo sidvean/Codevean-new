@@ -64,6 +64,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -74,10 +75,10 @@ import com.sidvean.codevean.core.designsystem.CodeveanIndexHeader
 import com.sidvean.codevean.core.designsystem.CodeveanStatusBadge
 import com.sidvean.codevean.core.designsystem.CodeveanStatusGlyph
 import com.sidvean.codevean.core.designsystem.HairlineDivider
+import com.sidvean.codevean.core.designsystem.JetBrainsMonoFontFamily
 import com.sidvean.codevean.core.designsystem.LocalCodeveanColors
 import com.sidvean.codevean.core.designsystem.PrimaryPillButton
 import com.sidvean.codevean.core.designsystem.RedDotIndicator
-import com.sidvean.codevean.core.designsystem.RobotoMonoFontFamily
 import com.sidvean.codevean.core.designsystem.SecondaryPillButton
 
 /**
@@ -91,6 +92,14 @@ fun ProjectsScreen(
     onRetryLoad: () -> Unit,
     onToggleSearch: (Boolean) -> Unit,
     onSearchQueryChanged: (String) -> Unit,
+    onSearchScopeChanged: (ProjectsSearchScope) -> Unit = {},
+    onHomeGitHubLanguageFilterChanged: (String?) -> Unit = {},
+    onHomeGitHubSortChanged: (GitHubSearchSort) -> Unit = {},
+    onRetryHomeGitHubSearch: () -> Unit = {},
+    onSelectHomeAuthorizedRepo: (AuthorizedGitHubRepo) -> Unit = {},
+    onQuickCloneHomeAuthorizedRepo: (AuthorizedGitHubRepo) -> Unit = {},
+    onSelectHomeGitHubRepo: (com.sidvean.codevean.core.data.remote.GitHubRepoDto) -> Unit = {},
+    onQuickCloneHomeGitHubRepo: (com.sidvean.codevean.core.data.remote.GitHubRepoDto) -> Unit = {},
     onWorkspaceClick: (WorkspaceProject) -> Unit,
     onOpenWorkspaceInCore: (WorkspaceProject) -> Unit = onWorkspaceClick,
     onExportWorkspaceZip: (WorkspaceProject) -> Unit,
@@ -154,11 +163,20 @@ fun ProjectsScreen(
             ProjectsTopBar(
                 isSearchActive = uiState.isSearchActive,
                 searchQuery = uiState.searchQuery,
+                searchScope = uiState.searchScope,
+                isSearchingGitHub = uiState.isSearchingHomeGitHub,
                 accountState = uiState.account,
                 onToggleSearch = onToggleSearch,
                 onSearchQueryChanged = onSearchQueryChanged,
                 onAccountClick = onOpenAccountSheet
             )
+            if (uiState.isSearchActive) {
+                ProjectsSearchScopeStrip(
+                    selectedScope = uiState.searchScope,
+                    localMatchCount = uiState.filteredWorkspaces.size,
+                    onScopeSelected = onSearchScopeChanged
+                )
+            }
             HairlineDivider()
 
             Box(
@@ -166,7 +184,19 @@ fun ProjectsScreen(
                     .weight(1f)
                     .fillMaxWidth()
             ) {
-                when (val loadState = uiState.loadState) {
+                if (uiState.isSearchActive && uiState.searchScope == ProjectsSearchScope.GITHUB) {
+                    ProjectsHomeGitHubSearchContent(
+                        uiState = uiState,
+                        bottomPadding = navBarBottomPadding,
+                        onLanguageFilterChanged = onHomeGitHubLanguageFilterChanged,
+                        onSortChanged = onHomeGitHubSortChanged,
+                        onRetry = onRetryHomeGitHubSearch,
+                        onSelectAuthorizedRepo = onSelectHomeAuthorizedRepo,
+                        onQuickCloneAuthorizedRepo = onQuickCloneHomeAuthorizedRepo,
+                        onSelectPublicRepo = onSelectHomeGitHubRepo,
+                        onQuickClonePublicRepo = onQuickCloneHomeGitHubRepo
+                    )
+                } else when (val loadState = uiState.loadState) {
                     ProjectsLoadState.Loading -> {
                         ProjectsLoadingView()
                     }
@@ -204,7 +234,6 @@ fun ProjectsScreen(
                                     QuickStartActionCard(
                                         icon = CodeveanIcons.GitBranch,
                                         title = stringResource(R.string.projects_action_clone_github),
-                                        caption = stringResource(R.string.projects_action_clone_caption),
                                         onClick = onOpenCloneSheet,
                                         modifier = Modifier.weight(1f),
                                         testTag = "projects_clone_button"
@@ -212,7 +241,6 @@ fun ProjectsScreen(
                                     QuickStartActionCard(
                                         icon = Icons.Outlined.Archive,
                                         title = stringResource(R.string.projects_action_import_zip),
-                                        caption = stringResource(R.string.projects_action_import_caption),
                                         onClick = onImportWorkspaceZipClick,
                                         modifier = Modifier.weight(1f),
                                         testTag = "projects_import_zip_button"
@@ -262,7 +290,6 @@ fun ProjectsScreen(
                                             QuickStartActionCard(
                                                 icon = Icons.Rounded.Add,
                                                 title = stringResource(R.string.projects_action_new),
-                                                caption = stringResource(R.string.projects_action_new_caption),
                                                 onClick = onOpenCreateSheet,
                                                 emphasizeIcon = true,
                                                 modifier = Modifier.weight(1f),
@@ -271,7 +298,6 @@ fun ProjectsScreen(
                                             QuickStartActionCard(
                                                 icon = CodeveanIcons.GitBranch,
                                                 title = stringResource(R.string.projects_action_clone_github),
-                                                caption = stringResource(R.string.projects_action_clone_caption),
                                                 onClick = onOpenCloneSheet,
                                                 modifier = Modifier.weight(1f),
                                                 testTag = "projects_clone_button"
@@ -301,11 +327,22 @@ fun ProjectsScreen(
 
                             if (workspaces.isEmpty()) {
                                 item(key = "search_empty") {
-                                    ProjectsEmptyView(
-                                        title = stringResource(R.string.projects_search_empty_title),
-                                        subtitle = stringResource(R.string.projects_search_empty_subtitle),
-                                        modifier = Modifier.padding(top = 24.dp)
-                                    )
+                                    Column(
+                                        modifier = Modifier.padding(top = 12.dp),
+                                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                                    ) {
+                                        if (isFiltering) {
+                                            SwitchToGitHubSearchCard(
+                                                query = uiState.searchQuery,
+                                                onClick = { onSearchScopeChanged(ProjectsSearchScope.GITHUB) }
+                                            )
+                                        }
+                                        ProjectsEmptyView(
+                                            title = stringResource(R.string.projects_search_empty_title),
+                                            subtitle = stringResource(R.string.projects_search_empty_subtitle),
+                                            modifier = Modifier.padding(top = 8.dp)
+                                        )
+                                    }
                                 }
                             } else if (isTwoColumnGrid) {
                                 val rows = workspaces.chunked(2)
@@ -351,6 +388,16 @@ fun ProjectsScreen(
                                         onDuplicate = { onDuplicateWorkspace(project) },
                                         onExportZip = { onExportWorkspaceZip(project) },
                                         onDelete = { onRequestDeleteWorkspace(project) }
+                                    )
+                                }
+                            }
+
+                            if (isFiltering && workspaces.isNotEmpty()) {
+                                item(key = "local_search_switch_to_github") {
+                                    SwitchToGitHubSearchCard(
+                                        query = uiState.searchQuery,
+                                        onClick = { onSearchScopeChanged(ProjectsSearchScope.GITHUB) },
+                                        modifier = Modifier.padding(top = 4.dp)
                                     )
                                 }
                             }
@@ -543,6 +590,8 @@ fun ProjectsScreen(
 private fun ProjectsTopBar(
     isSearchActive: Boolean,
     searchQuery: String,
+    searchScope: ProjectsSearchScope,
+    isSearchingGitHub: Boolean,
     accountState: AccountConnectionsState,
     onToggleSearch: (Boolean) -> Unit,
     onSearchQueryChanged: (String) -> Unit,
@@ -588,7 +637,13 @@ private fun ProjectsTopBar(
                         Box {
                             if (searchQuery.isEmpty()) {
                                 Text(
-                                    text = stringResource(R.string.projects_search_placeholder),
+                                    text = stringResource(
+                                        if (searchScope == ProjectsSearchScope.GITHUB) {
+                                            R.string.projects_search_github_placeholder
+                                        } else {
+                                            R.string.projects_search_placeholder
+                                        }
+                                    ),
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = colors.textMuted,
                                     maxLines = 1,
@@ -599,6 +654,15 @@ private fun ProjectsTopBar(
                         }
                     }
                 )
+                if (isSearchingGitHub && searchScope == ProjectsSearchScope.GITHUB) {
+                    CircularProgressIndicator(
+                        modifier = Modifier
+                            .padding(end = 6.dp)
+                            .size(14.dp),
+                        strokeWidth = 2.dp,
+                        color = colors.redDot
+                    )
+                }
                 IconButton(
                     onClick = { onToggleSearch(false) },
                     modifier = Modifier
@@ -622,7 +686,7 @@ private fun ProjectsTopBar(
                 Text(
                     text = stringResource(R.string.projects_brand).uppercase(),
                     style = MaterialTheme.typography.titleLarge.copy(
-                        fontFamily = RobotoMonoFontFamily,
+                        fontFamily = JetBrainsMonoFontFamily,
                         fontWeight = FontWeight.Bold,
                         letterSpacing = 1.6.sp,
                         fontSize = 18.sp
@@ -720,7 +784,7 @@ private fun ContinueCodingHeroCard(
         if (!project.remoteSlug.isNullOrBlank()) {
             "${project.remoteSlug} · ${project.branch}"
         } else {
-            "Local workspace · ${project.branch} · ${project.lastOpenedLabel}"
+            "${project.branch} · ${project.lastOpenedLabel}"
         }
     }
 
@@ -751,7 +815,7 @@ private fun ContinueCodingHeroCard(
                 Text(
                     text = stringResource(R.string.projects_hero_continue_eyebrow),
                     style = MaterialTheme.typography.labelSmall.copy(
-                        fontFamily = RobotoMonoFontFamily,
+                        fontFamily = JetBrainsMonoFontFamily,
                         fontSize = 10.5.sp,
                         letterSpacing = 1.2.sp,
                         fontWeight = FontWeight.SemiBold
@@ -766,9 +830,7 @@ private fun ContinueCodingHeroCard(
 
         Text(
             text = project.name,
-            style = MaterialTheme.typography.headlineSmall.copy(
-                fontWeight = FontWeight.Bold
-            ),
+            style = MaterialTheme.typography.headlineMedium,
             color = colors.textPrimary,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis
@@ -777,7 +839,7 @@ private fun ContinueCodingHeroCard(
         Text(
             text = heroSubtitle,
             style = MaterialTheme.typography.bodySmall.copy(
-                fontFamily = RobotoMonoFontFamily
+                fontFamily = JetBrainsMonoFontFamily
             ),
             color = colors.textMuted,
             maxLines = 1,
@@ -844,7 +906,7 @@ private fun StartProjectHeroCard(
             Text(
                 text = stringResource(R.string.projects_start_hero_eyebrow),
                 style = MaterialTheme.typography.labelSmall.copy(
-                    fontFamily = RobotoMonoFontFamily,
+                    fontFamily = JetBrainsMonoFontFamily,
                     fontSize = 10.5.sp,
                     letterSpacing = 1.2.sp,
                     fontWeight = FontWeight.SemiBold
@@ -857,16 +919,10 @@ private fun StartProjectHeroCard(
 
         Text(
             text = stringResource(R.string.projects_start_hero_title),
-            style = MaterialTheme.typography.headlineSmall.copy(
-                fontWeight = FontWeight.Bold
+            style = MaterialTheme.typography.headlineMedium.copy(
+                fontStyle = FontStyle.Italic
             ),
             color = colors.textPrimary
-        )
-        Spacer(modifier = Modifier.height(6.dp))
-        Text(
-            text = stringResource(R.string.projects_start_hero_subtitle),
-            style = MaterialTheme.typography.bodySmall,
-            color = colors.textMuted
         )
 
         Spacer(modifier = Modifier.height(16.dp))
@@ -928,7 +984,6 @@ private fun StartProjectHeroCard(
 private fun QuickStartActionCard(
     icon: ImageVector,
     title: String,
-    caption: String,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     emphasizeIcon: Boolean = false,
@@ -939,7 +994,7 @@ private fun QuickStartActionCard(
 
     Column(
         modifier = modifier
-            .defaultMinSize(minHeight = 102.dp)
+            .defaultMinSize(minHeight = 82.dp)
             .clip(shape)
             .background(colors.surface)
             .border(1.dp, colors.hairline, shape)
@@ -970,23 +1025,13 @@ private fun QuickStartActionCard(
 
         Spacer(modifier = Modifier.height(10.dp))
 
-        Column {
-            Text(
-                text = title,
-                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
-                color = colors.textPrimary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-            Spacer(modifier = Modifier.height(2.dp))
-            Text(
-                text = caption,
-                style = MaterialTheme.typography.bodySmall,
-                color = colors.textMuted,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-        }
+        Text(
+            text = title,
+            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+            color = colors.textPrimary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
     }
 }
 
@@ -1025,14 +1070,6 @@ private fun ImportZipCompactRow(
                 style = MaterialTheme.typography.labelLarge,
                 color = colors.textPrimary
             )
-            Spacer(modifier = Modifier.width(8.dp))
-            Text(
-                text = "· ${stringResource(R.string.projects_action_import_caption)}",
-                style = MaterialTheme.typography.bodySmall,
-                color = colors.textMuted,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
         }
         Icon(
             imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
@@ -1058,19 +1095,18 @@ private fun WorkspaceCard(
     var menuExpanded by remember { mutableStateOf(false) }
     val shape = RoundedCornerShape(14.dp)
 
-    val metadataText = remember(project) {
-        when (project.source) {
-            ProjectSource.GITHUB -> project.remoteSlug?.takeIf { it.isNotBlank() }
-                ?.let { "$it · ${project.branch}" }
-                ?: "GitHub · ${project.branch}"
-            ProjectSource.LOCAL -> "${project.template.label} · ${project.branch}"
+    val remoteSlugText = remember(project) {
+        if (project.source == ProjectSource.GITHUB) {
+            project.remoteSlug?.takeIf { it.isNotBlank() }
+        } else {
+            null
         }
     }
 
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .defaultMinSize(minHeight = 108.dp)
+            .defaultMinSize(minHeight = 92.dp)
             .clip(shape)
             .background(colors.surface)
             .border(1.dp, colors.hairline, shape)
@@ -1210,19 +1246,21 @@ private fun WorkspaceCard(
             }
         }
 
-        // Metadata row
-        Text(
-            text = metadataText,
-            style = MaterialTheme.typography.bodySmall.copy(
-                fontFamily = RobotoMonoFontFamily
-            ),
-            color = colors.textMuted,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.padding(end = 8.dp)
-        )
-
-        Spacer(modifier = Modifier.height(10.dp))
+        if (remoteSlugText != null) {
+            Text(
+                text = remoteSlugText,
+                style = MaterialTheme.typography.bodySmall.copy(
+                    fontFamily = JetBrainsMonoFontFamily
+                ),
+                color = colors.textMuted,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(end = 8.dp)
+            )
+            Spacer(modifier = Modifier.height(8.dp))
+        } else {
+            Spacer(modifier = Modifier.height(6.dp))
+        }
 
         // Footer row: LOCAL / GITHUB pill + git badge + relative time
         Row(
@@ -1259,7 +1297,7 @@ private fun WorkspaceCard(
                             stringResource(R.string.projects_badge_local)
                         },
                         style = MaterialTheme.typography.labelSmall.copy(
-                            fontFamily = RobotoMonoFontFamily,
+                            fontFamily = JetBrainsMonoFontFamily,
                             fontSize = 10.sp
                         ),
                         color = if (isGitHub) colors.textPrimary else colors.textMuted,
@@ -1279,7 +1317,7 @@ private fun WorkspaceCard(
             Text(
                 text = project.lastOpenedLabel,
                 style = MaterialTheme.typography.labelSmall.copy(
-                    fontFamily = RobotoMonoFontFamily,
+                    fontFamily = JetBrainsMonoFontFamily,
                     fontSize = 10.5.sp
                 ),
                 color = colors.textSubtle,
@@ -1308,7 +1346,7 @@ private fun LanguagePillBadge(template: LanguageTemplate) {
         Text(
             text = shortLabel,
             style = MaterialTheme.typography.labelSmall.copy(
-                fontFamily = RobotoMonoFontFamily,
+                fontFamily = JetBrainsMonoFontFamily,
                 fontSize = 10.5.sp,
                 fontWeight = FontWeight.SemiBold
             ),
@@ -1375,7 +1413,9 @@ private fun ProjectsEmptyView(
         Spacer(modifier = Modifier.height(14.dp))
         Text(
             text = title,
-            style = MaterialTheme.typography.titleMedium,
+            style = MaterialTheme.typography.headlineSmall.copy(
+                fontStyle = FontStyle.Italic
+            ),
             color = colors.textPrimary
         )
         Spacer(modifier = Modifier.height(6.dp))
