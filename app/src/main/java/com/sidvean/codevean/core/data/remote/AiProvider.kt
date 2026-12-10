@@ -25,7 +25,7 @@ enum class AiProvider(
         displayName = "Codevean Cloud (Beta)",
         shortLabel = "Codevean",
         vaultKey = SecretVault.KEY_GITHUB_OAUTH_TOKEN,
-        defaultBaseUrl = "<YOUR_WORKER_URL>/v1",
+        defaultBaseUrl = "https://codevean-ai-proxy.siddhu19019.workers.dev/v1",
         defaultModelId = "auto",
         keyPlaceholder = "",
         keyTitle = "GitHub account",

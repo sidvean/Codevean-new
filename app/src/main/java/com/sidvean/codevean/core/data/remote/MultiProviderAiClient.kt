@@ -154,17 +154,10 @@ class MultiProviderAiClient private constructor(
         }
 
         val baseUrl = resolveBaseUrl(provider, customBaseUrl)
-            ?: if (provider == AiProvider.CODEVEAN_CLOUD && provider.defaultBaseUrl.contains("<YOUR_WORKER_URL>")) {
-                throw GeminiApiException.ServerError(
-                    httpCode = 0,
-                    detail = "Codevean Cloud Beta endpoint is not configured yet. Set your worker URL in AiProvider.kt or switch to a BYOK key."
-                )
-            } else {
-                throw GeminiApiException.ServerError(
-                    httpCode = 0,
-                    detail = "Invalid base URL. Use an https:// endpoint (cleartext http:// is only allowed for localhost, 127.0.0.1, or 10.0.2.2)."
-                )
-            }
+            ?: throw GeminiApiException.ServerError(
+                httpCode = 0,
+                detail = "Invalid base URL. Use an https:// endpoint (cleartext http:// is only allowed for localhost, 127.0.0.1, or 10.0.2.2)."
+            )
 
         val normalizedModel = modelId.trim().ifEmpty { provider.defaultModelId }
         val payloadJson = buildOpenAiChatPayload(

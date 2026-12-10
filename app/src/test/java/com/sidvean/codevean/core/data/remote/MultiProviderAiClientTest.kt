@@ -19,8 +19,6 @@ import org.junit.Test
 
 class MultiProviderAiClientTest {
 
-    private val testWorkerBaseUrl = "https://codevean-beta.example.workers.dev/v1"
-
     private fun sampleRequest(): GeminiGenerateRequest = GeminiGenerateRequest(
         contents = listOf(
             GeminiContent(
@@ -32,7 +30,6 @@ class MultiProviderAiClientTest {
 
     private fun clientWithResponder(
         secrets: Map<String, String>,
-        codeveanCloudBaseUrl: String? = testWorkerBaseUrl,
         onRequest: (Request) -> Response
     ): MultiProviderAiClient {
         val okHttp = OkHttpClient.Builder()
@@ -40,8 +37,7 @@ class MultiProviderAiClientTest {
             .build()
         return MultiProviderAiClient.forTesting(
             secrets = secrets,
-            okHttpClient = okHttp,
-            codeveanCloudBaseUrl = codeveanCloudBaseUrl
+            okHttpClient = okHttp
         )
     }
 
@@ -93,7 +89,10 @@ class MultiProviderAiClientTest {
 
         val request = capturedRequest
         assertNotNull("Expected HTTP request to be issued", request)
-        assertEquals("$testWorkerBaseUrl/chat/completions", request!!.url.toString())
+        assertEquals(
+            "https://codevean-ai-proxy.siddhu19019.workers.dev/v1/chat/completions",
+            request!!.url.toString()
+        )
         assertEquals("Bearer gho_connected_user_1234", request.header("Authorization"))
         assertTrue(
             "Expected streamed text chunk",
