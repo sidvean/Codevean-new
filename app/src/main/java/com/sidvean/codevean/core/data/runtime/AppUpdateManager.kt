@@ -39,6 +39,7 @@ import java.text.SimpleDateFormat
 import java.util.Locale
 import java.util.TimeZone
 import java.util.concurrent.TimeUnit
+import java.util.zip.ZipFile
 import java.util.zip.ZipInputStream
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
@@ -180,7 +181,10 @@ class AppUpdateManager(
     },
     private val tokenProvider: suspend () -> String? = { secretVault.getGitHubToken() },
     private val nightlyBaseUrl: String = "https://nightly.link",
-    private val installedPackageUpdateTimeMsProvider: (() -> Long)? = null
+    private val installedPackageUpdateTimeMsProvider: (() -> Long)? = null,
+    private val apkValidator: (Context, File) -> String? = { ctx, file ->
+        validateApkForInstall(ctx, file)
+    }
 ) {
     private val appContext: Context = context.applicationContext
     private val prefs: SharedPreferences by lazy {
@@ -819,14 +823,7 @@ class AppUpdateManager(
         fun buildRequest(url: String, withAuth: Boolean): Request =
             Request.Builder()
                 .url(url)
-                .header(
-                    "Accept",
-                    if (url.endsWith("/zip", ignoreCase = true)) {
-                        "application/vnd.github+json, application/octet-stream, */*"
-                    } else {
-                        "application/octet-stream, application/vnd.android.package-archive, */*"
-                    }
-                )
+                .header("Accept", resolveApkDownloadAcceptHeader(url = url, isApiAsset = withAuth))
                 .header("User-Agent", USER_AGENT)
                 .apply {
                     if (withAuth && !token.isNullOrBlank()) {
@@ -838,7 +835,11 @@ class AppUpdateManager(
                 .build()
 
         val primaryResponse = downloadClient.awaitResponse(buildRequest(downloadUrl, withAuth = useApiAsset))
-        val activeResponse = if (useApiAsset && info.apkBrowserDownloadUrl.isNotBlank() && primaryResponse.code in setOf(401, 403, 404)) {
+        val primaryContentType = primaryResponse.header("Content-Type")
+        val shouldFallbackToBrowserUrl = useApiAsset &&
+            info.apkBrowserDownloadUrl.isNotBlank() &&
+            (!primaryResponse.isSuccessful || isNonBinaryContentType(primaryContentType))
+        val activeResponse = if (shouldFallbackToBrowserUrl) {
             primaryResponse.close()
             downloadClient.awaitResponse(buildRequest(info.apkBrowserDownloadUrl, withAuth = false))
         } else {
@@ -848,6 +849,12 @@ class AppUpdateManager(
         activeResponse.use { response ->
             if (!response.isSuccessful) {
                 throw IOException("APK download failed (HTTP ${response.code}).")
+            }
+            val activeContentType = response.header("Content-Type")
+            if (isNonBinaryContentType(activeContentType)) {
+                throw IOException(
+                    "Update server returned non-APK content (${activeContentType ?: "unknown"}). Please try again."
+                )
             }
             val body = response.body ?: throw IOException("Empty APK download response.")
             val totalBytes = body.contentLength().takeIf { it > 0L } ?: info.apkSizeBytes.coerceAtLeast(0L)
@@ -908,6 +915,22 @@ class AppUpdateManager(
         } else {
             runCatching { extractedFile.delete() }
             partFile
+        }
+
+        if (!isValidApkArchive(finalSourceFile)) {
+            val badSize = ApkInstaller.formatSize(finalSourceFile.length())
+            runCatching { finalSourceFile.delete() }
+            runCatching { targetFile.delete() }
+            throw IOException(
+                "Downloaded update file is not a valid Android APK ($badSize). Please retry the download."
+            )
+        }
+
+        val validationError = apkValidator(appContext, finalSourceFile)
+        if (!validationError.isNullOrBlank()) {
+            runCatching { finalSourceFile.delete() }
+            runCatching { targetFile.delete() }
+            throw IOException(validationError)
         }
 
         if (targetFile.exists() && !targetFile.delete()) {
@@ -988,6 +1011,61 @@ class AppUpdateManager(
         }
 
         /**
+         * Returns the exact `Accept` header required by GitHub's download endpoints.
+         * GitHub Release API assets (`GET /repos/{owner}/{repo}/releases/assets/{id}`) strictly
+         * require exact `application/octet-stream` — compound Accept headers cause GitHub to
+         * return HTTP 200 JSON asset metadata instead of redirecting to the APK binary.
+         */
+        internal fun resolveApkDownloadAcceptHeader(url: String, isApiAsset: Boolean): String =
+            if (url.endsWith("/zip", ignoreCase = true)) {
+                "application/vnd.github+json"
+            } else if (isApiAsset) {
+                "application/octet-stream"
+            } else {
+                "application/octet-stream"
+            }
+
+        internal fun isNonBinaryContentType(contentType: String?): Boolean {
+            val normalized = contentType?.substringBefore(';')?.trim()?.lowercase(Locale.US)
+                ?: return false
+            return normalized == "application/json" ||
+                normalized == "application/problem+json" ||
+                normalized == "text/html" ||
+                normalized == "text/plain" ||
+                normalized == "application/xml" ||
+                normalized == "text/xml"
+        }
+
+        internal fun isValidApkArchive(apkFile: File): Boolean = runCatching {
+            if (!apkFile.exists() || !apkFile.isFile || apkFile.length() < 32L) return false
+            val magic = ByteArray(4)
+            FileInputStream(apkFile).use { fis ->
+                if (fis.read(magic) < 4) return false
+            }
+            val isPkZip = magic[0] == 0x50.toByte() &&
+                magic[1] == 0x4B.toByte() &&
+                magic[2] == 0x03.toByte() &&
+                magic[3] == 0x04.toByte()
+            if (!isPkZip) return false
+
+            ZipFile(apkFile).use { zip ->
+                zip.getEntry("AndroidManifest.xml") != null
+            }
+        }.getOrDefault(false)
+
+        internal fun validateApkForInstall(context: Context, apkFile: File): String? {
+            if (!isValidApkArchive(apkFile)) {
+                return "Downloaded update file is not a valid Android APK (${ApkInstaller.formatSize(apkFile.length())})."
+            }
+            val meta = ApkInstaller.inspectApkMetadata(context, apkFile)
+                ?: return "Downloaded APK could not be parsed by Android (${ApkInstaller.formatSize(apkFile.length())}). Please retry."
+            if (meta.packageName != context.packageName) {
+                return "Downloaded APK package (${meta.packageName}) does not match ${context.packageName}."
+            }
+            return null
+        }
+
+        /**
          * Inspects [downloadedFile] to determine if it is a GitHub Actions artifact wrapper `.zip`
          * containing an inner `.apk` entry (rather than a direct `.apk` containing `AndroidManifest.xml`).
          * If an inner `.apk` entry is found, extracts it to [destApkFile] and returns `true`.
@@ -1007,53 +1085,43 @@ class AppUpdateManager(
                 magic[3] == 0x04.toByte()
             if (!isPkZip) return false
 
-            var targetEntryName: String? = null
-            ZipInputStream(BufferedInputStream(FileInputStream(downloadedFile))).use { zis ->
-                while (true) {
-                    val entry = zis.nextEntry ?: break
-                    val name = entry.name
-                    if (!entry.isDirectory) {
-                        if (name == "AndroidManifest.xml" || name == "classes.dex") {
-                            // Top-level APK structure — downloadedFile is already an APK
-                            return false
-                        }
-                        if (name.endsWith(".apk", ignoreCase = true) &&
+            ZipFile(downloadedFile).use { zip ->
+                if (zip.getEntry("AndroidManifest.xml") != null || zip.getEntry("classes.dex") != null) {
+                    // Top-level APK structure — downloadedFile is already an APK
+                    return false
+                }
+                val apkEntries = zip.entries().asSequence()
+                    .filter { entry ->
+                        val name = entry.name.replace('\\', '/')
+                        !entry.isDirectory &&
+                            name.endsWith(".apk", ignoreCase = true) &&
                             !name.contains("unsigned", ignoreCase = true) &&
                             !name.contains("androidTest", ignoreCase = true)
-                        ) {
-                            if (targetEntryName == null ||
-                                name.contains("debug", ignoreCase = true) ||
-                                name.contains("arm64-v8a", ignoreCase = true)
-                            ) {
-                                targetEntryName = name
-                            }
-                        }
                     }
-                    zis.closeEntry()
-                }
-            }
+                    .toList()
+                val chosenEntry = apkEntries.firstOrNull {
+                    it.name.contains("debug", ignoreCase = true) &&
+                        it.name.contains("arm64-v8a", ignoreCase = true)
+                } ?: apkEntries.firstOrNull {
+                    it.name.contains("debug", ignoreCase = true)
+                } ?: apkEntries.firstOrNull {
+                    it.name.contains("arm64-v8a", ignoreCase = true)
+                } ?: apkEntries.firstOrNull()
+                    ?: return false
 
-            val chosenEntry = targetEntryName ?: return false
-            ZipInputStream(BufferedInputStream(FileInputStream(downloadedFile))).use { zis ->
-                while (true) {
-                    val entry = zis.nextEntry ?: break
-                    if (!entry.isDirectory && entry.name == chosenEntry) {
-                        FileOutputStream(destApkFile).use { fos ->
-                            val buffer = ByteArray(16 * 1024)
-                            while (true) {
-                                val read = zis.read(buffer)
-                                if (read < 0) break
-                                if (read > 0) fos.write(buffer, 0, read)
-                            }
-                            fos.flush()
+                zip.getInputStream(chosenEntry).use { input ->
+                    FileOutputStream(destApkFile).use { fos ->
+                        val buffer = ByteArray(16 * 1024)
+                        while (true) {
+                            val read = input.read(buffer)
+                            if (read < 0) break
+                            if (read > 0) fos.write(buffer, 0, read)
                         }
-                        zis.closeEntry()
-                        return destApkFile.exists() && destApkFile.length() > 0L
+                        fos.flush()
                     }
-                    zis.closeEntry()
                 }
+                destApkFile.exists() && destApkFile.length() > 0L
             }
-            false
         }.getOrDefault(false)
 
         internal fun inferVersionCodeFromTag(rawTag: String): Int {

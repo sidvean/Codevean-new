@@ -76,6 +76,7 @@ object ApkInstaller {
             val contentUri = fileProviderUri(context, apkFile)
             val installIntent = Intent(Intent.ACTION_VIEW).apply {
                 setDataAndType(contentUri, APK_MIME)
+                clipData = android.content.ClipData.newRawUri(apkFile.name, contentUri)
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }

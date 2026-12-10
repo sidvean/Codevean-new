@@ -111,6 +111,7 @@ fun GitHubBuildsScreen(
     onSyncNow: () -> Unit,
     onTriggerActionsBuild: () -> Unit,
     onDownloadApk: () -> Unit,
+    onDownloadApkForRun: (Long, Int) -> Unit = { _, _ -> },
     onInstallDownloadedApk: (File) -> Unit,
     onOpenCloudShell: () -> Unit,
     onDismissCloudShell: () -> Unit,
@@ -989,15 +990,19 @@ fun GitHubBuildsScreen(
                                 modifier = Modifier.weight(1f),
                                 testTag = "github_run_actions_button"
                             )
+                            val hasPassedWorkflowRun = github.workflowRuns.any {
+                                it.status.equals("completed", ignoreCase = true) &&
+                                    it.conclusion.equals("success", ignoreCase = true)
+                            }
                             PrimaryPillButton(
-                                text = if (github.isDownloadingApk) {
+                                text = if (github.isDownloadingApk && github.downloadingApkRunId == null) {
                                     stringResource(R.string.tools_github_downloading_apk)
                                 } else {
                                     stringResource(R.string.tools_github_download_apk)
                                 },
                                 onClick = onDownloadApk,
                                 leadingIcon = Icons.Rounded.Download,
-                                enabled = !github.isDownloadingApk && build.runId != null && github.hasGitHubToken,
+                                enabled = !github.isDownloadingApk && (build.runId != null || hasPassedWorkflowRun) && github.hasGitHubToken,
                                 minHeight = 42.dp,
                                 modifier = Modifier.weight(1f),
                                 testTag = "github_download_apk_button"
@@ -1141,6 +1146,23 @@ fun GitHubBuildsScreen(
                                             onClick = { onWatchWorkflowRun(runItem.id) },
                                             minHeight = 34.dp,
                                             testTag = "github_run_watch_${runItem.id}"
+                                        )
+                                    } else if (runPassed) {
+                                        Spacer(modifier = Modifier.height(6.dp))
+                                        val isDownloadingThisRun =
+                                            github.isDownloadingApk && github.downloadingApkRunId == runItem.id
+                                        SecondaryPillButton(
+                                            text = if (isDownloadingThisRun) {
+                                                stringResource(R.string.tools_github_downloading_apk)
+                                            } else {
+                                                stringResource(R.string.tools_github_download_run_apk, runItem.runNumber)
+                                            },
+                                            onClick = { onDownloadApkForRun(runItem.id, runItem.runNumber) },
+                                            leadingIcon = Icons.Rounded.Download,
+                                            enabled = !github.isDownloadingApk && github.hasGitHubToken,
+                                            minHeight = 48.dp,
+                                            modifier = Modifier.fillMaxWidth(),
+                                            testTag = "github_run_download_apk_${runItem.id}"
                                         )
                                     }
                                 }

@@ -2501,7 +2501,31 @@ class ToolsViewModel(
         }
     }
 
+    fun onDownloadBuildApkForRun(
+        runId: Long,
+        runNumber: Int,
+        onApkReady: (File) -> Unit = {}
+    ) {
+        downloadBuildApkInternal(
+            explicitRunId = runId,
+            explicitRunNumber = runNumber,
+            onApkReady = onApkReady
+        )
+    }
+
     fun onDownloadBuildApk(onApkReady: (File) -> Unit = {}) {
+        downloadBuildApkInternal(
+            explicitRunId = null,
+            explicitRunNumber = null,
+            onApkReady = onApkReady
+        )
+    }
+
+    private fun downloadBuildApkInternal(
+        explicitRunId: Long?,
+        explicitRunNumber: Int?,
+        onApkReady: (File) -> Unit
+    ) {
         if (_uiState.value.github.isDownloadingApk) return
         val slugParts = parseActiveOwnerRepo()
         if (slugParts == null) {
@@ -2515,12 +2539,12 @@ class ToolsViewModel(
             run.status.equals("completed", ignoreCase = true) &&
                 run.conclusion.equals("success", ignoreCase = true)
         }
-        val runId = if (latestBuild.runId != null && latestBuild.isPassed && !latestBuild.isRunning) {
+        val runId = explicitRunId ?: if (latestBuild.runId != null && latestBuild.isPassed && !latestBuild.isRunning) {
             latestBuild.runId
         } else {
             fallbackSuccessfulRun?.id ?: latestBuild.runId
         }
-        val runNumber = if (runId == fallbackSuccessfulRun?.id && fallbackSuccessfulRun != null) {
+        val runNumber = explicitRunNumber ?: if (runId == fallbackSuccessfulRun?.id && fallbackSuccessfulRun != null) {
             fallbackSuccessfulRun.runNumber
         } else {
             latestBuild.runNumber
@@ -2538,6 +2562,7 @@ class ToolsViewModel(
                 it.copy(
                     github = it.github.copy(
                         isDownloadingApk = true,
+                        downloadingApkRunId = explicitRunId,
                         errorBanner = null,
                         isConflictBanner = false
                     )
@@ -2554,10 +2579,11 @@ class ToolsViewModel(
                         state.copy(
                             github = state.github.copy(
                                 isDownloadingApk = false,
+                                downloadingApkRunId = null,
                                 downloadedApkPath = outcome.apkFile.absolutePath,
                                 downloadedApkMeta = outcome.metadata
                             ),
-                            statusMessage = "Downloaded ${outcome.apkFile.name} (${outcome.metadata?.fileSizeLabel ?: "ready"})."
+                            statusMessage = "Downloaded ${outcome.apkFile.name} from Run #$runNumber (${outcome.metadata?.fileSizeLabel ?: "ready"})."
                         )
                     }
                     onApkReady(outcome.apkFile)
@@ -2568,6 +2594,7 @@ class ToolsViewModel(
                         state.copy(
                             github = state.github.copy(
                                 isDownloadingApk = false,
+                                downloadingApkRunId = null,
                                 errorBanner = outcome.message
                             )
                         )
@@ -2579,6 +2606,7 @@ class ToolsViewModel(
                         state.copy(
                             github = state.github.copy(
                                 isDownloadingApk = false,
+                                downloadingApkRunId = null,
                                 errorBanner = outcome.message
                             )
                         )

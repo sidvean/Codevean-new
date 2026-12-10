@@ -1209,6 +1209,18 @@ private fun GitHubBuildsContent(
                 }
             }
         },
+        onDownloadApkForRun = { runId, runNumber ->
+            toolsViewModel.onDownloadBuildApkForRun(runId, runNumber) { apkFile ->
+                when (val res = ApkInstaller.installDebugApk(context, apkFile)) {
+                    ApkInstallResult.LaunchedInstaller ->
+                        onShowSnackbar("Launched Android Package Installer for ${apkFile.name} (Run #$runNumber).")
+                    ApkInstallResult.PermissionSettingsOpened ->
+                        onShowSnackbar("Enable 'Install unknown apps' for Codevean, then tap Install Debug APK.")
+                    is ApkInstallResult.Error ->
+                        onShowSnackbar(res.message)
+                }
+            }
+        },
         onInstallDownloadedApk = { apkFile ->
             when (val res = ApkInstaller.installDebugApk(context, apkFile)) {
                 ApkInstallResult.LaunchedInstaller ->

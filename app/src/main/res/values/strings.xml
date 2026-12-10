@@ -468,6 +468,7 @@
     <string name="tools_github_actions_live_tag">Connected</string>
     <string name="tools_github_actions_connect_tag">Link repo + PAT</string>
     <string name="tools_github_download_apk">Download APK</string>
+    <string name="tools_github_download_run_apk">Download APK (#%1$d)</string>
     <string name="tools_github_downloading_apk">Downloading…</string>
     <string name="tools_github_run_actions">Run Actions</string>
     <string name="tools_github_triggering_build">Dispatching…</string>
@@ -642,7 +643,7 @@
     <string name="settings_theme_oled_short">OLED</string>
     <string name="settings_installed_version_title">Installed version</string>
     <string name="settings_check_updates_title">Check for updates</string>
-    <string name="settings_check_updates_subtitle">Fetch the latest signed release from GitHub</string>
+    <string name="settings_check_updates_subtitle">Fetch the latest debug build from GitHub</string>
     <string name="settings_updates_checking">Checking for updates…</string>
     <string name="settings_updates_up_to_date">Up to date</string>
     <string name="settings_updates_available">Update available · v%1$s</string>
@@ -655,7 +656,7 @@
     <string name="update_sheet_update_now_cta">Update Now</string>
     <string name="update_sheet_retry_cta">Retry</string>
     <string name="update_sheet_install_now_cta">Install Now</string>
-    <string name="update_sheet_downloading_label">Downloading signed release APK…</string>
+    <string name="update_sheet_downloading_label">Downloading debug update APK…</string>
     <string name="update_sheet_permission_hint">Enable \u2018Install unknown apps\u2019 for Codevean in Settings, then tap Install Now.</string>
-    <string name="update_sheet_ready_hint">Signed APK downloaded and verified in cache. Tap Install Now to upgrade.</string>
+    <string name="update_sheet_ready_hint">Debug APK downloaded and verified in cache. Tap Install Now to upgrade.</string>
 </resources>

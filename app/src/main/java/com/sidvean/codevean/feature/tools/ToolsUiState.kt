@@ -97,6 +97,7 @@ data class GitHubWorkspaceUiState(
     val isPushing: Boolean = false,
     val isTriggeringBuild: Boolean = false,
     val isDownloadingApk: Boolean = false,
+    val downloadingApkRunId: Long? = null,
     val downloadedApkPath: String? = null,
     val downloadedApkMeta: ApkMetadata? = null,
     val errorBanner: String? = null,

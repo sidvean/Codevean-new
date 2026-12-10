@@ -39,7 +39,7 @@ class AppUpdateManagerTest {
         context.getSharedPreferences("codevean_app_updates", Context.MODE_PRIVATE).edit().clear().commit()
         val vault = SecretVault(context)
         val releaseHits = AtomicInteger(0)
-        val fakeApkPayload = ByteArray(160 * 1024) { idx -> (idx % 251).toByte() }
+        val fakeApkPayload = buildSyntheticApkBytes(160 * 1024)
 
         val server = ServerSocket(0, 50, InetAddress.getByName("127.0.0.1"))
         val port = server.localPort
@@ -150,7 +150,8 @@ class AppUpdateManagerTest {
                     } else {
                         ApkInstallResult.LaunchedInstaller
                     }
-                }
+                },
+                apkValidator = { _, _ -> null }
             )
 
             // 1. Silent check discovers newer release
@@ -215,7 +216,7 @@ class AppUpdateManagerTest {
         context.getSharedPreferences("codevean_app_updates", Context.MODE_PRIVATE).edit().clear().commit()
         val vault = SecretVault(context)
 
-        val innerApkBytes = ByteArray(48 * 1024) { idx -> ((idx * 7) % 251).toByte() }
+        val innerApkBytes = buildSyntheticApkBytes(48 * 1024)
         val artifactZipBytes = java.io.ByteArrayOutputStream().use { baos ->
             java.util.zip.ZipOutputStream(baos).use { zos ->
                 zos.putNextEntry(java.util.zip.ZipEntry("update.json"))
@@ -336,7 +337,8 @@ class AppUpdateManagerTest {
                 },
                 tokenProvider = { "ghp_WorkflowArtifactUpdateToken123456" },
                 nightlyBaseUrl = baseUrl,
-                installedPackageUpdateTimeMsProvider = { simulatedInstallTimeMs.get() }
+                installedPackageUpdateTimeMsProvider = { simulatedInstallTimeMs.get() },
+                apkValidator = { _, _ -> null }
             )
 
             manager.checkForUpdate(force = true)
@@ -371,5 +373,19 @@ class AppUpdateManagerTest {
             serverThread.join(1000)
         }
     }
+
+    private fun buildSyntheticApkBytes(payloadSize: Int): ByteArray =
+        java.io.ByteArrayOutputStream().use { baos ->
+            java.util.zip.ZipOutputStream(baos).use { zos ->
+                zos.putNextEntry(java.util.zip.ZipEntry("AndroidManifest.xml"))
+                zos.write("manifest".toByteArray(StandardCharsets.UTF_8))
+                zos.closeEntry()
+
+                zos.putNextEntry(java.util.zip.ZipEntry("classes.dex"))
+                zos.write(ByteArray(payloadSize) { idx -> (idx % 251).toByte() })
+                zos.closeEntry()
+            }
+            baos.toByteArray()
+        }
 }
 
