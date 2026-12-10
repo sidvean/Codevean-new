@@ -513,6 +513,14 @@ class MultiProviderAiClient private constructor(
                         }.getOrNull()
                         if (parsedFallback != null) {
                             processOpenAiJsonObject(parsedFallback)
+                        } else if (
+                            provider == AiProvider.GITHUB_MODELS &&
+                            fallbackText.equals("OK", ignoreCase = true)
+                        ) {
+                            throw GeminiApiException.ServerError(
+                                httpCode = 0,
+                                detail = GITHUB_MODELS_RETIRED_MESSAGE
+                            )
                         } else {
                             val ctLabel = contentType?.toString() ?: "unknown content-type"
                             throw GeminiApiException.ServerError(
@@ -595,6 +603,15 @@ class MultiProviderAiClient private constructor(
                 if (!response.isSuccessful) {
                     return@withContext Result.failure(
                         mapProviderHttpError(provider, response.code, rawBody)
+                    )
+                }
+
+                if (provider == AiProvider.GITHUB_MODELS && rawBody.trim().equals("OK", ignoreCase = true)) {
+                    return@withContext Result.failure(
+                        GeminiApiException.ServerError(
+                            httpCode = 0,
+                            detail = GITHUB_MODELS_RETIRED_MESSAGE
+                        )
                     )
                 }
 
@@ -1899,6 +1916,8 @@ class MultiProviderAiClient private constructor(
         private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
         private const val ANTHROPIC_VERSION = "2023-06-01"
         private const val GITHUB_API_VERSION = "2022-11-28"
+        private const val GITHUB_MODELS_RETIRED_MESSAGE =
+            "GitHub Models (models.github.ai) was retired by GitHub on July 30, 2026 and now only returns 'OK'. Switch to Gemini, OpenRouter, Claude, OpenAI, or a Custom endpoint in AI Brain."
         private const val OPENROUTER_REFERER = "https://codevean.app"
         private const val OPENROUTER_TITLE = "Codevean"
 

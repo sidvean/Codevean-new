@@ -107,18 +107,11 @@ fun LearnModeScreen(
             }
         }
 
-        Text(
-            text = stringResource(R.string.core_learn_subtitle),
-            style = MaterialTheme.typography.bodyMedium,
-            color = colors.textMuted,
-            modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)
-        )
-
-        // 60dp Learn mode red-dot toggle row (Screen 09)
+        // 56dp Learn mode red-dot toggle row (Screen 09)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .defaultMinSize(minHeight = 60.dp)
+                .defaultMinSize(minHeight = 56.dp)
                 .clickable(role = Role.Switch) { onTogglePause(!learnState.isPauseEnabled) }
                 .padding(horizontal = 16.dp, vertical = 10.dp)
                 .testTag("learn_mode_pause_toggle"),
@@ -131,18 +124,12 @@ fun LearnModeScreen(
                 modifier = Modifier.size(18.dp)
             )
             Spacer(modifier = Modifier.width(14.dp))
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = stringResource(R.string.core_learn_title),
-                    style = MaterialTheme.typography.titleMedium,
-                    color = colors.textPrimary
-                )
-                Text(
-                    text = stringResource(R.string.core_learn_pause_subtitle),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = colors.textMuted
-                )
-            }
+            Text(
+                text = stringResource(R.string.core_learn_title),
+                style = MaterialTheme.typography.titleMedium,
+                color = colors.textPrimary,
+                modifier = Modifier.weight(1f)
+            )
             CarbonRedDotSwitch(checked = learnState.isPauseEnabled)
         }
 

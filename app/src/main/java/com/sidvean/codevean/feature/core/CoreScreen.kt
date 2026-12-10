@@ -1832,13 +1832,7 @@ fun CheckpointsBottomSheet(
                 }
             }
 
-            Text(
-                text = stringResource(R.string.core_checkpoints_subtitle),
-                style = MaterialTheme.typography.bodySmall,
-                color = colors.textMuted
-            )
-
-            Spacer(modifier = Modifier.height(14.dp))
+            Spacer(modifier = Modifier.height(12.dp))
 
             if (checkpoints.isEmpty()) {
                 Box(

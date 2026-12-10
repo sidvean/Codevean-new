@@ -123,12 +123,6 @@ fun ModelPermissionsSheet(
                 style = MaterialTheme.typography.headlineLarge.copy(fontSize = 28.sp),
                 color = colors.textPrimary
             )
-            Spacer(modifier = Modifier.height(6.dp))
-            Text(
-                text = stringResource(R.string.core_model_sheet_subtitle, uiState.workspaceName),
-                style = MaterialTheme.typography.bodyMedium,
-                color = colors.textMuted
-            )
 
             Spacer(modifier = Modifier.height(14.dp))
             CodeveanSectionLabel(text = stringResource(R.string.core_provider_section_label))
@@ -440,12 +434,6 @@ fun ModelPermissionsSheet(
                         style = MaterialTheme.typography.titleMedium,
                         color = colors.textPrimary
                     )
-                    Spacer(modifier = Modifier.height(2.dp))
-                    Text(
-                        text = stringResource(R.string.core_show_thinking_subtitle),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = colors.textMuted
-                    )
                 }
                 Switch(
                     checked = uiState.showThinking,
@@ -483,7 +471,7 @@ fun ModelPermissionsSheet(
 @Composable
 private fun CarbonRedDotRadioRow(
     title: String,
-    subtitle: String,
+    subtitle: String? = null,
     selected: Boolean,
     onClick: () -> Unit,
     testTag: String
@@ -492,7 +480,7 @@ private fun CarbonRedDotRadioRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .defaultMinSize(minHeight = 60.dp)
+            .defaultMinSize(minHeight = 56.dp)
             .clickable(role = Role.RadioButton, onClick = onClick)
             .padding(vertical = 10.dp)
             .testTag(testTag),
@@ -522,12 +510,14 @@ private fun CarbonRedDotRadioRow(
                 style = MaterialTheme.typography.titleMedium,
                 color = colors.textPrimary
             )
-            Spacer(modifier = Modifier.height(2.dp))
-            Text(
-                text = subtitle,
-                style = MaterialTheme.typography.bodySmall,
-                color = colors.textMuted
-            )
+            if (!subtitle.isNullOrBlank()) {
+                Spacer(modifier = Modifier.height(2.dp))
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.textMuted
+                )
+            }
         }
     }
 }

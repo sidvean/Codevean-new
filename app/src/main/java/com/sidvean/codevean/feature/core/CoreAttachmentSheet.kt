@@ -589,14 +589,8 @@ fun CoreAttachmentSheet(
                     ),
                     color = colors.textPrimary
                 )
-                Spacer(modifier = Modifier.height(4.dp))
-                Text(
-                    text = "Attach photos, files, camera captures, or a GitHub repo.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = colors.textMuted
-                )
 
-                Spacer(modifier = Modifier.height(16.dp))
+                Spacer(modifier = Modifier.height(14.dp))
 
                 // 2x2 Action Grid: Camera | Photos / Files | GitHub Repo
                 Row(
@@ -606,7 +600,6 @@ fun CoreAttachmentSheet(
                     AttachmentSourceTile(
                         icon = Icons.Outlined.PhotoCamera,
                         title = "Camera",
-                        subtitle = "Take a photo",
                         onClick = {
                             onDismiss()
                             onPickCamera()
@@ -617,7 +610,6 @@ fun CoreAttachmentSheet(
                     AttachmentSourceTile(
                         icon = Icons.Outlined.PhotoLibrary,
                         title = "Photos",
-                        subtitle = "Device gallery",
                         onClick = {
                             onDismiss()
                             onPickPhoto()
@@ -636,7 +628,6 @@ fun CoreAttachmentSheet(
                     AttachmentSourceTile(
                         icon = Icons.Outlined.AttachFile,
                         title = "Files",
-                        subtitle = "Code, text, PDF",
                         onClick = {
                             onDismiss()
                             onPickFile()
@@ -647,7 +638,7 @@ fun CoreAttachmentSheet(
                     AttachmentSourceTile(
                         icon = Icons.Outlined.AccountTree,
                         title = "GitHub Repo",
-                        subtitle = if (isGitHubConnected) "Attach repo context" else "Connect GitHub",
+                        subtitle = if (isGitHubConnected) null else "Connect GitHub",
                         showLiveDot = isGitHubConnected,
                         onClick = {
                             if (isGitHubConnected) {
@@ -925,7 +916,7 @@ fun CoreAttachmentSheet(
 private fun AttachmentSourceTile(
     icon: ImageVector,
     title: String,
-    subtitle: String,
+    subtitle: String? = null,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     showLiveDot: Boolean = false,
@@ -936,7 +927,7 @@ private fun AttachmentSourceTile(
 
     Column(
         modifier = modifier
-            .defaultMinSize(minHeight = 90.dp)
+            .defaultMinSize(minHeight = 82.dp)
             .clip(shape)
             .background(colors.canvas)
             .border(1.dp, colors.hairline, shape)
@@ -986,16 +977,18 @@ private fun AttachmentSourceTile(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
-            Text(
-                text = subtitle,
-                style = TextStyle(
-                    fontFamily = InterFontFamily,
-                    fontSize = 11.5.sp
-                ),
-                color = colors.textMuted,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
+            if (!subtitle.isNullOrBlank()) {
+                Text(
+                    text = subtitle,
+                    style = TextStyle(
+                        fontFamily = InterFontFamily,
+                        fontSize = 11.5.sp
+                    ),
+                    color = colors.textMuted,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
         }
     }
 }

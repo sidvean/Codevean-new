@@ -215,13 +215,6 @@ fun ToolsScreen(
                         ),
                         color = colors.textPrimary
                     )
-                    Spacer(modifier = Modifier.height(8.dp))
-                    Text(
-                        text = stringResource(R.string.tools_empty_subtitle),
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = colors.textMuted,
-                        textAlign = TextAlign.Center
-                    )
                     Spacer(modifier = Modifier.height(22.dp))
                     PrimaryPillButton(
                         text = stringResource(R.string.weave_open_projects_cta),
@@ -242,33 +235,20 @@ fun ToolsScreen(
                 val aiSubtitle = if (uiState.hasGeminiApiKey) {
                     "${uiState.selectedAiProvider.shortLabel} · ${uiState.selectedModelDisplayName}"
                 } else {
-                    "${uiState.selectedAiProvider.shortLabel} · Add API key"
+                    null
                 }
-                val issuesSubtitle = "${uiState.openIssuesCount} open · linked to files"
                 val githubLogin = uiState.github.gitHubUserLogin
                 val githubSubtitle = when {
                     uiState.github.isLinkedToGitHub && uiState.github.hasGitHubToken ->
                         "${uiState.github.repoSlug} · ${uiState.github.currentBranch}"
                     uiState.github.hasGitHubToken && !githubLogin.isNullOrBlank() ->
-                        "@$githubLogin connected · link a repository"
-                    uiState.github.hasGitHubToken ->
-                        "GitHub connected · link workspace to a repo"
-                    else ->
-                        "${uiState.github.currentBranch} · connect GitHub"
+                        "@$githubLogin"
+                    else -> null
                 }
-                val runtimeSubtitle = when {
-                    uiState.github.hasGitHubToken && uiState.github.isLinkedToGitHub ->
-                        "Cloud Shell ready · ${uiState.github.repoSlug}"
-                    uiState.github.hasGitHubToken && !githubLogin.isNullOrBlank() ->
-                        "GitHub @$githubLogin · Select repo for Cloud Shell"
-                    uiState.github.hasGitHubToken ->
-                        "GitHub connected · Select repo for Cloud Shell"
-                    uiState.isTermuxInstalled && uiState.hasTermuxPermission ->
-                        "Termux ready · Local workspace"
-                    uiState.isTermuxInstalled ->
-                        "Termux installed (grant RUN_COMMAND) · Local"
-                    else ->
-                        "Offline local · Connect GitHub for Cloud Shell"
+                val runtimeSubtitle = if (uiState.github.hasGitHubToken && uiState.github.isLinkedToGitHub) {
+                    uiState.github.repoSlug
+                } else {
+                    null
                 }
 
                 val aiStatusLabel = if (uiState.hasGeminiApiKey) "READY" else "KEY"
@@ -401,7 +381,7 @@ fun ToolsScreen(
                             icon = Icons.Outlined.CheckCircle,
                             iconTint = colors.textPrimary,
                             title = stringResource(R.string.tools_row_issues_title),
-                            subtitle = issuesSubtitle,
+                            subtitle = null,
                             statusLabel = issuesStatusLabel,
                             statusGlyph = issuesStatusGlyph,
                             onClick = onOpenIssuesMilestones,
@@ -447,7 +427,6 @@ fun ToolsScreen(
                         QuarantinedExperimentalRow(
                             icon = Icons.Outlined.Videocam,
                             title = stringResource(R.string.tools_exp_lens_title),
-                            subtitle = stringResource(R.string.tools_exp_lens_subtitle),
                             showDisabledSwitch = false,
                             testTag = "tools_exp_lens_row"
                         )
@@ -456,7 +435,6 @@ fun ToolsScreen(
                         QuarantinedExperimentalRow(
                             icon = Icons.Outlined.ScreenSearchDesktop,
                             title = stringResource(R.string.tools_exp_live_screen_title),
-                            subtitle = stringResource(R.string.tools_exp_live_screen_subtitle),
                             showDisabledSwitch = true,
                             testTag = "tools_exp_live_screen_row"
                         )
@@ -465,7 +443,6 @@ fun ToolsScreen(
                         QuarantinedExperimentalRow(
                             icon = Icons.Outlined.Visibility,
                             title = stringResource(R.string.tools_exp_guided_vision_title),
-                            subtitle = stringResource(R.string.tools_exp_guided_vision_subtitle),
                             showDisabledSwitch = true,
                             testTag = "tools_exp_guided_vision_row"
                         )
@@ -485,7 +462,6 @@ fun ToolsScreen(
                             icon = Icons.Outlined.Settings,
                             iconTint = colors.textPrimary,
                             title = stringResource(R.string.account_app_settings),
-                            subtitle = stringResource(R.string.tools_row_app_settings_subtitle),
                             onClick = onOpenAppSettings,
                             testTag = "tools_row_app_settings"
                         )
@@ -495,7 +471,6 @@ fun ToolsScreen(
                             icon = Icons.Outlined.Keyboard,
                             iconTint = colors.textPrimary,
                             title = stringResource(R.string.tools_row_keyboard_bar_title),
-                            subtitle = stringResource(R.string.tools_row_keyboard_bar_subtitle),
                             onClick = onOpenKeyboardAccessory,
                             testTag = "tools_row_keyboard_bar"
                         )
@@ -535,7 +510,7 @@ private fun ToolsNavigationRow(
     icon: ImageVector,
     iconTint: Color,
     title: String,
-    subtitle: String,
+    subtitle: String? = null,
     onClick: () -> Unit,
     testTag: String,
     statusLabel: String? = null,
@@ -545,7 +520,7 @@ private fun ToolsNavigationRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .defaultMinSize(minHeight = 64.dp)
+            .defaultMinSize(minHeight = 56.dp)
             .clickable(role = Role.Button, onClick = onClick)
             .padding(vertical = 12.dp)
             .testTag(testTag),
@@ -566,14 +541,16 @@ private fun ToolsNavigationRow(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
-            Spacer(modifier = Modifier.height(2.dp))
-            Text(
-                text = subtitle,
-                style = MaterialTheme.typography.bodySmall,
-                color = colors.textMuted,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
+            if (!subtitle.isNullOrBlank()) {
+                Spacer(modifier = Modifier.height(2.dp))
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.textMuted,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
         }
         if (statusLabel != null && statusGlyph != null) {
             Spacer(modifier = Modifier.width(8.dp))
@@ -599,7 +576,7 @@ private fun ToolsNavigationRow(
 private fun QuarantinedExperimentalRow(
     icon: ImageVector,
     title: String,
-    subtitle: String,
+    subtitle: String? = null,
     showDisabledSwitch: Boolean,
     testTag: String
 ) {
@@ -607,7 +584,7 @@ private fun QuarantinedExperimentalRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .defaultMinSize(minHeight = 62.dp)
+            .defaultMinSize(minHeight = 56.dp)
             .alpha(0.55f)
             .padding(vertical = 12.dp)
             .testTag(testTag),
@@ -628,14 +605,16 @@ private fun QuarantinedExperimentalRow(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
-            Spacer(modifier = Modifier.height(2.dp))
-            Text(
-                text = subtitle,
-                style = MaterialTheme.typography.bodySmall,
-                color = colors.textMuted,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
+            if (!subtitle.isNullOrBlank()) {
+                Spacer(modifier = Modifier.height(2.dp))
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.textMuted,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
         }
         Spacer(modifier = Modifier.width(10.dp))
         CodeveanStatusBadge(
@@ -779,12 +758,7 @@ internal fun ExecutionRuntimeInfoSheet(
                     )
                 }
             }
-            Text(
-                text = stringResource(R.string.tools_runtime_sheet_subtitle, workspaceName),
-                style = MaterialTheme.typography.bodyMedium,
-                color = colors.textMuted
-            )
-            Spacer(modifier = Modifier.height(16.dp))
+            Spacer(modifier = Modifier.height(14.dp))
 
             if (!errorBanner.isNullOrBlank()) {
                 Column(
@@ -970,15 +944,6 @@ private fun BackgroundAgentJobsCard(
                         state = headerBadgeState
                     )
                 }
-                Spacer(modifier = Modifier.height(2.dp))
-                Text(
-                    text = stringResource(R.string.tools_bg_jobs_subtitle),
-                    style = MaterialTheme.typography.bodySmall.copy(
-                        fontFamily = RobotoMonoFontFamily,
-                        fontSize = 11.5.sp
-                    ),
-                    color = colors.textMuted
-                )
             }
             IconButton(
                 onClick = onRefresh,

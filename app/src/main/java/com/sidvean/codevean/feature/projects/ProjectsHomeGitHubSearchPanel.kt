@@ -363,11 +363,6 @@ internal fun ProjectsHomeGitHubSearchContent(
                                 color = colors.textPrimary
                             )
                         }
-                        Text(
-                            text = stringResource(R.string.projects_search_github_hint_subtitle),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = colors.textMuted
-                        )
                     }
                 }
             }
@@ -441,11 +436,6 @@ internal fun ProjectsHomeGitHubSearchContent(
                             text = stringResource(R.string.projects_search_github_empty_title),
                             style = MaterialTheme.typography.titleSmall,
                             color = colors.textPrimary
-                        )
-                        Text(
-                            text = stringResource(R.string.projects_search_github_empty_subtitle),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = colors.textMuted
                         )
                     }
                 }

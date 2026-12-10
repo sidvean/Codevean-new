@@ -339,7 +339,6 @@ fun ProjectsScreen(
                                         }
                                         ProjectsEmptyView(
                                             title = stringResource(R.string.projects_search_empty_title),
-                                            subtitle = stringResource(R.string.projects_search_empty_subtitle),
                                             modifier = Modifier.padding(top = 8.dp)
                                         )
                                     }
@@ -1384,7 +1383,7 @@ private fun ProjectsLoadingView() {
 @Composable
 private fun ProjectsEmptyView(
     title: String,
-    subtitle: String,
+    subtitle: String? = null,
     modifier: Modifier = Modifier
 ) {
     val colors = LocalCodeveanColors.current
@@ -1418,12 +1417,14 @@ private fun ProjectsEmptyView(
             ),
             color = colors.textPrimary
         )
-        Spacer(modifier = Modifier.height(6.dp))
-        Text(
-            text = subtitle,
-            style = MaterialTheme.typography.bodySmall,
-            color = colors.textMuted
-        )
+        if (!subtitle.isNullOrBlank()) {
+            Spacer(modifier = Modifier.height(6.dp))
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = colors.textMuted
+            )
+        }
     }
 }
 

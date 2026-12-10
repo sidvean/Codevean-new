@@ -345,12 +345,6 @@ fun IssuesMilestonesScreen(
                                 style = MaterialTheme.typography.titleSmall,
                                 color = colors.textPrimary
                             )
-                            Spacer(modifier = Modifier.height(4.dp))
-                            Text(
-                                text = stringResource(R.string.tools_issues_empty_subtitle),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = colors.textMuted
-                            )
                         }
                         Spacer(modifier = Modifier.height(20.dp))
                     }

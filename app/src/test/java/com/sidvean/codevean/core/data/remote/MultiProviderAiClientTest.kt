@@ -321,6 +321,38 @@ class MultiProviderAiClientTest {
     }
 
     @Test
+    fun githubModelsHttp200RetiredPlainTextOkReportsRetirementNotice() = runBlocking {
+        val client = clientWithResponder(
+            secrets = mapOf(SecretVault.KEY_GITHUB_MODELS_TOKEN to "github_pat_models_1234")
+        ) { request ->
+            Response.Builder()
+                .request(request)
+                .protocol(Protocol.HTTP_1_1)
+                .code(200)
+                .message("OK")
+                .header("Content-Type", "text/plain")
+                .body("OK\r\n".toResponseBody("text/plain".toMediaType()))
+                .build()
+        }
+
+        try {
+            client.streamGenerateContent(
+                provider = AiProvider.GITHUB_MODELS,
+                modelId = "openai/gpt-4.1-mini",
+                requestPayload = sampleRequest()
+            ).toList()
+            fail("Expected GeminiApiException.ServerError for retired plain text OK response")
+        } catch (err: GeminiApiException.ServerError) {
+            assertEquals(0, err.httpCode)
+            assertTrue(
+                "Expected clear retirement notice, got: ${err.userMessage}",
+                err.userMessage.contains("retired", ignoreCase = true) &&
+                    err.userMessage.contains("July 30, 2026", ignoreCase = true)
+            )
+        }
+    }
+
+    @Test
     fun githubModelsHttp200NonStreamPlainTextReportsDiagnosticInsteadOfHttp200() = runBlocking {
         val client = clientWithResponder(
             secrets = mapOf(SecretVault.KEY_GITHUB_MODELS_TOKEN to "github_pat_models_1234")
@@ -331,7 +363,7 @@ class MultiProviderAiClientTest {
                 .code(200)
                 .message("OK")
                 .header("Content-Type", "text/plain")
-                .body("OK".toResponseBody("text/plain".toMediaType()))
+                .body("Unexpected gateway proxy text".toResponseBody("text/plain".toMediaType()))
                 .build()
         }
 

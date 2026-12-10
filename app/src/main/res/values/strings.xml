@@ -63,7 +63,7 @@
     <string name="account_sheet_title">Account &amp; connections</string>
     <string name="account_sheet_subtitle">Local-first &amp; private. Workspaces, Core chats, and API keys stay on this device.</string>
     <string name="account_continue_offline">Local-only mode</string>
-    <string name="account_not_signed_in">No account needed. Connect GitHub for repos, Actions, or free GitHub Models.</string>
+    <string name="account_not_signed_in">No account needed. Connect GitHub for repos, Actions, or Codespaces.</string>
     <string name="account_signed_in_title">Signed in</string>
     <string name="account_signed_in_github">Signed in with GitHub</string>
     <string name="account_signed_in_google">Signed in with Google</string>
@@ -360,11 +360,11 @@
     <string name="core_byok_clear">Remove</string>
     <string name="core_permission_section_label">PERMISSION MODE</string>
     <string name="core_perm_default_title">Default</string>
-    <string name="core_perm_default_subtitle">Ask before edits and shell commands</string>
+    <string name="core_perm_default_subtitle">Ask before edits &amp; commands</string>
     <string name="core_perm_auto_edit_title">Auto-Edit</string>
-    <string name="core_perm_auto_edit_subtitle">Apply edits automatically; ask before commands</string>
+    <string name="core_perm_auto_edit_subtitle">Auto-apply edits</string>
     <string name="core_perm_read_only_title">Plan / Read-Only</string>
-    <string name="core_perm_read_only_subtitle">Inspect and plan without edits or execution</string>
+    <string name="core_perm_read_only_subtitle">Read-only</string>
     <string name="core_show_thinking_title">Show reasoning &amp; thinking</string>
     <string name="core_show_thinking_subtitle">Stream live model thoughts and collapsible reasoning trace</string>
     <string name="core_thinking_live_label">Thinking… %1$s</string>
@@ -429,7 +429,7 @@
     <string name="tools_byok_test_success">Verified · %1$d %2$s models reachable</string>
     <string name="tools_byok_using_connected_github_token">Using connected GitHub token</string>
     <string name="tools_byok_override_with_pat">Override with Fine-Grained PAT</string>
-    <string name="tools_byok_github_models_helper_note">Free tier: ~8K input tokens. Requires a Fine-Grained PAT with Account → Models: Read-only.</string>
+    <string name="tools_byok_github_models_helper_note">GitHub retired models.github.ai on July 30, 2026. Switch to Gemini, OpenRouter, Claude, OpenAI, or a Custom endpoint.</string>
     <string name="core_github_models_quick_switch_banner">GitHub connected — Use GitHub Models (free)</string>
 
     <!-- Batch 4: Issues & milestones -->

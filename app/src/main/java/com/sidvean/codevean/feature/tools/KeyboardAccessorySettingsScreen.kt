@@ -119,12 +119,6 @@ fun KeyboardAccessorySettingsScreen(
             ) {
                 item {
                     Spacer(modifier = Modifier.height(14.dp))
-                    Text(
-                        text = stringResource(R.string.keyboard_accessory_description),
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = colors.textMuted
-                    )
-                    Spacer(modifier = Modifier.height(18.dp))
 
                     // Live 45dp ACCESSORY PREVIEW strip
                     CodeveanSectionLabel(text = stringResource(R.string.keyboard_accessory_preview_label))
@@ -164,7 +158,6 @@ fun KeyboardAccessorySettingsScreen(
 
                     AccessoryControlToggleRow(
                         title = stringResource(R.string.keyboard_control_undo_redo_title),
-                        subtitle = "Undo · Redo",
                         checked = settings.accessoryUndoRedo,
                         onCheckedChange = onToggleUndoRedo,
                         testTag = "accessory_toggle_undo_redo"
@@ -309,7 +302,7 @@ private fun PreviewIconKey(icon: ImageVector) {
 @Composable
 private fun AccessoryControlToggleRow(
     title: String,
-    subtitle: String,
+    subtitle: String? = null,
     checked: Boolean,
     onCheckedChange: (Boolean) -> Unit,
     testTag: String
@@ -330,14 +323,16 @@ private fun AccessoryControlToggleRow(
                 style = MaterialTheme.typography.titleSmall,
                 color = colors.textPrimary
             )
-            Text(
-                text = subtitle,
-                style = MaterialTheme.typography.bodySmall.copy(
-                    fontFamily = RobotoMonoFontFamily,
-                    fontSize = 12.sp
-                ),
-                color = colors.textMuted
-            )
+            if (!subtitle.isNullOrBlank()) {
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.bodySmall.copy(
+                        fontFamily = RobotoMonoFontFamily,
+                        fontSize = 12.sp
+                    ),
+                    color = colors.textMuted
+                )
+            }
         }
         Spacer(modifier = Modifier.width(12.dp))
         CarbonWhiteSwitch(

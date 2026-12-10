@@ -1621,13 +1621,6 @@ private fun WeaveEmptyWorkspaceView(
                 style = MaterialTheme.typography.headlineMedium,
                 color = colors.textPrimary
             )
-            Spacer(modifier = Modifier.height(8.dp))
-            Text(
-                text = stringResource(R.string.weave_empty_subtitle),
-                style = MaterialTheme.typography.bodyMedium,
-                color = colors.textMuted,
-                textAlign = TextAlign.Center
-            )
             Spacer(modifier = Modifier.height(22.dp))
             PrimaryPillButton(
                 text = stringResource(R.string.weave_open_projects_cta),

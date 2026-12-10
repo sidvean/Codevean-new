@@ -322,12 +322,5 @@ data class CoreUiState(
         }
 
     val showGitHubModelsQuickSwitchBanner: Boolean
-        get() {
-            val hasGitHubModels = AiProvider.GITHUB_MODELS in configuredProviders
-            val hasAnyOtherByokKey = configuredProviders.any { it != AiProvider.GITHUB_MODELS }
-            val selectedProviderMissingKey = selectedProvider != AiProvider.CUSTOM_OPENAI &&
-                selectedProvider != AiProvider.GITHUB_MODELS &&
-                !hasLocalApiKey
-            return hasGitHubModels && !hasAnyOtherByokKey && selectedProviderMissingKey
-        }
+        get() = false
 }

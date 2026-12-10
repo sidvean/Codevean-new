@@ -692,7 +692,7 @@ fun AiBrainKeysScreen(
                         Text(
                             text = stringResource(R.string.tools_byok_github_models_helper_note),
                             style = MaterialTheme.typography.bodySmall,
-                            color = colors.textMuted,
+                            color = colors.error,
                             modifier = Modifier
                                 .padding(horizontal = 4.dp)
                                 .testTag("ai_brain_github_models_helper_note")
