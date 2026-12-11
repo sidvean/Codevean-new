@@ -3,6 +3,8 @@ package com.sidvean.codevean.core.data.auth
 import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
+import android.content.pm.PackageManager
+import android.os.Build
 import android.util.Log
 import androidx.credentials.ClearCredentialStateRequest
 import androidx.credentials.CredentialManager
@@ -45,6 +47,8 @@ import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import java.security.MessageDigest
+import java.util.Locale
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
@@ -136,7 +140,8 @@ class AuthRepository internal constructor(
     private val firebaseAuth: FirebaseAuth?,
     private val clearCredentialManagerState: suspend () -> Unit,
     private val resolveGoogleWebClientIdFn: () -> String?,
-    private val clockMs: () -> Long = { System.currentTimeMillis() }
+    private val clockMs: () -> Long = { System.currentTimeMillis() },
+    private val resolveSigningSha1Fn: () -> String? = { null }
 ) {
 
     constructor(
@@ -152,7 +157,8 @@ class AuthRepository internal constructor(
                 .clearCredentialState(ClearCredentialStateRequest())
         },
         resolveGoogleWebClientIdFn = { resolveGoogleWebClientId(context.applicationContext) },
-        clockMs = { System.currentTimeMillis() }
+        clockMs = { System.currentTimeMillis() },
+        resolveSigningSha1Fn = { resolveInstalledAppSha1(context.applicationContext) }
     )
 
     private data class PendingGitHubLink(
@@ -845,7 +851,11 @@ class AuthRepository internal constructor(
         error: Exception,
         providerLabel: String
     ): AuthOutcome<Nothing> {
-        val decision = mapFirebaseAuthError(error, providerLabel = providerLabel)
+        val decision = mapFirebaseAuthError(
+            error = error,
+            providerLabel = providerLabel,
+            installedSha1 = resolveSigningSha1Fn()
+        )
         if (decision.isCancellation) {
             _authState.update { it.copy(isBusy = false, errorMessage = null) }
             return AuthOutcome.Canceled
@@ -1069,7 +1079,36 @@ class AuthRepository internal constructor(
             return mapFirebaseAuthError(error, providerLabel = "Google")
         }
 
-        internal fun mapFirebaseAuthError(error: Exception, providerLabel: String): AuthErrorDecision {
+        internal fun resolveInstalledAppSha1(appContext: Context): String? = runCatching {
+            val pm = appContext.packageManager
+            val pkg = appContext.packageName
+            val certBytes: ByteArray? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                val info = pm.getPackageInfo(pkg, PackageManager.GET_SIGNING_CERTIFICATES)
+                val signingInfo = info.signingInfo
+                val sigs = if (signingInfo?.hasMultipleSigners() == true) {
+                    signingInfo.apkContentsSigners
+                } else {
+                    signingInfo?.signingCertificateHistory
+                }
+                sigs?.firstOrNull()?.toByteArray()
+            } else {
+                @Suppress("DEPRECATION")
+                val info = pm.getPackageInfo(pkg, PackageManager.GET_SIGNATURES)
+                @Suppress("DEPRECATION")
+                info.signatures?.firstOrNull()?.toByteArray()
+            }
+            certBytes?.let { bytes ->
+                MessageDigest.getInstance("SHA-1")
+                    .digest(bytes)
+                    .joinToString(":") { b -> "%02X".format(Locale.US, b) }
+            }
+        }.getOrNull()
+
+        internal fun mapFirebaseAuthError(
+            error: Exception,
+            providerLabel: String,
+            installedSha1: String? = null
+        ): AuthErrorDecision {
             if (error is AuthTaskCanceledException) {
                 return AuthErrorDecision(userMessage = null, isCancellation = true)
             }
@@ -1090,10 +1129,19 @@ class AuthRepository internal constructor(
                 return mapFirebaseErrorCode(
                     errorCode = error.errorCode,
                     fallbackMessage = error.localizedMessage,
-                    providerLabel = providerLabel
+                    providerLabel = providerLabel,
+                    installedSha1 = installedSha1
                 )
             }
             val msg = error.localizedMessage.orEmpty()
+            if (msg.contains("package certificate hash", ignoreCase = true)) {
+                return mapFirebaseErrorCode(
+                    errorCode = "ERROR_INVALID_CERT_HASH",
+                    fallbackMessage = msg,
+                    providerLabel = providerLabel,
+                    installedSha1 = installedSha1
+                )
+            }
             if (looksLikePureUserCancellation(msg)) {
                 return AuthErrorDecision(userMessage = null, isCancellation = true)
             }
@@ -1106,7 +1154,8 @@ class AuthRepository internal constructor(
         internal fun mapFirebaseErrorCode(
             errorCode: String,
             fallbackMessage: String?,
-            providerLabel: String
+            providerLabel: String,
+            installedSha1: String? = null
         ): AuthErrorDecision = when (errorCode) {
             "ERROR_OPERATION_NOT_ALLOWED" -> AuthErrorDecision(
                 userMessage = "$providerLabel sign-in is not enabled yet in Firebase Console. Enable the $providerLabel provider in Firebase Authentication or continue offline."
@@ -1134,6 +1183,15 @@ class AuthRepository internal constructor(
             )
             "ERROR_INVALID_CREDENTIAL" -> AuthErrorDecision(
                 userMessage = "$providerLabel credentials were rejected by Firebase. Check OAuth provider settings in Firebase Console and try again."
+            )
+            "ERROR_INVALID_CERT_HASH" -> AuthErrorDecision(
+                userMessage = buildString {
+                    append("Firebase rejected this APK's signing certificate")
+                    if (!installedSha1.isNullOrBlank()) {
+                        append(" (SHA-1: $installedSha1)")
+                    }
+                    append(". Verify this SHA-1 is added in Firebase Console for com.sidvean.codevean, refresh google-services.json, and check Google Cloud API key Android restrictions.")
+                }
             )
             "ERROR_APP_NOT_AUTHORIZED",
             "ERROR_UNAUTHORIZED_DOMAIN" -> AuthErrorDecision(

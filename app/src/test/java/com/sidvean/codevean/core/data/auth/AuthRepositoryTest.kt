@@ -161,6 +161,16 @@ class AuthRepositoryTest {
             providerLabel = "Google"
         )
         assertTrue(networkDecision.userMessage.orEmpty().contains("Network error"))
+
+        val certHashDecision = AuthRepository.mapFirebaseErrorCode(
+            errorCode = "ERROR_INVALID_CERT_HASH",
+            fallbackMessage = "There was an error while trying to get your package certificate hash.",
+            providerLabel = "GitHub",
+            installedSha1 = "1C:D3:04:5D:75:73:B8:8B:29:19:AB:53:57:B7:E6:69:B0:44:15:72"
+        )
+        assertFalse(certHashDecision.isCancellation)
+        assertTrue(certHashDecision.userMessage.orEmpty().contains("1C:D3:04:5D"))
+        assertTrue(certHashDecision.userMessage.orEmpty().contains("com.sidvean.codevean"))
     }
 
     @Test

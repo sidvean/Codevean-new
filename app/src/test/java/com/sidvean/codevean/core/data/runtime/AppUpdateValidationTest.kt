@@ -144,6 +144,40 @@ class AppUpdateValidationTest {
         }
     }
 
+    @Test
+    fun `selectApkAsset and selectWorkflowApkArtifact match release vs debug build variant`() {
+        val assets = listOf(
+            GitHubReleaseAssetDto(name = "Codevean-v1.2.0-release-unsigned.apk", browser_download_url = "https://example.com/unsigned.apk"),
+            GitHubReleaseAssetDto(name = "Codevean-v1.2.0-debug.apk", browser_download_url = "https://example.com/debug.apk"),
+            GitHubReleaseAssetDto(name = "Codevean-v1.2.0-release.apk", browser_download_url = "https://example.com/release.apk")
+        )
+        assertEquals(
+            "Codevean-v1.2.0-release.apk",
+            AppUpdateManager.selectApkAsset(assets, preferredFileName = null, preferRelease = true)?.name
+        )
+        assertEquals(
+            "Codevean-v1.2.0-debug.apk",
+            AppUpdateManager.selectApkAsset(assets, preferredFileName = null, preferRelease = false)?.name
+        )
+        assertEquals(
+            "Codevean-v1.2.0-release.apk",
+            AppUpdateManager.selectApkAsset(assets, preferredFileName = "Codevean-v1.2.0-release.apk", preferRelease = false)?.name
+        )
+
+        val artifacts = listOf(
+            GitHubActionsArtifactDto(id = 1L, name = "codevean-debug-v1.2.0", archive_download_url = "https://example.com/1/zip"),
+            GitHubActionsArtifactDto(id = 2L, name = "codevean-release-v1.2.0", archive_download_url = "https://example.com/2/zip")
+        )
+        assertEquals(
+            "codevean-release-v1.2.0",
+            AppUpdateManager.selectWorkflowApkArtifact(artifacts, preferRelease = true)?.name
+        )
+        assertEquals(
+            "codevean-debug-v1.2.0",
+            AppUpdateManager.selectWorkflowApkArtifact(artifacts, preferRelease = false)?.name
+        )
+    }
+
     private fun zipEntries(vararg entries: Pair<String, ByteArray>): ByteArray =
         ByteArrayOutputStream().use { baos ->
             ZipOutputStream(baos).use { zos ->

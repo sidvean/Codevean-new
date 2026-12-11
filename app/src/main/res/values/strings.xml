@@ -72,6 +72,8 @@
     <string name="account_connecting">Connecting…</string>
     <string name="account_connect_github_account">Connect GitHub account</string>
     <string name="account_paste_pat_fallback">or paste Personal Access Token</string>
+    <string name="account_pat_advanced_toggle">Use Personal Access Token instead</string>
+    <string name="account_pat_open_input">Enter Personal Access Token</string>
     <string name="account_pat_permissions_checklist_title">Fine-Grained PAT permissions:</string>
     <string name="account_pat_permissions_checklist_items">Contents (Read/Write) · Actions (Read/Write) · Codespaces</string>
     <string name="account_github_connected_badge">Connected</string>

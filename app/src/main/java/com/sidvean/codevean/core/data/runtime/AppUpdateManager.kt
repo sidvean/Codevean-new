@@ -686,7 +686,12 @@ class AppUpdateManager(
             val shaLabel = if (shortSha.isNotBlank()) " · commit $shortSha" else ""
             val workflowTitle = run.name.ifBlank { "GitHub Actions" }
             val branchLabel = run.head_branch.ifBlank { "main" }
-            val changelog = "GitHub Actions build '$workflowTitle' #$runNum on '$branchLabel'$shaLabel.\nArtifact: ${apkArtifact.name} (Debug APK)."
+            val buildKindLabel = if (apkArtifact.name.contains("debug", ignoreCase = true)) {
+                "Debug APK"
+            } else {
+                "Release APK"
+            }
+            val changelog = "GitHub Actions build '$workflowTitle' #$runNum on '$branchLabel'$shaLabel.\nArtifact: ${apkArtifact.name} ($buildKindLabel)."
 
             val apiZipUrl = apkArtifact.archive_download_url.ifBlank {
                 "$baseUrl/repos/$repoSlug/actions/artifacts/${apkArtifact.id}/zip"
@@ -996,7 +1001,8 @@ class AppUpdateManager(
 
         internal fun selectApkAsset(
             assets: List<GitHubReleaseAssetDto>,
-            preferredFileName: String? = null
+            preferredFileName: String? = null,
+            preferRelease: Boolean = !BuildConfig.DEBUG
         ): GitHubReleaseAssetDto? {
             if (!preferredFileName.isNullOrBlank()) {
                 assets.firstOrNull { it.name.equals(preferredFileName.trim(), ignoreCase = true) }
@@ -1007,28 +1013,35 @@ class AppUpdateManager(
                     !it.name.contains("unsigned", ignoreCase = true) &&
                     !it.name.contains("androidTest", ignoreCase = true)
             }
+            val primaryVariant = if (preferRelease) "release" else "debug"
+            val fallbackVariant = if (preferRelease) "debug" else "release"
             return apkAssets.firstOrNull {
-                it.name.contains("debug", ignoreCase = true) &&
+                it.name.contains(primaryVariant, ignoreCase = true) &&
                     it.name.contains("arm64-v8a", ignoreCase = true)
             } ?: apkAssets.firstOrNull {
-                it.name.contains("debug", ignoreCase = true)
+                it.name.contains(primaryVariant, ignoreCase = true)
             } ?: apkAssets.firstOrNull {
                 it.name.contains("arm64-v8a", ignoreCase = true)
+            } ?: apkAssets.firstOrNull {
+                it.name.contains(fallbackVariant, ignoreCase = true)
             } ?: apkAssets.firstOrNull()
         }
 
         internal fun selectWorkflowApkArtifact(
-            artifacts: List<GitHubActionsArtifactDto>
+            artifacts: List<GitHubActionsArtifactDto>,
+            preferRelease: Boolean = !BuildConfig.DEBUG
         ): GitHubActionsArtifactDto? {
             val valid = artifacts.filter {
                 !it.expired && !it.name.contains("androidTest", ignoreCase = true)
             }
             if (valid.isEmpty()) return null
+            val primaryVariant = if (preferRelease) "release" else "debug"
             return valid.firstOrNull {
-                it.name.contains("debug", ignoreCase = true)
+                it.name.contains(primaryVariant, ignoreCase = true)
             } ?: valid.firstOrNull {
                 it.name.contains("apk", ignoreCase = true) ||
-                    it.name.contains("release", ignoreCase = true)
+                    it.name.contains("release", ignoreCase = true) ||
+                    it.name.contains("debug", ignoreCase = true)
             } ?: valid.firstOrNull()
         }
 
@@ -1156,7 +1169,8 @@ class AppUpdateManager(
             downloadedFile: File,
             destApkFile: File,
             maxExtractedBytes: Long = MAX_EXTRACTED_APK_BYTES,
-            checkCancelled: () -> Unit = {}
+            checkCancelled: () -> Unit = {},
+            preferRelease: Boolean = !BuildConfig.DEBUG
         ): Boolean {
             if (!downloadedFile.exists() || downloadedFile.length() < 4L) return false
             val magic = ByteArray(4)
@@ -1189,11 +1203,12 @@ class AppUpdateManager(
                                 !name.contains("androidTest", ignoreCase = true)
                         }
                         .toList()
+                    val primaryVariant = if (preferRelease) "release" else "debug"
                     val chosenEntry = apkEntries.firstOrNull {
-                        it.name.contains("debug", ignoreCase = true) &&
+                        it.name.contains(primaryVariant, ignoreCase = true) &&
                             it.name.contains("arm64-v8a", ignoreCase = true)
                     } ?: apkEntries.firstOrNull {
-                        it.name.contains("debug", ignoreCase = true)
+                        it.name.contains(primaryVariant, ignoreCase = true)
                     } ?: apkEntries.firstOrNull {
                         it.name.contains("arm64-v8a", ignoreCase = true)
                     } ?: apkEntries.firstOrNull()

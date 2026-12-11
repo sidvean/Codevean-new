@@ -2,10 +2,15 @@ package com.sidvean.codevean.feature.projects
 
 import android.graphics.BitmapFactory
 import android.util.LruCache
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
@@ -41,6 +46,7 @@ import androidx.compose.material.icons.automirrored.rounded.Logout
 import androidx.compose.material.icons.outlined.AccountCircle
 import androidx.compose.material.icons.outlined.Badge
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ButtonDefaults
@@ -77,7 +83,6 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -1093,6 +1098,7 @@ private fun GitHubConnectionPanel(
                 val statusSubtitle = when {
                     isExpired -> stringResource(R.string.account_github_expired_subtitle)
                     isOffline -> stringResource(R.string.account_github_offline_subtitle)
+                    !accountState.isGitHubConnected -> stringResource(R.string.account_github_not_linked_subtitle)
                     else -> null
                 }
                 if (statusSubtitle != null) {
@@ -1166,46 +1172,102 @@ private fun GitHubConnectionPanel(
                 modifier = Modifier.fillMaxWidth(),
                 testTag = "account_link_github_button"
             )
-            Spacer(modifier = Modifier.height(4.dp))
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .defaultMinSize(minHeight = 42.dp)
-                    .clickable(role = Role.Button, onClick = onOpenGitHubPatFallback)
-                    .testTag("account_paste_pat_fallback"),
-                contentAlignment = Alignment.Center
-            ) {
-                Text(
-                    text = stringResource(R.string.account_paste_pat_fallback),
-                    style = MaterialTheme.typography.bodySmall.copy(
-                        textDecoration = TextDecoration.Underline
-                    ),
-                    color = colors.textMuted
-                )
-            }
-            FineGrainedPatChecklist(
-                modifier = Modifier.padding(top = 2.dp, bottom = 2.dp)
+            Spacer(modifier = Modifier.height(6.dp))
+            GitHubPatAdvancedDisclosure(
+                onOpenGitHubPatFallback = onOpenGitHubPatFallback,
+                enabled = !accountState.isAuthBusy
             )
         } else if (signedInMode == null && !accountState.isGitHubConnected) {
-            Box(
+            Spacer(modifier = Modifier.height(4.dp))
+            GitHubPatAdvancedDisclosure(
+                onOpenGitHubPatFallback = onOpenGitHubPatFallback,
+                enabled = !accountState.isAuthBusy
+            )
+        }
+    }
+}
+
+@Composable
+private fun GitHubPatAdvancedDisclosure(
+    onOpenGitHubPatFallback: () -> Unit,
+    enabled: Boolean,
+    modifier: Modifier = Modifier
+) {
+    val colors = LocalCodeveanColors.current
+    var expanded by remember { mutableStateOf(false) }
+    val chevronRotation by animateFloatAsState(
+        targetValue = if (expanded) 180f else 0f,
+        animationSpec = tween(durationMillis = 180, easing = FastOutSlowInEasing),
+        label = "pat_disclosure_chevron"
+    )
+
+    Column(modifier = modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .defaultMinSize(minHeight = 48.dp)
+                .clip(colors.innerCardShape)
+                .clickable(
+                    role = Role.Button,
+                    onClick = { expanded = !expanded }
+                )
+                .padding(horizontal = 4.dp, vertical = 6.dp)
+                .testTag("account_pat_advanced_toggle"),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Text(
+                text = stringResource(R.string.account_pat_advanced_toggle),
+                style = MaterialTheme.typography.bodySmall,
+                color = colors.textMuted,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
+            )
+            Spacer(modifier = Modifier.width(8.dp))
+            Icon(
+                imageVector = Icons.Rounded.KeyboardArrowDown,
+                contentDescription = null,
+                tint = colors.textMuted,
+                modifier = Modifier
+                    .size(18.dp)
+                    .graphicsLayer { rotationZ = chevronRotation }
+            )
+        }
+
+        AnimatedVisibility(
+            visible = expanded,
+            enter = expandVertically(animationSpec = tween(180)) + fadeIn(animationSpec = tween(160)),
+            exit = shrinkVertically(animationSpec = tween(160)) + fadeOut(animationSpec = tween(140))
+        ) {
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .defaultMinSize(minHeight = 40.dp)
-                    .clickable(role = Role.Button, onClick = onOpenGitHubPatFallback)
-                    .testTag("account_paste_pat_fallback"),
-                contentAlignment = Alignment.CenterStart
+                    .padding(top = 4.dp, bottom = 2.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Text(
-                    text = stringResource(R.string.account_paste_pat_fallback),
-                    style = MaterialTheme.typography.bodySmall.copy(
-                        textDecoration = TextDecoration.Underline
+                FineGrainedPatChecklist()
+                OutlinedButton(
+                    onClick = onOpenGitHubPatFallback,
+                    enabled = enabled,
+                    shape = colors.pillShape,
+                    border = BorderStroke(1.dp, colors.hairlineStrong),
+                    colors = ButtonDefaults.outlinedButtonColors(
+                        containerColor = colors.surfaceSubtle,
+                        contentColor = colors.textPrimary
                     ),
-                    color = colors.textMuted
-                )
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .defaultMinSize(minHeight = 44.dp)
+                        .testTag("account_paste_pat_fallback")
+                ) {
+                    Text(
+                        text = stringResource(R.string.account_pat_open_input),
+                        style = MaterialTheme.typography.labelLarge
+                    )
+                }
             }
-            FineGrainedPatChecklist(
-                modifier = Modifier.padding(top = 2.dp, bottom = 2.dp)
-            )
         }
     }
 }
