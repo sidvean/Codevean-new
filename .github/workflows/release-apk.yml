@@ -86,38 +86,118 @@ jobs:
           RELEASE_ALIAS: ${{ secrets.RELEASE_KEY_ALIAS || secrets.KEY_ALIAS || 'upload' }}
         run: |
           set -euo pipefail
-          if [ -z "${RELEASE_KEYSTORE_B64}" ]; then
-            echo "::error::Missing RELEASE_KEYSTORE_BASE64 secret. Release APKs must be signed with the permanent release keystore."
-            exit 1
-          fi
-          if [ -z "${RELEASE_STORE_PASS}" ]; then
-            echo "::error::Missing RELEASE_KEYSTORE_PASSWORD secret."
-            exit 1
-          fi
+          python3 - <<'PY'
+          import base64, os, re, subprocess, sys
 
-          printf '%s' "${RELEASE_KEYSTORE_B64}" | tr -d ' \t\r\n' | base64 -d > my-upload-key.jks
-          chmod 600 my-upload-key.jks
+          ks_b64 = os.environ.get("RELEASE_KEYSTORE_B64", "")
+          store_pass = os.environ.get("RELEASE_STORE_PASS", "")
+          key_pass = os.environ.get("RELEASE_KEY_PASS", "") or store_pass
+          requested_alias = os.environ.get("RELEASE_ALIAS", "upload").strip() or "upload"
 
-          if ! keytool -list -keystore my-upload-key.jks -storepass "${RELEASE_STORE_PASS}" -alias "${RELEASE_ALIAS}" >/dev/null 2>&1; then
-            echo "::error::Release keystore does not contain alias '${RELEASE_ALIAS}' (or password is incorrect)."
-            keytool -list -keystore my-upload-key.jks -storepass "${RELEASE_STORE_PASS}" | grep -i "Alias name:" || true
-            exit 1
-          fi
+          if not ks_b64.strip():
+              print("::error::Missing RELEASE_KEYSTORE_BASE64 secret. Release APKs must be signed with the permanent release keystore.")
+              sys.exit(1)
+          if not store_pass:
+              print("::error::Missing RELEASE_KEYSTORE_PASSWORD secret.")
+              sys.exit(1)
 
-          # app/build.gradle.kts release signingConfig expects alias 'upload'; rename in this ephemeral CI copy
-          # (keeps the exact same private key, certificate, SHA-1, and SHA-256).
-          if [ "$(printf '%s' "${RELEASE_ALIAS}" | tr '[:upper:]' '[:lower:]')" != "upload" ]; then
-            echo "Mapping CI keystore alias '${RELEASE_ALIAS}' -> 'upload' (certificate & fingerprints unchanged)..."
-            keytool -changealias \
-              -keystore my-upload-key.jks \
-              -storepass "${RELEASE_STORE_PASS}" \
-              -alias "${RELEASE_ALIAS}" \
-              -keypass "${RELEASE_KEY_PASS}" \
-              -destalias upload
-          fi
+          raw_path = "raw-release-key.jks"
+          out_path = "my-upload-key.jks"
+          for p in (raw_path, out_path):
+              if os.path.exists(p):
+                  os.remove(p)
 
-          keytool -list -keystore my-upload-key.jks -storepass "${RELEASE_STORE_PASS}" -alias upload >/dev/null
-          echo "Verified permanent release keystore (source alias: ${RELEASE_ALIAS}, Gradle alias: upload)."
+          cleaned_b64 = re.sub(r"\s+", "", ks_b64)
+          with open(raw_path, "wb") as f:
+              f.write(base64.b64decode(cleaned_b64))
+          os.chmod(raw_path, 0o600)
+
+          # List entries using -v so we reliably capture both JKS and PKCS12 aliases and entry types.
+          list_proc = subprocess.run(
+              ["keytool", "-list", "-v", "-keystore", raw_path, "-storepass", store_pass],
+              capture_output=True,
+              text=True,
+          )
+          if list_proc.returncode != 0:
+              print("::error::Could not open release keystore with RELEASE_KEYSTORE_PASSWORD.")
+              err_msg = (list_proc.stderr or list_proc.stdout or "").strip()
+              if err_msg:
+                  print(err_msg)
+              sys.exit(1)
+
+          entries = []
+          current_alias = None
+          for line in list_proc.stdout.splitlines():
+              m_alias = re.match(r"^\s*Alias name:\s*(.+?)\s*$", line)
+              if m_alias:
+                  current_alias = m_alias.group(1)
+                  continue
+              m_type = re.match(r"^\s*Entry type:\s*(.+?)\s*$", line)
+              if m_type and current_alias is not None:
+                  entries.append((current_alias, m_type.group(1)))
+                  current_alias = None
+
+          private_aliases = [a for a, t in entries if "privatekey" in t.lower()]
+          all_aliases = [a for a, _ in entries]
+          print(f"Found {len(entries)} keystore entry/entries ({len(private_aliases)} private key(s)).")
+
+          resolved_alias = next((a for a in private_aliases if a.lower() == requested_alias.lower()), None)
+          if resolved_alias is None:
+              resolved_alias = next((a for a in all_aliases if a.lower() == requested_alias.lower()), None)
+          if resolved_alias is None and len(private_aliases) == 1:
+              resolved_alias = private_aliases[0]
+              print("Configured RELEASE_KEY_ALIAS did not match; using the sole PrivateKeyEntry in the release keystore.")
+          if resolved_alias is None:
+              print("::error::Could not find a matching private key alias in the release keystore.")
+              print(f"Available private key count: {len(private_aliases)}")
+              sys.exit(1)
+
+          # Normalize this ephemeral CI keystore copy into PKCS12 with alias 'upload' and keypass == storepass
+          # (matches app/build.gradle.kts release signingConfig while preserving the exact key, SHA-1, and SHA-256).
+          pass_candidates = [key_pass] if key_pass == store_pass else [key_pass, store_pass]
+          imported = False
+          last_err = ""
+          for cand_key_pass in pass_candidates:
+              if os.path.exists(out_path):
+                  os.remove(out_path)
+              imp = subprocess.run(
+                  [
+                      "keytool", "-importkeystore", "-noprompt",
+                      "-srckeystore", raw_path,
+                      "-srcstorepass", store_pass,
+                      "-srcalias", resolved_alias,
+                      "-srckeypass", cand_key_pass,
+                      "-destkeystore", out_path,
+                      "-deststoretype", "PKCS12",
+                      "-deststorepass", store_pass,
+                      "-destalias", "upload",
+                      "-destkeypass", store_pass,
+                  ],
+                  capture_output=True,
+                  text=True,
+              )
+              if imp.returncode == 0 and os.path.isfile(out_path):
+                  imported = True
+                  break
+              last_err = (imp.stderr or imp.stdout or "").strip()
+
+          if os.path.exists(raw_path):
+              os.remove(raw_path)
+
+          if not imported:
+              print("::error::Failed to normalize release keystore to alias 'upload' (check RELEASE_KEY_PASSWORD).")
+              if last_err:
+                  print(last_err)
+              sys.exit(1)
+
+          os.chmod(out_path, 0o600)
+          subprocess.run(
+              ["keytool", "-list", "-keystore", out_path, "-storepass", store_pass, "-alias", "upload"],
+              check=True,
+              stdout=subprocess.DEVNULL,
+          )
+          print("Verified permanent release keystore (normalized to PKCS12 alias 'upload').")
+          PY
 
       - name: Restore google-services.json & verify Firebase SHA-1 match
         env:
@@ -216,7 +296,7 @@ jobs:
         env:
           KEYSTORE_PATH: ${{ github.workspace }}/my-upload-key.jks
           STORE_PASSWORD: ${{ secrets.RELEASE_KEYSTORE_PASSWORD || secrets.STORE_PASSWORD }}
-          KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD || secrets.KEY_PASSWORD || secrets.RELEASE_KEYSTORE_PASSWORD || secrets.STORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.RELEASE_KEYSTORE_PASSWORD || secrets.STORE_PASSWORD }}
           GOOGLE_WEB_CLIENT_ID: ${{ secrets.GOOGLE_WEB_CLIENT_ID }}
           VERSION_CODE: ${{ steps.version.outputs.version_code }}
           VERSION_NAME: ${{ steps.version.outputs.version_name }}
@@ -330,4 +410,4 @@ jobs:
 
       - name: Clean up release keystore file
         if: always()
-        run: rm -f my-upload-key.jks
+        run: rm -f my-upload-key.jks raw-release-key.jks
