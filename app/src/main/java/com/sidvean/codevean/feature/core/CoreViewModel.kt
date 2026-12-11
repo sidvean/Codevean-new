@@ -1639,7 +1639,6 @@ class CoreViewModel(
                 }
 
                 var serverSyncedCloudRequests = false
-                var serverSyncedCloudRequests = false
                 val callbacks = object : AgentGateCallbacks {
                     private fun isCurrentStream(): Boolean = activeStreamToken == streamToken
 
@@ -1712,19 +1711,6 @@ class CoreViewModel(
                             _uiState.update {
                                 it.copy(activeThreadTokenCount = maxOf(it.activeThreadTokenCount, totalTokens))
                             }
-                        }
-                    }
-
-                    override fun onCloudQuotaSynced(snapshot: CloudQuotaServerSnapshot) {
-                        if (!isCurrentStream() || activeProvider != AiProvider.CODEVEAN_CLOUD) return
-                        serverSyncedCloudRequests = snapshot.usedRequests != null
-                        viewModelScope.launch(Dispatchers.IO) {
-                            settingsRepository.recordCodeveanCloudUsage(
-                                accountKey = streamCloudAccountKey,
-                                tokensDelta = 0,
-                                requestsDelta = 0,
-                                serverSnapshot = snapshot
-                            )
                         }
                     }
 
