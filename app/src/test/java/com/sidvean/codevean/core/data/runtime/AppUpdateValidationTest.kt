@@ -111,6 +111,39 @@ class AppUpdateValidationTest {
         }
     }
 
+    @Test
+    fun `parseSha256FromReleaseBody extracts lowercase sha256 hex and verifyApkSha256 enforces checksum`() {
+        val tempDir = Files.createTempDirectory("codevean_apk_sha_").toFile()
+        try {
+            val apkFile = File(tempDir, "update.apk").apply {
+                writeBytes(
+                    zipEntries(
+                        "AndroidManifest.xml" to "manifest-bytes".toByteArray(),
+                        "classes.dex" to ByteArray(256) { (it * 3).toByte() }
+                    )
+                )
+            }
+            val expectedHex = AppUpdateManager.computeFileSha256(apkFile)
+            assertEquals(64, expectedHex.length)
+
+            val body = "### Codevean v1.2.0\n\nSHA-256: `${expectedHex.uppercase()}`"
+            assertEquals(expectedHex, AppUpdateManager.parseSha256FromReleaseBody(body))
+            assertEquals(null, AppUpdateManager.parseSha256FromReleaseBody("No checksum present"))
+
+            // Matching digest passes (case-insensitive) and preserves file
+            assertEquals(null, AppUpdateManager.verifyApkSha256(apkFile, expectedHex.uppercase()))
+            assertTrue("Valid APK must remain on disk", apkFile.exists())
+
+            // Mismatched digest returns clear error and deletes the file
+            val wrongHex = "0".repeat(64)
+            val err = AppUpdateManager.verifyApkSha256(apkFile, wrongHex)
+            assertTrue("Expected SHA-256 mismatch error, got: $err", err?.contains("SHA-256", ignoreCase = true) == true)
+            assertFalse("Tampered/mismatched APK must be deleted", apkFile.exists())
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
+
     private fun zipEntries(vararg entries: Pair<String, ByteArray>): ByteArray =
         ByteArrayOutputStream().use { baos ->
             ZipOutputStream(baos).use { zos ->

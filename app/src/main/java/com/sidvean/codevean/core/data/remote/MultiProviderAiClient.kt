@@ -1,6 +1,7 @@
 package com.sidvean.codevean.core.data.remote
 
 import com.sidvean.codevean.core.data.security.SecretVault
+import com.sidvean.codevean.core.util.suspendRunCatching
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -245,7 +246,7 @@ class MultiProviderAiClient private constructor(
 
             // Extract usage if present
             root["usage"]?.let { usageElem ->
-                runCatching { usageElem.jsonObject }.getOrNull()?.let { u ->
+                suspendRunCatching { usageElem.jsonObject }.getOrNull()?.let { u ->
                     val prompt = (u["prompt_tokens"] as? JsonPrimitive)?.intOrNull ?: 0
                     val completion = (u["completion_tokens"] as? JsonPrimitive)?.intOrNull ?: 0
                     val total = (u["total_tokens"] as? JsonPrimitive)?.intOrNull
@@ -263,23 +264,23 @@ class MultiProviderAiClient private constructor(
                 }
             }
 
-            val choices = root["choices"]?.let { runCatching { it.jsonArray }.getOrNull() }
+            val choices = root["choices"]?.let { suspendRunCatching { it.jsonArray }.getOrNull() }
                 ?: return
             receivedAnyEvent = true
             for (choiceElem in choices) {
-                val choice = runCatching { choiceElem.jsonObject }.getOrNull() ?: continue
+                val choice = suspendRunCatching { choiceElem.jsonObject }.getOrNull() ?: continue
                 val finish = (choice["finish_reason"] as? JsonPrimitive)?.contentOrNull
                 if (!finish.isNullOrBlank()) {
                     lastFinishReason = finish
                 }
 
-                val delta = choice["delta"]?.let { runCatching { it.jsonObject }.getOrNull() }
-                    ?: choice["message"]?.let { runCatching { it.jsonObject }.getOrNull() }
+                val delta = choice["delta"]?.let { suspendRunCatching { it.jsonObject }.getOrNull() }
+                    ?: choice["message"]?.let { suspendRunCatching { it.jsonObject }.getOrNull() }
                     ?: continue
 
                 // Capture provider-specific reasoning_details (OpenRouter Gemini/Claude/o-series)
                 delta["reasoning_details"]
-                    ?.let { runCatching { it.jsonArray }.getOrNull() }
+                    ?.let { suspendRunCatching { it.jsonArray }.getOrNull() }
                     ?.let { rdArray ->
                         appendReasoningDetails(reasoningDetailsAccumulator, rdArray)
                     }
@@ -301,7 +302,7 @@ class MultiProviderAiClient private constructor(
                     }
                     is JsonArray -> {
                         val combined = contentElem.mapNotNull { partElem ->
-                            val partObj = runCatching { partElem.jsonObject }.getOrNull()
+                            val partObj = suspendRunCatching { partElem.jsonObject }.getOrNull()
                             (partObj?.get("text") as? JsonPrimitive)?.contentOrNull
                         }.joinToString("")
                         if (combined.isNotEmpty()) {
@@ -312,10 +313,10 @@ class MultiProviderAiClient private constructor(
                 }
 
                 val toolCalls = delta["tool_calls"]
-                    ?.let { runCatching { it.jsonArray }.getOrNull() }
+                    ?.let { suspendRunCatching { it.jsonArray }.getOrNull() }
                 if (toolCalls != null) {
                     for (tcElem in toolCalls) {
-                        val tc = runCatching { tcElem.jsonObject }.getOrNull() ?: continue
+                        val tc = suspendRunCatching { tcElem.jsonObject }.getOrNull() ?: continue
                         val explicitIndex = (tc["index"] as? JsonPrimitive)?.intOrNull
                         val incomingId = (tc["id"] as? JsonPrimitive)?.contentOrNull
                             ?.takeIf { it.isNotBlank() }
@@ -333,7 +334,7 @@ class MultiProviderAiClient private constructor(
                         if (incomingId != null) {
                             acc.id = incomingId
                         }
-                        val fn = tc["function"]?.let { runCatching { it.jsonObject }.getOrNull() }
+                        val fn = tc["function"]?.let { suspendRunCatching { it.jsonObject }.getOrNull() }
                         (fn?.get("name") as? JsonPrimitive)?.contentOrNull
                             ?.takeIf { it.isNotBlank() }
                             ?.let { acc.name += it }
@@ -347,7 +348,7 @@ class MultiProviderAiClient private constructor(
                             acc.thoughtSignature = incomingSig
                         }
                         tc["extra_content"]
-                            ?.let { runCatching { it.jsonObject }.getOrNull() }
+                            ?.let { suspendRunCatching { it.jsonObject }.getOrNull() }
                             ?.let { acc.extraContent = it }
                     }
                 }
@@ -364,7 +365,7 @@ class MultiProviderAiClient private constructor(
                 flushToolCallsOnce()
                 return true
             }
-            val root = runCatching { json.parseToJsonElement(payload).jsonObject }
+            val root = suspendRunCatching { json.parseToJsonElement(payload).jsonObject }
                 .getOrNull() ?: return false
             processOpenAiJsonObject(root)
             return false
@@ -414,8 +415,8 @@ class MultiProviderAiClient private constructor(
                 val body = response.body
                 if (!response.isSuccessful) {
                     val code = response.code
-                    val rawError = runCatching { body?.string().orEmpty() }.getOrDefault("")
-                    val embedded = runCatching {
+                    val rawError = suspendRunCatching { body?.string().orEmpty() }.getOrDefault("")
+                    val embedded = suspendRunCatching {
                         json.parseToJsonElement(rawError).jsonObject
                     }.getOrNull()?.let { parsedRoot ->
                         parseEmbeddedSseError(provider, parsedRoot)
@@ -444,7 +445,7 @@ class MultiProviderAiClient private constructor(
                     if (rawBody.startsWith("data:") || rawBody.startsWith("event:") || rawBody.startsWith(":")) {
                         parseBufferedSseText(rawBody)
                     } else {
-                        val root = runCatching { json.parseToJsonElement(rawBody).jsonObject }
+                        val root = suspendRunCatching { json.parseToJsonElement(rawBody).jsonObject }
                             .getOrNull()
                             ?: throw GeminiApiException.ServerError(
                                 httpCode = 0,
@@ -526,7 +527,7 @@ class MultiProviderAiClient private constructor(
 
                     if (!receivedAnyEvent && fallbackBodyBuffer.isNotEmpty()) {
                         val fallbackText = fallbackBodyBuffer.toString().trim()
-                        val parsedFallback = runCatching {
+                        val parsedFallback = suspendRunCatching {
                             json.parseToJsonElement(fallbackText).jsonObject
                         }.getOrNull()
                         if (parsedFallback != null) {
@@ -617,13 +618,13 @@ class MultiProviderAiClient private constructor(
                 val parsedRoot = json.parseToJsonElement(rawBody)
                 val dataArray = when (parsedRoot) {
                     is JsonArray -> parsedRoot
-                    is JsonObject -> parsedRoot["data"]?.let { runCatching { it.jsonArray }.getOrNull() }
+                    is JsonObject -> parsedRoot["data"]?.let { suspendRunCatching { it.jsonArray }.getOrNull() }
                         ?: JsonArray(emptyList())
                     else -> JsonArray(emptyList())
                 }
 
                 val models = dataArray.mapNotNull { elem ->
-                    val obj = runCatching { elem.jsonObject }.getOrNull() ?: return@mapNotNull null
+                    val obj = suspendRunCatching { elem.jsonObject }.getOrNull() ?: return@mapNotNull null
                     val id = (obj["id"] as? JsonPrimitive)?.contentOrNull?.trim().orEmpty()
                     if (id.isEmpty()) return@mapNotNull null
                     if (provider == AiProvider.OPENAI && !isChatCapableOpenAiModel(id)) {
@@ -635,12 +636,12 @@ class MultiProviderAiClient private constructor(
                         ?: id
                     val ctx = (obj["context_length"] as? JsonPrimitive)?.intOrNull
                         ?: obj["limits"]?.let {
-                            runCatching {
+                            suspendRunCatching {
                                 (it.jsonObject["max_input_tokens"] as? JsonPrimitive)?.intOrNull
                             }.getOrNull()
                         }
                         ?: obj["top_provider"]?.let {
-                            runCatching {
+                            suspendRunCatching {
                                 (it.jsonObject["context_length"] as? JsonPrimitive)?.intOrNull
                             }.getOrNull()
                         }
@@ -678,6 +679,7 @@ class MultiProviderAiClient private constructor(
                 )
             )
         } catch (e: Exception) {
+            if (e is CancellationException) throw e
             Result.failure(
                 GeminiApiException.ServerError(
                     httpCode = 0,
@@ -1028,10 +1030,10 @@ class MultiProviderAiClient private constructor(
                         )
                     }
                     val root = json.parseToJsonElement(rawBody).jsonObject
-                    val data = root["data"]?.let { runCatching { it.jsonArray }.getOrNull() }
+                    val data = root["data"]?.let { suspendRunCatching { it.jsonArray }.getOrNull() }
                         ?: JsonArray(emptyList())
                     val models = data.mapNotNull { elem ->
-                        val obj = runCatching { elem.jsonObject }.getOrNull() ?: return@mapNotNull null
+                        val obj = suspendRunCatching { elem.jsonObject }.getOrNull() ?: return@mapNotNull null
                         val id = (obj["id"] as? JsonPrimitive)?.contentOrNull?.trim().orEmpty()
                         if (id.isEmpty()) return@mapNotNull null
                         val name = (obj["display_name"] as? JsonPrimitive)?.contentOrNull
@@ -1063,6 +1065,7 @@ class MultiProviderAiClient private constructor(
                     )
                 )
             } catch (e: Exception) {
+                if (e is CancellationException) throw e
                 Result.failure(
                     GeminiApiException.ServerError(
                         httpCode = 0,

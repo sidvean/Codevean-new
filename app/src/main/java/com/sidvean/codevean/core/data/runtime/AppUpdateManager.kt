@@ -35,6 +35,7 @@ import java.io.IOException
 import java.lang.ref.WeakReference
 import java.net.SocketTimeoutException
 import java.net.UnknownHostException
+import java.security.MessageDigest
 import java.time.Instant
 import java.time.OffsetDateTime
 import java.util.Locale
@@ -53,6 +54,7 @@ data class UpdateManifestDto(
     val releaseNotes: String = "",
     val apkFileName: String = "",
     val apkUrl: String = "",
+    val apkSha256: String = "",
     val tagName: String = "",
     val publishedAt: String = "",
     val runId: Long = 0L,
@@ -128,7 +130,8 @@ data class AppUpdateInfo(
     val apkSizeBytes: Long,
     val remoteRunId: Long = 0L,
     val remoteCommitSha: String = "",
-    val publishedAtEpochMs: Long = 0L
+    val publishedAtEpochMs: Long = 0L,
+    val expectedSha256: String? = null
 )
 
 sealed interface UpdateUiState {
@@ -182,9 +185,7 @@ class AppUpdateManager(
     private val tokenProvider: suspend () -> String? = { secretVault.getGitHubToken() },
     private val nightlyBaseUrl: String = "https://nightly.link",
     private val installedPackageUpdateTimeMsProvider: (() -> Long)? = null,
-    private val apkValidator: (Context, File) -> String? = { ctx, file ->
-        validateApkForInstall(ctx, file, currentVersionCode)
-    }
+    private val apkValidator: ((Context, File) -> String?)? = null
 ) {
     private val appContext: Context = context.applicationContext
     private val prefs: SharedPreferences by lazy {
@@ -244,16 +245,11 @@ class AppUpdateManager(
                         remoteInfo != null && isRemoteUpdateNewer(remoteInfo)
                     }
                     if (remoteInfo != null && isNewer) {
-                        val effectiveInfo = if (remoteInfo.remoteVersionCode <= currentVersionCode) {
-                            remoteInfo.copy(remoteVersionCode = currentVersionCode + 1)
-                        } else {
-                            remoteInfo
-                        }
-                        if (existingReady != null && isSameUpdateVersion(existingReady.info, effectiveInfo)) {
-                            _uiState.value = existingReady.copy(info = effectiveInfo)
+                        if (existingReady != null && isSameUpdateVersion(existingReady.info, remoteInfo)) {
+                            _uiState.value = existingReady.copy(info = remoteInfo)
                         } else {
                             _uiState.value = UpdateUiState.UpdateAvailable(
-                                info = effectiveInfo,
+                                info = remoteInfo,
                                 isDismissed = false
                             )
                         }
@@ -521,7 +517,7 @@ class AppUpdateManager(
             throw IOException("Update repository is not configured.")
         }
 
-        val token = runCatching { tokenProvider() }.getOrNull()?.trim()?.takeIf { it.isNotEmpty() }
+        val token = suspendRunCatching { tokenProvider() }.getOrNull()?.trim()?.takeIf { it.isNotEmpty() }
         val releaseCandidate = fetchLatestReleaseUpdateInfo(repoSlug, token)
         val workflowCandidate = suspendRunCatching {
             fetchLatestWorkflowArtifactUpdateInfo(repoSlug, token)
@@ -547,7 +543,7 @@ class AppUpdateManager(
                 token = token
             )
             if (!latestBody.isNullOrBlank()) {
-                runCatching {
+                suspendRunCatching {
                     json.decodeFromString(GitHubReleaseDto.serializer(), latestBody)
                 }.getOrNull()
             } else {
@@ -560,7 +556,7 @@ class AppUpdateManager(
                     )
                 }.getOrNull()
                 if (!listBody.isNullOrBlank()) {
-                    runCatching {
+                    suspendRunCatching {
                         json.decodeFromString(ListSerializer(GitHubReleaseDto.serializer()), listBody)
                             .firstOrNull { !it.draft && it.assets.isNotEmpty() }
                     }.getOrNull()
@@ -617,6 +613,8 @@ class AppUpdateManager(
         val publishedIso = manifest?.publishedAt?.takeIf { it.isNotBlank() }
             ?: release.published_at.ifBlank { release.created_at }
         val publishedMs = parseIso8601EpochMs(publishedIso)
+        val resolvedExpectedSha256 = normalizeSha256Hex(manifest?.apkSha256)
+            ?: parseSha256FromReleaseBody(release.body)
 
         return AppUpdateInfo(
             currentVersionCode = currentVersionCode,
@@ -630,7 +628,8 @@ class AppUpdateManager(
             apkSizeBytes = apkAsset.size.coerceAtLeast(0L),
             remoteRunId = manifest?.runId ?: 0L,
             remoteCommitSha = manifest?.commitSha.orEmpty(),
-            publishedAtEpochMs = publishedMs
+            publishedAtEpochMs = publishedMs,
+            expectedSha256 = resolvedExpectedSha256
         )
     }
 
@@ -646,7 +645,7 @@ class AppUpdateManager(
             token = token
         ) ?: return null
 
-        val runsResponse = runCatching {
+        val runsResponse = suspendRunCatching {
             json.decodeFromString(GitHubActionsRunsResponseDto.serializer(), runsBody)
         }.getOrNull() ?: return null
 
@@ -667,7 +666,7 @@ class AppUpdateManager(
                 )
             }.getOrNull() ?: continue
 
-            val artifactsResponse = runCatching {
+            val artifactsResponse = suspendRunCatching {
                 json.decodeFromString(GitHubActionsArtifactsResponseDto.serializer(), artifactsBody)
             }.getOrNull() ?: continue
 
@@ -805,7 +804,7 @@ class AppUpdateManager(
     }
 
     private suspend fun streamApkToCache(info: AppUpdateInfo): File {
-        val token = runCatching { tokenProvider() }.getOrNull()?.trim()?.takeIf { it.isNotEmpty() }
+        val token = suspendRunCatching { tokenProvider() }.getOrNull()?.trim()?.takeIf { it.isNotEmpty() }
         val useApiAsset = !token.isNullOrBlank() && info.apkApiAssetUrl.isNotBlank()
         val downloadUrl = if (useApiAsset) info.apkApiAssetUrl else info.apkBrowserDownloadUrl
         if (downloadUrl.isBlank()) {
@@ -899,14 +898,14 @@ class AppUpdateManager(
                     }
                 }
             } catch (t: Throwable) {
-                runCatching { partFile.delete() }
+                suspendRunCatching { partFile.delete() }
                 if (t is CancellationException) throw t
                 throw t
             }
         }
 
         if (!partFile.exists() || partFile.length() <= 0L) {
-            runCatching { partFile.delete() }
+            suspendRunCatching { partFile.delete() }
             throw IOException("Downloaded APK file was empty.")
         }
 
@@ -919,36 +918,46 @@ class AppUpdateManager(
             checkCancelled = { callContext.ensureActive() }
         )
         val finalSourceFile = if (extractedInnerApk && extractedFile.exists() && extractedFile.length() > 0L) {
-            runCatching { partFile.delete() }
+            suspendRunCatching { partFile.delete() }
             extractedFile
         } else {
-            runCatching { extractedFile.delete() }
+            suspendRunCatching { extractedFile.delete() }
             partFile
         }
 
         if (!isValidApkArchive(finalSourceFile)) {
             val badSize = ApkInstaller.formatSize(finalSourceFile.length())
-            runCatching { finalSourceFile.delete() }
-            runCatching { targetFile.delete() }
+            suspendRunCatching { finalSourceFile.delete() }
+            suspendRunCatching { targetFile.delete() }
             throw IOException(
                 "Downloaded update file is not a valid Android APK ($badSize). Please retry the download."
             )
         }
 
-        val validationError = apkValidator(appContext, finalSourceFile)
+        val validationError = if (apkValidator != null) {
+            verifyApkSha256(finalSourceFile, info.expectedSha256)
+                ?: apkValidator.invoke(appContext, finalSourceFile)
+        } else {
+            validateApkForInstall(
+                context = appContext,
+                apkFile = finalSourceFile,
+                currentVersionCode = currentVersionCode,
+                expectedSha256 = info.expectedSha256
+            )
+        }
         if (!validationError.isNullOrBlank()) {
-            runCatching { finalSourceFile.delete() }
-            runCatching { targetFile.delete() }
+            suspendRunCatching { finalSourceFile.delete() }
+            suspendRunCatching { targetFile.delete() }
             throw IOException(validationError)
         }
 
         if (targetFile.exists() && !targetFile.delete()) {
-            runCatching { finalSourceFile.delete() }
+            suspendRunCatching { finalSourceFile.delete() }
             throw IOException("Unable to replace previous cached update APK.")
         }
         if (!finalSourceFile.renameTo(targetFile)) {
             finalSourceFile.copyTo(targetFile, overwrite = true)
-            runCatching { finalSourceFile.delete() }
+            suspendRunCatching { finalSourceFile.delete() }
         }
         return targetFile
     }
@@ -1071,11 +1080,58 @@ class AppUpdateManager(
             }
         }.getOrDefault(false)
 
+        private val SHA256_EXACT_REGEX = Regex("""^[0-9a-fA-F]{64}$""")
+        private val RELEASE_BODY_SHA256_REGEX = Regex(
+            """(?i)\bSHA-?256\s*[:=]\s*`?([0-9a-f]{64})`?\b"""
+        )
+
+        internal fun normalizeSha256Hex(raw: String?): String? {
+            val trimmed = raw?.trim()?.removePrefix("`")?.removeSuffix("`")?.trim() ?: return null
+            if (!SHA256_EXACT_REGEX.matches(trimmed)) return null
+            return trimmed.lowercase(Locale.US)
+        }
+
+        internal fun parseSha256FromReleaseBody(body: String?): String? {
+            if (body.isNullOrBlank()) return null
+            val match = RELEASE_BODY_SHA256_REGEX.find(body) ?: return null
+            return match.groupValues.getOrNull(1)?.lowercase(Locale.US)
+        }
+
+        internal fun computeFileSha256(file: File): String {
+            val digest = MessageDigest.getInstance("SHA-256")
+            FileInputStream(file).use { fis ->
+                val buffer = ByteArray(16 * 1024)
+                while (true) {
+                    val read = fis.read(buffer)
+                    if (read < 0) break
+                    if (read > 0) digest.update(buffer, 0, read)
+                }
+            }
+            return digest.digest().joinToString("") { byte -> "%02x".format(Locale.US, byte) }
+        }
+
+        internal fun verifyApkSha256(apkFile: File, expectedSha256: String?): String? {
+            if (expectedSha256.isNullOrBlank()) return null
+            val expectedNormalized = normalizeSha256Hex(expectedSha256)
+            if (expectedNormalized == null) {
+                runCatching { apkFile.delete() }
+                return "Release SHA-256 checksum metadata is malformed; update aborted."
+            }
+            val actualSha256 = runCatching { computeFileSha256(apkFile) }.getOrNull()
+            if (actualSha256 == null || !actualSha256.equals(expectedNormalized, ignoreCase = true)) {
+                runCatching { apkFile.delete() }
+                return "Downloaded APK SHA-256 checksum mismatch (expected ${expectedNormalized.take(12)}…, got ${actualSha256?.take(12) ?: "unavailable"}…). The file was removed; please retry."
+            }
+            return null
+        }
+
         internal fun validateApkForInstall(
             context: Context,
             apkFile: File,
-            currentVersionCode: Int = BuildConfig.VERSION_CODE
+            currentVersionCode: Int = BuildConfig.VERSION_CODE,
+            expectedSha256: String? = null
         ): String? {
+            verifyApkSha256(apkFile, expectedSha256)?.let { return it }
             if (!isValidApkArchive(apkFile)) {
                 return "Downloaded update file is not a valid Android APK (${ApkInstaller.formatSize(apkFile.length())})."
             }

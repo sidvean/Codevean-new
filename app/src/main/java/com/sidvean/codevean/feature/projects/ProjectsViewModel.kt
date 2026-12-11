@@ -568,7 +568,7 @@ class ProjectsViewModel(
 
     fun selectWorkspace(projectId: String) {
         viewModelScope.launch {
-            runCatching {
+            suspendRunCatching {
                 projectsRepository.markProjectOpened(projectId)
                 settingsRepository.setActiveWorkspaceId(projectId)
             }.onFailure { error ->
@@ -961,7 +961,7 @@ class ProjectsViewModel(
         val selectedTemplate = templateToCreate ?: return
 
         viewModelScope.launch {
-            runCatching {
+            suspendRunCatching {
                 val created = projectsRepository.createLocalProject(
                     name = name,
                     template = selectedTemplate
@@ -1366,7 +1366,7 @@ class ProjectsViewModel(
                             workspaceDir = destDir
                         )
                         registeredProject = project
-                        val headSha = runCatching {
+                        val headSha = suspendRunCatching {
                             gitHubApiClient.fetchBranchHeadSha(
                                 owner = validation.owner,
                                 repo = validation.repo,
@@ -1399,9 +1399,9 @@ class ProjectsViewModel(
                         val orphanProject = registeredProject
                         withContext(NonCancellable + Dispatchers.IO) {
                             if (orphanProject != null) {
-                                runCatching { projectsRepository.deleteProject(orphanProject) }
+                                suspendRunCatching { projectsRepository.deleteProject(orphanProject) }
                             }
-                            runCatching { destDir.deleteRecursively() }
+                            suspendRunCatching { destDir.deleteRecursively() }
                         }
                         if (err is CancellationException) throw err
                         val msg = err.message ?: "Failed to register cloned workspace."
@@ -1419,7 +1419,7 @@ class ProjectsViewModel(
                 },
                 onFailure = { err ->
                     withContext(Dispatchers.IO) {
-                        runCatching { destDir.deleteRecursively() }
+                        suspendRunCatching { destDir.deleteRecursively() }
                     }
                     val msg = (err as? GitHubApiException)?.userMessage
                         ?: err.message
@@ -1491,7 +1491,7 @@ class ProjectsViewModel(
     ) {
         _uiState.update { it.copy(pendingExportProject = null) }
         viewModelScope.launch {
-            runCatching {
+            suspendRunCatching {
                 withContext(Dispatchers.IO) {
                     outputStream.use { stream ->
                         projectsRepository.exportProjectToZip(project, stream)
@@ -1520,7 +1520,7 @@ class ProjectsViewModel(
             return
         }
         viewModelScope.launch {
-            runCatching {
+            suspendRunCatching {
                 projectsRepository.renameProject(project.id, trimmed)
             }.onSuccess {
                 _uiState.update {
@@ -1536,7 +1536,7 @@ class ProjectsViewModel(
 
     fun duplicateWorkspace(project: WorkspaceProject) {
         viewModelScope.launch {
-            runCatching {
+            suspendRunCatching {
                 val copy = projectsRepository.duplicateProject(project)
                 settingsRepository.setActiveWorkspaceId(copy.id)
                 copy

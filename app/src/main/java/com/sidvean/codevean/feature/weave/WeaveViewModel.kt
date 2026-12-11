@@ -106,7 +106,7 @@ class WeaveViewModel(
             true
         } else {
             withContext(Dispatchers.IO) {
-                runCatching { vault.hasSecret(provider.vaultKey) }.getOrDefault(false)
+                suspendRunCatching { vault.hasSecret(provider.vaultKey) }.getOrDefault(false)
             }
         }
         _uiState.update { state ->
@@ -139,12 +139,12 @@ class WeaveViewModel(
                 if (project.workspacePath != event.workspacePath) return@collect
 
                 val expectedProjectId = project.id
-                val updatedNodes = runCatching {
+                val updatedNodes = suspendRunCatching {
                     workspaceFileManager.listWorkspaceTree(project.workspacePath)
                 }.getOrDefault(_uiState.value.fileTree)
 
                 val fileExistsOnDisk = withContext(Dispatchers.IO) {
-                    runCatching {
+                    suspendRunCatching {
                         workspaceFileManager.resolveConfinedFile(project.workspacePath, event.relativePath).exists()
                     }.getOrDefault(false)
                 }
@@ -378,7 +378,7 @@ class WeaveViewModel(
         val expectedProjectId = project.id
         cancelAllWorkspaceJobs()
 
-        val nodes = runCatching {
+        val nodes = suspendRunCatching {
             workspaceFileManager.listWorkspaceTree(project.workspacePath)
         }.getOrDefault(emptyList())
 
@@ -777,7 +777,7 @@ class WeaveViewModel(
             autoSaveJobs.remove(relativePath)?.cancel()
             viewModelScope.launch {
                 if (project != null) {
-                    val saved = runCatching {
+                    val saved = suspendRunCatching {
                         workspaceFileManager.writeFileText(
                             projectPath = project.workspacePath,
                             relativePath = targetTab.relativePath,
@@ -818,7 +818,7 @@ class WeaveViewModel(
                 _uiState.update { it.copy(unsavedChangesPrompt = UnsavedChangesPrompt.None) }
                 viewModelScope.launch {
                     if (project != null && tab != null) {
-                        val saved = runCatching {
+                        val saved = suspendRunCatching {
                             workspaceFileManager.writeFileText(project.workspacePath, tab.relativePath, tab.content)
                         }
                         if (saved.isFailure) {
@@ -1240,7 +1240,7 @@ class WeaveViewModel(
         if (tab.isBufferEvicted) return
         autoSaveJobs.remove(tab.relativePath)?.cancel()
         viewModelScope.launch {
-            runCatching {
+            suspendRunCatching {
                 workspaceFileManager.writeFileText(
                     projectPath = project.workspacePath,
                     relativePath = tab.relativePath,
@@ -1284,7 +1284,7 @@ class WeaveViewModel(
         viewModelScope.launch {
             val savedMap = mutableMapOf<String, String>()
             dirtyTabs.forEach { tab ->
-                runCatching {
+                suspendRunCatching {
                     workspaceFileManager.writeFileText(
                         projectPath = project.workspacePath,
                         relativePath = tab.relativePath,
@@ -1479,7 +1479,7 @@ class WeaveViewModel(
                     }
                 }
             }
-            val nodes = runCatching {
+            val nodes = suspendRunCatching {
                 workspaceFileManager.listWorkspaceTree(project.workspacePath)
             }.getOrDefault(_uiState.value.fileTree)
 
@@ -1569,7 +1569,7 @@ class WeaveViewModel(
             delay(650L)
             if (_uiState.value.activeProject?.id != expectedProjectId) return@launch
             val thisJob = currentCoroutineContext()[Job]
-            runCatching {
+            suspendRunCatching {
                 workspaceFileManager.writeFileText(project.workspacePath, relativePath, content)
             }.onSuccess {
                 _uiState.update { state ->
@@ -1607,7 +1607,7 @@ class WeaveViewModel(
         var allSucceeded = true
         dirtyTabs.forEach { tab ->
             autoSaveJobs.remove(tab.relativePath)?.cancel()
-            val result = runCatching {
+            val result = suspendRunCatching {
                 workspaceFileManager.writeFileText(workspacePath, tab.relativePath, tab.content)
             }
             if (result.isSuccess) {
@@ -1673,7 +1673,7 @@ class WeaveViewModel(
         if (project != null && snapshot.settings.autoSave && dirtyTabs.isNotEmpty()) {
             persistenceScope.launch {
                 dirtyTabs.forEach { tab ->
-                    runCatching {
+                    suspendRunCatching {
                         workspaceFileManager.writeFileText(
                             projectPath = project.workspacePath,
                             relativePath = tab.relativePath,
@@ -1838,7 +1838,7 @@ class WeaveViewModel(
                     return
                 }
                 viewModelScope.launch {
-                    runCatching {
+                    suspendRunCatching {
                         val created = workspaceFileManager.createWorkspaceFile(project.workspacePath, input)
                         val refreshedTree = workspaceFileManager.listWorkspaceTree(project.workspacePath)
                         created to refreshedTree
@@ -1872,7 +1872,7 @@ class WeaveViewModel(
                     return
                 }
                 viewModelScope.launch {
-                    runCatching {
+                    suspendRunCatching {
                         val created = workspaceFileManager.createWorkspaceFolder(project.workspacePath, input)
                         val refreshedTree = workspaceFileManager.listWorkspaceTree(project.workspacePath)
                         created to refreshedTree
@@ -1904,7 +1904,7 @@ class WeaveViewModel(
                 }
                 cancelAutoSavesForPrefix(dialog.relativePath)
                 viewModelScope.launch {
-                    runCatching {
+                    suspendRunCatching {
                         val newRelPath = workspaceFileManager.renameWorkspaceEntry(
                             project.workspacePath,
                             dialog.relativePath,
@@ -1965,7 +1965,7 @@ class WeaveViewModel(
             is FilesDialogState.ConfirmDelete -> {
                 cancelAutoSavesForPrefix(dialog.relativePath)
                 viewModelScope.launch {
-                    runCatching {
+                    suspendRunCatching {
                         workspaceFileManager.deleteWorkspaceEntry(project.workspacePath, dialog.relativePath)
                         workspaceFileManager.listWorkspaceTree(project.workspacePath)
                     }.onSuccess { tree ->
@@ -2047,7 +2047,7 @@ class WeaveViewModel(
         val arg = raw.substringAfter(' ', "").trim()
 
         viewModelScope.launch {
-            runCatching {
+            suspendRunCatching {
                 terminalCommandDao.insert(
                     TerminalCommandEntity(
                         id = "cmd_${UUID.randomUUID()}",
@@ -2100,7 +2100,7 @@ class WeaveViewModel(
                 "pwd" -> listOf(TerminalLine(project.workspacePath))
 
                 "ls" -> {
-                    val tree = runCatching {
+                    val tree = suspendRunCatching {
                         workspaceFileManager.listWorkspaceTree(project.workspacePath)
                     }.getOrDefault(emptyList())
                     if (tree.isEmpty()) {
@@ -2117,7 +2117,7 @@ class WeaveViewModel(
                     if (arg.isEmpty()) {
                         listOf(TerminalLine("Usage: cat <relative-file-path>", isError = true))
                     } else {
-                        runCatching {
+                        suspendRunCatching {
                             workspaceFileManager.readFileText(project.workspacePath, arg)
                         }.fold(
                             onSuccess = { text -> text.lines().take(60).map { TerminalLine(it) } },
@@ -2130,7 +2130,7 @@ class WeaveViewModel(
                     if (arg.isEmpty()) {
                         listOf(TerminalLine("Usage: touch <relative-file-path>", isError = true))
                     } else {
-                        runCatching {
+                        suspendRunCatching {
                             val created = workspaceFileManager.createWorkspaceFile(project.workspacePath, arg)
                             val tree = workspaceFileManager.listWorkspaceTree(project.workspacePath)
                             _uiState.update { state ->
@@ -2153,7 +2153,7 @@ class WeaveViewModel(
                     if (arg.isEmpty()) {
                         listOf(TerminalLine("Usage: mkdir <folder-path>", isError = true))
                     } else {
-                        runCatching {
+                        suspendRunCatching {
                             val created = workspaceFileManager.createWorkspaceFolder(project.workspacePath, arg)
                             val tree = workspaceFileManager.listWorkspaceTree(project.workspacePath)
                             _uiState.update { state ->
@@ -2176,7 +2176,7 @@ class WeaveViewModel(
                     if (arg.isEmpty()) {
                         listOf(TerminalLine("Usage: wc <relative-file-path>", isError = true))
                     } else {
-                        runCatching {
+                        suspendRunCatching {
                             val text = workspaceFileManager.readFileText(project.workspacePath, arg)
                             val lineCount = text.lines().size
                             val wordCount = text.split(Regex("\\s+")).count { it.isNotEmpty() }
@@ -2369,7 +2369,7 @@ class WeaveViewModel(
         val project = _uiState.value.activeProject ?: return
         if (raw.isEmpty()) return
         viewModelScope.launch {
-            runCatching {
+            suspendRunCatching {
                 terminalCommandDao.insert(
                     TerminalCommandEntity(
                         id = "preset_${project.id}_${raw.hashCode()}",
@@ -2454,7 +2454,7 @@ class WeaveViewModel(
             }
 
             val startMs = System.currentTimeMillis()
-            val tree = runCatching {
+            val tree = suspendRunCatching {
                 workspaceFileManager.listWorkspaceTree(project.workspacePath)
             }.getOrDefault(emptyList())
             val files = tree.filterNot { it.isDirectory }

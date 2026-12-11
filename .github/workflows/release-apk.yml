@@ -38,13 +38,10 @@ jobs:
           fetch-depth: 0
 
       - name: Set up JDK 21
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: "21"
-
-      - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
 
       - name: Setup Gradle with build caching
         uses: gradle/actions/setup-gradle@v4
@@ -81,13 +78,9 @@ jobs:
           echo "version_code=${VERSION_CODE}" >> "$GITHUB_OUTPUT"
           echo "Computed Release: tag=${RELEASE_TAG}, versionName=${VERSION_NAME}, versionCode=${VERSION_CODE}"
 
-      - name: Prepare debug.keystore (consistent OTA upgrade signature across runs)
+      - name: Prepare debug.keystore (dedicated debug signing key)
         env:
           DEBUG_KEYSTORE_B64: ${{ secrets.DEBUG_KEYSTORE_BASE64 }}
-          RELEASE_KEYSTORE_B64: ${{ secrets.KEYSTORE_BASE64 }}
-          RELEASE_KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
-          RELEASE_KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
-          RELEASE_KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
           set -euo pipefail
           validate_debug_keystore() {
@@ -104,34 +97,6 @@ jobs:
               echo "::warning::DEBUG_KEYSTORE_BASE64 did not match androiddebugkey/android; falling back."
               rm -f debug.keystore
             fi
-          fi
-
-          if [ ! -f debug.keystore ] && [ -n "${RELEASE_KEYSTORE_B64}" ] && [ -n "${RELEASE_KEYSTORE_PASSWORD}" ]; then
-            echo "Converting KEYSTORE_BASE64 into debug.keystore (androiddebugkey) so debug APK retains consistent OTA signature..."
-            printf '%s' "${RELEASE_KEYSTORE_B64}" | tr -d ' \t\r\n' | base64 -d > /tmp/source-release.jks
-            SRC_ALIAS="${RELEASE_KEY_ALIAS:-}"
-            if [ -z "${SRC_ALIAS}" ]; then
-              SRC_ALIAS=$(keytool -list -keystore /tmp/source-release.jks -storepass "${RELEASE_KEYSTORE_PASSWORD}" \
-                | awk -F, '/PrivateKeyEntry/ {print $1; exit}' | tr -d ' ')
-            fi
-            SRC_KEYPASS="${RELEASE_KEY_PASSWORD:-$RELEASE_KEYSTORE_PASSWORD}"
-            if [ -n "${SRC_ALIAS}" ] && keytool -importkeystore \
-              -srckeystore /tmp/source-release.jks \
-              -srcstorepass "${RELEASE_KEYSTORE_PASSWORD}" \
-              -srcalias "${SRC_ALIAS}" \
-              -srckeypass "${SRC_KEYPASS}" \
-              -destkeystore debug.keystore \
-              -deststoretype PKCS12 \
-              -deststorepass android \
-              -destkeypass android \
-              -destalias androiddebugkey \
-              -noprompt >/dev/null 2>&1 && validate_debug_keystore; then
-              echo "Successfully prepared debug.keystore from KEYSTORE_BASE64."
-            else
-              echo "::warning::Could not remap KEYSTORE_BASE64 into debug.keystore; falling back."
-              rm -f debug.keystore
-            fi
-            rm -f /tmp/source-release.jks
           fi
 
           if [ -f debug.keystore ] && ! validate_debug_keystore; then
@@ -160,6 +125,7 @@ jobs:
 
       - name: Restore google-services.json & local .env
         env:
+          GOOGLE_SERVICES_JSON_BASE64_SECRET: ${{ secrets.GOOGLE_SERVICES_JSON_BASE64 }}
           GOOGLE_SERVICES_JSON_SECRET: ${{ secrets.GOOGLE_SERVICES_JSON }}
           GOOGLE_WEB_CLIENT_ID_SECRET: ${{ secrets.GOOGLE_WEB_CLIENT_ID }}
         run: |
@@ -173,16 +139,30 @@ jobs:
             return 1
           }
 
-          if [ -n "${GOOGLE_SERVICES_JSON_SECRET}" ]; then
-            if write_valid_google_services "${GOOGLE_SERVICES_JSON_SECRET}"; then
-              echo "Wrote valid app/google-services.json from raw JSON secret."
-            else
-              DECODED_GS=$(printf '%s' "${GOOGLE_SERVICES_JSON_SECRET}" | tr -d ' \t\r\n' | base64 -d 2>/dev/null || true)
-              if [ -n "${DECODED_GS}" ] && write_valid_google_services "${DECODED_GS}"; then
-                echo "Wrote valid app/google-services.json from base64-encoded secret."
-              else
-                echo "::warning::GOOGLE_SERVICES_JSON secret was not valid JSON; keeping checked-in app/google-services.json."
-              fi
+          restore_google_services_candidate() {
+            local label="$1"
+            local value="$2"
+            if [ -z "${value}" ]; then
+              return 1
+            fi
+            if write_valid_google_services "${value}"; then
+              echo "Wrote valid app/google-services.json from ${label} (raw JSON)."
+              return 0
+            fi
+            local decoded
+            decoded=$(printf '%s' "${value}" | tr -d ' \t\r\n' | base64 -d 2>/dev/null || true)
+            if [ -n "${decoded}" ] && write_valid_google_services "${decoded}"; then
+              echo "Wrote valid app/google-services.json from ${label} (base64)."
+              return 0
+            fi
+            echo "::warning::${label} secret was not valid JSON or base64-encoded JSON."
+            return 1
+          }
+
+          if [ -n "${GOOGLE_SERVICES_JSON_BASE64_SECRET}" ] || [ -n "${GOOGLE_SERVICES_JSON_SECRET}" ]; then
+            if ! restore_google_services_candidate "GOOGLE_SERVICES_JSON_BASE64" "${GOOGLE_SERVICES_JSON_BASE64_SECRET}" && \
+               ! restore_google_services_candidate "GOOGLE_SERVICES_JSON" "${GOOGLE_SERVICES_JSON_SECRET}"; then
+              echo "::warning::No valid google-services.json secret provided; keeping checked-in app/google-services.json."
             fi
           fi
           if [ ! -f .env ]; then
@@ -235,6 +215,8 @@ jobs:
           ASSET_NAME="Codevean-${RELEASE_TAG}-debug.apk"
           OUT_APK="release-assets/${ASSET_NAME}"
           cp "${APK_PATH}" "${OUT_APK}"
+          APK_SHA256=$(sha256sum "${OUT_APK}" | awk '{print $1}')
+          echo "Computed APK SHA-256: ${APK_SHA256}"
 
           if [ -n "${CUSTOM_NOTES}" ]; then
             NOTES="${CUSTOM_NOTES}"
@@ -251,6 +233,7 @@ jobs:
             --arg tagName "${RELEASE_TAG}" \
             --arg apkFileName "${ASSET_NAME}" \
             --arg apkUrl "${DOWNLOAD_URL}" \
+            --arg apkSha256 "${APK_SHA256}" \
             --arg changelog "${NOTES}" \
             --arg releaseNotes "${NOTES}" \
             --arg publishedAt "${PublishedAt}" \
@@ -262,6 +245,7 @@ jobs:
               tagName: $tagName,
               apkFileName: $apkFileName,
               apkUrl: $apkUrl,
+              apkSha256: $apkSha256,
               changelog: $changelog,
               releaseNotes: $releaseNotes,
               publishedAt: $publishedAt,
@@ -272,6 +256,7 @@ jobs:
           cat release-assets/update.json
           echo "apk_file=${OUT_APK}" >> "$GITHUB_OUTPUT"
           echo "asset_name=${ASSET_NAME}" >> "$GITHUB_OUTPUT"
+          echo "apk_sha256=${APK_SHA256}" >> "$GITHUB_OUTPUT"
 
       - name: Upload Debug APK workflow artifact
         uses: actions/upload-artifact@v4
@@ -291,6 +276,8 @@ jobs:
           body: |
             ### Codevean ${{ steps.version.outputs.release_tag }} (Build ${{ steps.version.outputs.version_code }})
             Install `${{ steps.package.outputs.asset_name }}` directly or update in-app via **Tools → App settings → App Updates**.
+
+            SHA-256: `${{ steps.package.outputs.apk_sha256 }}`
           draft: false
           prerelease: false
           make_latest: "true"

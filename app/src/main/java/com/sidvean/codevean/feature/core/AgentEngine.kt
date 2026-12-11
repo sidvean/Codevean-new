@@ -483,7 +483,7 @@ class AgentEngine(
         val latestUserPrompt = ToolIntentRouter.extractLatestUserPrompt(conversationHistory)
         val detectedIntent = ToolIntentRouter.classify(latestUserPrompt)
         val userRequestedShell = ToolIntentRouter.requestsRawShellExecution(latestUserPrompt)
-        val termuxReady = allowRawShellCommand ?: runCatching {
+        val termuxReady = allowRawShellCommand ?: suspendRunCatching {
             executionRuntimeManager.isTermuxInstalled() &&
                 executionRuntimeManager.hasTermuxRunCommandPermission()
         }.getOrDefault(false)
@@ -1013,7 +1013,7 @@ class AgentEngine(
                 inspectedPaths += relativePath
                 callbacks.onReadActivity(inspectedPaths.toList())
 
-                val targetFile = runCatching {
+                val targetFile = suspendRunCatching {
                     workspaceFileManager.resolveConfinedFile(workspacePath, relativePath)
                 }.getOrNull()
                 val sha256 = targetFile?.let { UnifiedDiffEngine.sha256Hex(it) }
@@ -1120,7 +1120,7 @@ class AgentEngine(
             }
         }
 
-        val targetFile = runCatching {
+        val targetFile = suspendRunCatching {
             workspaceFileManager.resolveConfinedFile(workspacePath, relativePath)
         }.getOrElse { err ->
             return buildJsonObject {
@@ -1537,7 +1537,7 @@ class AgentEngine(
                 put("reason", "Plan / Read-Only mode prohibits deleting files.")
             }
         }
-        val targetFile = runCatching {
+        val targetFile = suspendRunCatching {
             workspaceFileManager.resolveConfinedFile(workspacePath, relativePath)
         }.getOrElse { err ->
             return buildJsonObject {
@@ -1693,7 +1693,7 @@ class AgentEngine(
                 put("reason", "Plan / Read-Only mode prohibits renaming files.")
             }
         }
-        val sourceFile = runCatching {
+        val sourceFile = suspendRunCatching {
             workspaceFileManager.resolveConfinedFile(workspacePath, oldPath)
         }.getOrElse { err ->
             return buildJsonObject {
@@ -1701,7 +1701,7 @@ class AgentEngine(
                 put("error", err.message ?: "Invalid source path '$oldPath'.")
             }
         }
-        val destFile = runCatching {
+        val destFile = suspendRunCatching {
             workspaceFileManager.resolveConfinedFile(workspacePath, newPath)
         }.getOrElse { err ->
             return buildJsonObject {
@@ -1958,7 +1958,7 @@ class AgentEngine(
                 put("reason", "Plan / Read-Only mode prohibits creating directories.")
             }
         }
-        val targetDir = runCatching {
+        val targetDir = suspendRunCatching {
             workspaceFileManager.resolveConfinedFile(workspacePath, rawPath)
         }.getOrElse { err ->
             return buildJsonObject {
@@ -2303,7 +2303,7 @@ class AgentEngine(
             }
         }
 
-        val regex = runCatching {
+        val regex = suspendRunCatching {
             val options = if (caseSensitive) emptySet() else setOf(RegexOption.IGNORE_CASE)
             if (isRegex) Regex(query, options) else Regex(Regex.escape(query), options)
         }.getOrElse { err ->
@@ -2320,7 +2320,7 @@ class AgentEngine(
         val proposedLines = mutableListOf<String>()
         val unifiedLines = mutableListOf<DiffLine>()
         for (match in previewSlice) {
-            val replacedSnippet = runCatching {
+            val replacedSnippet = suspendRunCatching {
                 regex.replace(match.lineText, effectiveReplacement)
             }.getOrElse { err ->
                 return buildJsonObject {
@@ -2876,7 +2876,7 @@ class AgentEngine(
         val (owner, repo) = slugParts
         val targetBranch = defaultBranch?.trim()?.takeIf { it.isNotEmpty() } ?: "main"
 
-        val requestedFiles: List<String>? = runCatching {
+        val requestedFiles: List<String>? = suspendRunCatching {
             args["files"]?.jsonArray
                 ?.mapNotNull { it.jsonPrimitive.contentOrNull?.trim()?.replace('\\', '/')?.trimStart('/') }
                 ?.filter { it.isNotEmpty() }
@@ -3544,7 +3544,7 @@ class AgentEngine(
         val rawEntry = args["entry_html"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
         val normalizedEntry = rawEntry?.replace('\\', '/')?.trimStart('/')
         if (normalizedEntry != null) {
-            val targetFile = runCatching {
+            val targetFile = suspendRunCatching {
                 workspaceFileManager.resolveConfinedFile(workspacePath, normalizedEntry)
             }.getOrElse { err ->
                 return buildJsonObject {
@@ -4112,7 +4112,7 @@ class AgentEngine(
         }
 
         val normalizedPath = rawPath.replace('\\', '/').trimStart('/')
-        val targetFile = runCatching {
+        val targetFile = suspendRunCatching {
             workspaceFileManager.resolveConfinedFile(workspacePath, normalizedPath)
         }.getOrElse { err ->
             return buildJsonObject {
@@ -4841,7 +4841,7 @@ class AgentEngine(
         val isWeb = activeFilePath?.lowercase(Locale.ROOT)?.let {
             it.endsWith(".html") || it.endsWith(".htm")
         } == true || projectTemplate.equals("Web", ignoreCase = true) ||
-            (workspacePath != null && runCatching {
+            (workspacePath != null && suspendRunCatching {
                 ExecutionRuntimeManager.resolveRuntime(
                     activeFilePath = activeFilePath,
                     workspaceDir = File(workspacePath),

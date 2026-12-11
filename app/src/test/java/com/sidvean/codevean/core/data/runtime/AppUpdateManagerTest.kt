@@ -375,6 +375,145 @@ class AppUpdateManagerTest {
         }
     }
 
+    @Test
+    fun parseSha256FromReleaseBody_extractsHexCaseInsensitively() {
+        val hex = "A1B2C3D4E5F60718293A4B5C6D7E8F90123456789ABCDEF0123456789ABCDEF0"
+        val body = """
+            ### Codevean v1.2.0 (Build 120)
+            Install `Codevean-v1.2.0-debug.apk` directly.
+
+            SHA-256: `$hex`
+        """.trimIndent()
+        assertEquals(hex.lowercase(), AppUpdateManager.parseSha256FromReleaseBody(body))
+        assertEquals(null, AppUpdateManager.parseSha256FromReleaseBody("No checksum here"))
+    }
+
+    @Test
+    fun validateApkForInstall_rejectsAndDeletesFileOnSha256Mismatch() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val tempFile = File.createTempFile("codevean-sha-test", ".apk")
+        tempFile.writeBytes(buildSyntheticApkBytes(payloadSize = 512))
+        assertTrue(tempFile.exists())
+
+        val wrongSha = "0".repeat(64)
+        val err = AppUpdateManager.validateApkForInstall(
+            context = context,
+            apkFile = tempFile,
+            currentVersionCode = 110,
+            expectedSha256 = wrongSha
+        )
+        assertTrue("Expected SHA-256 mismatch error, got: $err", err?.contains("SHA-256", ignoreCase = true) == true)
+        assertFalse("Mismatched APK must be deleted", tempFile.exists())
+    }
+
+    @Test
+    fun checkForUpdate_preservesRealRemoteVersionCodeWithoutSyntheticBump() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        context.getSharedPreferences("codevean_app_updates", Context.MODE_PRIVATE).edit().clear().commit()
+        val vault = SecretVault(context)
+        val apkBytes = buildSyntheticApkBytes(payloadSize = 512)
+        val actualSha = File.createTempFile("codevean-real-vc", ".apk").let { tmp ->
+            try {
+                tmp.writeBytes(apkBytes)
+                AppUpdateManager.computeFileSha256(tmp)
+            } finally {
+                tmp.delete()
+            }
+        }
+        val server = ServerSocket(0)
+        val baseUrl = "http://127.0.0.1:${server.localPort}"
+        val releaseJson = """
+            {
+              "tag_name": "v1.2.0",
+              "name": "Codevean v1.2.0",
+              "body": "Release notes\n\nSHA-256: `$actualSha`",
+              "published_at": "2026-04-01T12:00:00Z",
+              "assets": [
+                {
+                  "id": 9001,
+                  "name": "Codevean-v1.2.0-debug.apk",
+                  "url": "$baseUrl/api/assets/9001",
+                  "browser_download_url": "$baseUrl/download/Codevean-v1.2.0-debug.apk",
+                  "size": ${apkBytes.size},
+                  "content_type": "application/vnd.android.package-archive"
+                },
+                {
+                  "id": 9002,
+                  "name": "update.json",
+                  "url": "$baseUrl/api/assets/9002",
+                  "browser_download_url": "$baseUrl/download/update.json",
+                  "size": 120,
+                  "content_type": "application/json"
+                }
+              ]
+            }
+        """.trimIndent()
+        val manifestJson = """
+            {
+              "versionCode": 105,
+              "versionName": "1.2.0",
+              "apkFileName": "Codevean-v1.2.0-debug.apk",
+              "changelog": "Real versionCode check"
+            }
+        """.trimIndent()
+
+        val serverThread = thread(isDaemon = true) {
+            try {
+                while (!server.isClosed) {
+                    val socket = server.accept()
+                    socket.use { s ->
+                        val reader = BufferedReader(InputStreamReader(s.getInputStream()))
+                        val requestLine = reader.readLine().orEmpty()
+                        while (true) {
+                            val header = reader.readLine()
+                            if (header.isNullOrEmpty()) break
+                        }
+                        val out = s.getOutputStream()
+                        when {
+                            requestLine.contains("/releases/latest") -> {
+                                val bytes = releaseJson.toByteArray(StandardCharsets.UTF_8)
+                                out.write("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: ${bytes.size}\r\nConnection: close\r\n\r\n".toByteArray(StandardCharsets.UTF_8))
+                                out.write(bytes)
+                            }
+                            requestLine.contains("/download/update.json") -> {
+                                val bytes = manifestJson.toByteArray(StandardCharsets.UTF_8)
+                                out.write("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: ${bytes.size}\r\nConnection: close\r\n\r\n".toByteArray(StandardCharsets.UTF_8))
+                                out.write(bytes)
+                            }
+                            else -> {
+                                out.write("HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".toByteArray(StandardCharsets.UTF_8))
+                            }
+                        }
+                        out.flush()
+                    }
+                }
+            } catch (_: Exception) {
+                // Server closed
+            }
+        }
+
+        try {
+            val manager = AppUpdateManager(
+                context = context,
+                okHttpClient = OkHttpClient(),
+                secretVault = vault,
+                currentVersionCode = 110,
+                currentVersionName = "1.1.0",
+                updateRepo = "sidvean/Codevean-new",
+                apiBaseUrl = baseUrl,
+                tokenProvider = { null },
+                apkValidator = { _, _ -> null }
+            )
+            manager.checkForUpdate(force = true)
+            val available = manager.uiState.value as UpdateUiState.UpdateAvailable
+            assertEquals(105, available.info.remoteVersionCode)
+            assertEquals(actualSha, available.info.expectedSha256)
+        } finally {
+            runCatching { server.close() }
+            serverThread.join(1000)
+        }
+    }
+
     private fun buildSyntheticApkBytes(payloadSize: Int): ByteArray =
         java.io.ByteArrayOutputStream().use { baos ->
             java.util.zip.ZipOutputStream(baos).use { zos ->

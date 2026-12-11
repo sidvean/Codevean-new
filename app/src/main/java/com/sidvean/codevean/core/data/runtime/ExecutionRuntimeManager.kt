@@ -538,7 +538,7 @@ class ExecutionRuntimeManager(
             destZip = tempZip,
             apkOutputDir = apkCacheDir
         )
-        runCatching { tempZip.delete() }
+        suspendRunCatching { tempZip.delete() }
 
         return apkResult.fold(
             onSuccess = { apkFile ->
@@ -728,7 +728,7 @@ class ExecutionRuntimeManager(
                 deferred.await()
             }
             if (result == null) {
-                runCatching { pendingIntent?.cancel() }
+                suspendRunCatching { pendingIntent?.cancel() }
                 TermuxExecutionResult.Failure(
                     "Termux did not return output within 25s.\n$TERMUX_SETUP_TIP"
                 )
@@ -736,8 +736,8 @@ class ExecutionRuntimeManager(
                 result
             }
         } finally {
-            runCatching { pendingIntent?.cancel() }
-            runCatching { appContext.unregisterReceiver(receiver) }
+            suspendRunCatching { pendingIntent?.cancel() }
+            suspendRunCatching { appContext.unregisterReceiver(receiver) }
         }
     }
 

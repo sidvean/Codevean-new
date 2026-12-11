@@ -2,6 +2,8 @@ package com.sidvean.codevean.core.data.remote
 
 import android.util.Base64
 import com.sidvean.codevean.core.data.security.SecretVault
+import com.sidvean.codevean.core.util.suspendRunCatching
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
@@ -900,7 +902,7 @@ class GitHubApiClient(
             val safeRef = encodeRefPath(branch.ifBlank { "main" })
             val token = resolveOptionalToken()
 
-            val entries = runCatching {
+            val entries = suspendRunCatching {
                 val body = executeJsonRequest(
                     method = "GET",
                     path = "/repos/$safeOwner/$safeRepo/contents?ref=$safeRef",
@@ -909,7 +911,7 @@ class GitHubApiClient(
                 json.decodeFromString<List<GitHubContentEntryDto>>(body)
             }.getOrDefault(emptyList())
 
-            val readmeText = runCatching {
+            val readmeText = suspendRunCatching {
                 val body = executeJsonRequest(
                     method = "GET",
                     path = "/repos/$safeOwner/$safeRepo/readme?ref=$safeRef",
@@ -1071,7 +1073,7 @@ class GitHubApiClient(
                             val swapped = if (stagingDir.renameTo(canonicalDest)) {
                                 true
                             } else {
-                                runCatching {
+                                suspendRunCatching {
                                     stagingDir.copyRecursively(canonicalDest, overwrite = true)
                                     true
                                 }.getOrDefault(false)
@@ -1079,7 +1081,7 @@ class GitHubApiClient(
                             if (swapped) {
                                 backupDir.deleteRecursively()
                             } else {
-                                runCatching { canonicalDest.deleteRecursively() }
+                                suspendRunCatching { canonicalDest.deleteRecursively() }
                                 backupDir.renameTo(canonicalDest)
                                 throw IOException("Failed to swap updated repository directory into place.")
                             }
@@ -1328,7 +1330,7 @@ class GitHubApiClient(
             token = token,
             jsonBody = payload
         )
-        return runCatching {
+        return suspendRunCatching {
             json.decodeFromString<PutContentFileResponse>(respBody).commit?.sha.orEmpty()
         }.getOrDefault("")
     }
@@ -1347,7 +1349,8 @@ class GitHubApiClient(
             json.decodeFromString<List<GitHubBranchDto>>(body).isEmpty()
         } catch (empty: GitHubApiException.EmptyRepository) {
             true
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            if (e is CancellationException) throw e
             false
         }
     }
@@ -1532,7 +1535,7 @@ class GitHubApiClient(
     ): Result<WorkflowFailureLogReport> = withContext(Dispatchers.IO) {
         com.sidvean.codevean.core.util.suspendRunCatching {
             val activeToken = token?.trim()?.takeIf { it.isNotEmpty() } ?: requireToken()
-            val runDto = runHint ?: runCatching {
+            val runDto = runHint ?: suspendRunCatching {
                 fetchWorkflowRunDetails(
                     owner = owner,
                     repo = repo,
@@ -1570,7 +1573,7 @@ class GitHubApiClient(
             val primaryStepName = failedSummaries.firstOrNull()?.failedStepNames?.firstOrNull()
 
             // 1. Try run-level ZIP logs archive (/actions/runs/{runId}/logs) in memory with strict byte cap
-            val zipSections = runCatching {
+            val zipSections = suspendRunCatching {
                 downloadAndExtractRunLogsZip(
                     owner = owner,
                     repo = repo,
@@ -1632,7 +1635,7 @@ class GitHubApiClient(
         jobId: Long,
         token: String,
         maxTailBytes: Int = MAX_JOB_LOG_TAIL_BYTES
-    ): Result<String> = runCatching {
+    ): Result<String> = suspendRunCatching {
         val request = Request.Builder()
             .url("$API_BASE/repos/${encodeSegment(owner)}/${encodeSegment(repo)}/actions/jobs/$jobId/logs")
             .header("Authorization", "Bearer $token")

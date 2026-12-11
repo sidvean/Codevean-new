@@ -280,7 +280,7 @@ class CoreViewModel(
         sessionsObserverJob = viewModelScope.launch {
             chatSessionDao.observeByProject(projectId).collect { entities ->
                 val currentActiveId = _uiState.value.activeThreadId
-                val tokenSumsBySession = runCatching {
+                val tokenSumsBySession = suspendRunCatching {
                     chatMessageDao.sumTokensByProject(projectId)
                         .associate { it.sessionId to it.totalTokens }
                 }.getOrDefault(emptyMap())
@@ -319,7 +319,7 @@ class CoreViewModel(
     private fun loadThreadFromRoom(sessionId: String) {
         loadThreadJob?.cancel()
         loadThreadJob = viewModelScope.launch {
-            val entities = runCatching { chatMessageDao.getBySessionOnce(sessionId) }
+            val entities = suspendRunCatching { chatMessageDao.getBySessionOnce(sessionId) }
                 .getOrDefault(emptyList())
             val messages = entities.map { it.toCoreMessage() }
             val tokens = entities.sumOf { it.tokenCount }
@@ -833,7 +833,7 @@ class CoreViewModel(
 
                 if (writeGateId.startsWith("write_del_")) {
                     val targetFile = withContext(Dispatchers.IO) {
-                        runCatching { workspaceFileManager.resolveConfinedFile(workspacePath, gate.filePath) }.getOrNull()
+                        suspendRunCatching { workspaceFileManager.resolveConfinedFile(workspacePath, gate.filePath) }.getOrNull()
                     }
                     if (targetFile == null) {
                         val errMsg = "Could not resolve target path '${gate.filePath}' inside the active workspace."
@@ -863,7 +863,7 @@ class CoreViewModel(
                         }
                     }
                     if (!projectId.isNullOrBlank()) {
-                        runCatching {
+                        suspendRunCatching {
                             workspaceCheckpointManager.captureBeforeMutation(
                                 projectId = projectId,
                                 workspacePath = workspacePath,
@@ -873,7 +873,7 @@ class CoreViewModel(
                         }
                     }
                     val deleted = withContext(Dispatchers.IO) {
-                        runCatching { workspaceFileManager.deleteWorkspaceEntry(workspacePath, gate.filePath) }.isSuccess
+                        suspendRunCatching { workspaceFileManager.deleteWorkspaceEntry(workspacePath, gate.filePath) }.isSuccess
                     }
                     if (deleted) {
                         updateWriteApprovalById(writeGateId) { current ->
@@ -899,7 +899,7 @@ class CoreViewModel(
                     val oldPath = gate.originalContent
                     val newPath = overrideContent ?: gate.proposedContent
                     val renameResult = withContext(Dispatchers.IO) {
-                        runCatching {
+                        suspendRunCatching {
                             val sourceFile = workspaceFileManager.resolveConfinedFile(workspacePath, oldPath)
                             val destFile = workspaceFileManager.resolveConfinedFile(workspacePath, newPath)
                             require(sourceFile.exists()) { "Source '$oldPath' does not exist." }
@@ -1059,7 +1059,7 @@ class CoreViewModel(
                 }
 
                 val targetFile = withContext(Dispatchers.IO) {
-                    runCatching {
+                    suspendRunCatching {
                         workspaceFileManager.resolveConfinedFile(workspacePath, gate.filePath)
                     }.getOrNull()
                 }
@@ -1078,7 +1078,7 @@ class CoreViewModel(
 
                 val finalContent = overrideContent ?: gate.proposedContent
                 if (!projectId.isNullOrBlank()) {
-                    runCatching {
+                    suspendRunCatching {
                         workspaceCheckpointManager.captureBeforeMutation(
                             projectId = projectId,
                             workspacePath = workspacePath,
@@ -1537,7 +1537,7 @@ class CoreViewModel(
 
                 // Persist user turn to Room if a project exists
                 if (sessionId != null) {
-                    runCatching {
+                    suspendRunCatching {
                         chatMessageDao.insert(
                             ChatMessageEntity(
                                 id = userMsgId,
@@ -1732,7 +1732,7 @@ class CoreViewModel(
                         if (!isCurrentStream()) return
                         val projectId = streamWorkspaceId ?: return
                         val path = streamWorkspacePath ?: return
-                        runCatching {
+                        suspendRunCatching {
                             workspaceCheckpointManager.captureBeforeMutation(
                                 projectId = projectId,
                                 workspacePath = path,
@@ -1841,6 +1841,7 @@ class CoreViewModel(
                     )
                 }
             } catch (err: Exception) {
+                if (err is CancellationException) throw err
                 if (activeStreamToken == streamToken) {
                     flushPendingDeltas(streamToken)
                     handleStreamFailure(
@@ -2061,7 +2062,7 @@ class CoreViewModel(
                 ?: currentMsg?.executeApproval?.command
                 ?: "Completed tool step."
         }
-        runCatching {
+        suspendRunCatching {
             chatMessageDao.insert(
                 ChatMessageEntity(
                     id = messageId,
@@ -2151,7 +2152,7 @@ class CoreViewModel(
                     state.copy(activeMessages = state.activeMessages.filterNot { it.id == userMsgId })
                 }
                 if (sessionId != null) {
-                    runCatching { chatMessageDao.deleteById(userMsgId) }
+                    suspendRunCatching { chatMessageDao.deleteById(userMsgId) }
                 }
             }
             showRecoverableError(
@@ -2189,7 +2190,7 @@ class CoreViewModel(
             createdAt = now,
             updatedAt = now
         )
-        runCatching { chatSessionDao.insert(entity) }
+        suspendRunCatching { chatSessionDao.insert(entity) }
         return newId
     }
 
@@ -2217,7 +2218,7 @@ class CoreViewModel(
 
         if (effectiveChips.isNotEmpty() && !workspacePath.isNullOrBlank()) {
             if (ComposerContextChip.FILE in effectiveChips) {
-                val targetPath = activeFilePath?.takeIf { it.isNotBlank() } ?: runCatching {
+                val targetPath = activeFilePath?.takeIf { it.isNotBlank() } ?: suspendRunCatching {
                     workspaceFileManager.listWorkspaceTree(workspacePath)
                         .firstOrNull { !it.isDirectory }
                         ?.relativePath
@@ -2262,7 +2263,7 @@ class CoreViewModel(
 
             if (ComposerContextChip.FOLDER in effectiveChips) {
                 var folderTruncated = false
-                runCatching {
+                suspendRunCatching {
                     val allEntries = workspaceFileManager.listWorkspaceTree(workspacePath)
                         .map { node ->
                             if (node.isDirectory) "${node.relativePath}/" else node.relativePath
@@ -2286,7 +2287,7 @@ class CoreViewModel(
 
             if (ComposerContextChip.TERMINAL in effectiveChips) {
                 var terminalTruncated = false
-                runCatching {
+                suspendRunCatching {
                     val nodes = workspaceFileManager.listWorkspaceTree(workspacePath)
                     val fileContents = mutableMapOf<String, String>()
                     nodes.filterNot { it.isDirectory }.take(MAX_DIAGNOSTIC_SCAN_FILES).forEach { node ->
