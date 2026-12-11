@@ -617,6 +617,9 @@
     <string name="run_sheet_stdin_rerun_cta">Re-run</string>
     <string name="run_sheet_stdin_clear_cta">Clear</string>
     <string name="run_sheet_stdin_toggle_cd">Toggle program input</string>
+    <string name="run_sheet_live_input_placeholder">Type input and press Send…</string>
+    <string name="run_sheet_live_input_send_cd">Send input to running program</string>
+    <string name="run_sheet_stop_program">Stop program</string>
 
     <!-- Phase 5: Background Agent Jobs & Push Notifications -->
     <string name="bg_jobs_notification_channel_desc">Alerts when cloud background agent jobs complete, fail, or need approval.</string>

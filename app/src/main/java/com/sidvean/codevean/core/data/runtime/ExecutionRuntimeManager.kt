@@ -28,6 +28,7 @@ import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
@@ -43,8 +44,11 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
+import okhttp3.WebSocket
+import okhttp3.WebSocketListener
 import java.io.File
 import java.io.IOException
+import java.util.concurrent.atomic.AtomicBoolean
 import java.time.Instant
 import java.util.Locale
 import java.util.UUID
@@ -143,12 +147,31 @@ sealed interface CustomRunnerResult {
     data class Completed(
         val exitCode: Int,
         val stdout: String,
-        val stderr: String
+        val stderr: String,
+        val timedOut: Boolean = false,
+        val streamedLive: Boolean = false
     ) : CustomRunnerResult
 
     data class Failure(
         val message: String
     ) : CustomRunnerResult
+}
+
+/**
+ * Live handle for an active interactive WebSocket + PTY session on the Cloud Code Runner.
+ */
+interface InteractiveCloudRunnerSession {
+    fun sendLine(text: String): Boolean
+    fun sendRaw(data: String): Boolean
+    fun sendEof(): Boolean
+    fun stop()
+}
+
+internal sealed interface InteractiveRunnerServerFrame {
+    data class Status(val message: String) : InteractiveRunnerServerFrame
+    data class Output(val data: String, val isError: Boolean = false) : InteractiveRunnerServerFrame
+    data class Exit(val exitCode: Int, val timedOut: Boolean = false) : InteractiveRunnerServerFrame
+    data class Error(val message: String) : InteractiveRunnerServerFrame
 }
 
 /**
@@ -252,6 +275,101 @@ class ExecutionRuntimeManager(
             }
         }
         return firstResult
+    }
+
+    /**
+     * Executes C or Python interactively over WebSocket (`wss://<base>/ws/run`) so programs
+     * stream output live and pause at `scanf()` / `input()` for real-time user input.
+     * Automatically falls back to HTTP `POST <base>/run` if the server does not yet expose
+     * `/ws/run` (HTTP 404/405/426/501), and refreshes expired Firebase ID tokens once on 401.
+     */
+    suspend fun executeInteractiveViaCustomRunner(
+        language: String,
+        code: String,
+        initialStdin: String = "",
+        files: Map<String, String> = emptyMap(),
+        entry: String = "",
+        customRunnerUrlOverride: String? = null,
+        onStatus: (String) -> Unit = {},
+        onSessionReady: (InteractiveCloudRunnerSession) -> Unit = {},
+        onOutput: (chunk: String, isError: Boolean) -> Unit = { _, _ -> }
+    ): CustomRunnerResult {
+        val rawUrl = (customRunnerUrlOverride ?: getConfiguredCustomRunnerUrl()).trim()
+        val vaultToken = secretVault.getCustomRunnerToken()
+        val token = resolveCustomRunnerAuthToken(
+            rawUrl = rawUrl,
+            vaultToken = vaultToken,
+            forceRefreshFirebase = false
+        )
+
+        val firstAttempt = executeCustomRunnerWebSocket(
+            okHttpClient = okHttpClient,
+            rawUrl = rawUrl,
+            language = language,
+            code = code,
+            initialStdin = initialStdin,
+            files = files,
+            entry = entry,
+            bearerToken = token,
+            onStatus = onStatus,
+            onSessionReady = onSessionReady,
+            onOutput = onOutput
+        )
+
+        return when (firstAttempt) {
+            is InteractiveWsAttempt.Finished -> firstAttempt.result
+            is InteractiveWsAttempt.FallbackToHttp -> {
+                executeViaCustomRunner(
+                    language = language,
+                    code = code,
+                    stdin = initialStdin,
+                    files = files,
+                    entry = entry,
+                    customRunnerUrlOverride = rawUrl,
+                    onStatus = {}
+                )
+            }
+            is InteractiveWsAttempt.Unauthorized -> {
+                if (vaultToken.isNullOrBlank() && isDefaultCloudRunnerUrl(rawUrl)) {
+                    val refreshedToken = resolveCustomRunnerAuthToken(
+                        rawUrl = rawUrl,
+                        vaultToken = null,
+                        forceRefreshFirebase = true
+                    )
+                    if (refreshedToken.isNotBlank() && refreshedToken != token) {
+                        return when (
+                            val retryAttempt = executeCustomRunnerWebSocket(
+                                okHttpClient = okHttpClient,
+                                rawUrl = rawUrl,
+                                language = language,
+                                code = code,
+                                initialStdin = initialStdin,
+                                files = files,
+                                entry = entry,
+                                bearerToken = refreshedToken,
+                                onStatus = {},
+                                onSessionReady = onSessionReady,
+                                onOutput = onOutput
+                            )
+                        ) {
+                            is InteractiveWsAttempt.Finished -> retryAttempt.result
+                            is InteractiveWsAttempt.FallbackToHttp -> executeViaCustomRunner(
+                                language = language,
+                                code = code,
+                                stdin = initialStdin,
+                                files = files,
+                                entry = entry,
+                                customRunnerUrlOverride = rawUrl,
+                                onStatus = {}
+                            )
+                            is InteractiveWsAttempt.Unauthorized ->
+                                CustomRunnerResult.Failure(retryAttempt.message)
+                        }
+                    }
+                }
+                CustomRunnerResult.Failure(firstAttempt.message)
+            }
+        }
     }
 
     /**
@@ -1376,7 +1494,8 @@ class ExecutionRuntimeManager(
         internal data class NormalizedRunnerEndpoints(
             val baseUrl: HttpUrl,
             val runUrl: HttpUrl,
-            val healthUrl: HttpUrl
+            val healthUrl: HttpUrl,
+            val wsRunUrl: String
         ) {
             val normalizedBaseString: String
                 get() = baseUrl.toString().trimEnd('/')
@@ -1432,14 +1551,397 @@ class ExecutionRuntimeManager(
                 .build()
             val runUrl = baseUrl.newBuilder().addPathSegment("run").build()
             val healthUrl = baseUrl.newBuilder().addPathSegment("health").build()
+            val wsHttpUrl = baseUrl.newBuilder()
+                .addPathSegment("ws")
+                .addPathSegment("run")
+                .build()
+            val wsScheme = if (scheme == "https") "wss" else "ws"
+            val wsRunUrl = wsScheme + wsHttpUrl.toString().removePrefix(baseUrl.scheme)
 
             return Result.success(
                 NormalizedRunnerEndpoints(
                     baseUrl = baseUrl,
                     runUrl = runUrl,
-                    healthUrl = healthUrl
+                    healthUrl = healthUrl,
+                    wsRunUrl = wsRunUrl
                 )
             )
+        }
+
+        internal fun normalizeCustomRunnerWebSocketUrl(rawUrl: String): Result<String> =
+            normalizeCustomRunnerEndpoints(rawUrl).map { it.wsRunUrl }
+
+        internal fun shouldFallbackToHttpRun(httpCode: Int?): Boolean =
+            httpCode in setOf(404, 405, 426, 501)
+
+        private val ANSI_ESCAPE_REGEX = Regex("""\u001B\[[0-9;?]*[ -/]*[@-~]""")
+
+        internal fun stripAnsiEscapes(raw: String): String =
+            ANSI_ESCAPE_REGEX.replace(raw, "")
+                .replace("\r\n", "\n")
+                .replace("\r", "\n")
+
+        internal fun formatRunnerExitMessage(
+            runnerLabel: String,
+            exitCode: Int,
+            timedOut: Boolean = false
+        ): String {
+            if (timedOut || exitCode == 124) {
+                return "✗ $runnerLabel timed out."
+            }
+            if (exitCode == 0) {
+                return "✓ $runnerLabel finished (exit 0)."
+            }
+            val signalLabel = when (exitCode) {
+                -11, 139 -> "Segmentation fault (SIGSEGV)"
+                -8, 136 -> "Arithmetic error (SIGFPE)"
+                -6, 134 -> "Aborted (SIGABRT)"
+                -9, 137 -> "Killed (SIGKILL)"
+                -15, 143 -> "Terminated (SIGTERM)"
+                -2, 130 -> "Interrupted (SIGINT)"
+                else -> null
+            }
+            return if (signalLabel != null) {
+                "✗ $runnerLabel exited with code $exitCode ($signalLabel)."
+            } else {
+                "✗ $runnerLabel exited with code $exitCode."
+            }
+        }
+
+        internal fun buildInteractiveStartFrameJson(
+            language: String,
+            code: String,
+            initialStdin: String = "",
+            files: Map<String, String> = emptyMap(),
+            entry: String = ""
+        ): String {
+            val cappedFiles = applyCustomRunnerPayloadCaps(files = files, entry = entry)
+            val normalizedEntry = normalizeRunnerRelativePath(entry)
+            return buildJsonObject {
+                put("type", "start")
+                put("language", language)
+                put("code", code)
+                if (initialStdin.isNotEmpty()) {
+                    put("initialStdin", initialStdin)
+                }
+                if (cappedFiles.isNotEmpty()) {
+                    put(
+                        "files",
+                        buildJsonObject {
+                            cappedFiles.forEach { (path, content) ->
+                                put(path, content)
+                            }
+                        }
+                    )
+                    val resolvedEntry = normalizedEntry?.takeIf { it in cappedFiles }
+                        ?: cappedFiles.keys.first()
+                    put("entry", resolvedEntry)
+                }
+            }.toString()
+        }
+
+        internal fun buildInteractiveStdinFrameJson(data: String): String =
+            buildJsonObject {
+                put("type", "stdin")
+                put("data", data)
+            }.toString()
+
+        internal fun buildInteractiveEofFrameJson(): String =
+            buildJsonObject {
+                put("type", "eof")
+            }.toString()
+
+        internal fun buildInteractiveKillFrameJson(): String =
+            buildJsonObject {
+                put("type", "kill")
+            }.toString()
+
+        internal fun parseInteractiveServerFrame(rawText: String): InteractiveRunnerServerFrame? {
+            if (rawText.isBlank()) return null
+            return runCatching {
+                val obj = runnerJson.parseToJsonElement(rawText).jsonObject
+                when (obj["type"]?.jsonPrimitive?.contentOrNull?.lowercase(Locale.US)) {
+                    "status" -> {
+                        val msg = obj["message"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                        if (msg.isNotEmpty()) InteractiveRunnerServerFrame.Status(msg) else null
+                    }
+                    "output" -> {
+                        val data = obj["data"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                        val stream = obj["stream"]?.jsonPrimitive?.contentOrNull?.lowercase(Locale.US)
+                        InteractiveRunnerServerFrame.Output(
+                            data = data,
+                            isError = stream == "stderr"
+                        )
+                    }
+                    "exit" -> {
+                        val exitCode = obj["exitCode"]?.jsonPrimitive?.intOrNull
+                            ?: obj["exit_code"]?.jsonPrimitive?.intOrNull
+                            ?: 0
+                        val timedOut = obj["timedOut"]?.jsonPrimitive?.booleanOrNull
+                            ?: obj["timed_out"]?.jsonPrimitive?.booleanOrNull
+                            ?: false
+                        InteractiveRunnerServerFrame.Exit(exitCode = exitCode, timedOut = timedOut)
+                    }
+                    "error" -> {
+                        val msg = obj["message"]?.jsonPrimitive?.contentOrNull?.trim()
+                            ?: obj["detail"]?.jsonPrimitive?.contentOrNull?.trim()
+                            ?: "Interactive cloud runner error."
+                        InteractiveRunnerServerFrame.Error(msg)
+                    }
+                    else -> null
+                }
+            }.getOrNull()
+        }
+
+        internal sealed interface InteractiveWsAttempt {
+            data class Finished(val result: CustomRunnerResult) : InteractiveWsAttempt
+            data object FallbackToHttp : InteractiveWsAttempt
+            data class Unauthorized(val message: String) : InteractiveWsAttempt
+        }
+
+        private const val INTERACTIVE_OUTPUT_BUFFER_CAP = 256 * 1024
+
+        internal suspend fun executeCustomRunnerWebSocket(
+            okHttpClient: OkHttpClient,
+            rawUrl: String,
+            language: String,
+            code: String,
+            initialStdin: String = "",
+            files: Map<String, String> = emptyMap(),
+            entry: String = "",
+            bearerToken: String = "",
+            onStatus: (String) -> Unit = {},
+            onSessionReady: (InteractiveCloudRunnerSession) -> Unit = {},
+            onOutput: (chunk: String, isError: Boolean) -> Unit = { _, _ -> }
+        ): InteractiveWsAttempt {
+            val endpoints = normalizeCustomRunnerEndpoints(rawUrl).getOrElse { err ->
+                return InteractiveWsAttempt.Finished(
+                    CustomRunnerResult.Failure(err.message ?: "Invalid Cloud Runner URL.")
+                )
+            }
+
+            val normalizedLanguage = when (language.trim().lowercase(Locale.US)) {
+                "c" -> "c"
+                "python", "py" -> "python"
+                else -> return InteractiveWsAttempt.Finished(
+                    CustomRunnerResult.Failure("Unsupported Cloud Runner language: $language")
+                )
+            }
+
+            onStatus(STATUS_WAKING_CLOUD_RUNNER)
+
+            val startPayload = buildInteractiveStartFrameJson(
+                language = normalizedLanguage,
+                code = code,
+                initialStdin = initialStdin,
+                files = files,
+                entry = entry
+            )
+            val token = bearerToken.trim()
+            val requestBuilder = Request.Builder().url(endpoints.wsRunUrl)
+            if (token.isNotEmpty()) {
+                requestBuilder.header("Authorization", "Bearer $token")
+            }
+
+            val wsClient = okHttpClient.newBuilder()
+                .connectTimeout(CUSTOM_RUNNER_READ_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+                .writeTimeout(20, TimeUnit.SECONDS)
+                .readTimeout(0, TimeUnit.MILLISECONDS)
+                .pingInterval(20, TimeUnit.SECONDS)
+                .build()
+
+            return withContext(Dispatchers.IO) {
+                suspendCancellableCoroutine { cont ->
+                    val settled = AtomicBoolean(false)
+                    val opened = AtomicBoolean(false)
+                    val stoppedByUser = AtomicBoolean(false)
+                    val stdoutBuf = StringBuilder()
+                    val stderrBuf = StringBuilder()
+                    var activeWebSocket: WebSocket? = null
+
+                    fun finish(attempt: InteractiveWsAttempt) {
+                        if (settled.compareAndSet(false, true) && cont.isActive) {
+                            cont.resumeWith(Result.success(attempt))
+                        }
+                    }
+
+                    val sessionHandle = object : InteractiveCloudRunnerSession {
+                        override fun sendLine(text: String): Boolean = sendRaw(text + "\n")
+
+                        override fun sendRaw(data: String): Boolean {
+                            val ws = activeWebSocket ?: return false
+                            return ws.send(buildInteractiveStdinFrameJson(data))
+                        }
+
+                        override fun sendEof(): Boolean {
+                            val ws = activeWebSocket ?: return false
+                            return ws.send(buildInteractiveEofFrameJson())
+                        }
+
+                        override fun stop() {
+                            stoppedByUser.set(true)
+                            activeWebSocket?.let { ws ->
+                                runCatching { ws.send(buildInteractiveKillFrameJson()) }
+                                runCatching { ws.close(1000, "Stopped by user") }
+                            }
+                        }
+                    }
+
+                    val listener = object : WebSocketListener() {
+                        override fun onOpen(webSocket: WebSocket, response: Response) {
+                            activeWebSocket = webSocket
+                            opened.set(true)
+                            webSocket.send(startPayload)
+                            onSessionReady(sessionHandle)
+                        }
+
+                        override fun onMessage(webSocket: WebSocket, text: String) {
+                            when (val frame = parseInteractiveServerFrame(text)) {
+                                is InteractiveRunnerServerFrame.Status -> {
+                                    onStatus(frame.message)
+                                }
+                                is InteractiveRunnerServerFrame.Output -> {
+                                    val clean = stripAnsiEscapes(frame.data)
+                                    if (clean.isNotEmpty()) {
+                                        val targetBuf = if (frame.isError) stderrBuf else stdoutBuf
+                                        if (targetBuf.length < INTERACTIVE_OUTPUT_BUFFER_CAP) {
+                                            val remaining = INTERACTIVE_OUTPUT_BUFFER_CAP - targetBuf.length
+                                            targetBuf.append(clean.take(remaining))
+                                        }
+                                        onOutput(clean, frame.isError)
+                                    }
+                                }
+                                is InteractiveRunnerServerFrame.Exit -> {
+                                    runCatching { webSocket.close(1000, "Completed") }
+                                    finish(
+                                        InteractiveWsAttempt.Finished(
+                                            CustomRunnerResult.Completed(
+                                                exitCode = frame.exitCode,
+                                                stdout = stdoutBuf.toString(),
+                                                stderr = stderrBuf.toString(),
+                                                timedOut = frame.timedOut,
+                                                streamedLive = true
+                                            )
+                                        )
+                                    )
+                                }
+                                is InteractiveRunnerServerFrame.Error -> {
+                                    runCatching { webSocket.close(1000, "Error") }
+                                    finish(
+                                        InteractiveWsAttempt.Finished(
+                                            CustomRunnerResult.Failure(
+                                                redactRunnerSecret(frame.message, token)
+                                            )
+                                        )
+                                    )
+                                }
+                                null -> Unit
+                            }
+                        }
+
+                        override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+                            runCatching { webSocket.close(1000, null) }
+                        }
+
+                        override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+                            if (settled.get()) return
+                            if (stoppedByUser.get()) {
+                                finish(
+                                    InteractiveWsAttempt.Finished(
+                                        CustomRunnerResult.Completed(
+                                            exitCode = -15,
+                                            stdout = stdoutBuf.toString(),
+                                            stderr = stderrBuf.toString(),
+                                            streamedLive = true
+                                        )
+                                    )
+                                )
+                            } else {
+                                val msg = reason.trim().ifEmpty {
+                                    "Interactive session closed unexpectedly (code $code)."
+                                }
+                                finish(
+                                    InteractiveWsAttempt.Finished(
+                                        CustomRunnerResult.Failure(redactRunnerSecret(msg, token))
+                                    )
+                                )
+                            }
+                        }
+
+                        override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                            if (settled.get()) return
+                            val httpCode = response?.code
+                            if (!opened.get()) {
+                                if (shouldFallbackToHttpRun(httpCode)) {
+                                    finish(InteractiveWsAttempt.FallbackToHttp)
+                                    return
+                                }
+                                if (httpCode == 401) {
+                                    val detail = runCatching {
+                                        extractRunnerErrorDetail(response.body?.string().orEmpty())
+                                    }.getOrNull()
+                                    val msg = buildString {
+                                        append("Cloud runner returned HTTP 401")
+                                        if (!detail.isNullOrBlank()) {
+                                            append(": ")
+                                            append(detail)
+                                        }
+                                    }
+                                    finish(InteractiveWsAttempt.Unauthorized(redactRunnerSecret(msg, token)))
+                                    return
+                                }
+                                if (httpCode != null) {
+                                    val detail = runCatching {
+                                        extractRunnerErrorDetail(response.body?.string().orEmpty())
+                                    }.getOrNull()
+                                    val msg = buildString {
+                                        append("Cloud runner returned HTTP $httpCode")
+                                        if (!detail.isNullOrBlank()) {
+                                            append(": ")
+                                            append(detail)
+                                        }
+                                    }
+                                    finish(
+                                        InteractiveWsAttempt.Finished(
+                                            CustomRunnerResult.Failure(redactRunnerSecret(msg, token))
+                                        )
+                                    )
+                                    return
+                                }
+                            }
+                            if (stoppedByUser.get()) {
+                                finish(
+                                    InteractiveWsAttempt.Finished(
+                                        CustomRunnerResult.Completed(
+                                            exitCode = -15,
+                                            stdout = stdoutBuf.toString(),
+                                            stderr = stderrBuf.toString(),
+                                            streamedLive = true
+                                        )
+                                    )
+                                )
+                            } else {
+                                finish(
+                                    InteractiveWsAttempt.Finished(
+                                        CustomRunnerResult.Failure(
+                                            redactRunnerSecret(sanitizeRunnerNetworkError(t), token)
+                                        )
+                                    )
+                                )
+                            }
+                        }
+                    }
+
+                    val ws = wsClient.newWebSocket(requestBuilder.build(), listener)
+                    activeWebSocket = ws
+
+                    cont.invokeOnCancellation {
+                        stoppedByUser.set(true)
+                        runCatching { ws.send(buildInteractiveKillFrameJson()) }
+                        runCatching { ws.cancel() }
+                    }
+                }
+            }
         }
 
         private val runnerJson = Json { ignoreUnknownKeys = true }

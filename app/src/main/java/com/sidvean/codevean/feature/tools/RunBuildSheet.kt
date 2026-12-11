@@ -27,14 +27,18 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.ArrowForward
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
+import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.outlined.Android
 import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.outlined.Terminal
@@ -70,6 +74,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -120,6 +125,8 @@ fun RunBuildSheet(
     onJumpToFileLine: (String, Int) -> Unit,
     onAskCoreToFixBuild: (String) -> Unit = {},
     onStdinChanged: (String) -> Unit = {},
+    onInteractiveInputChanged: (String) -> Unit = {},
+    onSubmitInteractiveInput: () -> Unit = {},
     activeFilePath: String? = null
 ) {
     val colors = LocalCodeveanColors.current
@@ -317,7 +324,16 @@ fun RunBuildSheet(
 
             when (state.activeTab) {
                 RunBuildTab.CONSOLE_OUTPUT -> {
+                    val consoleListState = rememberLazyListState()
+                    val lastLogText = state.logs.lastOrNull()?.text
+                    LaunchedEffect(state.logs.size, lastLogText) {
+                        if (state.logs.isNotEmpty()) {
+                            consoleListState.animateScrollToItem(state.logs.lastIndex)
+                        }
+                    }
+
                     LazyColumn(
+                        state = consoleListState,
                         modifier = Modifier
                             .fillMaxWidth()
                             .heightIn(min = 210.dp, max = 280.dp)
@@ -365,7 +381,19 @@ fun RunBuildSheet(
                         }
                     }
 
-                    if (isNativeScriptRuntime && !state.runtimeNotice.isNullOrBlank()) {
+                    val showLiveInputBar = state.isInteractiveSessionActive &&
+                        state.status == RunBuildStatus.RUNNING
+
+                    if (showLiveInputBar) {
+                        Spacer(modifier = Modifier.height(10.dp))
+                        RunBuildLiveInputBar(
+                            value = state.interactiveInputDraft,
+                            onValueChange = onInteractiveInputChanged,
+                            onSubmit = onSubmitInteractiveInput
+                        )
+                    }
+
+                    if (isNativeScriptRuntime && !showLiveInputBar && !state.runtimeNotice.isNullOrBlank()) {
                         Spacer(modifier = Modifier.height(12.dp))
                         Row(
                             modifier = Modifier
@@ -393,7 +421,7 @@ fun RunBuildSheet(
                     var stdinExpanded by rememberSaveable(project.id, resolvedRuntime) {
                         mutableStateOf(state.stdinInput.isNotEmpty())
                     }
-                    if (isNativeScriptRuntime) {
+                    if (isNativeScriptRuntime && !showLiveInputBar) {
                         Spacer(modifier = Modifier.height(12.dp))
                         RunBuildStdinSection(
                             projectId = project.id,
@@ -407,7 +435,7 @@ fun RunBuildSheet(
                         )
                     }
 
-                    val showBottomAction = !(isNativeScriptRuntime && stdinExpanded &&
+                    val showBottomAction = !(isNativeScriptRuntime && !showLiveInputBar && stdinExpanded &&
                         state.status != RunBuildStatus.RUNNING &&
                         state.status != RunBuildStatus.FAILED)
 
@@ -416,7 +444,11 @@ fun RunBuildSheet(
 
                         if (state.status == RunBuildStatus.RUNNING) {
                             SecondaryPillButton(
-                                text = stringResource(R.string.run_sheet_stop_build),
+                                text = if (showLiveInputBar) {
+                                    stringResource(R.string.run_sheet_stop_program)
+                                } else {
+                                    stringResource(R.string.run_sheet_stop_build)
+                                },
                                 onClick = onStopBuild,
                                 modifier = Modifier.fillMaxWidth(),
                                 testTag = "run_build_stop_button"
@@ -1170,3 +1202,83 @@ private fun RunBuildStdinSection(
     }
 }
 
+@Composable
+private fun RunBuildLiveInputBar(
+    value: String,
+    onValueChange: (String) -> Unit,
+    onSubmit: () -> Unit
+) {
+    val colors = LocalCodeveanColors.current
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .defaultMinSize(minHeight = 48.dp)
+            .clip(RoundedCornerShape(10.dp))
+            .background(colors.canvas)
+            .border(1.dp, colors.textPrimary.copy(alpha = 0.28f), RoundedCornerShape(10.dp))
+            .padding(start = 12.dp, end = 4.dp, top = 2.dp, bottom = 2.dp)
+            .testTag("run_sheet_live_stdin_bar"),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Text(
+            text = "›",
+            style = MaterialTheme.typography.titleMedium.copy(
+                fontFamily = RobotoMonoFontFamily,
+                fontWeight = FontWeight.Bold
+            ),
+            color = colors.textPrimary
+        )
+        Box(
+            modifier = Modifier
+                .weight(1f)
+                .padding(vertical = 8.dp),
+            contentAlignment = Alignment.CenterStart
+        ) {
+            BasicTextField(
+                value = value,
+                onValueChange = onValueChange,
+                singleLine = true,
+                textStyle = MaterialTheme.typography.bodyMedium.copy(
+                    fontFamily = RobotoMonoFontFamily,
+                    fontSize = 13.sp,
+                    color = colors.textPrimary
+                ),
+                cursorBrush = SolidColor(colors.textPrimary),
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                keyboardActions = KeyboardActions(onSend = { onSubmit() }),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("run_sheet_live_stdin_input"),
+                decorationBox = { innerTextField ->
+                    if (value.isEmpty()) {
+                        Text(
+                            text = stringResource(R.string.run_sheet_live_input_placeholder),
+                            style = MaterialTheme.typography.bodySmall.copy(
+                                fontFamily = RobotoMonoFontFamily,
+                                fontSize = 12.5.sp
+                            ),
+                            color = colors.textMuted,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    innerTextField()
+                }
+            )
+        }
+        IconButton(
+            onClick = onSubmit,
+            modifier = Modifier
+                .size(48.dp)
+                .testTag("run_sheet_live_stdin_send")
+        ) {
+            Icon(
+                imageVector = Icons.AutoMirrored.Rounded.Send,
+                contentDescription = stringResource(R.string.run_sheet_live_input_send_cd),
+                tint = colors.textPrimary,
+                modifier = Modifier.size(20.dp)
+            )
+        }
+    }
+}

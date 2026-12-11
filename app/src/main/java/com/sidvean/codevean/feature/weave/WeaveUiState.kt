@@ -146,8 +146,80 @@ data class RunBuildState(
     val runtimeNotice: String? = null,
     val runnerEngineLabel: String? = null,
     val previewRevision: Long = 0L,
-    val stdinInput: String = ""
+    val stdinInput: String = "",
+    val isInteractiveSessionActive: Boolean = false,
+    val interactiveInputDraft: String = "",
+    val hasOpenPartialOutputLine: Boolean = false
 )
+
+internal data class StreamingConsoleAppendResult(
+    val logs: List<TerminalLine>,
+    val hasOpenPartialLine: Boolean
+)
+
+internal fun appendStreamingConsoleChunk(
+    currentLogs: List<TerminalLine>,
+    chunk: String,
+    isError: Boolean,
+    hasOpenPartialLine: Boolean,
+    maxLines: Int = 240
+): StreamingConsoleAppendResult {
+    if (chunk.isEmpty()) {
+        return StreamingConsoleAppendResult(currentLogs, hasOpenPartialLine)
+    }
+    val normalized = chunk.replace("\r\n", "\n").replace("\r", "\n")
+    val endsWithNewline = normalized.endsWith('\n')
+    val rawParts = normalized.split('\n')
+    val parts = if (endsWithNewline) rawParts.dropLast(1) else rawParts
+    if (parts.isEmpty()) {
+        return StreamingConsoleAppendResult(currentLogs, false)
+    }
+
+    val updated = currentLogs.toMutableList()
+    var openPartial = hasOpenPartialLine
+
+    parts.forEachIndexed { index, part ->
+        if (index == 0 && openPartial && updated.isNotEmpty() && updated.last().isError == isError) {
+            val prev = updated.last()
+            updated[updated.lastIndex] = prev.copy(text = prev.text + part)
+        } else {
+            updated.add(TerminalLine(text = part, isError = isError))
+        }
+        openPartial = (index == parts.lastIndex) && !endsWithNewline
+    }
+
+    val capped = if (updated.size > maxLines) updated.takeLast(maxLines) else updated
+    return StreamingConsoleAppendResult(
+        logs = capped,
+        hasOpenPartialLine = openPartial
+    )
+}
+
+internal fun appendInteractiveInputEcho(
+    currentLogs: List<TerminalLine>,
+    input: String,
+    hasOpenPartialLine: Boolean,
+    maxLines: Int = 240
+): StreamingConsoleAppendResult {
+    val updated = currentLogs.toMutableList()
+    if (hasOpenPartialLine && updated.isNotEmpty() && !updated.last().isError) {
+        val prev = updated.last()
+        val sep = if (input.isEmpty() || prev.text.isEmpty() || prev.text.last().isWhitespace()) "" else " "
+        updated[updated.lastIndex] = prev.copy(text = prev.text + sep + input)
+    } else {
+        updated.add(
+            TerminalLine(
+                text = if (input.isEmpty()) "↵" else "› $input",
+                isCommand = true
+            )
+        )
+    }
+    val capped = if (updated.size > maxLines) updated.takeLast(maxLines) else updated
+    return StreamingConsoleAppendResult(
+        logs = capped,
+        hasOpenPartialLine = false
+    )
+}
 
 enum class CommandFilter(val label: String) {
     ALL("All"),

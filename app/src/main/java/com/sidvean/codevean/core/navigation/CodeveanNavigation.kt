@@ -908,6 +908,8 @@ private fun CodeveanNavHost(
                                 onSelectRunBuildTab = weaveViewModel::selectRunBuildTab,
                                 onDismissRunBuild = weaveViewModel::dismissRunBuildSheet,
                                 onRunStdinChanged = weaveViewModel::onRunStdinChanged,
+                                onInteractiveInputChanged = weaveViewModel::onInteractiveInputChanged,
+                                onSubmitInteractiveInput = weaveViewModel::submitInteractiveInput,
                                 onInstallDebugApk = {
                                     val apkPath = weaveUiState.runBuild.downloadedApkPath
                                     if (apkPath.isNullOrBlank()) {

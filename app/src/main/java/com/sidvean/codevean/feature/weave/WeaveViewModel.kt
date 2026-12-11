@@ -19,6 +19,7 @@ import com.sidvean.codevean.core.data.runtime.AndroidBuildOutcome
 import com.sidvean.codevean.core.data.runtime.CustomRunnerResult
 import com.sidvean.codevean.core.data.runtime.ExecutionRuntime
 import com.sidvean.codevean.core.data.runtime.ExecutionRuntimeManager
+import com.sidvean.codevean.core.data.runtime.InteractiveCloudRunnerSession
 import com.sidvean.codevean.core.data.runtime.TermuxExecutionResult
 import com.sidvean.codevean.core.data.security.SecretVault
 import com.sidvean.codevean.core.data.workspace.EditorFileLoadResult
@@ -74,6 +75,8 @@ class WeaveViewModel(
     private var workspaceAnalysisJob: Job? = null
     private var gitDiffJob: Job? = null
     private var runBuildJob: Job? = null
+    @Volatile
+    private var activeInteractiveSession: InteractiveCloudRunnerSession? = null
     private var workspaceSearchJob: Job? = null
     private var terminalCommandsJob: Job? = null
     private var aiGhostJob: Job? = null
@@ -1645,6 +1648,8 @@ class WeaveViewModel(
         workspaceAnalysisJob = null
         gitDiffJob?.cancel()
         gitDiffJob = null
+        activeInteractiveSession?.stop()
+        activeInteractiveSession = null
         runBuildJob?.cancel()
         runBuildJob = null
         workspaceSearchJob?.cancel()
@@ -2406,6 +2411,8 @@ class WeaveViewModel(
         val project = snapshot.activeProject ?: return
         val expectedProjectId = project.id
         val activeFilePath = snapshot.activeTab?.relativePath
+        activeInteractiveSession?.stop()
+        activeInteractiveSession = null
         runBuildJob?.cancel()
 
         runBuildJob = viewModelScope.launch {
@@ -2780,46 +2787,110 @@ class WeaveViewModel(
                             )
                         }
 
-                        val exec = executionRuntimeManager.executeViaCustomRunner(
-                            language = languageKey,
-                            code = fileContent,
-                            stdin = stdinPayload,
-                            files = workspaceFiles,
-                            entry = activeEntryPath,
-                            customRunnerUrlOverride = customRunnerUrl,
-                            onStatus = { statusText ->
+                        val elapsedTickerJob = viewModelScope.launch {
+                            while (true) {
+                                delay(1000L)
+                                val secs = ((System.currentTimeMillis() - startMs) / 1000L).toInt()
                                 _uiState.update { state ->
-                                    if (state.activeProject?.id != expectedProjectId) return@update state
+                                    if (state.activeProject?.id != expectedProjectId ||
+                                        state.runBuild.status != RunBuildStatus.RUNNING
+                                    ) {
+                                        return@update state
+                                    }
                                     state.copy(
-                                        runBuild = state.runBuild.copy(
-                                            runtimeNotice = statusText,
-                                            logs = state.runBuild.logs + TerminalLine(statusText)
-                                        )
+                                        runBuild = state.runBuild.copy(elapsedSeconds = secs)
                                     )
                                 }
                             }
-                        )
+                        }
+
+                        val exec = try {
+                            executionRuntimeManager.executeInteractiveViaCustomRunner(
+                                language = languageKey,
+                                code = fileContent,
+                                initialStdin = stdinPayload,
+                                files = workspaceFiles,
+                                entry = activeEntryPath,
+                                customRunnerUrlOverride = customRunnerUrl,
+                                onStatus = { statusText ->
+                                    _uiState.update { state ->
+                                        if (state.activeProject?.id != expectedProjectId) return@update state
+                                        val shouldLogStatus = statusText != state.runBuild.logs.lastOrNull()?.text
+                                        state.copy(
+                                            runBuild = state.runBuild.copy(
+                                                runtimeNotice = statusText,
+                                                logs = if (shouldLogStatus) {
+                                                    state.runBuild.logs + TerminalLine(statusText)
+                                                } else {
+                                                    state.runBuild.logs
+                                                },
+                                                hasOpenPartialOutputLine = if (shouldLogStatus) {
+                                                    false
+                                                } else {
+                                                    state.runBuild.hasOpenPartialOutputLine
+                                                }
+                                            )
+                                        )
+                                    }
+                                },
+                                onSessionReady = { session ->
+                                    activeInteractiveSession = session
+                                    _uiState.update { state ->
+                                        if (state.activeProject?.id != expectedProjectId) return@update state
+                                        state.copy(
+                                            runBuild = state.runBuild.copy(
+                                                isInteractiveSessionActive = true,
+                                                interactiveInputDraft = "",
+                                                runtimeNotice = "Interactive session live — type input below when prompted"
+                                            )
+                                        )
+                                    }
+                                },
+                                onOutput = { chunk, isError ->
+                                    _uiState.update { state ->
+                                        if (state.activeProject?.id != expectedProjectId) return@update state
+                                        val appended = appendStreamingConsoleChunk(
+                                            currentLogs = state.runBuild.logs,
+                                            chunk = chunk,
+                                            isError = isError,
+                                            hasOpenPartialLine = state.runBuild.hasOpenPartialOutputLine
+                                        )
+                                        state.copy(
+                                            runBuild = state.runBuild.copy(
+                                                logs = appended.logs,
+                                                hasOpenPartialOutputLine = appended.hasOpenPartialLine
+                                            )
+                                        )
+                                    }
+                                }
+                            )
+                        } finally {
+                            elapsedTickerJob.cancel()
+                            activeInteractiveSession = null
+                        }
 
                         val elapsedSec = ((System.currentTimeMillis() - startMs) / 1000L).toInt().coerceAtLeast(1)
                         val extraLogs = when (exec) {
                             is CustomRunnerResult.Completed -> buildList {
-                                if (exec.stdout.isNotBlank()) {
-                                    exec.stdout.trimEnd('\r', '\n').lines().take(120)
-                                        .forEach { add(TerminalLine(it)) }
-                                }
-                                if (exec.stderr.isNotBlank()) {
-                                    exec.stderr.trimEnd('\r', '\n').lines().take(60)
-                                        .forEach { add(TerminalLine(it, isError = true)) }
+                                if (!exec.streamedLive) {
+                                    if (exec.stdout.isNotBlank()) {
+                                        exec.stdout.trimEnd('\r', '\n').lines().take(120)
+                                            .forEach { add(TerminalLine(it)) }
+                                    }
+                                    if (exec.stderr.isNotBlank()) {
+                                        exec.stderr.trimEnd('\r', '\n').lines().take(60)
+                                            .forEach { add(TerminalLine(it, isError = true)) }
+                                    }
                                 }
                                 add(
                                     TerminalLine(
-                                        text = if (exec.exitCode == 0) {
-                                            "✓ ${resolvedRuntime.runnerLabel} finished (exit 0)."
-                                        } else {
-                                            "✗ ${resolvedRuntime.runnerLabel} exited with code ${exec.exitCode}."
-                                        },
-                                        isSuccess = exec.exitCode == 0,
-                                        isError = exec.exitCode != 0
+                                        text = ExecutionRuntimeManager.formatRunnerExitMessage(
+                                            runnerLabel = resolvedRuntime.runnerLabel,
+                                            exitCode = exec.exitCode,
+                                            timedOut = exec.timedOut
+                                        ),
+                                        isSuccess = exec.exitCode == 0 && !exec.timedOut,
+                                        isError = exec.exitCode != 0 || exec.timedOut
                                     )
                                 )
                             }
@@ -2828,7 +2899,7 @@ class WeaveViewModel(
                             )
                         }
 
-                        val failed = exec !is CustomRunnerResult.Completed || exec.exitCode != 0
+                        val failed = exec !is CustomRunnerResult.Completed || exec.exitCode != 0 || exec.timedOut
                         val notice = (exec as? CustomRunnerResult.Failure)?.message
                         _uiState.update { state ->
                             if (state.activeProject?.id != expectedProjectId) return@update state
@@ -2838,6 +2909,9 @@ class WeaveViewModel(
                                     elapsedSeconds = elapsedSec,
                                     progressFraction = 1f,
                                     runtimeNotice = notice,
+                                    isInteractiveSessionActive = false,
+                                    interactiveInputDraft = "",
+                                    hasOpenPartialOutputLine = false,
                                     logs = state.runBuild.logs + extraLogs
                                 ),
                                 shellHistory = (state.shellHistory + extraLogs).takeLast(160)
@@ -2954,12 +3028,49 @@ class WeaveViewModel(
     }
 
     fun stopRunAndBuild() {
+        val wasInteractive = activeInteractiveSession != null
+        activeInteractiveSession?.stop()
+        activeInteractiveSession = null
         runBuildJob?.cancel()
         _uiState.update { state ->
             state.copy(
                 runBuild = state.runBuild.copy(
                     status = RunBuildStatus.IDLE,
-                    logs = state.runBuild.logs + TerminalLine("Check cancelled by user.", isError = true)
+                    isInteractiveSessionActive = false,
+                    interactiveInputDraft = "",
+                    hasOpenPartialOutputLine = false,
+                    runtimeNotice = null,
+                    logs = state.runBuild.logs + TerminalLine(
+                        text = if (wasInteractive) "Program stopped by user." else "Check cancelled by user.",
+                        isError = true
+                    )
+                )
+            )
+        }
+    }
+
+    fun onInteractiveInputChanged(value: String) {
+        _uiState.update { state ->
+            state.copy(runBuild = state.runBuild.copy(interactiveInputDraft = value))
+        }
+    }
+
+    fun submitInteractiveInput() {
+        val session = activeInteractiveSession ?: return
+        val draft = _uiState.value.runBuild.interactiveInputDraft
+        val sent = session.sendLine(draft)
+        if (!sent) return
+        _uiState.update { state ->
+            val echoed = appendInteractiveInputEcho(
+                currentLogs = state.runBuild.logs,
+                input = draft,
+                hasOpenPartialLine = state.runBuild.hasOpenPartialOutputLine
+            )
+            state.copy(
+                runBuild = state.runBuild.copy(
+                    interactiveInputDraft = "",
+                    logs = echoed.logs,
+                    hasOpenPartialOutputLine = echoed.hasOpenPartialLine
                 )
             )
         }
@@ -2976,7 +3087,21 @@ class WeaveViewModel(
     }
 
     fun dismissRunBuildSheet() {
-        _uiState.update { it.copy(runBuild = it.runBuild.copy(visible = false)) }
+        if (activeInteractiveSession != null) {
+            activeInteractiveSession?.stop()
+            activeInteractiveSession = null
+            runBuildJob?.cancel()
+        }
+        _uiState.update {
+            it.copy(
+                runBuild = it.runBuild.copy(
+                    visible = false,
+                    isInteractiveSessionActive = false,
+                    interactiveInputDraft = "",
+                    hasOpenPartialOutputLine = false
+                )
+            )
+        }
     }
 
     // --- Quick Access Commands Palette ---

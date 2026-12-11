@@ -131,6 +131,8 @@ fun WeaveScreen(
     onSelectRunBuildTab: (RunBuildTab) -> Unit,
     onDismissRunBuild: () -> Unit,
     onRunStdinChanged: (String) -> Unit = {},
+    onInteractiveInputChanged: (String) -> Unit = {},
+    onSubmitInteractiveInput: () -> Unit = {},
     onInstallDebugApk: () -> Unit = {},
     onShareApk: () -> Unit = {},
     onOpenCommands: () -> Unit,
@@ -378,6 +380,8 @@ fun WeaveScreen(
                 onAskCoreToFixBuild(errorLogSummary)
             },
             onStdinChanged = onRunStdinChanged,
+            onInteractiveInputChanged = onInteractiveInputChanged,
+            onSubmitInteractiveInput = onSubmitInteractiveInput,
             activeFilePath = uiState.activeTab?.relativePath
         )
     }
