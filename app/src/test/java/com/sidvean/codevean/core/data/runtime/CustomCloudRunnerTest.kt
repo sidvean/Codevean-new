@@ -435,4 +435,119 @@ class CustomCloudRunnerTest {
             worker.join(2000)
         }
     }
+
+    @Test
+    fun `default cloud runner is off when signed out and auto-enables on GitHub login`() {
+        val defaultUrl = ExecutionRuntimeManager.DEFAULT_CLOUD_RUNNER_URL
+        assertEquals("https://sidvean-codevean-runner.onrender.com", defaultUrl)
+
+        // 1. Signed out -> stays OFF
+        val signedOut = com.sidvean.codevean.core.data.preferences.SettingsRepository
+            .resolveDefaultCloudRunnerSync(
+                isGitHubConnected = false,
+                currentUrl = "",
+                explicitlyDisabled = false,
+                defaultRunnerUrl = defaultUrl
+            )
+        assertEquals("", signedOut.nextUrl)
+        assertFalse(signedOut.nextExplicitlyDisabled)
+
+        // 2. Signs in with GitHub -> auto-enables Render runner
+        val signedIn = com.sidvean.codevean.core.data.preferences.SettingsRepository
+            .resolveDefaultCloudRunnerSync(
+                isGitHubConnected = true,
+                currentUrl = "",
+                explicitlyDisabled = false,
+                defaultRunnerUrl = defaultUrl
+            )
+        assertEquals(defaultUrl, signedIn.nextUrl)
+        assertFalse(signedIn.nextExplicitlyDisabled)
+
+        // 3. Explicitly cleared while signed in -> respects disabled state
+        val keptDisabled = com.sidvean.codevean.core.data.preferences.SettingsRepository
+            .resolveDefaultCloudRunnerSync(
+                isGitHubConnected = true,
+                currentUrl = "",
+                explicitlyDisabled = true,
+                defaultRunnerUrl = defaultUrl
+            )
+        assertEquals("", keptDisabled.nextUrl)
+        assertTrue(keptDisabled.nextExplicitlyDisabled)
+
+        // 4. Signs out -> auto-enabled default turns back OFF
+        val signedOutAfterAuto = com.sidvean.codevean.core.data.preferences.SettingsRepository
+            .resolveDefaultCloudRunnerSync(
+                isGitHubConnected = false,
+                currentUrl = defaultUrl,
+                explicitlyDisabled = false,
+                defaultRunnerUrl = defaultUrl
+            )
+        assertEquals("", signedOutAfterAuto.nextUrl)
+        assertFalse(signedOutAfterAuto.nextExplicitlyDisabled)
+
+        // 5. Signs out while using a custom third-party URL -> preserves custom URL
+        val customUrl = "https://my-custom-runner.example.com"
+        val signedOutCustom = com.sidvean.codevean.core.data.preferences.SettingsRepository
+            .resolveDefaultCloudRunnerSync(
+                isGitHubConnected = false,
+                currentUrl = customUrl,
+                explicitlyDisabled = false,
+                defaultRunnerUrl = defaultUrl
+            )
+        assertEquals(customUrl, signedOutCustom.nextUrl)
+    }
+
+    @Test
+    fun `resolveCustomRunnerAuthToken attaches Firebase ID token strictly to default Render host`() = runBlocking {
+        val defaultUrl = "https://sidvean-codevean-runner.onrender.com"
+        val firebaseProvider: suspend (Boolean) -> String? = { forceRefresh ->
+            if (forceRefresh) "fresh_firebase_id_token" else "cached_firebase_id_token"
+        }
+
+        // Uses Firebase ID token for default Render URL (with or without /run suffix)
+        assertEquals(
+            "cached_firebase_id_token",
+            ExecutionRuntimeManager.resolveCustomRunnerAuthToken(
+                rawUrl = defaultUrl,
+                vaultToken = null,
+                forceRefreshFirebase = false,
+                defaultUrl = defaultUrl,
+                firebaseTokenProvider = firebaseProvider
+            )
+        )
+        assertEquals(
+            "fresh_firebase_id_token",
+            ExecutionRuntimeManager.resolveCustomRunnerAuthToken(
+                rawUrl = "$defaultUrl/run",
+                vaultToken = "",
+                forceRefreshFirebase = true,
+                defaultUrl = defaultUrl,
+                firebaseTokenProvider = firebaseProvider
+            )
+        )
+
+        // Never leaks user's Firebase ID token to third-party custom hosts
+        assertEquals(
+            "",
+            ExecutionRuntimeManager.resolveCustomRunnerAuthToken(
+                rawUrl = "https://untrusted-runner.example.com",
+                vaultToken = null,
+                forceRefreshFirebase = false,
+                defaultUrl = defaultUrl,
+                firebaseTokenProvider = firebaseProvider
+            )
+        )
+
+        // Manual vault token overrides Firebase ID token
+        assertEquals(
+            "manual_vault_token",
+            ExecutionRuntimeManager.resolveCustomRunnerAuthToken(
+                rawUrl = defaultUrl,
+                vaultToken = "manual_vault_token",
+                forceRefreshFirebase = false,
+                defaultUrl = defaultUrl,
+                firebaseTokenProvider = firebaseProvider
+            )
+        )
+    }
 }

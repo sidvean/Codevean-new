@@ -9,6 +9,8 @@ import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.os.Build
 import androidx.core.content.ContextCompat
+import com.google.firebase.auth.FirebaseAuth
+import com.sidvean.codevean.BuildConfig
 import com.sidvean.codevean.core.data.preferences.SettingsRepository
 import com.sidvean.codevean.core.data.remote.GitHubApiClient
 import com.sidvean.codevean.core.data.remote.GitHubApiException
@@ -207,8 +209,13 @@ class ExecutionRuntimeManager(
         onStatus: (String) -> Unit = {}
     ): CustomRunnerResult {
         val rawUrl = (customRunnerUrlOverride ?: getConfiguredCustomRunnerUrl()).trim()
-        val token = secretVault.getCustomRunnerToken()?.trim().orEmpty()
-        return executeCustomRunnerHttp(
+        val vaultToken = secretVault.getCustomRunnerToken()
+        val token = resolveCustomRunnerAuthToken(
+            rawUrl = rawUrl,
+            vaultToken = vaultToken,
+            forceRefreshFirebase = false
+        )
+        val firstResult = executeCustomRunnerHttp(
             okHttpClient = okHttpClient,
             rawUrl = rawUrl,
             language = language,
@@ -219,6 +226,32 @@ class ExecutionRuntimeManager(
             bearerToken = token,
             onStatus = onStatus
         )
+        // If Firebase ID token expired between cache read and server verification, force-refresh once.
+        if (firstResult is CustomRunnerResult.Failure &&
+            firstResult.message.contains("HTTP 401", ignoreCase = true) &&
+            vaultToken.isNullOrBlank() &&
+            isDefaultCloudRunnerUrl(rawUrl)
+        ) {
+            val refreshedToken = resolveCustomRunnerAuthToken(
+                rawUrl = rawUrl,
+                vaultToken = null,
+                forceRefreshFirebase = true
+            )
+            if (refreshedToken.isNotBlank() && refreshedToken != token) {
+                return executeCustomRunnerHttp(
+                    okHttpClient = okHttpClient,
+                    rawUrl = rawUrl,
+                    language = language,
+                    code = code,
+                    stdin = stdin,
+                    files = files,
+                    entry = entry,
+                    bearerToken = refreshedToken,
+                    onStatus = onStatus
+                )
+            }
+        }
+        return firstResult
     }
 
     /**
@@ -231,8 +264,12 @@ class ExecutionRuntimeManager(
         rawUrl: String,
         bearerTokenOverride: String?
     ): Result<String> {
-        val token = (bearerTokenOverride?.trim()?.takeIf { it.isNotEmpty() }
-            ?: secretVault.getCustomRunnerToken()?.trim()).orEmpty()
+        val token = bearerTokenOverride?.trim()?.takeIf { it.isNotEmpty() }
+            ?: resolveCustomRunnerAuthToken(
+                rawUrl = rawUrl,
+                vaultToken = secretVault.getCustomRunnerToken(),
+                forceRefreshFirebase = false
+            )
         return probeCustomRunnerHealthHttp(
             okHttpClient = okHttpClient,
             rawUrl = rawUrl,
@@ -1097,10 +1134,60 @@ class ExecutionRuntimeManager(
                 .replace("$", "\\$")
                 .replace("`", "\\`")
 
+        const val DEFAULT_CLOUD_RUNNER_URL = BuildConfig.DEFAULT_CLOUD_RUNNER_URL
         const val STATUS_WAKING_CLOUD_RUNNER = "Waking cloud runner..."
         const val CUSTOM_RUNNER_READ_TIMEOUT_SECONDS = 65L
         const val CUSTOM_RUNNER_MAX_FILES = 40
         const val CUSTOM_RUNNER_MAX_TOTAL_BYTES = 512 * 1024
+
+        internal fun isDefaultCloudRunnerUrl(
+            rawUrl: String,
+            defaultUrl: String = DEFAULT_CLOUD_RUNNER_URL
+        ): Boolean {
+            val cleanDefault = defaultUrl.trim().trimEnd('/')
+            val cleanRaw = rawUrl.trim().trimEnd('/')
+            if (cleanDefault.isEmpty() || cleanRaw.isEmpty()) return false
+            val normalizedDefault = normalizeCustomRunnerEndpoints(cleanDefault)
+                .getOrNull()?.normalizedBaseString ?: cleanDefault
+            val normalizedRaw = normalizeCustomRunnerEndpoints(cleanRaw)
+                .getOrNull()?.normalizedBaseString ?: cleanRaw
+            return normalizedRaw.equals(normalizedDefault, ignoreCase = true)
+        }
+
+        internal suspend fun fetchFirebaseIdTokenOrNull(forceRefresh: Boolean = false): String? {
+            val currentUser = runCatching { FirebaseAuth.getInstance().currentUser }.getOrNull()
+                ?: return null
+            return suspendRunCatching {
+                suspendCancellableCoroutine<String?> { cont ->
+                    currentUser.getIdToken(forceRefresh).addOnCompleteListener { task ->
+                        if (!cont.isActive) return@addOnCompleteListener
+                        val token = if (task.isSuccessful) task.result?.token?.trim() else null
+                        cont.resume(token?.takeIf { it.isNotEmpty() }) {}
+                    }
+                }
+            }.getOrNull()
+        }
+
+        /**
+         * Resolves the effective Bearer token for [rawUrl].
+         * Manual tokens in [SecretVault] always take precedence; for the default Render host,
+         * attaches the signed-in user's live Firebase ID token (never sent to third-party hosts).
+         */
+        internal suspend fun resolveCustomRunnerAuthToken(
+            rawUrl: String,
+            vaultToken: String?,
+            forceRefreshFirebase: Boolean = false,
+            defaultUrl: String = DEFAULT_CLOUD_RUNNER_URL,
+            firebaseTokenProvider: suspend (Boolean) -> String? = ::fetchFirebaseIdTokenOrNull
+        ): String {
+            val manual = vaultToken?.trim().orEmpty()
+            if (manual.isNotEmpty()) return manual
+            return if (isDefaultCloudRunnerUrl(rawUrl, defaultUrl)) {
+                firebaseTokenProvider(forceRefreshFirebase)?.trim().orEmpty()
+            } else {
+                ""
+            }
+        }
         private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
         private val ALLOWED_CLEARTEXT_RUNNER_HOSTS = setOf("localhost", "127.0.0.1", "10.0.2.2")
         private val RUNNER_SKIP_DIRS = setOf(".git", "build", "node_modules")

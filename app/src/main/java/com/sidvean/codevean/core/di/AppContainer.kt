@@ -1,6 +1,7 @@
 package com.sidvean.codevean.core.di
 
 import android.content.Context
+import com.sidvean.codevean.core.data.auth.AuthMode
 import com.sidvean.codevean.core.data.auth.AuthRepository
 import com.sidvean.codevean.core.data.local.CodeveanDatabase
 import com.sidvean.codevean.core.data.preferences.SettingsRepository
@@ -20,9 +21,16 @@ import com.sidvean.codevean.feature.projects.ProjectsRepository
 import com.sidvean.codevean.feature.projects.ProjectsViewModel
 import com.sidvean.codevean.feature.tools.ToolsViewModel
 import com.sidvean.codevean.feature.weave.WeaveViewModel
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.launch
 import okhttp3.OkHttpClient
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Shared event broadcast whenever Core accepts and patches a workspace file on disk,
@@ -42,6 +50,23 @@ data class WorkspaceFileChangeEvent(
 class AppContainer(context: Context) {
 
     private val appContext: Context = context.applicationContext
+    private val appScope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val cloudRunnerAutoSyncStarted = AtomicBoolean(false)
+
+    fun startAutoCloudRunnerSync() {
+        if (!cloudRunnerAutoSyncStarted.compareAndSet(false, true)) return
+        appScope.launch {
+            authRepository.authState
+                .map { state -> state.mode is AuthMode.SignedIn && state.isGitHubConnected }
+                .distinctUntilChanged()
+                .collect { isGitHubSignedIn ->
+                    settingsRepository.syncDefaultCloudRunnerForGitHubAuth(
+                        isGitHubConnected = isGitHubSignedIn,
+                        defaultRunnerUrl = ExecutionRuntimeManager.DEFAULT_CLOUD_RUNNER_URL
+                    )
+                }
+        }
+    }
 
     val database: CodeveanDatabase by lazy {
         CodeveanDatabase.create(appContext)

@@ -72,7 +72,10 @@ class BackgroundJobClient(
         payloadJson: String
     ): Result<BackgroundJobRecord> {
         val rawUrl = getConfiguredRunnerUrl()
-        val bearerToken = secretVault.getCustomRunnerToken()?.trim().orEmpty()
+        val bearerToken = ExecutionRuntimeManager.resolveCustomRunnerAuthToken(
+            rawUrl = rawUrl,
+            vaultToken = secretVault.getCustomRunnerToken()
+        )
         val fcmToken = fcmTokenProvider()?.trim()?.takeIf { it.isNotEmpty() }
         return dispatchJobHttp(
             okHttpClient = okHttpClient,
@@ -87,7 +90,10 @@ class BackgroundJobClient(
 
     suspend fun listJobs(): Result<List<BackgroundJobRecord>> {
         val rawUrl = getConfiguredRunnerUrl()
-        val bearerToken = secretVault.getCustomRunnerToken()?.trim().orEmpty()
+        val bearerToken = ExecutionRuntimeManager.resolveCustomRunnerAuthToken(
+            rawUrl = rawUrl,
+            vaultToken = secretVault.getCustomRunnerToken()
+        )
         return listJobsHttp(
             okHttpClient = okHttpClient,
             rawUrl = rawUrl,
@@ -97,7 +103,10 @@ class BackgroundJobClient(
 
     suspend fun getJob(jobId: String): Result<BackgroundJobRecord> {
         val rawUrl = getConfiguredRunnerUrl()
-        val bearerToken = secretVault.getCustomRunnerToken()?.trim().orEmpty()
+        val bearerToken = ExecutionRuntimeManager.resolveCustomRunnerAuthToken(
+            rawUrl = rawUrl,
+            vaultToken = secretVault.getCustomRunnerToken()
+        )
         return getJobHttp(
             okHttpClient = okHttpClient,
             rawUrl = rawUrl,
@@ -111,7 +120,10 @@ class BackgroundJobClient(
         approved: Boolean
     ): Result<BackgroundJobRecord> {
         val rawUrl = getConfiguredRunnerUrl()
-        val bearerToken = secretVault.getCustomRunnerToken()?.trim().orEmpty()
+        val bearerToken = ExecutionRuntimeManager.resolveCustomRunnerAuthToken(
+            rawUrl = rawUrl,
+            vaultToken = secretVault.getCustomRunnerToken()
+        )
         return respondToJobApprovalHttp(
             okHttpClient = okHttpClient,
             rawUrl = rawUrl,

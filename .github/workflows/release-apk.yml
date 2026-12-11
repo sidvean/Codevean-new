@@ -410,4 +410,4 @@ jobs:
 
       - name: Clean up release keystore file
         if: always()
-        run: rm -f my-upload-key.jks raw-release-key.jks
+        run: rm -f my-upload-key.jks raw-release-key.jks .env

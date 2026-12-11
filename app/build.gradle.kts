@@ -39,6 +39,11 @@ android {
       .replace("\"", "\\\"")
     buildConfigField("String", "GOOGLE_WEB_CLIENT_ID", "\"$googleWebClientId\"")
     buildConfigField("String", "UPDATE_REPO", "\"sidvean/Codevean-new\"")
+    buildConfigField(
+      "String",
+      "DEFAULT_CLOUD_RUNNER_URL",
+      "\"https://sidvean-codevean-runner.onrender.com\""
+    )
   }
 
   // Do not remove or modify these signingConfigs. They are necessary for building, installing,

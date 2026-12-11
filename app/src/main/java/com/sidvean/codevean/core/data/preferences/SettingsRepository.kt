@@ -57,6 +57,7 @@ data class CodeveanSettings(
     val accessoryExtraSymbols: Boolean = false,
     val firebaseSyncEnabled: Boolean = false,
     val customRunnerUrl: String = "",
+    val customRunnerExplicitlyDisabled: Boolean = false,
     val gitAuthorName: String = "",
     val gitAuthorEmail: String = ""
 ) {
@@ -100,6 +101,7 @@ class SettingsRepository(context: Context) {
         val ACCESSORY_EXTRA_SYMBOLS = booleanPreferencesKey("accessory_extra_symbols")
         val FIREBASE_SYNC_ENABLED = booleanPreferencesKey("firebase_sync_enabled")
         val CUSTOM_RUNNER_URL = stringPreferencesKey("custom_runner_url")
+        val CUSTOM_RUNNER_EXPLICITLY_DISABLED = booleanPreferencesKey("custom_runner_explicitly_disabled")
         val GIT_AUTHOR_NAME = stringPreferencesKey("git_author_name")
         val GIT_AUTHOR_EMAIL = stringPreferencesKey("git_author_email")
     }
@@ -149,6 +151,7 @@ class SettingsRepository(context: Context) {
                 accessoryExtraSymbols = prefs[Keys.ACCESSORY_EXTRA_SYMBOLS] ?: false,
                 firebaseSyncEnabled = prefs[Keys.FIREBASE_SYNC_ENABLED] ?: false,
                 customRunnerUrl = prefs[Keys.CUSTOM_RUNNER_URL]?.trim()?.trimEnd('/').orEmpty(),
+                customRunnerExplicitlyDisabled = prefs[Keys.CUSTOM_RUNNER_EXPLICITLY_DISABLED] ?: false,
                 gitAuthorName = prefs[Keys.GIT_AUTHOR_NAME]?.trim().orEmpty(),
                 gitAuthorEmail = prefs[Keys.GIT_AUTHOR_EMAIL]?.trim().orEmpty()
             )
@@ -313,6 +316,50 @@ class SettingsRepository(context: Context) {
                 else -> true
             }
         }
+
+        internal data class DefaultCloudRunnerSyncDecision(
+            val nextUrl: String,
+            val nextExplicitlyDisabled: Boolean
+        )
+
+        internal fun resolveDefaultCloudRunnerSync(
+            isGitHubConnected: Boolean,
+            currentUrl: String,
+            explicitlyDisabled: Boolean,
+            defaultRunnerUrl: String
+        ): DefaultCloudRunnerSyncDecision {
+            val cleanCurrent = currentUrl.trim().trimEnd('/')
+            val cleanDefault = defaultRunnerUrl.trim().trimEnd('/')
+            if (cleanDefault.isEmpty()) {
+                return DefaultCloudRunnerSyncDecision(
+                    nextUrl = cleanCurrent,
+                    nextExplicitlyDisabled = explicitlyDisabled
+                )
+            }
+            return if (isGitHubConnected) {
+                if (cleanCurrent.isEmpty() && !explicitlyDisabled) {
+                    DefaultCloudRunnerSyncDecision(
+                        nextUrl = cleanDefault,
+                        nextExplicitlyDisabled = false
+                    )
+                } else {
+                    DefaultCloudRunnerSyncDecision(
+                        nextUrl = cleanCurrent,
+                        nextExplicitlyDisabled = explicitlyDisabled
+                    )
+                }
+            } else {
+                val clearedAutoDefault = if (cleanCurrent.equals(cleanDefault, ignoreCase = true)) {
+                    ""
+                } else {
+                    cleanCurrent
+                }
+                DefaultCloudRunnerSyncDecision(
+                    nextUrl = clearedAutoDefault,
+                    nextExplicitlyDisabled = false
+                )
+            }
+        }
     }
 
     suspend fun setAccessoryPairedSymbols(enabled: Boolean) {
@@ -348,8 +395,43 @@ class SettingsRepository(context: Context) {
         dataStore.edit { prefs ->
             if (cleaned.isEmpty()) {
                 prefs.remove(Keys.CUSTOM_RUNNER_URL)
+                prefs[Keys.CUSTOM_RUNNER_EXPLICITLY_DISABLED] = true
             } else {
                 prefs[Keys.CUSTOM_RUNNER_URL] = cleaned
+                prefs[Keys.CUSTOM_RUNNER_EXPLICITLY_DISABLED] = false
+            }
+        }
+    }
+
+    /**
+     * Auto-enables the built-in default Cloud Runner when the user is signed in with GitHub
+     * (unless the user explicitly cleared/disabled it), and turns the auto-enabled default back
+     * off when signed out while preserving any custom third-party URL.
+     */
+    suspend fun syncDefaultCloudRunnerForGitHubAuth(
+        isGitHubConnected: Boolean,
+        defaultRunnerUrl: String
+    ) {
+        val cleanDefault = defaultRunnerUrl.trim().trimEnd('/')
+        if (cleanDefault.isEmpty()) return
+        dataStore.edit { prefs ->
+            val currentUrl = prefs[Keys.CUSTOM_RUNNER_URL]?.trim()?.trimEnd('/').orEmpty()
+            val explicitlyDisabled = prefs[Keys.CUSTOM_RUNNER_EXPLICITLY_DISABLED] ?: false
+            val decision = resolveDefaultCloudRunnerSync(
+                isGitHubConnected = isGitHubConnected,
+                currentUrl = currentUrl,
+                explicitlyDisabled = explicitlyDisabled,
+                defaultRunnerUrl = cleanDefault
+            )
+            if (decision.nextUrl.isEmpty()) {
+                prefs.remove(Keys.CUSTOM_RUNNER_URL)
+            } else {
+                prefs[Keys.CUSTOM_RUNNER_URL] = decision.nextUrl
+            }
+            if (decision.nextExplicitlyDisabled) {
+                prefs[Keys.CUSTOM_RUNNER_EXPLICITLY_DISABLED] = true
+            } else {
+                prefs.remove(Keys.CUSTOM_RUNNER_EXPLICITLY_DISABLED)
             }
         }
     }
