@@ -514,6 +514,115 @@ class AppUpdateManagerTest {
         }
     }
 
+    @Test
+    fun downloadAndInstallUpdate_stagesApkWithDotApkExtensionBeforeValidation() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        context.getSharedPreferences("codevean_app_updates", Context.MODE_PRIVATE).edit().clear().commit()
+        val vault = SecretVault(context)
+        val apkBytes = buildSyntheticApkBytes(payloadSize = 1024)
+        val actualSha = File.createTempFile("codevean-stage-test", ".apk").let { tmp ->
+            try {
+                tmp.writeBytes(apkBytes)
+                AppUpdateManager.computeFileSha256(tmp)
+            } finally {
+                tmp.delete()
+            }
+        }
+        val server = ServerSocket(0)
+        val baseUrl = "http://127.0.0.1:${server.localPort}"
+        val releaseJson = """
+            {
+              "tag_name": "v1.2.1",
+              "name": "Codevean v1.2.1",
+              "body": "SHA-256: `$actualSha`",
+              "published_at": "2026-04-02T12:00:00Z",
+              "assets": [
+                {
+                  "id": 9101,
+                  "name": "Codevean-v1.2.1-release.apk",
+                  "url": "$baseUrl/api/assets/9101",
+                  "browser_download_url": "$baseUrl/download/Codevean-v1.2.1-release.apk",
+                  "size": ${apkBytes.size},
+                  "content_type": "application/vnd.android.package-archive"
+                }
+              ]
+            }
+        """.trimIndent()
+
+        val serverThread = thread(isDaemon = true) {
+            try {
+                while (!server.isClosed) {
+                    val socket = server.accept()
+                    socket.use { s ->
+                        val reader = BufferedReader(InputStreamReader(s.getInputStream()))
+                        val requestLine = reader.readLine().orEmpty()
+                        while (true) {
+                            val header = reader.readLine()
+                            if (header.isNullOrEmpty()) break
+                        }
+                        val out = s.getOutputStream()
+                        when {
+                            requestLine.contains("/releases/latest") -> {
+                                val bytes = releaseJson.toByteArray(StandardCharsets.UTF_8)
+                                out.write("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: ${bytes.size}\r\nConnection: close\r\n\r\n".toByteArray(StandardCharsets.UTF_8))
+                                out.write(bytes)
+                            }
+                            requestLine.contains("/download/Codevean-v1.2.1-release.apk") -> {
+                                out.write("HTTP/1.1 200 OK\r\nContent-Type: application/vnd.android.package-archive\r\nContent-Length: ${apkBytes.size}\r\nConnection: close\r\n\r\n".toByteArray(StandardCharsets.UTF_8))
+                                out.write(apkBytes)
+                            }
+                            else -> {
+                                out.write("HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".toByteArray(StandardCharsets.UTF_8))
+                            }
+                        }
+                        out.flush()
+                    }
+                }
+            } catch (_: Exception) {
+                // Server closed
+            }
+        }
+
+        try {
+            var validatedFileName: String? = null
+            var validatedAsValidApkFile = false
+            val manager = AppUpdateManager(
+                context = context,
+                okHttpClient = OkHttpClient(),
+                secretVault = vault,
+                currentVersionCode = 100,
+                currentVersionName = "1.1.0",
+                updateRepo = "sidvean/Codevean-new",
+                apiBaseUrl = baseUrl,
+                tokenProvider = { null },
+                apkInstaller = { _, _ -> ApkInstallResult.LaunchedInstaller },
+                apkValidator = { _, file ->
+                    validatedFileName = file.name
+                    validatedAsValidApkFile = ApkInstaller.isValidApkFile(file)
+                    null
+                }
+            )
+            manager.checkForUpdate(force = true)
+            manager.downloadAndInstallUpdate()
+
+            assertTrue(
+                "APK passed to validator must end with .apk so PackageManager.getPackageArchiveInfo can parse it, got: $validatedFileName",
+                validatedFileName?.endsWith(".apk", ignoreCase = true) == true
+            )
+            assertTrue(
+                "APK passed to validator must pass ApkInstaller.isValidApkFile()",
+                validatedAsValidApkFile
+            )
+            assertTrue(
+                "Expected ReadyToInstall state, got ${manager.uiState.value}",
+                manager.uiState.value is UpdateUiState.ReadyToInstall
+            )
+        } finally {
+            runCatching { server.close() }
+            serverThread.join(1000)
+        }
+    }
+
     private fun buildSyntheticApkBytes(payloadSize: Int): ByteArray =
         java.io.ByteArrayOutputStream().use { baos ->
             java.util.zip.ZipOutputStream(baos).use { zos ->

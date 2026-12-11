@@ -914,20 +914,24 @@ class AppUpdateManager(
             throw IOException("Downloaded APK file was empty.")
         }
 
-        val extractedFile = File(updatesDir, "$UPDATE_APK_FILE_NAME.extracted")
-        if (extractedFile.exists()) extractedFile.delete()
+        val stagedApkFile = File(updatesDir, STAGED_UPDATE_APK_FILE_NAME)
+        if (stagedApkFile.exists()) stagedApkFile.delete()
         val callContext = currentCoroutineContext()
         val extractedInnerApk = extractInnerApkIfWrapperZip(
             downloadedFile = partFile,
-            destApkFile = extractedFile,
+            destApkFile = stagedApkFile,
             checkCancelled = { callContext.ensureActive() }
         )
-        val finalSourceFile = if (extractedInnerApk && extractedFile.exists() && extractedFile.length() > 0L) {
+        val finalSourceFile = if (extractedInnerApk && stagedApkFile.exists() && stagedApkFile.length() > 0L) {
             suspendRunCatching { partFile.delete() }
-            extractedFile
+            stagedApkFile
         } else {
-            suspendRunCatching { extractedFile.delete() }
-            partFile
+            suspendRunCatching { stagedApkFile.delete() }
+            if (!partFile.renameTo(stagedApkFile)) {
+                partFile.copyTo(stagedApkFile, overwrite = true)
+                suspendRunCatching { partFile.delete() }
+            }
+            stagedApkFile
         }
 
         if (!isValidApkArchive(finalSourceFile)) {
@@ -986,6 +990,7 @@ class AppUpdateManager(
         private const val KEY_PENDING_PRE_INSTALL_UPDATE_TIME_MS = "pending_install_pre_update_time_ms"
         private const val UPDATES_CACHE_DIR = "updates"
         private const val UPDATE_APK_FILE_NAME = "codevean-update.apk"
+        private const val STAGED_UPDATE_APK_FILE_NAME = "codevean-update-staged.apk"
         private const val UPDATE_MANIFEST_FILE = "update.json"
         private const val PROGRESS_REPORT_STEP_BYTES = 64 * 1024L
         internal const val MAX_EXTRACTED_APK_BYTES = 150L * 1024L * 1024L

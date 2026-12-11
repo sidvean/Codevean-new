@@ -45,6 +45,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.sidvean.codevean.R
+import com.sidvean.codevean.core.data.preferences.CodeveanCloudQuota
+import com.sidvean.codevean.core.data.preferences.SettingsRepository
+import com.sidvean.codevean.core.data.remote.AiProvider
 import com.sidvean.codevean.core.designsystem.CodeveanSectionLabel
 import com.sidvean.codevean.core.designsystem.HairlineDivider
 import com.sidvean.codevean.core.designsystem.LocalCodeveanColors
@@ -271,9 +274,11 @@ fun ChatHistoryDrawerContent(
                     }
                 }
 
-                // Pinned bottom Live context BYOK meter (Screen 20)
+                // Pinned bottom context / daily Cloud quota meter (Screen 20)
                 HairlineDivider(modifier = Modifier.padding(horizontal = 16.dp))
                 LiveContextMeterFooter(
+                    selectedProvider = uiState.selectedProvider,
+                    cloudQuota = uiState.cloudQuota,
                     usedTokens = uiState.usedTokens,
                     maxTokens = uiState.maxTokens,
                     usageFraction = uiState.contextUsageFraction,
@@ -345,6 +350,8 @@ private fun DrawerThreadRow(
 
 @Composable
 private fun LiveContextMeterFooter(
+    selectedProvider: AiProvider,
+    cloudQuota: CodeveanCloudQuota,
     usedTokens: Int,
     maxTokens: Int,
     usageFraction: Float,
@@ -353,12 +360,58 @@ private fun LiveContextMeterFooter(
     hasLocalApiKey: Boolean
 ) {
     val colors = LocalCodeveanColors.current
-    val barColor = if (usagePercent >= 85) colors.redDot else colors.textPrimary
+    val isCodeveanCloud = selectedProvider == AiProvider.CODEVEAN_CLOUD
+    val isExhausted = isCodeveanCloud && cloudQuota.isExhausted
+    val barColor = if (usagePercent >= 85 || isExhausted) colors.redDot else colors.textPrimary
+
+    val titleText = if (isCodeveanCloud) {
+        stringResource(R.string.core_drawer_cloud_quota_title)
+    } else {
+        stringResource(R.string.core_drawer_live_context)
+    }
+
+    val badgeText = when {
+        isCodeveanCloud && !hasLocalApiKey -> stringResource(R.string.core_drawer_cloud_sign_in_badge)
+        isCodeveanCloud && isExhausted -> stringResource(R.string.core_drawer_cloud_limit_reached_badge)
+        isCodeveanCloud -> stringResource(R.string.core_drawer_cloud_beta_badge)
+        hasLocalApiKey -> stringResource(R.string.core_drawer_byok_active)
+        else -> stringResource(R.string.core_drawer_byok_badge)
+    }
+    val badgeColor = when {
+        isCodeveanCloud && !hasLocalApiKey -> colors.textMuted
+        isCodeveanCloud && isExhausted -> colors.redDot
+        isCodeveanCloud -> colors.success
+        hasLocalApiKey -> colors.success
+        else -> colors.textPrimary
+    }
+
+    val summaryText = if (isCodeveanCloud) {
+        stringResource(
+            R.string.core_drawer_cloud_quota_summary,
+            formatTokenCount(cloudQuota.usedTokens),
+            formatTokenCount(cloudQuota.tokenLimit),
+            cloudQuota.usedRequests,
+            cloudQuota.requestLimit
+        )
+    } else {
+        "${formatTokenCount(usedTokens)} / ${formatTokenCount(maxTokens)} tokens · $usagePercent% used"
+    }
+
+    val footerCaption = if (isCodeveanCloud) {
+        stringResource(
+            R.string.core_drawer_cloud_quota_footer,
+            modelDisplayName,
+            SettingsRepository.formatQuotaResetCountdown(cloudQuota.resetAtEpochMs)
+        )
+    } else {
+        stringResource(R.string.core_drawer_model_footer, modelDisplayName)
+    }
 
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 14.dp),
+            .padding(horizontal = 16.dp, vertical = 14.dp)
+            .testTag("core_drawer_quota_footer"),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         Row(
@@ -367,25 +420,24 @@ private fun LiveContextMeterFooter(
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
             Text(
-                text = stringResource(R.string.core_drawer_live_context),
+                text = titleText,
                 style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
-                color = colors.textPrimary
+                color = colors.textPrimary,
+                modifier = Modifier.testTag("core_drawer_quota_title")
             )
             Text(
-                text = if (hasLocalApiKey) {
-                    stringResource(R.string.core_drawer_byok_active)
-                } else {
-                    stringResource(R.string.core_drawer_byok_badge)
-                },
+                text = badgeText,
                 style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                color = if (hasLocalApiKey) colors.success else colors.textPrimary
+                color = badgeColor,
+                modifier = Modifier.testTag("core_drawer_quota_badge")
             )
         }
 
         Text(
-            text = "${formatTokenCount(usedTokens)} / ${formatTokenCount(maxTokens)} tokens · $usagePercent% used",
+            text = summaryText,
             style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp),
-            color = colors.textMuted
+            color = if (isExhausted) colors.redDot else colors.textMuted,
+            modifier = Modifier.testTag("core_drawer_quota_summary")
         )
 
         Box(
@@ -395,27 +447,33 @@ private fun LiveContextMeterFooter(
                 .clip(CircleShape)
                 .background(colors.hairline)
         ) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth(usageFraction.coerceIn(0.02f, 1f))
-                    .height(4.dp)
-                    .clip(CircleShape)
-                    .background(barColor)
-            )
+            if (usageFraction > 0f) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth(usageFraction.coerceIn(0.03f, 1f))
+                        .height(4.dp)
+                        .clip(CircleShape)
+                        .background(barColor)
+                )
+            }
         }
 
         Text(
-            text = stringResource(R.string.core_drawer_model_footer, modelDisplayName),
+            text = footerCaption,
             style = MaterialTheme.typography.bodySmall,
             color = colors.textMuted,
             maxLines = 1,
-            overflow = TextOverflow.Ellipsis
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.testTag("core_drawer_quota_caption")
         )
     }
 }
 
 private fun formatTokenCount(tokens: Int): String = when {
     tokens >= 100_000 -> "${tokens / 1000}k"
-    tokens >= 1_000 -> "%.1fk".format(tokens / 1000f)
+    tokens >= 1_000 -> {
+        val k = tokens / 1000f
+        if (tokens % 1000 == 0) "${tokens / 1000}k" else "%.1fk".format(k)
+    }
     else -> tokens.toString()
 }

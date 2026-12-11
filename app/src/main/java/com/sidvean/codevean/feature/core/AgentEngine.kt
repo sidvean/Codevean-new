@@ -2,6 +2,7 @@ package com.sidvean.codevean.feature.core
 
 import com.sidvean.codevean.core.data.local.IssueDao
 import com.sidvean.codevean.core.data.local.IssueEntity
+import com.sidvean.codevean.core.data.preferences.CloudQuotaServerSnapshot
 import com.sidvean.codevean.core.data.preferences.CorePermissionMode
 import com.sidvean.codevean.core.data.remote.AiProvider
 import com.sidvean.codevean.core.data.remote.GeminiContent
@@ -171,7 +172,9 @@ enum class ExecuteGateDecision {
 
 data class AgentRunResult(
     val finalText: String,
-    val totalTokens: Int
+    val totalTokens: Int,
+    val cumulativeTokens: Int = totalTokens,
+    val apiRequestCount: Int = 1
 )
 
 enum class ToolIntent {
@@ -431,6 +434,7 @@ interface AgentGateCallbacks {
     fun onTraceStepAdded(step: AgentTraceStep) {}
     fun onTextDelta(accumulatedText: String)
     fun onUsageUpdated(promptTokens: Int, candidatesTokens: Int, totalTokens: Int)
+    fun onCloudQuotaSynced(snapshot: CloudQuotaServerSnapshot) {}
     fun onReadActivity(inspectedPaths: List<String>)
     fun onWriteAutoApplied(writeApproval: WriteApprovalData, resultMessage: String)
     suspend fun awaitWriteApproval(writeApproval: WriteApprovalData): WriteGateDecision
@@ -532,11 +536,22 @@ class AgentEngine(
             hasRawShellTool = hasRawShellInTurn,
             compactForSmallContext = isSmallContextProvider
         )
-        val maxOutputTokens = 8192
+        val maxOutputTokens = if (provider == AiProvider.CODEVEAN_CLOUD) {
+            MultiProviderAiClient.resolveCodeveanCloudMaxOutputTokens(modelId)
+        } else {
+            8192
+        }
+        val maxToolTurns = if (provider == AiProvider.CODEVEAN_CLOUD) {
+            CODEVEAN_CLOUD_MAX_TOOL_TURNS
+        } else {
+            MAX_TOOL_TURNS
+        }
 
         val accumulatedAssistantText = StringBuilder()
         val accumulatedThoughtText = StringBuilder()
         var latestTotalTokens = 0
+        var cumulativeBilledTokens = 0
+        var completedApiRequests = 0
         val inspectedPaths = linkedSetOf<String>()
 
         var isCurrentlyThinking = false
@@ -555,7 +570,7 @@ class AgentEngine(
 
         var exhaustedToolTurns = false
         try {
-            for (turn in 0 until MAX_TOOL_TURNS) {
+            for (turn in 0 until maxToolTurns) {
                 currentCoroutineContext().ensureActive()
                 val (budgetedSystemText, budgetedContents) = applyPromptCharBudget(
                     provider = provider,
@@ -579,6 +594,7 @@ class AgentEngine(
                 val turnThought = StringBuilder()
                 val turnCalls = mutableListOf<GeminiFunctionCall>()
                 val turnReasoningDetails = mutableListOf<JsonElement>()
+                var turnReportedTotalTokens = 0
 
                 multiProviderAiClient.streamGenerateContent(
                     provider = provider,
@@ -630,12 +646,16 @@ class AgentEngine(
                         is GeminiStreamEvent.UsageUpdated -> {
                             if (event.totalTokens > 0) {
                                 latestTotalTokens = event.totalTokens
+                                turnReportedTotalTokens = maxOf(turnReportedTotalTokens, event.totalTokens)
                             }
                             callbacks.onUsageUpdated(
                                 promptTokens = event.promptTokens,
                                 candidatesTokens = event.candidatesTokens,
                                 totalTokens = latestTotalTokens
                             )
+                        }
+                        is GeminiStreamEvent.CloudQuotaSynced -> {
+                            callbacks.onCloudQuotaSynced(event.snapshot)
                         }
                         is GeminiStreamEvent.Completed -> {
                             freezeThinkingIfActive()
@@ -644,6 +664,16 @@ class AgentEngine(
                 }
 
                 freezeThinkingIfActive()
+                completedApiRequests++
+                val billedThisRound = if (turnReportedTotalTokens > 0) {
+                    turnReportedTotalTokens
+                } else {
+                    val promptChars = budgetedSystemText.length + estimateContentsCharCount(budgetedContents)
+                    val outputChars = turnText.length + turnThought.length +
+                        turnCalls.sumOf { it.name.length + it.args.toString().length }
+                    ((promptChars + outputChars) / 4).coerceAtLeast(1)
+                }
+                cumulativeBilledTokens += billedThisRound
 
                 val normalizedTurnCalls = turnCalls.mapIndexed { idx, call ->
                     val stableId = call.callId?.takeIf { it.isNotBlank() }
@@ -716,12 +746,12 @@ class AgentEngine(
                 }
 
                 workingContents += GeminiContent(role = "user", parts = responseParts)
-                if (turn == MAX_TOOL_TURNS - 1) {
+                if (turn == maxToolTurns - 1) {
                     exhaustedToolTurns = true
                 }
             }
             if (exhaustedToolTurns) {
-                val notice = "> [!WARNING] Reached maximum tool-calling steps ($MAX_TOOL_TURNS) for this turn."
+                val notice = "> [!WARNING] Reached maximum tool-calling steps ($maxToolTurns) for this turn."
                 if (accumulatedAssistantText.isNotEmpty()) {
                     accumulatedAssistantText.append("\n\n")
                 }
@@ -734,7 +764,9 @@ class AgentEngine(
 
         return AgentRunResult(
             finalText = accumulatedAssistantText.toString().trim(),
-            totalTokens = latestTotalTokens
+            totalTokens = latestTotalTokens,
+            cumulativeTokens = cumulativeBilledTokens.coerceAtLeast(latestTotalTokens),
+            apiRequestCount = completedApiRequests.coerceAtLeast(1)
         )
     }
 
@@ -4963,7 +4995,8 @@ class AgentEngine(
         }
     }.getOrNull()
 
-    internal fun maxPromptCharBudget(@Suppress("UNUSED_PARAMETER") provider: AiProvider): Int? = null
+    internal fun maxPromptCharBudget(provider: AiProvider): Int? =
+        if (provider == AiProvider.CODEVEAN_CLOUD) CODEVEAN_CLOUD_MAX_PROMPT_CHARS else null
 
     /**
      * Enforces [maxPromptCharBudget] for small-context providers.
@@ -5871,6 +5904,8 @@ class AgentEngine(
         internal const val TOOL_RUN_COMMAND = "run_command"
         internal const val TOOL_DISPATCH_BACKGROUND_JOB = "dispatch_background_job"
         private const val MAX_TOOL_TURNS = 12
+        internal const val CODEVEAN_CLOUD_MAX_TOOL_TURNS = 4
+        internal const val CODEVEAN_CLOUD_MAX_PROMPT_CHARS = 24_000
         private const val MAX_LIST_ENTRIES = 120
         private const val MAX_PROMPT_WORKSPACE_FILES = 25
         private const val SMALL_CONTEXT_MAX_SYSTEM_CHARS = 4_000

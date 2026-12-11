@@ -795,7 +795,11 @@ class ToolsViewModel(
                 state.availableModels + CoreModelOption(
                     id = targetModelId,
                     displayName = targetModelId,
-                    contextWindowTokens = 200_000,
+                    contextWindowTokens = if (provider == AiProvider.CODEVEAN_CLOUD) {
+                        AiProvider.CODEVEAN_CLOUD_CONTEXT_WINDOW_TOKENS
+                    } else {
+                        200_000
+                    },
                     description = "Custom ${provider.shortLabel} model ID"
                 )
             } else {

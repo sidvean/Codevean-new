@@ -1,5 +1,6 @@
 package com.sidvean.codevean.core.data.remote
 
+import com.sidvean.codevean.core.data.preferences.CloudQuotaServerSnapshot
 import com.sidvean.codevean.core.data.security.SecretVault
 import com.sidvean.codevean.core.util.suspendRunCatching
 import kotlinx.coroutines.CancellationException
@@ -29,6 +30,7 @@ import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
+import okhttp3.Headers
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -38,6 +40,8 @@ import okhttp3.sse.EventSource
 import okhttp3.sse.EventSourceListener
 import okhttp3.sse.EventSources
 import java.io.IOException
+import java.time.Instant
+import java.time.OffsetDateTime
 
 /**
  * Multi-provider BYOK streaming & model discovery client supporting:
@@ -412,6 +416,11 @@ class MultiProviderAiClient private constructor(
 
         try {
             call.execute().use { response ->
+                val cloudQuotaSnapshot = if (provider == AiProvider.CODEVEAN_CLOUD) {
+                    parseCloudQuotaHeaders(response.headers)
+                } else {
+                    null
+                }
                 val body = response.body
                 if (!response.isSuccessful) {
                     val code = response.code
@@ -419,9 +428,13 @@ class MultiProviderAiClient private constructor(
                     val embedded = suspendRunCatching {
                         json.parseToJsonElement(rawError).jsonObject
                     }.getOrNull()?.let { parsedRoot ->
-                        parseEmbeddedSseError(provider, parsedRoot)
+                        parseEmbeddedSseError(provider, parsedRoot, cloudQuotaSnapshot)
                     }
-                    throw embedded ?: mapProviderHttpError(provider, code, rawError)
+                    throw embedded ?: mapProviderHttpError(provider, code, rawError, cloudQuotaSnapshot)
+                }
+
+                if (cloudQuotaSnapshot != null) {
+                    emit(GeminiStreamEvent.CloudQuotaSynced(cloudQuotaSnapshot))
                 }
 
                 if (body == null) {
@@ -655,10 +668,15 @@ class MultiProviderAiClient private constructor(
                         ?.take(120)
                         .orEmpty()
 
+                    val boundedContext = if (provider == AiProvider.CODEVEAN_CLOUD) {
+                        ctx.coerceIn(8_000, AiProvider.CODEVEAN_CLOUD_CONTEXT_WINDOW_TOKENS)
+                    } else {
+                        ctx.coerceAtLeast(16_000)
+                    }
                     GeminiModelDescriptor(
                         id = id,
                         displayName = displayName,
-                        contextWindowTokens = ctx.coerceAtLeast(16_000),
+                        contextWindowTokens = boundedContext,
                         description = description.ifEmpty { id }
                     )
                 }
@@ -1269,7 +1287,10 @@ class MultiProviderAiClient private constructor(
             put("model", modelId)
             put("messages", messages)
             put("stream", true)
-            if (provider == AiProvider.OPENAI || provider == AiProvider.OPENROUTER) {
+            if (provider == AiProvider.OPENAI ||
+                provider == AiProvider.OPENROUTER ||
+                provider == AiProvider.CODEVEAN_CLOUD
+            ) {
                 put(
                     "stream_options",
                     buildJsonObject {
@@ -1289,7 +1310,14 @@ class MultiProviderAiClient private constructor(
             if (!isReasoningModel) {
                 requestPayload.generationConfig?.temperature?.let { put("temperature", it) }
             }
-            requestPayload.generationConfig?.maxOutputTokens?.let { maxTokens ->
+            val requestedMaxTokens = requestPayload.generationConfig?.maxOutputTokens
+            val effectiveMaxTokens = if (provider == AiProvider.CODEVEAN_CLOUD) {
+                val cloudCap = resolveCodeveanCloudMaxOutputTokens(modelId)
+                requestedMaxTokens?.coerceIn(256, cloudCap) ?: cloudCap
+            } else {
+                requestedMaxTokens
+            }
+            effectiveMaxTokens?.let { maxTokens ->
                 if (provider == AiProvider.OPENAI && isReasoningModel) {
                     put("max_completion_tokens", maxTokens)
                 } else {
@@ -1674,7 +1702,8 @@ class MultiProviderAiClient private constructor(
     internal fun mapProviderHttpError(
         provider: AiProvider,
         code: Int,
-        rawBody: String
+        rawBody: String,
+        cloudQuotaSnapshot: CloudQuotaServerSnapshot? = null
     ): GeminiApiException {
         val parsedMsg = runCatching {
             val root = json.parseToJsonElement(rawBody).jsonObject
@@ -1689,7 +1718,10 @@ class MultiProviderAiClient private constructor(
                     providerName = provider.displayName,
                     customMessage = CODEVEAN_CLOUD_401_MESSAGE
                 )
-                429 -> GeminiApiException.RateLimited(CODEVEAN_CLOUD_429_MESSAGE)
+                429 -> GeminiApiException.RateLimited(
+                    retryHint = CODEVEAN_CLOUD_429_MESSAGE,
+                    cloudQuotaSnapshot = cloudQuotaSnapshot
+                )
                 502, 503 -> GeminiApiException.ServerError(
                     httpCode = code,
                     detail = CODEVEAN_CLOUD_BUSY_MESSAGE
@@ -1713,7 +1745,8 @@ class MultiProviderAiClient private constructor(
 
     internal fun parseEmbeddedSseError(
         provider: AiProvider,
-        root: JsonObject
+        root: JsonObject,
+        cloudQuotaSnapshot: CloudQuotaServerSnapshot? = null
     ): GeminiApiException? {
         val topError = root["error"]?.takeUnless { it is JsonNull }
         val choiceError = if (topError == null) {
@@ -1739,7 +1772,7 @@ class MultiProviderAiClient private constructor(
                 ?: "${provider.displayName} returned an error."
         )
         if (provider == AiProvider.CODEVEAN_CLOUD && rawCode in setOf(401, 429, 502, 503)) {
-            return mapProviderHttpError(provider, rawCode!!, "")
+            return mapProviderHttpError(provider, rawCode!!, "", cloudQuotaSnapshot)
         }
         return when (rawCode) {
             401, 403 -> GeminiApiException.InvalidApiKey(rawCode, provider.displayName)
@@ -1934,6 +1967,75 @@ class MultiProviderAiClient private constructor(
             "Daily beta limit reached. Add your own Gemini or OpenRouter key in AI Brain."
         internal const val CODEVEAN_CLOUD_BUSY_MESSAGE =
             "Codevean Cloud Beta is temporarily busy — tap Retry or switch to a BYOK key."
+
+        internal const val CODEVEAN_CLOUD_MAX_OUTPUT_FAST: Int = 1_536
+        internal const val CODEVEAN_CLOUD_MAX_OUTPUT_AUTO: Int = 2_048
+        internal const val CODEVEAN_CLOUD_MAX_OUTPUT_DEEP: Int = 3_072
+
+        internal fun resolveCodeveanCloudMaxOutputTokens(modelId: String): Int =
+            when (modelId.trim().lowercase(java.util.Locale.US)) {
+                "fast" -> CODEVEAN_CLOUD_MAX_OUTPUT_FAST
+                "deep" -> CODEVEAN_CLOUD_MAX_OUTPUT_DEEP
+                else -> CODEVEAN_CLOUD_MAX_OUTPUT_AUTO
+            }
+
+        /**
+         * Parses optional server-authoritative daily quota headers returned by the Codevean Cloud
+         * Cloudflare Worker so all projects and devices stay synced to the exact server quota.
+         */
+        internal fun parseCloudQuotaHeaders(headers: Headers): CloudQuotaServerSnapshot? {
+            val tokenLimit = headers["X-Codevean-Tokens-Limit"]?.trim()?.toIntOrNull()
+                ?.takeIf { it >= 1_000 }
+            val tokensRemaining = headers["X-Codevean-Tokens-Remaining"]?.trim()?.toIntOrNull()
+                ?.coerceAtLeast(0)
+            val usedTokens = headers["X-Codevean-Tokens-Used"]?.trim()?.toIntOrNull()
+                ?.coerceAtLeast(0)
+                ?: if (tokenLimit != null && tokensRemaining != null) {
+                    (tokenLimit - tokensRemaining).coerceAtLeast(0)
+                } else {
+                    null
+                }
+
+            val requestLimit = (headers["X-Codevean-Requests-Limit"]
+                ?: headers["X-RateLimit-Limit"])
+                ?.trim()?.toIntOrNull()?.takeIf { it >= 1 }
+            val requestsRemaining = (headers["X-Codevean-Requests-Remaining"]
+                ?: headers["X-RateLimit-Remaining"])
+                ?.trim()?.toIntOrNull()?.coerceAtLeast(0)
+            val usedRequests = headers["X-Codevean-Requests-Used"]?.trim()?.toIntOrNull()
+                ?.coerceAtLeast(0)
+                ?: if (requestLimit != null && requestsRemaining != null) {
+                    (requestLimit - requestsRemaining).coerceAtLeast(0)
+                } else {
+                    null
+                }
+
+            val rawReset = (headers["X-Codevean-Reset-At"]
+                ?: headers["X-RateLimit-Reset"])?.trim()
+            val resetAtEpochMs = parseQuotaResetEpochMs(rawReset)
+
+            val snapshot = CloudQuotaServerSnapshot(
+                usedTokens = usedTokens,
+                tokenLimit = tokenLimit,
+                usedRequests = usedRequests,
+                requestLimit = requestLimit,
+                resetAtEpochMs = resetAtEpochMs
+            )
+            return snapshot.takeIf { it.hasAnyMetric }
+        }
+
+        private fun parseQuotaResetEpochMs(raw: String?): Long? {
+            if (raw.isNullOrBlank()) return null
+            raw.toLongOrNull()?.let { numeric ->
+                if (numeric <= 0L) return null
+                // Treat 10-digit values as epoch seconds, 13-digit values as epoch milliseconds
+                return if (numeric < 100_000_000_000L) numeric * 1_000L else numeric
+            }
+            return runCatching { Instant.parse(raw).toEpochMilli() }
+                .recoverCatching { OffsetDateTime.parse(raw).toInstant().toEpochMilli() }
+                .getOrNull()
+                ?.takeIf { it > 0L }
+        }
 
         internal fun forTesting(
             secrets: Map<String, String>,

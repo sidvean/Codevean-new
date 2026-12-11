@@ -1,6 +1,7 @@
 package com.sidvean.codevean.feature.core
 
 import androidx.compose.ui.graphics.ImageBitmap
+import com.sidvean.codevean.core.data.preferences.CodeveanCloudQuota
 import com.sidvean.codevean.core.data.preferences.CorePermissionMode
 import com.sidvean.codevean.core.data.remote.AiProvider
 import com.sidvean.codevean.core.data.remote.GitHubRepoDto
@@ -259,6 +260,7 @@ data class CoreUiState(
     val activeThreadId: String? = null,
     val activeMessages: List<CoreMessage> = emptyList(),
     val activeThreadTokenCount: Int = 0,
+    val cloudQuota: CodeveanCloudQuota = CodeveanCloudQuota(),
     val drawerSearchQuery: String = "",
     val composerInput: String = "",
     val selectedContextChips: Set<ComposerContextChip> = emptySet(),
@@ -284,17 +286,28 @@ data class CoreUiState(
     val activeThread: CoreThread?
         get() = threads.firstOrNull { it.id == activeThreadId }
 
+    val isCodeveanCloudActive: Boolean
+        get() = selectedProvider == AiProvider.CODEVEAN_CLOUD
+
     val usedTokens: Int
-        get() = activeThreadTokenCount
+        get() = if (isCodeveanCloudActive) cloudQuota.usedTokens else activeThreadTokenCount
 
     val maxTokens: Int
-        get() = selectedModel.contextWindowTokens
+        get() = if (isCodeveanCloudActive) cloudQuota.tokenLimit else selectedModel.contextWindowTokens
 
     val contextUsageFraction: Float
-        get() = if (maxTokens <= 0) 0f else (usedTokens.toFloat() / maxTokens.toFloat()).coerceIn(0f, 1f)
+        get() = if (isCodeveanCloudActive) {
+            cloudQuota.effectiveUsageFraction
+        } else {
+            if (maxTokens <= 0) 0f else (usedTokens.toFloat() / maxTokens.toFloat()).coerceIn(0f, 1f)
+        }
 
     val contextUsagePercent: Int
-        get() = (contextUsageFraction * 100f).toInt().coerceIn(0, 100)
+        get() = if (isCodeveanCloudActive) {
+            cloudQuota.effectiveUsagePercent
+        } else {
+            (contextUsageFraction * 100f).toInt().coerceIn(0, 100)
+        }
 
     val latestWriteApproval: WriteApprovalData?
         get() = activeMessages.asReversed().firstNotNullOfOrNull { it.writeApproval }

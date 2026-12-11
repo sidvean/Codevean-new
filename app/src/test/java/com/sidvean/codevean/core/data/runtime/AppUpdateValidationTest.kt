@@ -178,6 +178,26 @@ class AppUpdateValidationTest {
         )
     }
 
+    @Test
+    fun `staged update apk filename passes ApkInstaller isValidApkFile unlike dot-part or dot-extracted`() {
+        val tempDir = Files.createTempDirectory("codevean_apk_stage_").toFile()
+        try {
+            val validApkBytes = zipEntries(
+                "AndroidManifest.xml" to "manifest-bytes".toByteArray(),
+                "classes.dex" to ByteArray(64) { it.toByte() }
+            )
+            val partFile = File(tempDir, "codevean-update.apk.part").apply { writeBytes(validApkBytes) }
+            val extractedFile = File(tempDir, "codevean-update.apk.extracted").apply { writeBytes(validApkBytes) }
+            val stagedFile = File(tempDir, "codevean-update-staged.apk").apply { writeBytes(validApkBytes) }
+
+            assertFalse("Temporary .part file must fail .apk extension check", ApkInstaller.isValidApkFile(partFile))
+            assertFalse("Temporary .extracted file must fail .apk extension check", ApkInstaller.isValidApkFile(extractedFile))
+            assertTrue("Staged .apk file must pass ApkInstaller.isValidApkFile", ApkInstaller.isValidApkFile(stagedFile))
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
+
     private fun zipEntries(vararg entries: Pair<String, ByteArray>): ByteArray =
         ByteArrayOutputStream().use { baos ->
             ZipOutputStream(baos).use { zos ->

@@ -7,6 +7,7 @@ import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.intPreferencesKey
+import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.sidvean.codevean.core.data.remote.AiProvider
@@ -14,6 +15,9 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.map
 import java.io.IOException
+import java.time.Instant
+import java.time.LocalDate
+import java.time.ZoneOffset
 
 private val Context.codeveanSettingsDataStore: DataStore<Preferences> by preferencesDataStore(
     name = "codevean_settings"
@@ -72,6 +76,74 @@ data class CodeveanSettings(
 }
 
 /**
+ * Optional server-authoritative quota snapshot parsed from Cloudflare Worker response headers
+ * (`X-Codevean-Tokens-Used`, `X-Codevean-Tokens-Limit`, `X-Codevean-Requests-Used`,
+ * `X-Codevean-Requests-Limit`, `X-Codevean-Reset-At`, or standard `X-RateLimit-*` headers).
+ */
+data class CloudQuotaServerSnapshot(
+    val usedTokens: Int? = null,
+    val tokenLimit: Int? = null,
+    val usedRequests: Int? = null,
+    val requestLimit: Int? = null,
+    val resetAtEpochMs: Long? = null
+) {
+    val hasAnyMetric: Boolean
+        get() = usedTokens != null ||
+            tokenLimit != null ||
+            usedRequests != null ||
+            requestLimit != null ||
+            resetAtEpochMs != null
+}
+
+/**
+ * Account-wide daily quota for Codevean Cloud (Beta) shared across ALL projects/workspaces
+ * on the same account so one user cannot exhaust the shared free API tier.
+ */
+data class CodeveanCloudQuota(
+    val utcDay: String = SettingsRepository.currentUtcDayString(),
+    val accountKey: String = DEFAULT_ACCOUNT_KEY,
+    val usedTokens: Int = 0,
+    val tokenLimit: Int = DEFAULT_DAILY_TOKEN_LIMIT,
+    val usedRequests: Int = 0,
+    val requestLimit: Int = DEFAULT_DAILY_REQUEST_LIMIT,
+    val resetAtEpochMs: Long = SettingsRepository.nextUtcMidnightEpochMs(),
+    val isServerSynced: Boolean = false
+) {
+    val remainingTokens: Int
+        get() = (tokenLimit - usedTokens).coerceAtLeast(0)
+
+    val remainingRequests: Int
+        get() = (requestLimit - usedRequests).coerceAtLeast(0)
+
+    val tokenUsageFraction: Float
+        get() = if (tokenLimit <= 0) 0f else (usedTokens.toFloat() / tokenLimit.toFloat()).coerceIn(0f, 1f)
+
+    val requestUsageFraction: Float
+        get() = if (requestLimit <= 0) 0f else (usedRequests.toFloat() / requestLimit.toFloat()).coerceIn(0f, 1f)
+
+    val effectiveUsageFraction: Float
+        get() = maxOf(tokenUsageFraction, requestUsageFraction)
+
+    val effectiveUsagePercent: Int
+        get() = (effectiveUsageFraction * 100f).toInt().coerceIn(0, 100)
+
+    val isTokenLimitReached: Boolean
+        get() = tokenLimit > 0 && usedTokens >= tokenLimit
+
+    val isRequestLimitReached: Boolean
+        get() = requestLimit > 0 && usedRequests >= requestLimit
+
+    val isExhausted: Boolean
+        get() = isTokenLimitReached || isRequestLimitReached
+
+    companion object {
+        const val DEFAULT_DAILY_TOKEN_LIMIT: Int = 40_000
+        const val DEFAULT_DAILY_REQUEST_LIMIT: Int = 25
+        const val DEFAULT_ACCOUNT_KEY: String = "default"
+    }
+}
+
+/**
  * DataStore Preferences repository storing Codevean editor, appearance, model,
  * keyboard accessory bar, and workspace preferences.
  */
@@ -104,6 +176,14 @@ class SettingsRepository(context: Context) {
         val CUSTOM_RUNNER_EXPLICITLY_DISABLED = booleanPreferencesKey("custom_runner_explicitly_disabled")
         val GIT_AUTHOR_NAME = stringPreferencesKey("git_author_name")
         val GIT_AUTHOR_EMAIL = stringPreferencesKey("git_author_email")
+        val CLOUD_QUOTA_DAY = stringPreferencesKey("cloud_quota_utc_day")
+        val CLOUD_QUOTA_ACCOUNT = stringPreferencesKey("cloud_quota_account_key")
+        val CLOUD_QUOTA_USED_TOKENS = intPreferencesKey("cloud_quota_used_tokens")
+        val CLOUD_QUOTA_TOKEN_LIMIT = intPreferencesKey("cloud_quota_token_limit")
+        val CLOUD_QUOTA_USED_REQUESTS = intPreferencesKey("cloud_quota_used_requests")
+        val CLOUD_QUOTA_REQUEST_LIMIT = intPreferencesKey("cloud_quota_request_limit")
+        val CLOUD_QUOTA_RESET_AT_MS = longPreferencesKey("cloud_quota_reset_at_ms")
+        val CLOUD_QUOTA_SERVER_SYNCED = booleanPreferencesKey("cloud_quota_server_synced")
     }
 
     val settingsFlow: Flow<CodeveanSettings> = dataStore.data
@@ -156,6 +236,120 @@ class SettingsRepository(context: Context) {
                 gitAuthorEmail = prefs[Keys.GIT_AUTHOR_EMAIL]?.trim().orEmpty()
             )
         }
+
+    val cloudQuotaFlow: Flow<CodeveanCloudQuota> = dataStore.data
+        .catch { exception ->
+            if (exception is IOException) {
+                emit(emptyPreferences())
+            } else {
+                throw exception
+            }
+        }
+        .map { prefs ->
+            val today = currentUtcDayString()
+            val nextMidnight = nextUtcMidnightEpochMs()
+            val rawQuota = readStoredCloudQuota(prefs, today, nextMidnight)
+            normalizeCloudQuotaForDayAndAccount(
+                stored = rawQuota,
+                currentUtcDay = today,
+                accountKey = rawQuota.accountKey,
+                nextResetAtEpochMs = nextMidnight
+            )
+        }
+
+    private fun readStoredCloudQuota(
+        prefs: Preferences,
+        fallbackDay: String,
+        fallbackResetAtMs: Long
+    ): CodeveanCloudQuota {
+        return CodeveanCloudQuota(
+            utcDay = prefs[Keys.CLOUD_QUOTA_DAY]?.trim()?.takeIf { it.isNotEmpty() } ?: fallbackDay,
+            accountKey = normalizeAccountKey(prefs[Keys.CLOUD_QUOTA_ACCOUNT]),
+            usedTokens = (prefs[Keys.CLOUD_QUOTA_USED_TOKENS] ?: 0).coerceAtLeast(0),
+            tokenLimit = (prefs[Keys.CLOUD_QUOTA_TOKEN_LIMIT] ?: CodeveanCloudQuota.DEFAULT_DAILY_TOKEN_LIMIT)
+                .coerceAtLeast(1_000),
+            usedRequests = (prefs[Keys.CLOUD_QUOTA_USED_REQUESTS] ?: 0).coerceAtLeast(0),
+            requestLimit = (prefs[Keys.CLOUD_QUOTA_REQUEST_LIMIT] ?: CodeveanCloudQuota.DEFAULT_DAILY_REQUEST_LIMIT)
+                .coerceAtLeast(1),
+            resetAtEpochMs = (prefs[Keys.CLOUD_QUOTA_RESET_AT_MS] ?: fallbackResetAtMs)
+                .takeIf { it > 0L } ?: fallbackResetAtMs,
+            isServerSynced = prefs[Keys.CLOUD_QUOTA_SERVER_SYNCED] ?: false
+        )
+    }
+
+    suspend fun syncCloudQuotaAccount(accountKey: String) {
+        val normalizedKey = normalizeAccountKey(accountKey)
+        val today = currentUtcDayString()
+        val nextMidnight = nextUtcMidnightEpochMs()
+        dataStore.edit { prefs ->
+            val current = readStoredCloudQuota(prefs, today, nextMidnight)
+            val normalized = normalizeCloudQuotaForDayAndAccount(
+                stored = current,
+                currentUtcDay = today,
+                accountKey = normalizedKey,
+                nextResetAtEpochMs = nextMidnight
+            )
+            writeCloudQuota(prefs, normalized)
+        }
+    }
+
+    suspend fun recordCodeveanCloudUsage(
+        accountKey: String,
+        tokensDelta: Int,
+        requestsDelta: Int,
+        serverSnapshot: CloudQuotaServerSnapshot? = null
+    ) {
+        val normalizedKey = normalizeAccountKey(accountKey)
+        val today = currentUtcDayString()
+        val nextMidnight = nextUtcMidnightEpochMs()
+        dataStore.edit { prefs ->
+            val current = readStoredCloudQuota(prefs, today, nextMidnight)
+            val updated = applyCloudQuotaUsage(
+                current = current,
+                currentUtcDay = today,
+                accountKey = normalizedKey,
+                tokensDelta = tokensDelta,
+                requestsDelta = requestsDelta,
+                serverSnapshot = serverSnapshot,
+                nextResetAtEpochMs = nextMidnight
+            )
+            writeCloudQuota(prefs, updated)
+        }
+    }
+
+    suspend fun markCodeveanCloudExhausted(
+        accountKey: String,
+        serverSnapshot: CloudQuotaServerSnapshot? = null
+    ) {
+        val normalizedKey = normalizeAccountKey(accountKey)
+        val today = currentUtcDayString()
+        val nextMidnight = nextUtcMidnightEpochMs()
+        dataStore.edit { prefs ->
+            val current = readStoredCloudQuota(prefs, today, nextMidnight)
+            val updated = applyCloudQuotaExhausted(
+                current = current,
+                currentUtcDay = today,
+                accountKey = normalizedKey,
+                serverSnapshot = serverSnapshot,
+                nextResetAtEpochMs = nextMidnight
+            )
+            writeCloudQuota(prefs, updated)
+        }
+    }
+
+    private fun writeCloudQuota(
+        prefs: androidx.datastore.preferences.core.MutablePreferences,
+        quota: CodeveanCloudQuota
+    ) {
+        prefs[Keys.CLOUD_QUOTA_DAY] = quota.utcDay
+        prefs[Keys.CLOUD_QUOTA_ACCOUNT] = quota.accountKey
+        prefs[Keys.CLOUD_QUOTA_USED_TOKENS] = quota.usedTokens
+        prefs[Keys.CLOUD_QUOTA_TOKEN_LIMIT] = quota.tokenLimit
+        prefs[Keys.CLOUD_QUOTA_USED_REQUESTS] = quota.usedRequests
+        prefs[Keys.CLOUD_QUOTA_REQUEST_LIMIT] = quota.requestLimit
+        prefs[Keys.CLOUD_QUOTA_RESET_AT_MS] = quota.resetAtEpochMs
+        prefs[Keys.CLOUD_QUOTA_SERVER_SYNCED] = quota.isServerSynced
+    }
 
     suspend fun setEditorFontSize(sizeSp: Int) {
         dataStore.edit { it[Keys.EDITOR_FONT_SIZE] = sizeSp.coerceIn(10, 24) }
@@ -358,6 +552,128 @@ class SettingsRepository(context: Context) {
                     nextUrl = clearedAutoDefault,
                     nextExplicitlyDisabled = false
                 )
+            }
+        }
+
+        internal fun currentUtcDayString(nowEpochMs: Long = System.currentTimeMillis()): String =
+            Instant.ofEpochMilli(nowEpochMs).atZone(ZoneOffset.UTC).toLocalDate().toString()
+
+        internal fun nextUtcMidnightEpochMs(nowEpochMs: Long = System.currentTimeMillis()): Long {
+            val todayUtc: LocalDate = Instant.ofEpochMilli(nowEpochMs).atZone(ZoneOffset.UTC).toLocalDate()
+            return todayUtc.plusDays(1).atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli()
+        }
+
+        internal fun normalizeAccountKey(rawAccountKey: String?): String =
+            rawAccountKey?.trim()?.takeIf { it.isNotEmpty() } ?: CodeveanCloudQuota.DEFAULT_ACCOUNT_KEY
+
+        internal fun normalizeCloudQuotaForDayAndAccount(
+            stored: CodeveanCloudQuota,
+            currentUtcDay: String,
+            accountKey: String,
+            nextResetAtEpochMs: Long
+        ): CodeveanCloudQuota {
+            val targetAccount = normalizeAccountKey(accountKey)
+            val sameDay = stored.utcDay == currentUtcDay
+            val sameAccount = stored.accountKey == targetAccount ||
+                stored.accountKey == CodeveanCloudQuota.DEFAULT_ACCOUNT_KEY
+            return if (sameDay && sameAccount) {
+                stored.copy(
+                    accountKey = targetAccount,
+                    resetAtEpochMs = stored.resetAtEpochMs.takeIf { it > 0L } ?: nextResetAtEpochMs
+                )
+            } else {
+                CodeveanCloudQuota(
+                    utcDay = currentUtcDay,
+                    accountKey = targetAccount,
+                    usedTokens = 0,
+                    tokenLimit = stored.tokenLimit.coerceAtLeast(1_000),
+                    usedRequests = 0,
+                    requestLimit = stored.requestLimit.coerceAtLeast(1),
+                    resetAtEpochMs = nextResetAtEpochMs,
+                    isServerSynced = false
+                )
+            }
+        }
+
+        internal fun applyCloudQuotaUsage(
+            current: CodeveanCloudQuota,
+            currentUtcDay: String,
+            accountKey: String,
+            tokensDelta: Int,
+            requestsDelta: Int,
+            serverSnapshot: CloudQuotaServerSnapshot? = null,
+            nextResetAtEpochMs: Long
+        ): CodeveanCloudQuota {
+            val base = normalizeCloudQuotaForDayAndAccount(
+                stored = current,
+                currentUtcDay = currentUtcDay,
+                accountKey = accountKey,
+                nextResetAtEpochMs = nextResetAtEpochMs
+            )
+            val incrementedTokens = (base.usedTokens + tokensDelta.coerceAtLeast(0)).coerceAtLeast(0)
+            val incrementedRequests = (base.usedRequests + requestsDelta.coerceAtLeast(0)).coerceAtLeast(0)
+
+            val resolvedTokenLimit = serverSnapshot?.tokenLimit
+                ?.takeIf { it >= 1_000 }
+                ?: base.tokenLimit
+            val resolvedRequestLimit = serverSnapshot?.requestLimit
+                ?.takeIf { it >= 1 }
+                ?: base.requestLimit
+            val resolvedUsedTokens = serverSnapshot?.usedTokens
+                ?.coerceAtLeast(0)
+                ?: incrementedTokens
+            val resolvedUsedRequests = serverSnapshot?.usedRequests
+                ?.coerceAtLeast(0)
+                ?: incrementedRequests
+            val resolvedResetAt = serverSnapshot?.resetAtEpochMs
+                ?.takeIf { it > 0L }
+                ?: base.resetAtEpochMs
+
+            return base.copy(
+                usedTokens = resolvedUsedTokens,
+                tokenLimit = resolvedTokenLimit,
+                usedRequests = resolvedUsedRequests,
+                requestLimit = resolvedRequestLimit,
+                resetAtEpochMs = resolvedResetAt,
+                isServerSynced = base.isServerSynced || (serverSnapshot?.hasAnyMetric == true)
+            )
+        }
+
+        internal fun applyCloudQuotaExhausted(
+            current: CodeveanCloudQuota,
+            currentUtcDay: String,
+            accountKey: String,
+            serverSnapshot: CloudQuotaServerSnapshot? = null,
+            nextResetAtEpochMs: Long
+        ): CodeveanCloudQuota {
+            val synced = applyCloudQuotaUsage(
+                current = current,
+                currentUtcDay = currentUtcDay,
+                accountKey = accountKey,
+                tokensDelta = 0,
+                requestsDelta = 0,
+                serverSnapshot = serverSnapshot,
+                nextResetAtEpochMs = nextResetAtEpochMs
+            )
+            if (synced.isExhausted) return synced
+            return synced.copy(
+                usedRequests = maxOf(synced.usedRequests, synced.requestLimit)
+            )
+        }
+
+        internal fun formatQuotaResetCountdown(
+            resetAtEpochMs: Long,
+            nowEpochMs: Long = System.currentTimeMillis()
+        ): String {
+            val diffMs = (resetAtEpochMs - nowEpochMs).coerceAtLeast(0L)
+            if (diffMs <= 60_000L) return "resets 00:00 UTC"
+            val totalMinutes = diffMs / 60_000L
+            val hours = totalMinutes / 60L
+            val minutes = totalMinutes % 60L
+            return when {
+                hours >= 1L && minutes > 0L -> "resets in ${hours}h ${minutes}m"
+                hours >= 1L -> "resets in ${hours}h"
+                else -> "resets in ${minutes}m"
             }
         }
     }

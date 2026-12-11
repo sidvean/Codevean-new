@@ -1,5 +1,6 @@
 package com.sidvean.codevean.core.data.remote
 
+import com.sidvean.codevean.core.data.preferences.CloudQuotaServerSnapshot
 import com.sidvean.codevean.core.data.security.SecretVault
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.Channel
@@ -169,6 +170,9 @@ sealed interface GeminiStreamEvent {
         val candidatesTokens: Int,
         val totalTokens: Int
     ) : GeminiStreamEvent
+    data class CloudQuotaSynced(
+        val snapshot: CloudQuotaServerSnapshot
+    ) : GeminiStreamEvent
     data class Completed(val finishReason: String?) : GeminiStreamEvent
 }
 
@@ -205,7 +209,10 @@ sealed class GeminiApiException(
         isKeyIssue = true
     )
 
-    data class RateLimited(val retryHint: String?) : GeminiApiException(
+    data class RateLimited(
+        val retryHint: String?,
+        val cloudQuotaSnapshot: CloudQuotaServerSnapshot? = null
+    ) : GeminiApiException(
         userTitle = "Quota or rate limit reached (HTTP 429)",
         userMessage = retryHint ?: "Provider rate limit or quota exceeded. Wait a moment and tap Retry, or switch models.",
         isKeyIssue = false

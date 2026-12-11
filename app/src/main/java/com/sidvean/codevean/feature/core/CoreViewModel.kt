@@ -9,6 +9,8 @@ import com.sidvean.codevean.core.data.local.ChatMessageDao
 import com.sidvean.codevean.core.data.local.ChatMessageEntity
 import com.sidvean.codevean.core.data.local.ChatSessionDao
 import com.sidvean.codevean.core.data.local.ChatSessionEntity
+import com.sidvean.codevean.core.data.preferences.CloudQuotaServerSnapshot
+import com.sidvean.codevean.core.data.preferences.CodeveanCloudQuota
 import com.sidvean.codevean.core.data.preferences.CorePermissionMode
 import com.sidvean.codevean.core.data.preferences.SettingsRepository
 import com.sidvean.codevean.core.data.remote.AiProvider
@@ -44,9 +46,11 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.security.MessageDigest
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
+import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 
@@ -107,8 +111,43 @@ class CoreViewModel(
 
     init {
         observeWorkspaceAndSettings()
+        observeCloudQuota()
         observeSecretVaultChanges()
         refreshLocalApiKeyStatus(fetchModelsIfKeyPresent = true)
+    }
+
+    @Volatile
+    private var cachedCloudAccountKey: String = CodeveanCloudQuota.DEFAULT_ACCOUNT_KEY
+
+    private fun observeCloudQuota() {
+        viewModelScope.launch {
+            settingsRepository.cloudQuotaFlow.collect { quota ->
+                _uiState.update { it.copy(cloudQuota = quota) }
+            }
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            val accountKey = resolveCloudAccountKey()
+            cachedCloudAccountKey = accountKey
+            settingsRepository.syncCloudQuotaAccount(accountKey)
+        }
+    }
+
+    private suspend fun resolveCloudAccountKey(): String {
+        val firebaseUid = runCatching {
+            com.google.firebase.auth.FirebaseAuth.getInstance().currentUser?.uid
+        }.getOrNull()?.trim()?.takeIf { it.isNotEmpty() }
+        if (firebaseUid != null) {
+            return "uid_$firebaseUid"
+        }
+        val ghToken = suspendRunCatching { secretVault.getGitHubToken() }.getOrNull()?.trim()
+            ?.takeIf { it.isNotEmpty() }
+        if (ghToken != null) {
+            val digest = MessageDigest.getInstance("SHA-256")
+                .digest(ghToken.toByteArray(Charsets.UTF_8))
+            val prefix = digest.take(8).joinToString("") { "%02x".format(Locale.US, it) }
+            return "gh_$prefix"
+        }
+        return CodeveanCloudQuota.DEFAULT_ACCOUNT_KEY
     }
 
     private fun observeSecretVaultChanges() {
@@ -119,6 +158,11 @@ class CoreViewModel(
                 ) {
                     if (changedKey == SecretVault.KEY_GITHUB_OAUTH_TOKEN) {
                         maybeDefaultToCodeveanCloud()
+                        withContext(Dispatchers.IO) {
+                            val accountKey = resolveCloudAccountKey()
+                            cachedCloudAccountKey = accountKey
+                            settingsRepository.syncCloudQuotaAccount(accountKey)
+                        }
                     }
                     val activeProvider = _uiState.value.selectedProvider
                     val affectsActiveProvider = changedKey == activeProvider.vaultKey
@@ -188,7 +232,11 @@ class CoreViewModel(
                             ?: CoreModelOption(
                                 id = settings.selectedModelId,
                                 displayName = settings.selectedModelId,
-                                contextWindowTokens = 200_000,
+                                contextWindowTokens = if (settings.selectedAiProvider == AiProvider.CODEVEAN_CLOUD) {
+                                    AiProvider.CODEVEAN_CLOUD_CONTEXT_WINDOW_TOKENS
+                                } else {
+                                    200_000
+                                },
                                 description = "Selected ${settings.selectedAiProvider.shortLabel} model"
                             )
                     } else {
@@ -1409,10 +1457,18 @@ class CoreViewModel(
         val selectedChips = stateSnapshot.selectedContextChips
         lastSubmittedPrompt = rawPrompt
 
-        // Check active provider BYOK API key upfront without losing the user's draft prompt, attachments, or context chips
+        // Check active provider credential upfront without losing the user's draft prompt, attachments, or context chips
         val activeProvider = stateSnapshot.selectedProvider
         if (activeProvider != AiProvider.CUSTOM_OPENAI && !hasProviderCredential(activeProvider)) {
-            val missing = GeminiApiException.MissingProviderApiKey(activeProvider.displayName)
+            val missing = if (activeProvider == AiProvider.CODEVEAN_CLOUD) {
+                GeminiApiException.InvalidApiKey(
+                    httpCode = 401,
+                    providerName = activeProvider.displayName,
+                    customMessage = MultiProviderAiClient.CODEVEAN_CLOUD_401_MESSAGE
+                )
+            } else {
+                GeminiApiException.MissingProviderApiKey(activeProvider.displayName)
+            }
             showRecoverableError(
                 title = missing.userTitle,
                 message = missing.userMessage,
@@ -1422,6 +1478,35 @@ class CoreViewModel(
                 restoreContextChips = selectedChips
             )
             return
+        }
+
+        // Enforce account-wide daily Codevean Cloud quota across all projects before hitting Cloudflare
+        val streamCloudAccountKey = if (activeProvider == AiProvider.CODEVEAN_CLOUD) {
+            cachedCloudAccountKey
+        } else {
+            CodeveanCloudQuota.DEFAULT_ACCOUNT_KEY
+        }
+        if (activeProvider == AiProvider.CODEVEAN_CLOUD) {
+            val normalizedQuota = SettingsRepository.normalizeCloudQuotaForDayAndAccount(
+                stored = stateSnapshot.cloudQuota,
+                currentUtcDay = SettingsRepository.currentUtcDayString(),
+                accountKey = streamCloudAccountKey,
+                nextResetAtEpochMs = SettingsRepository.nextUtcMidnightEpochMs()
+            )
+            if (normalizedQuota.isExhausted) {
+                val resetLabel = SettingsRepository.formatQuotaResetCountdown(normalizedQuota.resetAtEpochMs)
+                showRecoverableError(
+                    title = "Daily Cloud quota reached",
+                    message = "Used ${normalizedQuota.usedTokens}/${normalizedQuota.tokenLimit} tokens " +
+                        "(${normalizedQuota.usedRequests}/${normalizedQuota.requestLimit} requests) across your projects today ($resetLabel). " +
+                        "Add your own Gemini, OpenRouter, or OpenAI key in AI Brain for unlimited BYOK.",
+                    isKeyIssue = true,
+                    restoreDraft = rawInput,
+                    restoreAttachments = attachments,
+                    restoreContextChips = selectedChips
+                )
+                return
+            }
         }
 
         // Capture workspace & settings context for this stream so switching workspaces never corrupts callbacks
@@ -1553,6 +1638,8 @@ class CoreViewModel(
                     }
                 }
 
+                var serverSyncedCloudRequests = false
+                var serverSyncedCloudRequests = false
                 val callbacks = object : AgentGateCallbacks {
                     private fun isCurrentStream(): Boolean = activeStreamToken == streamToken
 
@@ -1625,6 +1712,32 @@ class CoreViewModel(
                             _uiState.update {
                                 it.copy(activeThreadTokenCount = maxOf(it.activeThreadTokenCount, totalTokens))
                             }
+                        }
+                    }
+
+                    override fun onCloudQuotaSynced(snapshot: CloudQuotaServerSnapshot) {
+                        if (!isCurrentStream() || activeProvider != AiProvider.CODEVEAN_CLOUD) return
+                        serverSyncedCloudRequests = snapshot.usedRequests != null
+                        viewModelScope.launch(Dispatchers.IO) {
+                            settingsRepository.recordCodeveanCloudUsage(
+                                accountKey = streamCloudAccountKey,
+                                tokensDelta = 0,
+                                requestsDelta = 0,
+                                serverSnapshot = snapshot
+                            )
+                        }
+                    }
+
+                    override fun onCloudQuotaSynced(snapshot: CloudQuotaServerSnapshot) {
+                        if (!isCurrentStream() || activeProvider != AiProvider.CODEVEAN_CLOUD) return
+                        serverSyncedCloudRequests = snapshot.usedRequests != null
+                        viewModelScope.launch(Dispatchers.IO) {
+                            settingsRepository.recordCodeveanCloudUsage(
+                                accountKey = streamCloudAccountKey,
+                                tokensDelta = 0,
+                                requestsDelta = 0,
+                                serverSnapshot = snapshot
+                            )
                         }
                     }
 
@@ -1816,6 +1929,23 @@ class CoreViewModel(
                 }
 
                 val finishedAt = System.currentTimeMillis()
+                if (activeProvider == AiProvider.CODEVEAN_CLOUD) {
+                    val billedTokens = runResult.cumulativeTokens
+                        .takeIf { it > 0 }
+                        ?: (estimateTokens(contextPayload.prompt) + estimateTokens(finalText)).coerceAtLeast(1)
+                    val billedRequests = if (serverSyncedCloudRequests) {
+                        0
+                    } else {
+                        runResult.apiRequestCount.coerceAtLeast(1)
+                    }
+                    withContext(Dispatchers.IO) {
+                        settingsRepository.recordCodeveanCloudUsage(
+                            accountKey = streamCloudAccountKey,
+                            tokensDelta = billedTokens,
+                            requestsDelta = billedRequests
+                        )
+                    }
+                }
                 persistAssistantMessage(
                     sessionId = sessionId,
                     messageId = createdAssistantMsgId,
@@ -1826,6 +1956,14 @@ class CoreViewModel(
             } catch (ce: CancellationException) {
                 throw ce
             } catch (apiErr: GeminiApiException) {
+                if (activeProvider == AiProvider.CODEVEAN_CLOUD && apiErr is GeminiApiException.RateLimited) {
+                    withContext(Dispatchers.IO) {
+                        settingsRepository.markCodeveanCloudExhausted(
+                            accountKey = streamCloudAccountKey,
+                            serverSnapshot = apiErr.cloudQuotaSnapshot
+                        )
+                    }
+                }
                 if (activeStreamToken == streamToken) {
                     flushPendingDeltas(streamToken)
                     handleStreamFailure(
@@ -1834,7 +1972,8 @@ class CoreViewModel(
                         sessionId = sessionId,
                         title = apiErr.userTitle,
                         message = apiErr.userMessage,
-                        isKeyIssue = apiErr.isKeyIssue,
+                        isKeyIssue = apiErr.isKeyIssue ||
+                            (activeProvider == AiProvider.CODEVEAN_CLOUD && apiErr is GeminiApiException.RateLimited),
                         rawPrompt = rawPrompt,
                         attachments = attachments,
                         contextChips = selectedChips

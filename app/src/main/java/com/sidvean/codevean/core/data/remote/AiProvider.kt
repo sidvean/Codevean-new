@@ -88,19 +88,19 @@ enum class AiProvider(
             CoreModelOption(
                 id = "auto",
                 displayName = "Auto",
-                contextWindowTokens = 200_000,
+                contextWindowTokens = CODEVEAN_CLOUD_CONTEXT_WINDOW_TOKENS,
                 description = "Smart routing across Gemini & OpenRouter with automatic failover"
             ),
             CoreModelOption(
                 id = "fast",
                 displayName = "Fast",
-                contextWindowTokens = 200_000,
+                contextWindowTokens = CODEVEAN_CLOUD_CONTEXT_WINDOW_TOKENS,
                 description = "Low-latency Gemini Flash for quick edits & questions"
             ),
             CoreModelOption(
                 id = "deep",
                 displayName = "Deep",
-                contextWindowTokens = 200_000,
+                contextWindowTokens = CODEVEAN_CLOUD_CONTEXT_WINDOW_TOKENS,
                 description = "Stronger coding & refactoring chain via OpenRouter + Gemini"
             )
         )
@@ -226,6 +226,8 @@ enum class AiProvider(
     }
 
     companion object {
+        const val CODEVEAN_CLOUD_CONTEXT_WINDOW_TOKENS: Int = 32_000
+
         fun fromNameOrDefault(raw: String?): AiProvider {
             val cleaned = raw?.trim()
             return entries.firstOrNull { it.name.equals(cleaned, ignoreCase = true) } ?: GEMINI

@@ -347,6 +347,18 @@
     <string name="core_drawer_byok_badge">BYOK</string>
     <string name="core_drawer_byok_active">BYOK · Ready</string>
     <string name="core_drawer_model_footer">%1$s · current thread</string>
+    <string name="core_drawer_cloud_quota_title">Daily Cloud quota</string>
+    <string name="core_drawer_cloud_beta_badge">Cloud · Beta</string>
+    <string name="core_drawer_cloud_sign_in_badge">Sign in required</string>
+    <string name="core_drawer_cloud_limit_reached_badge">Limit reached</string>
+    <string name="core_drawer_cloud_quota_summary">%1$s / %2$s tokens · %3$d/%4$d reqs</string>
+    <string name="core_drawer_cloud_quota_footer">%1$s · all projects · %2$s</string>
+    <string name="core_drawer_cloud_quota_title">Daily Cloud quota</string>
+    <string name="core_drawer_cloud_beta_badge">Cloud · Beta</string>
+    <string name="core_drawer_cloud_sign_in_badge">Sign in required</string>
+    <string name="core_drawer_cloud_limit_reached_badge">Limit reached</string>
+    <string name="core_drawer_cloud_quota_summary">%1$s / %2$s tokens · %3$d/%4$d reqs</string>
+    <string name="core_drawer_cloud_quota_footer">%1$s · all projects · %2$s</string>
 
     <!-- Core Model & Permissions Sheet -->
     <string name="core_model_sheet_title">Model &amp; permissions</string>
