@@ -54,6 +54,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -80,6 +81,10 @@ import com.sidvean.codevean.core.designsystem.LocalCodeveanColors
 import com.sidvean.codevean.core.designsystem.PrimaryPillButton
 import com.sidvean.codevean.core.designsystem.RedDotIndicator
 import com.sidvean.codevean.core.designsystem.SecondaryPillButton
+import com.sidvean.codevean.core.designsystem.cardShape
+import com.sidvean.codevean.core.designsystem.chipShape
+import com.sidvean.codevean.core.designsystem.innerCardShape
+import com.sidvean.codevean.core.designsystem.inputShape
 
 /**
  * Projects Home Hub (stateless UDF composable).
@@ -138,8 +143,8 @@ fun ProjectsScreen(
     modifier: Modifier = Modifier
 ) {
     val colors = LocalCodeveanColors.current
-    var renameCandidate by remember { mutableStateOf<WorkspaceProject?>(null) }
-    var renameInput by remember { mutableStateOf("") }
+    var renameCandidateId by rememberSaveable { mutableStateOf<String?>(null) }
+    var renameInput by rememberSaveable { mutableStateOf("") }
     val navBarBottomPadding = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
 
     BackHandler(enabled = uiState.isSearchActive) {
@@ -255,6 +260,22 @@ fun ProjectsScreen(
                         val recentProject = loadState.recentProject
                         val isFiltering = uiState.searchQuery.isNotBlank()
                         val showHero = !isFiltering && recentProject != null
+                        val listWorkspaces = if (showHero && recentProject != null) {
+                            workspaces.filterNot { it.id == recentProject.id }
+                        } else {
+                            workspaces
+                        }
+                        val countBadgeLabel = remember(listWorkspaces) {
+                            val total = listWorkspaces.size
+                            val ghCount = listWorkspaces.count { it.source == ProjectSource.GITHUB }
+                            val localCount = total - ghCount
+                            when {
+                                total == 0 -> "0 WORKSPACES"
+                                ghCount == total -> if (total == 1) "1 GITHUB" else "$total GITHUB"
+                                localCount == total -> if (total == 1) "1 LOCAL" else "$total LOCAL"
+                                else -> "$total SAVED"
+                            }
+                        }
 
                         LazyColumn(
                             modifier = Modifier
@@ -273,7 +294,14 @@ fun ProjectsScreen(
                                     ContinueCodingHeroCard(
                                         project = recentProject,
                                         onOpenInCode = { onWorkspaceClick(recentProject) },
-                                        onAskCore = { onOpenWorkspaceInCore(recentProject) }
+                                        onAskCore = { onOpenWorkspaceInCore(recentProject) },
+                                        onRename = {
+                                            renameCandidateId = recentProject.id
+                                            renameInput = recentProject.name
+                                        },
+                                        onDuplicate = { onDuplicateWorkspace(recentProject) },
+                                        onExportZip = { onExportWorkspaceZip(recentProject) },
+                                        onDelete = { onRequestDeleteWorkspace(recentProject) }
                                     )
                                 }
                             }
@@ -310,41 +338,41 @@ fun ProjectsScreen(
                                 }
                             }
 
-                            item(key = "all_workspaces_header") {
-                                CodeveanIndexHeader(
-                                    index = "01",
-                                    title = stringResource(R.string.projects_section_all_workspaces),
-                                    trailing = {
-                                        CodeveanStatusBadge(
-                                            label = if (workspaces.size == 1) "1 LOCAL" else "${workspaces.size} LOCAL",
-                                            state = if (workspaces.isNotEmpty()) CodeveanStatusGlyph.ACTIVE else CodeveanStatusGlyph.IDLE,
-                                            accentColor = if (workspaces.isNotEmpty()) colors.ink else colors.inkMuted
-                                        )
-                                    },
-                                    modifier = Modifier.padding(top = 6.dp, bottom = 2.dp)
-                                )
+                            if (isFiltering || listWorkspaces.isNotEmpty()) {
+                                item(key = "all_workspaces_header") {
+                                    CodeveanIndexHeader(
+                                        index = "01",
+                                        title = stringResource(R.string.projects_section_all_workspaces),
+                                        trailing = {
+                                            CodeveanStatusBadge(
+                                                label = countBadgeLabel,
+                                                state = if (listWorkspaces.isNotEmpty()) CodeveanStatusGlyph.ACTIVE else CodeveanStatusGlyph.IDLE,
+                                                accentColor = if (listWorkspaces.isNotEmpty()) colors.ink else colors.inkMuted
+                                            )
+                                        },
+                                        modifier = Modifier.padding(top = 6.dp, bottom = 2.dp)
+                                    )
+                                }
                             }
 
-                            if (workspaces.isEmpty()) {
+                            if (isFiltering && listWorkspaces.isEmpty()) {
                                 item(key = "search_empty") {
                                     Column(
                                         modifier = Modifier.padding(top = 12.dp),
                                         verticalArrangement = Arrangement.spacedBy(12.dp)
                                     ) {
-                                        if (isFiltering) {
-                                            SwitchToGitHubSearchCard(
-                                                query = uiState.searchQuery,
-                                                onClick = { onSearchScopeChanged(ProjectsSearchScope.GITHUB) }
-                                            )
-                                        }
+                                        SwitchToGitHubSearchCard(
+                                            query = uiState.searchQuery,
+                                            onClick = { onSearchScopeChanged(ProjectsSearchScope.GITHUB) }
+                                        )
                                         ProjectsEmptyView(
                                             title = stringResource(R.string.projects_search_empty_title),
                                             modifier = Modifier.padding(top = 8.dp)
                                         )
                                     }
                                 }
-                            } else if (isTwoColumnGrid) {
-                                val rows = workspaces.chunked(2)
+                            } else if (listWorkspaces.isNotEmpty() && isTwoColumnGrid) {
+                                val rows = listWorkspaces.chunked(2)
                                 items(
                                     items = rows,
                                     key = { pair -> pair.joinToString("_") { it.id } }
@@ -358,7 +386,7 @@ fun ProjectsScreen(
                                                 project = project,
                                                 onClick = { onWorkspaceClick(project) },
                                                 onRename = {
-                                                    renameCandidate = project
+                                                    renameCandidateId = project.id
                                                     renameInput = project.name
                                                 },
                                                 onDuplicate = { onDuplicateWorkspace(project) },
@@ -372,16 +400,16 @@ fun ProjectsScreen(
                                         }
                                     }
                                 }
-                            } else {
+                            } else if (listWorkspaces.isNotEmpty()) {
                                 items(
-                                    items = workspaces,
+                                    items = listWorkspaces,
                                     key = { it.id }
                                 ) { project ->
                                     WorkspaceCard(
                                         project = project,
                                         onClick = { onWorkspaceClick(project) },
                                         onRename = {
-                                            renameCandidate = project
+                                            renameCandidateId = project.id
                                             renameInput = project.name
                                         },
                                         onDuplicate = { onDuplicateWorkspace(project) },
@@ -391,7 +419,7 @@ fun ProjectsScreen(
                                 }
                             }
 
-                            if (isFiltering && workspaces.isNotEmpty()) {
+                            if (isFiltering && listWorkspaces.isNotEmpty()) {
                                 item(key = "local_search_switch_to_github") {
                                     SwitchToGitHubSearchCard(
                                         query = uiState.searchQuery,
@@ -407,14 +435,17 @@ fun ProjectsScreen(
         }
     }
 
-    val currentRenameCandidate = renameCandidate
+    val currentRenameCandidate = (uiState.loadState as? ProjectsLoadState.Content)
+        ?.workspaces
+        ?.firstOrNull { it.id == renameCandidateId }
     if (currentRenameCandidate != null) {
+        val canSaveRename = renameInput.trim().isNotEmpty()
         AlertDialog(
-            onDismissRequest = { renameCandidate = null },
+            onDismissRequest = { renameCandidateId = null },
             containerColor = colors.surface,
             titleContentColor = colors.textPrimary,
             textContentColor = colors.textMuted,
-            shape = RoundedCornerShape(14.dp),
+            shape = colors.cardShape,
             title = {
                 Text(
                     text = "Rename project",
@@ -432,9 +463,9 @@ fun ProjectsScreen(
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(44.dp)
-                            .clip(RoundedCornerShape(8.dp))
+                            .clip(colors.inputShape)
                             .background(colors.canvas)
-                            .border(1.dp, colors.hairlineStrong, RoundedCornerShape(8.dp))
+                            .border(1.dp, colors.hairlineStrong, colors.inputShape)
                             .padding(horizontal = 12.dp),
                         contentAlignment = Alignment.CenterStart
                     ) {
@@ -453,7 +484,7 @@ fun ProjectsScreen(
             },
             dismissButton = {
                 TextButton(
-                    onClick = { renameCandidate = null },
+                    onClick = { renameCandidateId = null },
                     modifier = Modifier.testTag("rename_workspace_cancel_button")
                 ) {
                     Text("Cancel", color = colors.textSecondary)
@@ -461,18 +492,19 @@ fun ProjectsScreen(
             },
             confirmButton = {
                 TextButton(
+                    enabled = canSaveRename,
                     onClick = {
                         val trimmed = renameInput.trim()
                         if (trimmed.isNotEmpty()) {
                             onRenameWorkspace(currentRenameCandidate, trimmed)
-                            renameCandidate = null
+                            renameCandidateId = null
                         }
                     },
                     modifier = Modifier.testTag("rename_workspace_confirm_button")
                 ) {
                     Text(
                         text = "Save",
-                        color = colors.textPrimary,
+                        color = if (canSaveRename) colors.textPrimary else colors.textDim,
                         fontWeight = FontWeight.SemiBold
                     )
                 }
@@ -487,7 +519,7 @@ fun ProjectsScreen(
             containerColor = colors.surface,
             titleContentColor = colors.textPrimary,
             textContentColor = colors.textMuted,
-            shape = RoundedCornerShape(14.dp),
+            shape = colors.cardShape,
             title = {
                 Text(
                     text = stringResource(R.string.workspace_delete_dialog_title),
@@ -610,9 +642,9 @@ private fun ProjectsTopBar(
                 modifier = Modifier
                     .weight(1f)
                     .height(44.dp)
-                    .clip(RoundedCornerShape(10.dp))
+                    .clip(colors.inputShape)
                     .background(colors.surface)
-                    .border(1.dp, colors.hairlineStrong, RoundedCornerShape(10.dp))
+                    .border(1.dp, colors.hairlineStrong, colors.inputShape)
                     .padding(horizontal = 12.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -775,10 +807,15 @@ private fun ProjectsTopBar(
 private fun ContinueCodingHeroCard(
     project: WorkspaceProject,
     onOpenInCode: () -> Unit,
-    onAskCore: () -> Unit
+    onAskCore: () -> Unit,
+    onRename: () -> Unit,
+    onDuplicate: () -> Unit,
+    onExportZip: () -> Unit,
+    onDelete: () -> Unit
 ) {
     val colors = LocalCodeveanColors.current
-    val shape = RoundedCornerShape(16.dp)
+    val shape = colors.cardShape
+    var menuExpanded by remember { mutableStateOf(false) }
     val heroSubtitle = remember(project) {
         if (!project.remoteSlug.isNullOrBlank()) {
             "${project.remoteSlug} · ${project.branch}"
@@ -822,7 +859,117 @@ private fun ContinueCodingHeroCard(
                     color = colors.textMuted
                 )
             }
-            LanguagePillBadge(template = project.template)
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                LanguagePillBadge(template = project.template)
+                Box {
+                    IconButton(
+                        onClick = { menuExpanded = true },
+                        modifier = Modifier
+                            .size(36.dp)
+                            .testTag("workspace_more_button_${project.id}")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.MoreVert,
+                            contentDescription = stringResource(R.string.workspace_more_actions_cd),
+                            tint = colors.textMuted,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                    DropdownMenu(
+                        expanded = menuExpanded,
+                        onDismissRequest = { menuExpanded = false },
+                        modifier = Modifier.background(colors.surfaceElevated)
+                    ) {
+                        DropdownMenuItem(
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = Icons.Outlined.Edit,
+                                    contentDescription = null,
+                                    tint = colors.textPrimary,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            },
+                            text = {
+                                Text(
+                                    text = stringResource(R.string.workspace_rename_dialog_title),
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = colors.textPrimary
+                                )
+                            },
+                            onClick = {
+                                menuExpanded = false
+                                onRename()
+                            }
+                        )
+                        DropdownMenuItem(
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = Icons.Outlined.ContentCopy,
+                                    contentDescription = null,
+                                    tint = colors.textPrimary,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            },
+                            text = {
+                                Text(
+                                    text = stringResource(R.string.workspace_action_duplicate),
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = colors.textPrimary
+                                )
+                            },
+                            onClick = {
+                                menuExpanded = false
+                                onDuplicate()
+                            }
+                        )
+                        DropdownMenuItem(
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = Icons.Outlined.Archive,
+                                    contentDescription = null,
+                                    tint = colors.textPrimary,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            },
+                            text = {
+                                Text(
+                                    text = stringResource(R.string.workspace_action_export_zip),
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = colors.textPrimary
+                                )
+                            },
+                            onClick = {
+                                menuExpanded = false
+                                onExportZip()
+                            }
+                        )
+                        DropdownMenuItem(
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = Icons.Outlined.DeleteOutline,
+                                    contentDescription = null,
+                                    tint = colors.error,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            },
+                            text = {
+                                Text(
+                                    text = stringResource(R.string.workspace_action_delete),
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = colors.error
+                                )
+                            },
+                            onClick = {
+                                menuExpanded = false
+                                onDelete()
+                            }
+                        )
+                    }
+                }
+            }
         }
 
         Spacer(modifier = Modifier.height(12.dp))
@@ -876,7 +1023,7 @@ private fun StartProjectHeroCard(
     onTemplateSelected: (LanguageTemplate) -> Unit
 ) {
     val colors = LocalCodeveanColors.current
-    val shape = RoundedCornerShape(16.dp)
+    val shape = colors.cardShape
     val templateItems = remember {
         listOf(
             LanguageTemplate.KOTLIN_ANDROID to "Kotlin Android",
@@ -937,9 +1084,9 @@ private fun StartProjectHeroCard(
                             modifier = Modifier
                                 .weight(1f)
                                 .defaultMinSize(minHeight = 48.dp)
-                                .clip(RoundedCornerShape(12.dp))
+                                .clip(colors.innerCardShape)
                                 .background(colors.canvas)
-                                .border(1.dp, colors.hairlineStrong, RoundedCornerShape(12.dp))
+                                .border(1.dp, colors.hairlineStrong, colors.innerCardShape)
                                 .clickable(role = Role.Button) { onTemplateSelected(template) }
                                 .padding(horizontal = 12.dp, vertical = 10.dp)
                                 .testTag("quick_template_${template.name.lowercase()}"),
@@ -989,7 +1136,7 @@ private fun QuickStartActionCard(
     testTag: String
 ) {
     val colors = LocalCodeveanColors.current
-    val shape = RoundedCornerShape(14.dp)
+    val shape = colors.cardShape
 
     Column(
         modifier = modifier
@@ -1002,15 +1149,16 @@ private fun QuickStartActionCard(
             .testTag(testTag),
         verticalArrangement = Arrangement.SpaceBetween
     ) {
+        val iconShape = if (colors.isPaperTheme) RoundedCornerShape(3.dp) else RoundedCornerShape(9.dp)
         Box(
             modifier = Modifier
                 .size(34.dp)
-                .clip(RoundedCornerShape(9.dp))
+                .clip(iconShape)
                 .background(if (emphasizeIcon) colors.redDot.copy(alpha = 0.14f) else colors.surfaceElevated)
                 .border(
                     1.dp,
                     if (emphasizeIcon) colors.redDot.copy(alpha = 0.35f) else colors.hairline,
-                    RoundedCornerShape(9.dp)
+                    iconShape
                 ),
             contentAlignment = Alignment.Center
         ) {
@@ -1039,7 +1187,7 @@ private fun ImportZipCompactRow(
     onClick: () -> Unit
 ) {
     val colors = LocalCodeveanColors.current
-    val shape = RoundedCornerShape(12.dp)
+    val shape = colors.innerCardShape
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -1092,7 +1240,7 @@ private fun WorkspaceCard(
 ) {
     val colors = LocalCodeveanColors.current
     var menuExpanded by remember { mutableStateOf(false) }
-    val shape = RoundedCornerShape(14.dp)
+    val shape = colors.cardShape
 
     val remoteSlugText = remember(project) {
         if (project.source == ProjectSource.GITHUB) {
@@ -1267,18 +1415,20 @@ private fun WorkspaceCard(
                 .fillMaxWidth()
                 .padding(end = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             Row(
+                modifier = Modifier.weight(1f),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 val isGitHub = project.source == ProjectSource.GITHUB
                 Row(
                     modifier = Modifier
-                        .clip(CircleShape)
+                        .weight(1f, fill = false)
+                        .clip(colors.chipShape)
                         .background(colors.canvas)
-                        .border(1.dp, colors.hairline, CircleShape)
+                        .border(1.dp, colors.hairline, colors.chipShape)
                         .padding(horizontal = 8.dp, vertical = 3.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
@@ -1320,7 +1470,8 @@ private fun WorkspaceCard(
                     fontSize = 10.5.sp
                 ),
                 color = colors.textSubtle,
-                maxLines = 1
+                maxLines = 1,
+                softWrap = false
             )
         }
     }
@@ -1335,11 +1486,12 @@ private fun LanguagePillBadge(template: LanguageTemplate) {
         LanguageTemplate.C -> "C"
         LanguageTemplate.WEB -> "Web"
     }
+    val badgeShape = if (colors.isPaperTheme) RoundedCornerShape(3.dp) else RoundedCornerShape(7.dp)
     Box(
         modifier = Modifier
-            .clip(RoundedCornerShape(7.dp))
+            .clip(badgeShape)
             .background(colors.canvas)
-            .border(1.dp, colors.hairlineStrong, RoundedCornerShape(7.dp))
+            .border(1.dp, colors.hairlineStrong, badgeShape)
             .padding(horizontal = 8.dp, vertical = 3.dp)
     ) {
         Text(

@@ -14,13 +14,12 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNames
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.decodeFromJsonElement
-import kotlinx.serialization.json.jsonArray
-import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import okhttp3.Call
@@ -367,7 +366,15 @@ class BackgroundJobClient(
             }
             val root = json.parseToJsonElement(trimmed)
             val target = when (root) {
-                is JsonObject -> root["job"]?.jsonObject ?: root
+                is JsonObject -> {
+                    val jobEl = root["job"]
+                    when {
+                        jobEl is JsonObject -> jobEl
+                        jobEl is JsonNull -> error("Cloud runner returned a null job payload.")
+                        jobEl != null -> error("Cloud runner returned an unexpected job payload.")
+                        else -> root
+                    }
+                }
                 else -> error("Cloud runner returned an unexpected job payload.")
             }
             return json.decodeFromJsonElement<BackgroundJobRecord>(target)
@@ -379,13 +386,24 @@ class BackgroundJobClient(
             val root = json.parseToJsonElement(trimmed)
             val array = when (root) {
                 is JsonArray -> root
-                is JsonObject -> root["jobs"]?.jsonArray
-                    ?: root["items"]?.jsonArray
-                    ?: error("Cloud runner jobs response is missing a jobs array.")
+                is JsonObject -> {
+                    val jobsEl = root["jobs"]
+                    val itemsEl = root["items"]
+                    when {
+                        jobsEl is JsonArray -> jobsEl
+                        itemsEl is JsonArray -> itemsEl
+                        jobsEl is JsonNull || itemsEl is JsonNull -> return emptyList()
+                        else -> error("Cloud runner jobs response is missing a jobs array.")
+                    }
+                }
                 else -> error("Cloud runner returned an unexpected jobs list payload.")
             }
-            return array.map { element ->
-                json.decodeFromJsonElement<BackgroundJobRecord>(element)
+            return array.mapNotNull { element ->
+                if (element is JsonObject) {
+                    json.decodeFromJsonElement<BackgroundJobRecord>(element)
+                } else {
+                    null
+                }
             }
         }
 
@@ -393,7 +411,7 @@ class BackgroundJobClient(
             val trimmed = bodyText.trim()
             if (trimmed.isEmpty()) return null
             val parsed = runCatching {
-                val obj = json.parseToJsonElement(trimmed).jsonObject
+                val obj = json.parseToJsonElement(trimmed) as? JsonObject ?: return@runCatching null
                 obj["error"]?.jsonPrimitive?.contentOrNull
                     ?: obj["detail"]?.jsonPrimitive?.contentOrNull
                     ?: obj["message"]?.jsonPrimitive?.contentOrNull
@@ -423,14 +441,26 @@ class BackgroundJobClient(
             }
         }
 
-        private fun redactSecrets(text: String, secrets: List<String>): String {
+        private val BEARER_TOKEN_REGEX = Regex(
+            """(?i)(Authorization\s*:\s*Bearer\s+|Bearer\s+)([^\s"'`,;]+)"""
+        )
+        private val KEY_VALUE_SECRET_REGEX = Regex(
+            """(?i)\b(token|access_token|api_key|apikey|secret|password)\s*([=:])\s*([^\s&"'`,;]+)"""
+        )
+
+        internal fun redactSecrets(text: String, secrets: List<String>): String {
             var sanitized = text
             secrets.forEach { secret ->
                 if (secret.isNotBlank()) {
                     sanitized = sanitized.replace(secret, "[REDACTED]")
                 }
             }
-            return sanitized
+            sanitized = BEARER_TOKEN_REGEX.replace(sanitized) { match ->
+                "${match.groupValues[1]}[REDACTED]"
+            }
+            return KEY_VALUE_SECRET_REGEX.replace(sanitized) { match ->
+                "${match.groupValues[1]}${match.groupValues[2]}[REDACTED]"
+            }
         }
 
         private suspend fun OkHttpClient.awaitResponse(request: Request): Response =

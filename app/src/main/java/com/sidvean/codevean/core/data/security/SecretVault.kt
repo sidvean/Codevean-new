@@ -44,42 +44,40 @@ class SecretVault(context: Context) {
         require(key.isNotBlank()) { "Secret key alias must not be blank" }
         val trimmed = plaintext.trim()
         if (trimmed.isEmpty()) {
-            prefs.edit().remove(key).commit()
+            prefs.edit().remove(key).apply()
             _vaultChanges.tryEmit(key)
             return@withContext
         }
-        val secretKey = getOrCreateAesKey()
-        val cipher = Cipher.getInstance(TRANSFORMATION)
-        cipher.init(Cipher.ENCRYPT_MODE, secretKey)
-
-        val iv = cipher.iv
-        require(iv.size == GCM_IV_LENGTH_BYTES) { "Unexpected GCM IV length" }
-
-        val ciphertext = cipher.doFinal(trimmed.toByteArray(StandardCharsets.UTF_8))
-        val payload = ByteArray(iv.size + ciphertext.size)
-        System.arraycopy(iv, 0, payload, 0, iv.size)
-        System.arraycopy(ciphertext, 0, payload, iv.size, ciphertext.size)
-
-        val encoded = Base64.encodeToString(payload, Base64.NO_WRAP)
-        prefs.edit().putString(key, encoded).commit()
+        val encoded = try {
+            encryptPlaintext(trimmed, getOrCreateAesKey())
+        } catch (err: Throwable) {
+            if (err is CancellationException) throw err
+            if (isKeyInvalidationFailure(err)) {
+                val freshKey = resetInvalidatedKeyAndVault()
+                encryptPlaintext(trimmed, freshKey)
+            } else {
+                throw err
+            }
+        }
+        prefs.edit().putString(key, encoded).apply()
         _vaultChanges.tryEmit(key)
     }
 
     suspend fun getSecret(key: String): String? = withContext(Dispatchers.IO) {
         val encoded = prefs.getString(key, null) ?: return@withContext null
         if (encoded.isBlank()) {
-            prefs.edit().remove(key).commit()
+            prefs.edit().remove(key).apply()
             return@withContext null
         }
         try {
             val payload = try {
                 Base64.decode(encoded, Base64.NO_WRAP)
             } catch (_: IllegalArgumentException) {
-                prefs.edit().remove(key).commit()
+                prefs.edit().remove(key).apply()
                 return@withContext null
             }
             if (payload.size <= GCM_IV_LENGTH_BYTES) {
-                prefs.edit().remove(key).commit()
+                prefs.edit().remove(key).apply()
                 return@withContext null
             }
 
@@ -93,20 +91,21 @@ class SecretVault(context: Context) {
 
             val plaintextBytes = cipher.doFinal(ciphertext)
             String(plaintextBytes, StandardCharsets.UTF_8)
-        } catch (ce: CancellationException) {
-            throw ce
         } catch (err: Throwable) {
-            // Only remove stored ciphertext on deterministic decryption failure,
-            // never on transient Keystore errors or coroutine cancellation.
-            if (isDeterministicDecryptionFailure(err)) {
-                prefs.edit().remove(key).commit()
+            if (err is CancellationException) throw err
+            if (isKeyInvalidationFailure(err)) {
+                runCatching { resetInvalidatedKeyAndVault() }
+            } else if (isDeterministicDecryptionFailure(err)) {
+                // Only remove stored ciphertext on deterministic decryption failure,
+                // never on transient Keystore errors or coroutine cancellation.
+                prefs.edit().remove(key).apply()
             }
             null
         }
     }
 
     suspend fun removeSecret(key: String) = withContext(Dispatchers.IO) {
-        prefs.edit().remove(key).commit()
+        prefs.edit().remove(key).apply()
         _vaultChanges.tryEmit(key)
     }
 
@@ -126,10 +125,12 @@ class SecretVault(context: Context) {
             } else {
                 source
             }
-            withContext(Dispatchers.IO) {
-                prefs.edit().putString(KEY_GITHUB_TOKEN_SOURCE, effectiveSource.name).commit()
-            }
+            // Encrypt and store the token BEFORE writing provenance metadata so a failed
+            // encryption cannot leave KEY_GITHUB_TOKEN_SOURCE out of sync.
             putSecret(KEY_GITHUB_OAUTH_TOKEN, trimmed)
+            withContext(Dispatchers.IO) {
+                prefs.edit().putString(KEY_GITHUB_TOKEN_SOURCE, effectiveSource.name).apply()
+            }
         }
     }
 
@@ -150,7 +151,7 @@ class SecretVault(context: Context) {
 
     suspend fun clearGitHubToken() {
         withContext(Dispatchers.IO) {
-            prefs.edit().remove(KEY_GITHUB_TOKEN_SOURCE).commit()
+            prefs.edit().remove(KEY_GITHUB_TOKEN_SOURCE).apply()
         }
         removeSecret(KEY_GITHUB_OAUTH_TOKEN)
     }
@@ -193,11 +194,40 @@ class SecretVault(context: Context) {
     fun hasAnyAiApiKey(): Boolean =
         hasAnyByokApiKey() || hasGitHubToken()
 
+    private fun encryptPlaintext(plaintext: String, secretKey: SecretKey): String {
+        val cipher = Cipher.getInstance(TRANSFORMATION)
+        cipher.init(Cipher.ENCRYPT_MODE, secretKey)
+
+        val iv = cipher.iv
+        require(iv.size == GCM_IV_LENGTH_BYTES) { "Unexpected GCM IV length" }
+
+        val ciphertext = cipher.doFinal(plaintext.toByteArray(StandardCharsets.UTF_8))
+        val payload = ByteArray(iv.size + ciphertext.size)
+        System.arraycopy(iv, 0, payload, 0, iv.size)
+        System.arraycopy(ciphertext, 0, payload, iv.size, ciphertext.size)
+
+        return Base64.encodeToString(payload, Base64.NO_WRAP)
+    }
+
+    private fun resetInvalidatedKeyAndVault(): SecretKey = synchronized(keyLock) {
+        val keyStore = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
+        runCatching {
+            if (keyStore.containsAlias(KEY_ALIAS)) {
+                keyStore.deleteEntry(KEY_ALIAS)
+            }
+        }
+        prefs.edit().clear().apply()
+        generateAesKey()
+    }
+
     private fun getOrCreateAesKey(): SecretKey = synchronized(keyLock) {
         val keyStore = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
         val existing = keyStore.getKey(KEY_ALIAS, null) as? SecretKey
         if (existing != null) return existing
+        generateAesKey()
+    }
 
+    private fun generateAesKey(): SecretKey {
         val keyGenerator = KeyGenerator.getInstance(
             KeyProperties.KEY_ALGORITHM_AES,
             ANDROID_KEYSTORE
@@ -235,9 +265,12 @@ class SecretVault(context: Context) {
         const val KEY_GITHUB_TOKEN_SOURCE = "github_token_source"
         const val KEY_CUSTOM_RUNNER_TOKEN = "custom_runner_token"
 
+        internal fun isKeyInvalidationFailure(err: Throwable): Boolean =
+            err is KeyPermanentlyInvalidatedException ||
+                err is InvalidKeyException
+
         internal fun isDeterministicDecryptionFailure(err: Throwable): Boolean =
             err is AEADBadTagException ||
-                err is KeyPermanentlyInvalidatedException ||
-                err is InvalidKeyException
+                isKeyInvalidationFailure(err)
     }
 }

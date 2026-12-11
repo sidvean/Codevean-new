@@ -353,11 +353,12 @@ class AppUpdateManagerTest {
             assertEquals(ready.apkFile, installedFile)
 
             // If user cancels the OS package installer, lastUpdateTime has NOT advanced:
-            // re-checking for updates must STILL offer the update (not suppress it permanently).
+            // re-checking for updates must preserve ReadyToInstall for the same version so the user
+            // does not lose their already-downloaded APK.
             manager.checkForUpdate(force = true)
             assertTrue(
-                "Cancelled OS install must keep update available",
-                manager.uiState.value is UpdateUiState.UpdateAvailable
+                "Cancelled OS install must preserve ReadyToInstall for the same downloaded version",
+                manager.uiState.value is UpdateUiState.ReadyToInstall
             )
 
             // Once the OS actually installs the APK, PackageInfo.lastUpdateTime advances:

@@ -1,5 +1,6 @@
 package com.sidvean.codevean.core.data.local
 
+import androidx.room.ColumnInfo
 import androidx.room.Dao
 import androidx.room.Delete
 import androidx.room.Insert
@@ -86,6 +87,13 @@ interface ChatSessionDao {
     suspend fun deleteById(sessionId: String)
 }
 
+data class SessionTokenSum(
+    @ColumnInfo(name = "session_id")
+    val sessionId: String,
+    @ColumnInfo(name = "total_tokens")
+    val totalTokens: Int
+)
+
 @Dao
 interface ChatMessageDao {
 
@@ -97,6 +105,17 @@ interface ChatMessageDao {
 
     @Query("SELECT COALESCE(SUM(token_count), 0) FROM chat_messages WHERE session_id = :sessionId")
     suspend fun sumTokensBySession(sessionId: String): Int
+
+    @Query(
+        """
+        SELECT m.session_id AS session_id, COALESCE(SUM(m.token_count), 0) AS total_tokens
+        FROM chat_messages m
+        INNER JOIN chat_sessions s ON s.id = m.session_id
+        WHERE s.project_id = :projectId
+        GROUP BY m.session_id
+        """
+    )
+    suspend fun sumTokensByProject(projectId: String): List<SessionTokenSum>
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insert(message: ChatMessageEntity)

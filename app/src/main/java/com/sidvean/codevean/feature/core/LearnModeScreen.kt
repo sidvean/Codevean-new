@@ -13,13 +13,16 @@ import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material3.Icon
@@ -27,6 +30,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -61,15 +65,24 @@ fun LearnModeScreen(
     modifier: Modifier = Modifier
 ) {
     val colors = LocalCodeveanColors.current
+    val hasSteps = learnState.steps.isNotEmpty()
     val totalSteps = learnState.steps.size.coerceAtLeast(1)
-    val clampedStep = learnState.currentStepIndex.coerceIn(0, totalSteps - 1)
-    val progressFraction = (clampedStep + 1).toFloat() / totalSteps.toFloat()
-    val isLastStep = clampedStep >= totalSteps - 1
+    val clampedStep = if (hasSteps) learnState.currentStepIndex.coerceIn(0, learnState.steps.lastIndex) else 0
+    val progressFraction = if (hasSteps) (clampedStep + 1).toFloat() / totalSteps.toFloat() else 0f
+    val isLastStep = hasSteps && clampedStep >= learnState.steps.lastIndex
+    val listState = rememberLazyListState()
+
+    LaunchedEffect(clampedStep, hasSteps) {
+        if (hasSteps) {
+            listState.animateScrollToItem(clampedStep)
+        }
+    }
 
     Column(
         modifier = modifier
             .fillMaxSize()
             .background(colors.canvas)
+            .navigationBarsPadding()
     ) {
         // 55dp+ Header
         Row(
@@ -125,7 +138,7 @@ fun LearnModeScreen(
             )
             Spacer(modifier = Modifier.width(14.dp))
             Text(
-                text = stringResource(R.string.core_learn_title),
+                text = stringResource(R.string.core_learn_pause_subtitle),
                 style = MaterialTheme.typography.titleMedium,
                 color = colors.textPrimary,
                 modifier = Modifier.weight(1f)
@@ -153,7 +166,11 @@ fun LearnModeScreen(
                     color = colors.textMuted
                 )
                 Text(
-                    text = stringResource(R.string.core_learn_step_counter, clampedStep + 1, totalSteps),
+                    text = if (hasSteps) {
+                        stringResource(R.string.core_learn_step_counter, clampedStep + 1, totalSteps)
+                    } else {
+                        "0 / 0"
+                    },
                     style = MaterialTheme.typography.labelMedium,
                     color = colors.textSecondary
                 )
@@ -175,25 +192,46 @@ fun LearnModeScreen(
             }
         }
 
-        // Stacked walkthrough steps
-        Column(
-            modifier = Modifier
-                .weight(1f)
-                .fillMaxWidth()
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 16.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-            learnState.steps.forEachIndexed { idx, step ->
-                val isCurrent = idx == clampedStep
-                LearnStepCard(
-                    step = step,
-                    isActive = isCurrent,
-                    onClick = { onSelectStep(idx) }
+        // Stacked walkthrough steps (auto-scrolls smoothly to active step)
+        if (!hasSteps) {
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .padding(horizontal = 24.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = "No walkthrough steps available for this change.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = colors.textMuted
                 )
-                HairlineDivider()
             }
-            Spacer(modifier = Modifier.height(16.dp))
+        } else {
+            LazyColumn(
+                state = listState,
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                itemsIndexed(
+                    items = learnState.steps,
+                    key = { idx, step -> "${step.index}_$idx" }
+                ) { idx, step ->
+                    val isCurrent = idx == clampedStep
+                    LearnStepCard(
+                        step = step,
+                        isActive = isCurrent,
+                        onClick = { onSelectStep(idx) }
+                    )
+                    HairlineDivider()
+                }
+                item(key = "learn_steps_bottom_spacer") {
+                    Spacer(modifier = Modifier.height(16.dp))
+                }
+            }
         }
 
         // 44dp+ bottom walkthrough actions
@@ -206,20 +244,24 @@ fun LearnModeScreen(
             SecondaryPillButton(
                 text = stringResource(R.string.core_learn_back),
                 onClick = {
-                    if (clampedStep == 0) onClose() else onPreviousStep()
+                    if (!hasSteps || clampedStep == 0) onClose() else onPreviousStep()
                 },
                 minHeight = 46.dp,
                 modifier = Modifier.weight(1f),
                 testTag = "learn_mode_back_button"
             )
             PrimaryPillButton(
-                text = if (isLastStep) {
-                    stringResource(R.string.core_learn_apply_edit)
-                } else {
-                    stringResource(R.string.core_learn_next_step)
+                text = when {
+                    !hasSteps -> stringResource(R.string.core_done_cta)
+                    isLastStep -> stringResource(R.string.core_learn_apply_edit)
+                    else -> stringResource(R.string.core_learn_next_step)
                 },
                 onClick = {
-                    if (isLastStep) onApplyAndFinish() else onNextStep()
+                    when {
+                        !hasSteps -> onClose()
+                        isLastStep -> onApplyAndFinish()
+                        else -> onNextStep()
+                    }
                 },
                 minHeight = 46.dp,
                 modifier = Modifier.weight(1f),
@@ -317,7 +359,7 @@ private fun CarbonRedDotSwitch(checked: Boolean) {
             .height(26.dp)
             .clip(CircleShape)
             .background(colors.surfaceElevated)
-            .border(1.dp, colors.hairline, CircleShape)
+            .border(1.dp, colors.hairlineStrong, CircleShape)
             .padding(3.dp),
         contentAlignment = if (checked) Alignment.CenterEnd else Alignment.CenterStart
     ) {
@@ -325,7 +367,7 @@ private fun CarbonRedDotSwitch(checked: Boolean) {
             modifier = Modifier
                 .size(18.dp)
                 .clip(CircleShape)
-                .background(if (checked) colors.redDot else colors.textMuted)
+                .background(if (checked) colors.accent else colors.textMuted)
         )
     }
 }

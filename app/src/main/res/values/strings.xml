@@ -88,6 +88,7 @@
     <string name="account_continue_google_to_link">Continue with Google to link</string>
     <string name="account_provider_google">Google</string>
     <string name="account_provider_github">GitHub</string>
+    <string name="account_github_access_title">GitHub access</string>
     <string name="account_manage_github">Manage</string>
     <string name="account_sign_in">Sign in</string>
     <string name="account_sign_out">Sign out</string>
@@ -136,7 +137,7 @@
     <string name="placeholder_tools_title">Tools</string>
     <string name="placeholder_tools_subtitle">Connected services, GitHub CI/CD, API keys, and app settings.</string>
     <string name="placeholder_active_workspace_label">ACTIVE WORKSPACE</string>
-    <string name="placeholder_batch_badge">Coming in next batch</string>
+    <string name="placeholder_batch_badge">Preview</string>
     <string name="placeholder_back_to_projects">Back to Projects</string>
 
     <!-- Workspace Overflow Actions & Dialogs -->
@@ -228,7 +229,7 @@
     <string name="weave_run_rerun">Run check again</string>
     <string name="weave_live_preview_label">LIVE WEB PREVIEW</string>
     <string name="weave_local_summary_label">LOCAL WORKSPACE SUMMARY</string>
-    <string name="weave_native_build_note">Static syntax check runs locally on device. Full native compilation &amp; APK builds run via GitHub Actions CI (M4).</string>
+    <string name="weave_native_build_note">Static syntax check runs locally on device. Full native compilation &amp; APK builds run via GitHub Actions CI.</string>
 
     <!-- Weave Commands Quick Access -->
     <string name="weave_commands_title">Commands</string>
@@ -261,8 +262,9 @@
     <string name="core_empty_headline">What are you working on?</string>
     <string name="core_empty_subtitle">Start a chat in %1$s.</string>
     <string name="core_prompt_fix_diagnostic">Fix the editor diagnostic</string>
-    <string name="core_prompt_architecture">Architecture &amp; metrics</string>
-    <string name="core_prompt_debug_build">Run debug build</string>
+    <string name="core_prompt_architecture">Explain architecture</string>
+    <string name="core_prompt_debug_build">Run build check</string>
+    <string name="core_prompt_next_step">Suggest next step</string>
     <string name="core_error_retry">Retry</string>
     <string name="core_error_check_key">Check Key</string>
     <string name="core_read_allowed">Read allowed</string>
@@ -317,7 +319,7 @@
     <string name="core_split_title">Editor + Core</string>
     <string name="core_agent_drawer_overline">CORE  /  AGENT DRAWER</string>
     <string name="core_split_headline">Fix this diagnostic</string>
-    <string name="core_split_default_body">NoteList exists in ui/components. I can import it in %1$s without changing the layout.</string>
+    <string name="core_split_default_body">Review workspace diagnostics and apply edits directly from the split pane in %1$s.</string>
     <string name="core_expand_core">Expand Core</string>
 
     <!-- Core Learn Mode -->
@@ -336,7 +338,8 @@
     <string name="core_drawer_search_placeholder">Search chats</string>
     <string name="core_drawer_today">TODAY</string>
     <string name="core_drawer_past_7_days">PAST 7 DAYS</string>
-    <string name="core_drawer_current_thread">Current thread · now</string>
+    <string name="core_drawer_older">OLDER</string>
+    <string name="core_drawer_current_thread">Current · %1$s</string>
     <string name="core_drawer_no_matches">No matching threads.</string>
     <string name="core_drawer_live_context">Live context</string>
     <string name="core_drawer_byok_badge">BYOK</string>
@@ -389,7 +392,7 @@
     <string name="tools_row_app_settings_subtitle">Editor, appearance, and storage</string>
     <string name="tools_row_keyboard_bar_title">Keyboard accessory bar</string>
     <string name="tools_row_keyboard_bar_subtitle">Quick symbols, operators, and cursor keys</string>
-    <string name="tools_coming_in_v2_badge">Coming in v2</string>
+    <string name="tools_coming_in_v2_badge">Experimental</string>
     <string name="tools_exp_lens_title">Lens · Video Studio</string>
     <string name="tools_exp_lens_subtitle">Cloud video rendering</string>
     <string name="tools_exp_live_screen_title">Live Screen Control</string>
@@ -400,7 +403,7 @@
     <string name="tools_runtime_local_title">Offline local workspace</string>
     <string name="tools_runtime_local_desc">Static diagnostics, file inspection, and sandboxed WebView previews run directly on device.</string>
     <string name="tools_runtime_cloud_title">GitHub Codespaces &amp; Actions</string>
-    <string name="tools_runtime_cloud_desc">Remote Gradle builds, debug APK artifacts, and an interactive HTTPS Cloud Shell via GitHub.</string>
+    <string name="tools_runtime_cloud_desc">Remote Gradle builds, APK artifacts, and an interactive HTTPS Cloud Shell via GitHub.</string>
     <string name="tools_runtime_termux_title">Termux RUN_COMMAND bridge</string>
 
     <!-- Batch 4: AI Brain & API keys -->
@@ -519,7 +522,7 @@
     <!-- Batch 4: App Settings & Keyboard Accessory -->
     <string name="settings_section_editor">EDITOR</string>
     <string name="settings_font_size_title">Font size</string>
-    <string name="settings_font_size_subtitle">Applied live in Weave Sora editor</string>
+    <string name="settings_font_size_subtitle">Applied live in the code editor</string>
     <string name="settings_font_decrease_cd">Decrease font size</string>
     <string name="settings_font_increase_cd">Increase font size</string>
     <string name="settings_tab_width_title">Tab width</string>
@@ -553,8 +556,8 @@
 
     <!-- Batch 4: Honest Run & APK Ready Sheet -->
     <string name="run_sheet_tab_apk_ready">APK Ready</string>
-    <string name="run_sheet_building_apk">Building debug APK…</string>
-    <string name="run_sheet_apk_ready_status">Debug APK ready</string>
+    <string name="run_sheet_building_apk">Building APK…</string>
+    <string name="run_sheet_apk_ready_status">APK ready</string>
     <string name="run_sheet_web_ready">Web preview ready</string>
     <string name="run_sheet_stop_build">Stop build</string>
     <string name="run_sheet_apk_summary_eyebrow">APK BUILD SUMMARY</string>
@@ -562,9 +565,9 @@
     <string name="run_sheet_meta_version">Version</string>
     <string name="run_sheet_meta_size">Artifact</string>
     <string name="run_sheet_meta_duration">Duration</string>
-    <string name="run_sheet_apk_honest_note">Local static checks passed. Link a GitHub repository and add a Fine-Grained PAT in Tools -&gt; GitHub &amp; builds to run Android CI and download signed debug APKs.</string>
-    <string name="run_sheet_apk_downloaded_note">Debug APK extracted from GitHub Actions into app cache. Tap Install Debug APK to launch Android Package Installer via FileProvider.</string>
-    <string name="run_sheet_install_apk_cta">Install Debug APK</string>
+    <string name="run_sheet_apk_honest_note">Local static checks passed. Link a GitHub repository in the GitHub tab to run Android CI and download APKs.</string>
+    <string name="run_sheet_apk_downloaded_note">APK downloaded and ready. Tap Install APK to launch Android Package Installer.</string>
+    <string name="run_sheet_install_apk_cta">Install APK</string>
     <string name="run_sheet_share_apk_cta">Share APK</string>
     <string name="run_sheet_view_logs_cta">View Build Logs</string>
 
@@ -591,7 +594,7 @@
     <string name="settings_cloud_runner_subtitle">Run .c and .py files on an HTTPS endpoint (falls back to Termux when empty).</string>
     <string name="settings_cloud_runner_active_badge">ACTIVE</string>
     <string name="settings_cloud_runner_url_label">Runner URL</string>
-    <string name="settings_cloud_runner_url_placeholder">https://sidvean-codevean-runner.hf.space</string>
+    <string name="settings_cloud_runner_url_placeholder">https://runner.example.com</string>
     <string name="settings_cloud_runner_token_label">Bearer Token (optional, encrypted)</string>
     <string name="settings_cloud_runner_token_placeholder">Optional bearer token</string>
     <string name="settings_cloud_runner_token_saved_placeholder">Saved in encrypted vault (enter to replace)</string>
@@ -643,11 +646,12 @@
     <string name="settings_theme_oled_short">OLED</string>
     <string name="settings_installed_version_title">Installed version</string>
     <string name="settings_check_updates_title">Check for updates</string>
-    <string name="settings_check_updates_subtitle">Fetch the latest debug build from GitHub</string>
+    <string name="settings_check_updates_subtitle">Fetch the latest build from GitHub</string>
     <string name="settings_updates_checking">Checking for updates…</string>
     <string name="settings_updates_up_to_date">Up to date</string>
     <string name="settings_updates_available">Update available · v%1$s</string>
     <string name="settings_updates_downloading">Downloading update… %1$d%%</string>
+    <string name="settings_updates_downloading_indeterminate">Downloading update…</string>
     <string name="settings_updates_ready">Update ready to install</string>
     <string name="update_sheet_badge">UPDATE AVAILABLE</string>
     <string name="update_sheet_title">New Codevean build ready</string>
@@ -656,7 +660,8 @@
     <string name="update_sheet_update_now_cta">Update Now</string>
     <string name="update_sheet_retry_cta">Retry</string>
     <string name="update_sheet_install_now_cta">Install Now</string>
-    <string name="update_sheet_downloading_label">Downloading debug update APK…</string>
+    <string name="update_sheet_downloading_label">Downloading app update…</string>
     <string name="update_sheet_permission_hint">Enable \u2018Install unknown apps\u2019 for Codevean in Settings, then tap Install Now.</string>
-    <string name="update_sheet_ready_hint">Debug APK downloaded and verified in cache. Tap Install Now to upgrade.</string>
+    <string name="update_sheet_ready_hint">Update downloaded and verified. Tap Install Now to upgrade.</string>
+    <string name="weave_filter_symbols">Symbols</string>
 </resources>

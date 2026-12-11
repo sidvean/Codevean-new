@@ -103,7 +103,8 @@ data class AuthorizedGitHubRepo(
     val defaultBranch: String,
     val branches: List<String>,
     val defaultDirectoryName: String,
-    val template: LanguageTemplate
+    val template: LanguageTemplate,
+    val language: String? = null
 )
 
 /**
@@ -160,7 +161,7 @@ sealed interface ProjectsSheetState {
 
     data class CreateLocalProject(
         val selectedTemplate: LanguageTemplate = LanguageTemplate.KOTLIN_ANDROID,
-        val projectName: String = "Nimbus Notes",
+        val projectName: String = "",
         val workspacePath: String = "",
         val validationError: String? = null,
         val isCreating: Boolean = false
@@ -243,8 +244,16 @@ data class ProjectsUiState(
         get() {
             if (!account.isGitHubConnected || account.authorizedRepos.isEmpty()) return emptyList()
             val query = searchQuery.trim()
-            if (query.isEmpty()) return account.authorizedRepos.take(6)
-            return filterAuthorizedRepos(account.authorizedRepos, query)
+            val filtered = filterAuthorizedRepos(
+                repos = account.authorizedRepos,
+                query = query,
+                languageFilter = homeGitHubLanguageFilter
+            )
+            return if (query.isEmpty() && homeGitHubLanguageFilter.isNullOrBlank()) {
+                filtered.take(6)
+            } else {
+                filtered
+            }
         }
 }
 
@@ -258,19 +267,43 @@ sealed interface GitHubUrlValidationResult {
 
 fun filterAuthorizedRepos(
     repos: List<AuthorizedGitHubRepo>,
-    query: String
+    query: String,
+    languageFilter: String? = null
 ): List<AuthorizedGitHubRepo> {
     val cleaned = query.trim()
-    if (cleaned.isEmpty()) return repos
+    val cleanedLang = languageFilter?.trim()?.takeIf { it.isNotEmpty() }
     return repos.filter { repo ->
-        repo.slug.contains(cleaned, ignoreCase = true) ||
+        val matchesQuery = cleaned.isEmpty() ||
+            repo.slug.contains(cleaned, ignoreCase = true) ||
             repo.defaultDirectoryName.contains(cleaned, ignoreCase = true) ||
             repo.defaultBranch.contains(cleaned, ignoreCase = true)
+        val matchesLanguage = cleanedLang == null || matchesAuthorizedRepoLanguage(repo, cleanedLang)
+        matchesQuery && matchesLanguage
+    }
+}
+
+private fun matchesAuthorizedRepoLanguage(
+    repo: AuthorizedGitHubRepo,
+    languageFilter: String
+): Boolean {
+    val repoLang = repo.language?.trim()
+    if (!repoLang.isNullOrEmpty()) {
+        return repoLang.equals(languageFilter, ignoreCase = true)
+    }
+    return when (languageFilter.lowercase(Locale.US)) {
+        "kotlin" -> repo.template == LanguageTemplate.KOTLIN_ANDROID
+        "python" -> repo.template == LanguageTemplate.PYTHON
+        "c", "c++" -> repo.template == LanguageTemplate.C
+        "javascript", "typescript", "html", "css", "web" -> repo.template == LanguageTemplate.WEB
+        else -> false
     }
 }
 
 fun formatGitHubStars(count: Int): String = when {
-    count >= 1_000_000 -> String.format(Locale.US, "%.1fm", count / 1_000_000.0).removeSuffix(".0m") + if (count % 1_000_000 < 50_000) "m" else ""
+    count >= 999_500 -> {
+        val formatted = String.format(Locale.US, "%.1f", count / 1_000_000.0)
+        if (formatted.endsWith(".0")) "${formatted.dropLast(2)}m" else "${formatted}m"
+    }
     count >= 100_000 -> "${count / 1_000}k"
     count >= 1_000 -> {
         val formatted = String.format(Locale.US, "%.1f", count / 1_000.0)

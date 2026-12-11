@@ -62,22 +62,30 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.sidvean.codevean.R
-import com.sidvean.codevean.core.data.preferences.EditorThemeMode
+import com.sidvean.codevean.core.data.preferences.ThemeFamily
+import com.sidvean.codevean.core.data.preferences.ThemeSurfaceMode
 import com.sidvean.codevean.core.data.runtime.ExecutionRuntimeManager
-import com.sidvean.codevean.core.designsystem.CodeveanPalette
 import com.sidvean.codevean.core.designsystem.HairlineDivider
 import com.sidvean.codevean.core.designsystem.JetBrainsMonoFontFamily
 import com.sidvean.codevean.core.designsystem.LocalCodeveanColors
 import com.sidvean.codevean.core.designsystem.PrimaryPillButton
 import com.sidvean.codevean.core.designsystem.RedDotIndicator
 import com.sidvean.codevean.core.designsystem.SecondaryPillButton
+import com.sidvean.codevean.core.designsystem.cardShape
+import com.sidvean.codevean.core.designsystem.chipShape
+import com.sidvean.codevean.core.designsystem.innerCardShape
+import com.sidvean.codevean.core.designsystem.inputShape
+import com.sidvean.codevean.core.designsystem.resolveCodeveanColors
+import com.sidvean.codevean.core.designsystem.sheetTopShape
 import com.sidvean.codevean.feature.projects.CodeveanSheetDragHandle
+import com.sidvean.codevean.feature.weave.CodeveanEditorColorScheme
 
 @Composable
 internal fun CarbonSettingsSectionHeader(
     index: String,
     title: String,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    trailingSummary: String? = null
 ) {
     val colors = LocalCodeveanColors.current
     Row(
@@ -85,28 +93,56 @@ internal fun CarbonSettingsSectionHeader(
             .fillMaxWidth()
             .padding(horizontal = 2.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp)
+        horizontalArrangement = Arrangement.SpaceBetween
     ) {
-        Text(
-            text = "$index /",
-            style = MaterialTheme.typography.labelSmall.copy(
-                fontFamily = JetBrainsMonoFontFamily,
-                fontWeight = FontWeight.Medium,
-                fontSize = 11.sp,
-                letterSpacing = 1.2.sp
-            ),
-            color = colors.textSubtle
-        )
-        Text(
-            text = title.uppercase(),
-            style = MaterialTheme.typography.labelSmall.copy(
-                fontFamily = JetBrainsMonoFontFamily,
-                fontWeight = FontWeight.Medium,
-                fontSize = 11.sp,
-                letterSpacing = 1.2.sp
-            ),
-            color = colors.textMuted
-        )
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier.weight(1f)
+        ) {
+            if (colors.isPaperTheme) {
+                Text(
+                    text = "$index //",
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontFamily = JetBrainsMonoFontFamily,
+                        fontWeight = FontWeight.Medium,
+                        fontSize = 11.sp,
+                        letterSpacing = 1.2.sp
+                    ),
+                    color = colors.textSubtle
+                )
+            }
+            Text(
+                text = title.uppercase(),
+                style = MaterialTheme.typography.labelSmall.copy(
+                    fontFamily = JetBrainsMonoFontFamily,
+                    fontWeight = FontWeight.Medium,
+                    fontSize = 11.sp,
+                    letterSpacing = 1.2.sp
+                ),
+                color = colors.textMuted
+            )
+        }
+        if (!trailingSummary.isNullOrBlank()) {
+            val badgeShape = colors.chipShape
+            Box(
+                modifier = Modifier
+                    .clip(badgeShape)
+                    .background(colors.surface)
+                    .border(1.dp, colors.hairline, badgeShape)
+                    .padding(horizontal = 8.dp, vertical = 2.dp)
+            ) {
+                Text(
+                    text = trailingSummary,
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontFamily = JetBrainsMonoFontFamily,
+                        fontSize = 10.sp,
+                        letterSpacing = 0.3.sp
+                    ),
+                    color = colors.textSecondary
+                )
+            }
+        }
     }
 }
 
@@ -116,7 +152,7 @@ internal fun CarbonSettingsCard(
     content: @Composable ColumnScope.() -> Unit
 ) {
     val colors = LocalCodeveanColors.current
-    val shape = RoundedCornerShape(16.dp)
+    val shape = colors.cardShape
     Column(
         modifier = modifier
             .fillMaxWidth()
@@ -136,71 +172,60 @@ private data class ThemePreviewTokens(
     val textMuted: Color,
     val keyword: Color,
     val stringLiteral: Color,
-    val accentDot: Color
+    val accent: Color
 )
 
-private fun previewTokensFor(mode: EditorThemeMode): ThemePreviewTokens = when (mode) {
-    EditorThemeMode.OLED_BLACK -> ThemePreviewTokens(
-        canvas = CodeveanPalette.CarbonBlack,
-        surface = CodeveanPalette.CarbonSurface,
-        hairline = CodeveanPalette.CarbonHairline,
-        textPrimary = CodeveanPalette.CrispWhite,
-        textMuted = CodeveanPalette.CarbonTextSubtle,
-        keyword = CodeveanPalette.CodeBlue,
-        stringLiteral = CodeveanPalette.SuccessGreen,
-        accentDot = CodeveanPalette.CarbonRedDot
-    )
-    EditorThemeMode.DARK -> ThemePreviewTokens(
-        canvas = Color(0xFF0E0E10),
-        surface = Color(0xFF151518),
-        hairline = Color(0xFF26262B),
-        textPrimary = CodeveanPalette.CrispWhite,
-        textMuted = CodeveanPalette.CarbonTextMuted,
-        keyword = CodeveanPalette.CodeBlue,
-        stringLiteral = CodeveanPalette.SuccessGreen,
-        accentDot = CodeveanPalette.CarbonRedDot
-    )
-    EditorThemeMode.PAPER -> ThemePreviewTokens(
-        canvas = CodeveanPalette.Paper,
-        surface = CodeveanPalette.PaperLift,
-        hairline = CodeveanPalette.PaperHairlineStrong,
-        textPrimary = CodeveanPalette.Ink,
-        textMuted = CodeveanPalette.InkMuted,
-        keyword = CodeveanPalette.Bone,
-        stringLiteral = CodeveanPalette.InkDim,
-        accentDot = CodeveanPalette.Sun
+private fun previewTokensFor(
+    family: ThemeFamily,
+    surfaceMode: ThemeSurfaceMode
+): ThemePreviewTokens {
+    val palette = resolveCodeveanColors(family, surfaceMode)
+    val syntax = CodeveanEditorColorScheme.resolveTokens(family, surfaceMode)
+    return ThemePreviewTokens(
+        canvas = palette.canvas,
+        surface = palette.surface,
+        hairline = palette.hairlineStrong,
+        textPrimary = palette.textPrimary,
+        textMuted = palette.textMuted,
+        keyword = Color(syntax.keywordColor),
+        stringLiteral = Color(syntax.stringColor),
+        accent = palette.accent
     )
 }
 
 /**
  * Compact 3-line read-only Kotlin snippet rendered in JetBrains Mono that responds live
- * to Font Size (10–24sp), Tab Width (2 / 4), and Theme (OLED / Dark / Paper).
+ * to Font Size (10–24 sp), Tab Width (2 / 4 spaces), and the 2x3 Theme Matrix.
  */
 @Composable
 internal fun LiveEditorPreviewCard(
     fontSizeSp: Int,
     tabWidth: Int,
-    themeMode: EditorThemeMode,
+    themeFamily: ThemeFamily,
+    themeSurfaceMode: ThemeSurfaceMode,
     modifier: Modifier = Modifier
 ) {
-    val preview = remember(themeMode) { previewTokensFor(themeMode) }
+    val colors = LocalCodeveanColors.current
+    val preview = remember(themeFamily, themeSurfaceMode) {
+        previewTokensFor(themeFamily, themeSurfaceMode)
+    }
     val indent = remember(tabWidth) { " ".repeat(tabWidth.coerceIn(2, 8)) }
     val codeSize = fontSizeSp.coerceIn(10, 24).sp
     val codeLineHeight = (fontSizeSp.coerceIn(10, 24) * 1.45f).sp
-    val shape = RoundedCornerShape(12.dp)
+    val shape = colors.innerCardShape
 
     val line1 = remember(preview) {
         buildAnnotatedString {
-            withStyle(SpanStyle(color = preview.keyword)) { append("fun ") }
+            withStyle(SpanStyle(color = preview.keyword, fontWeight = FontWeight.Medium)) { append("fun ") }
             withStyle(SpanStyle(color = preview.textPrimary)) { append("weave(tab: Int) {") }
         }
     }
     val line2 = remember(preview, indent, fontSizeSp) {
         buildAnnotatedString {
             append(indent)
-            withStyle(SpanStyle(color = preview.keyword)) { append("val ") }
+            withStyle(SpanStyle(color = preview.keyword, fontWeight = FontWeight.Medium)) { append("val ") }
             withStyle(SpanStyle(color = preview.textPrimary)) { append("size = ") }
-            withStyle(SpanStyle(color = preview.accentDot)) { append("${fontSizeSp}") }
+            withStyle(SpanStyle(color = preview.accent)) { append("$fontSizeSp") }
         }
     }
     val line3 = remember(preview, indent) {
@@ -236,7 +261,7 @@ internal fun LiveEditorPreviewCard(
                     modifier = Modifier
                         .size(6.dp)
                         .clip(CircleShape)
-                        .background(preview.accentDot)
+                        .background(preview.accent)
                 )
                 Text(
                     text = stringResource(R.string.settings_preview_filename),
@@ -249,11 +274,11 @@ internal fun LiveEditorPreviewCard(
                 )
             }
             Text(
-                text = "${fontSizeSp}sp · ${tabWidth}sp",
+                text = "$fontSizeSp sp · $tabWidth spaces",
                 style = MaterialTheme.typography.labelSmall.copy(
                     fontFamily = JetBrainsMonoFontFamily,
                     fontSize = 10.sp,
-                    letterSpacing = 0.4.sp
+                    letterSpacing = 0.3.sp
                 ),
                 color = preview.textMuted
             )
@@ -299,40 +324,144 @@ internal fun LiveEditorPreviewCard(
 }
 
 /**
- * 3 side-by-side compact Visual Theme Swatch Cards (OLED, Dark, Paper)
- * showing miniature canvas/surface/text/red-dot previews with an active selection border.
+ * Two-tier Ryoku-style Theme Matrix picker:
+ * - Row 1 ("Theme"): Segmented pill (`Default` | `Paper`)
+ * - Row 2 ("Mode"): 3 compact swatch cards (`True Dark` | `Dark` | `White`) showing live previews
+ *   for the selected [ThemeFamily].
  */
 @Composable
-internal fun ThemeSwatchRow(
-    selectedMode: EditorThemeMode,
-    onSelect: (EditorThemeMode) -> Unit,
+internal fun ThemeMatrixPicker(
+    selectedFamily: ThemeFamily,
+    selectedSurfaceMode: ThemeSurfaceMode,
+    onSelectFamily: (ThemeFamily) -> Unit,
+    onSelectSurfaceMode: (ThemeSurfaceMode) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val swatches = listOf(
-        Triple(EditorThemeMode.OLED_BLACK, stringResource(R.string.settings_theme_oled_short), "settings_theme_oled"),
-        Triple(EditorThemeMode.DARK, stringResource(R.string.settings_theme_dark), "settings_theme_dark"),
-        Triple(EditorThemeMode.PAPER, stringResource(R.string.settings_theme_paper), "settings_theme_paper")
+    val colors = LocalCodeveanColors.current
+    val surfaceSwatches = listOf(
+        Triple(ThemeSurfaceMode.TRUE_DARK, "True Dark", "settings_surface_true_dark"),
+        Triple(ThemeSurfaceMode.DARK, "Dark", "settings_surface_dark"),
+        Triple(ThemeSurfaceMode.WHITE, "White", "settings_surface_white")
     )
-    Row(
+    val trackShape = colors.chipShape
+
+    Column(
         modifier = modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(10.dp)
+        verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        swatches.forEach { (mode, label, tag) ->
-            ThemeSwatchCard(
-                mode = mode,
-                label = label,
-                selected = selectedMode == mode,
-                onClick = { onSelect(mode) },
-                testTag = tag,
-                modifier = Modifier.weight(1f)
+        // Tier 1: Theme family segmented pill (Default | Paper)
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Column {
+                Text(
+                    text = "Theme",
+                    style = MaterialTheme.typography.titleSmall,
+                    color = colors.textPrimary
+                )
+                Text(
+                    text = if (selectedFamily == ThemeFamily.PAPER) {
+                        "Squared lithic Ryoku geometry"
+                    } else {
+                        "Softly rounded Carbon geometry"
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.textMuted
+                )
+            }
+            Row(
+                modifier = Modifier
+                    .clip(trackShape)
+                    .background(colors.canvas)
+                    .border(1.dp, colors.hairline, trackShape)
+                    .padding(3.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                ThemeFamilySegment(
+                    label = "Default",
+                    selected = selectedFamily == ThemeFamily.DEFAULT,
+                    onClick = { onSelectFamily(ThemeFamily.DEFAULT) },
+                    testTag = "settings_theme_family_default"
+                )
+                ThemeFamilySegment(
+                    label = "Paper",
+                    selected = selectedFamily == ThemeFamily.PAPER,
+                    onClick = { onSelectFamily(ThemeFamily.PAPER) },
+                    testTag = "settings_theme_family_paper"
+                )
+            }
+        }
+
+        HairlineDivider()
+
+        // Tier 2: Surface mode 3-swatch strip (True Dark | Dark | White)
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(
+                text = "Mode",
+                style = MaterialTheme.typography.titleSmall,
+                color = colors.textPrimary
             )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                surfaceSwatches.forEach { (surfaceMode, label, tag) ->
+                    ThemeSwatchCard(
+                        family = selectedFamily,
+                        surfaceMode = surfaceMode,
+                        label = label,
+                        selected = selectedSurfaceMode == surfaceMode,
+                        onClick = { onSelectSurfaceMode(surfaceMode) },
+                        testTag = tag,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+            }
         }
     }
 }
 
 @Composable
+private fun ThemeFamilySegment(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+    testTag: String
+) {
+    val colors = LocalCodeveanColors.current
+    val segmentShape = colors.chipShape
+    Box(
+        modifier = Modifier
+            .defaultMinSize(minWidth = 76.dp, minHeight = 36.dp)
+            .clip(segmentShape)
+            .background(if (selected) colors.accentSoft else Color.Transparent)
+            .border(
+                width = if (selected) 1.dp else 0.dp,
+                color = if (selected) colors.accent.copy(alpha = 0.45f) else Color.Transparent,
+                shape = segmentShape
+            )
+            .clickable(role = Role.RadioButton, onClick = onClick)
+            .padding(horizontal = 14.dp, vertical = 7.dp)
+            .testTag(testTag),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelMedium.copy(
+                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium
+            ),
+            color = if (selected) colors.accent else colors.textMuted,
+            maxLines = 1
+        )
+    }
+}
+
+@Composable
 private fun ThemeSwatchCard(
-    mode: EditorThemeMode,
+    family: ThemeFamily,
+    surfaceMode: ThemeSurfaceMode,
     label: String,
     selected: Boolean,
     onClick: () -> Unit,
@@ -340,16 +469,19 @@ private fun ThemeSwatchCard(
     modifier: Modifier = Modifier
 ) {
     val colors = LocalCodeveanColors.current
-    val preview = remember(mode) { previewTokensFor(mode) }
-    val shape = RoundedCornerShape(12.dp)
-    val borderColor = if (selected) colors.redDot else colors.hairline
+    val preview = remember(family, surfaceMode) { previewTokensFor(family, surfaceMode) }
+    val isPaperPreview = family == ThemeFamily.PAPER
+    val shape = if (isPaperPreview) RoundedCornerShape(4.dp) else RoundedCornerShape(12.dp)
+    val windowShape = if (isPaperPreview) RoundedCornerShape(2.dp) else RoundedCornerShape(8.dp)
+    val innerBlockShape = if (isPaperPreview) RoundedCornerShape(2.dp) else RoundedCornerShape(4.dp)
+    val borderColor = if (selected) colors.accent else colors.hairline
     val borderWidth = if (selected) 1.5.dp else 1.dp
 
     Column(
         modifier = modifier
             .defaultMinSize(minHeight = 92.dp)
             .clip(shape)
-            .background(colors.canvas)
+            .background(if (selected) colors.accentSoft else colors.canvas)
             .border(borderWidth, borderColor, shape)
             .clickable(role = Role.RadioButton, onClick = onClick)
             .padding(8.dp)
@@ -361,9 +493,9 @@ private fun ThemeSwatchCard(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(48.dp)
-                .clip(RoundedCornerShape(8.dp))
+                .clip(windowShape)
                 .background(preview.canvas)
-                .border(1.dp, preview.hairline, RoundedCornerShape(8.dp))
+                .border(1.dp, preview.hairline, windowShape)
                 .padding(7.dp),
             verticalArrangement = Arrangement.SpaceBetween
         ) {
@@ -376,20 +508,20 @@ private fun ThemeSwatchCard(
                     modifier = Modifier
                         .width(24.dp)
                         .height(4.dp)
-                        .clip(CircleShape)
+                        .clip(if (isPaperPreview) RoundedCornerShape(1.dp) else CircleShape)
                         .background(preview.textPrimary.copy(alpha = 0.85f))
                 )
                 Box(
                     modifier = Modifier
                         .size(5.dp)
-                        .clip(CircleShape)
-                        .background(preview.accentDot)
+                        .clip(if (isPaperPreview) RoundedCornerShape(1.dp) else CircleShape)
+                        .background(preview.accent)
                 )
             }
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(4.dp))
+                    .clip(innerBlockShape)
                     .background(preview.surface)
                     .padding(horizontal = 5.dp, vertical = 4.dp),
                 verticalArrangement = Arrangement.spacedBy(3.dp)
@@ -398,27 +530,32 @@ private fun ThemeSwatchCard(
                     modifier = Modifier
                         .fillMaxWidth(0.75f)
                         .height(3.dp)
-                        .clip(CircleShape)
+                        .clip(if (isPaperPreview) RoundedCornerShape(1.dp) else CircleShape)
                         .background(preview.keyword.copy(alpha = 0.85f))
                 )
                 Box(
                     modifier = Modifier
                         .fillMaxWidth(0.5f)
                         .height(3.dp)
-                        .clip(CircleShape)
+                        .clip(if (isPaperPreview) RoundedCornerShape(1.dp) else CircleShape)
                         .background(preview.textMuted.copy(alpha = 0.7f))
                 )
             }
         }
 
-        // Theme name + active dot
+        // Mode name + active accent dot
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.Center
         ) {
             if (selected) {
-                RedDotIndicator(size = 5.dp)
+                Box(
+                    modifier = Modifier
+                        .size(5.dp)
+                        .clip(CircleShape)
+                        .background(colors.accent)
+                )
                 Spacer(modifier = Modifier.width(5.dp))
             }
             Text(
@@ -468,10 +605,11 @@ internal fun RunnerStatusPill(
             colors.success
         )
     }
+    val shape = colors.chipShape
 
     Row(
         modifier = modifier
-            .clip(CircleShape)
+            .clip(shape)
             .background(colors.canvas)
             .border(
                 width = 1.dp,
@@ -480,7 +618,7 @@ internal fun RunnerStatusPill(
                 } else {
                     colors.hairline
                 },
-                shape = CircleShape
+                shape = shape
             )
             .padding(horizontal = 9.dp, vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -543,14 +681,15 @@ internal fun CustomRunnerModalSheet(
         uiState.hasCustomRunnerToken ||
         uiState.customRunnerTokenInput.isNotBlank()
     val runnerStatus = resolveCustomRunnerStatus(uiState)
+    val inputShape = colors.inputShape
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
         containerColor = colors.surface,
         contentColor = colors.textPrimary,
-        scrimColor = Color.Black.copy(alpha = 0.72f),
-        shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp),
+        scrimColor = Color.Black.copy(alpha = if (colors.isLightSurface) 0.36f else 0.72f),
+        shape = colors.sheetTopShape,
         dragHandle = { CodeveanSheetDragHandle() },
         modifier = Modifier.testTag("settings_cloud_runner_sheet")
     ) {
@@ -625,12 +764,12 @@ internal fun CustomRunnerModalSheet(
                 modifier = Modifier
                     .fillMaxWidth()
                     .defaultMinSize(minHeight = 48.dp)
-                    .clip(RoundedCornerShape(10.dp))
+                    .clip(inputShape)
                     .background(colors.canvas)
                     .border(
                         width = 1.dp,
                         color = if (urlValidationError != null) colors.redDot else colors.hairline,
-                        shape = RoundedCornerShape(10.dp)
+                        shape = inputShape
                     )
                     .padding(horizontal = 12.dp, vertical = 12.dp),
                 contentAlignment = Alignment.CenterStart
@@ -655,7 +794,7 @@ internal fun CustomRunnerModalSheet(
                                 style = MaterialTheme.typography.bodySmall.copy(
                                     fontFamily = JetBrainsMonoFontFamily
                                 ),
-                                color = colors.textDim
+                                color = colors.textMuted
                             )
                         }
                         inner()
@@ -703,9 +842,9 @@ internal fun CustomRunnerModalSheet(
                 modifier = Modifier
                     .fillMaxWidth()
                     .defaultMinSize(minHeight = 48.dp)
-                    .clip(RoundedCornerShape(10.dp))
+                    .clip(inputShape)
                     .background(colors.canvas)
-                    .border(1.dp, colors.hairline, RoundedCornerShape(10.dp))
+                    .border(1.dp, colors.hairline, inputShape)
                     .padding(start = 12.dp, end = 4.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -744,7 +883,7 @@ internal fun CustomRunnerModalSheet(
                                     style = MaterialTheme.typography.bodySmall.copy(
                                         fontFamily = JetBrainsMonoFontFamily
                                     ),
-                                    color = colors.textDim
+                                    color = colors.textMuted
                                 )
                             }
                             inner()
@@ -773,9 +912,9 @@ internal fun CustomRunnerModalSheet(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(10.dp))
+                        .clip(inputShape)
                         .background(colors.canvas)
-                        .border(1.dp, colors.hairline, RoundedCornerShape(10.dp))
+                        .border(1.dp, colors.hairline, inputShape)
                         .padding(horizontal = 12.dp, vertical = 10.dp)
                         .testTag("settings_cloud_runner_status_row"),
                     verticalAlignment = Alignment.CenterVertically

@@ -3,15 +3,20 @@ package com.sidvean.codevean.feature.projects
 import android.graphics.BitmapFactory
 import android.util.LruCache
 import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -19,16 +24,20 @@ import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
+import androidx.compose.material.icons.automirrored.rounded.Logout
 import androidx.compose.material.icons.outlined.AccountCircle
 import androidx.compose.material.icons.outlined.Badge
 import androidx.compose.material.icons.rounded.Close
@@ -37,17 +46,13 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CheckboxDefaults
-import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -57,11 +62,16 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -71,6 +81,8 @@ import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import com.sidvean.codevean.R
 import com.sidvean.codevean.core.data.auth.AuthMode
 import com.sidvean.codevean.core.data.auth.AuthProvider
@@ -83,7 +95,12 @@ import com.sidvean.codevean.core.designsystem.LocalCodeveanColors
 import com.sidvean.codevean.core.designsystem.PrimaryPillButton
 import com.sidvean.codevean.core.designsystem.RedDotIndicator
 import com.sidvean.codevean.core.designsystem.RobotoMonoFontFamily
+import com.sidvean.codevean.core.designsystem.cardShape
+import com.sidvean.codevean.core.designsystem.chipShape
 import com.sidvean.codevean.core.designsystem.codeveanQuickSpring
+import com.sidvean.codevean.core.designsystem.innerCardShape
+import com.sidvean.codevean.core.designsystem.pillShape
+import com.sidvean.codevean.core.designsystem.popoverShape
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
@@ -94,9 +111,23 @@ import java.net.URL
 import java.util.Locale
 
 private const val MAX_AVATAR_BYTES = 2 * 1024 * 1024
+private const val AVATAR_TARGET_PX = 192
 private const val AVATAR_CONNECT_TIMEOUT_MS = 5_000
 private const val AVATAR_READ_TIMEOUT_MS = 5_000
 private const val MAX_AVATAR_REDIRECTS = 2
+
+internal fun calculateAvatarInSampleSize(
+    rawWidth: Int,
+    rawHeight: Int,
+    targetPx: Int = AVATAR_TARGET_PX
+): Int {
+    if (rawWidth <= 0 || rawHeight <= 0 || targetPx <= 0) return 1
+    var inSampleSize = 1
+    while ((rawHeight / (inSampleSize * 2)) >= targetPx && (rawWidth / (inSampleSize * 2)) >= targetPx) {
+        inSampleSize *= 2
+    }
+    return inSampleSize
+}
 
 private object RemoteAvatarCache {
     private val cache = LruCache<String, ImageBitmap>(24)
@@ -170,11 +201,17 @@ private suspend fun loadAvatarBitmap(url: String): ImageBitmap? = withContext(Di
                 }
                 out.toByteArray()
             }
-            val decoded = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
+            val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, boundsOpts)
+            val decodeOpts = BitmapFactory.Options().apply {
+                inSampleSize = calculateAvatarInSampleSize(boundsOpts.outWidth, boundsOpts.outHeight)
+            }
+            val decoded = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, decodeOpts)?.asImageBitmap()
                 ?: return@withContext null
             RemoteAvatarCache.put(normalized, decoded)
             return@withContext decoded
-        } catch (_: Throwable) {
+        } catch (t: Throwable) {
+            if (t is kotlinx.coroutines.CancellationException) throw t
             return@withContext null
         } finally {
             connection.disconnect()
@@ -208,13 +245,14 @@ internal fun RemoteAvatarImage(
     val bitmap = loadedBitmap
     if (bitmap != null) {
         val colors = LocalCodeveanColors.current
+        val avatarShape = if (colors.isPaperTheme) RoundedCornerShape(4.dp) else CircleShape
         Image(
             bitmap = bitmap,
             contentDescription = contentDescription,
             contentScale = ContentScale.Crop,
             modifier = modifier
-                .clip(CircleShape)
-                .border(1.dp, colors.hairline, CircleShape)
+                .clip(avatarShape)
+                .border(1.dp, colors.hairline, avatarShape)
         )
     } else {
         ProfileMonogramAvatar(
@@ -225,13 +263,11 @@ internal fun RemoteAvatarImage(
 }
 
 /**
- * Screen 16 — Account & connections modal bottom sheet.
- * Full-width Carbon surface without bottom navigation.
- * Supports Local-first / Offline default, Sign in with GitHub,
- * independent GitHub PAT/OAuth connection health & scopes, Git commit identity,
- * actionable BYOK API keys, and safe sign-out confirmation.
+ * Screen 16 — Top-Right Profile & Connections Menu Popover.
+ * Anchored directly below the top-right profile avatar button in [ProjectsTopBar].
+ * Organizes identity, GitHub & Git commit identity, AI Brain & App Settings shortcuts,
+ * and destructive sign-out into clean grouped sections.
  */
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun AccountConnectionsSheet(
     accountState: AccountConnectionsState,
@@ -246,7 +282,6 @@ fun AccountConnectionsSheet(
     onOpenAppSettings: () -> Unit
 ) {
     val colors = LocalCodeveanColors.current
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val signedInMode = accountState.authMode as? AuthMode.SignedIn
 
     var showSignOutDialog by remember { mutableStateOf(false) }
@@ -261,278 +296,415 @@ fun AccountConnectionsSheet(
     val defaultAuthorEmail = accountState.gitAuthorEmail.ifBlank {
         signedInMode?.email.orEmpty()
     }
-    var draftAuthorName by remember(defaultAuthorName, showGitIdentityDialog) {
-        mutableStateOf(defaultAuthorName)
-    }
-    var draftAuthorEmail by remember(defaultAuthorEmail, showGitIdentityDialog) {
-        mutableStateOf(defaultAuthorEmail)
-    }
+    var draftAuthorName by remember { mutableStateOf(defaultAuthorName) }
+    var draftAuthorEmail by remember { mutableStateOf(defaultAuthorEmail) }
 
-    ModalBottomSheet(
+    var entered by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) {
+        entered = true
+    }
+    val popoverScale by animateFloatAsState(
+        targetValue = if (entered) 1f else 0.92f,
+        animationSpec = tween(durationMillis = 150, easing = FastOutSlowInEasing),
+        label = "profile_popover_scale"
+    )
+    val popoverAlpha by animateFloatAsState(
+        targetValue = if (entered) 1f else 0f,
+        animationSpec = tween(durationMillis = 130, easing = FastOutSlowInEasing),
+        label = "profile_popover_alpha"
+    )
+
+    Dialog(
         onDismissRequest = onDismiss,
-        sheetState = sheetState,
-        containerColor = colors.surface,
-        contentColor = colors.textPrimary,
-        scrimColor = Color.Black.copy(alpha = 0.72f),
-        shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp),
-        dragHandle = { CodeveanSheetDragHandle() },
-        modifier = Modifier.testTag("account_connections_sheet")
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            decorFitsSystemWindows = false
+        )
     ) {
-        Column(
+        Box(
             modifier = Modifier
-                .fillMaxWidth()
-                .animateContentSize(animationSpec = codeveanQuickSpring())
-                .verticalScroll(rememberScrollState())
-                .navigationBarsPadding()
-                .padding(horizontal = 20.dp)
-                .padding(bottom = 24.dp)
+                .fillMaxSize()
+                .background(Color.Black.copy(alpha = (if (colors.isLightSurface) 0.28f else 0.62f) * popoverAlpha))
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onClick = onDismiss
+                )
         ) {
-            // Header row
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Text(
-                    text = stringResource(R.string.account_sheet_title),
-                    style = MaterialTheme.typography.headlineMedium,
-                    color = colors.textPrimary,
-                    modifier = Modifier.weight(1f)
-                )
-                IconButton(
-                    onClick = onDismiss,
-                    modifier = Modifier.testTag("account_sheet_close_button")
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Close,
-                        contentDescription = stringResource(R.string.sheet_close_cd),
-                        tint = colors.textPrimary,
-                        modifier = Modifier.size(22.dp)
-                    )
-                }
-            }
+            val popoverShape = colors.popoverShape
 
-            Spacer(modifier = Modifier.height(14.dp))
-
-            // Primary Auth State Section (Offline vs Signed In)
-            if (signedInMode == null) {
-                OfflineAuthBlock(
-                    isBusy = accountState.isAuthBusy,
-                    onContinueWithGitHub = onContinueWithGitHub
-                )
-            } else {
-                SignedInProfileRow(
-                    signedIn = signedInMode,
-                    gitHubHandle = accountState.gitHubHandle,
-                    isBusy = accountState.isAuthBusy,
-                    onSignOutClick = {
-                        clearPatOnSignOut = false
-                        showSignOutDialog = true
+            Column(
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .statusBarsPadding()
+                    .navigationBarsPadding()
+                    .padding(top = 56.dp, end = 12.dp, start = 16.dp, bottom = 16.dp)
+                    .widthIn(max = 376.dp)
+                    .fillMaxWidth()
+                    .graphicsLayer {
+                        transformOrigin = TransformOrigin(0.92f, 0f)
+                        scaleX = popoverScale
+                        scaleY = popoverScale
+                        alpha = popoverAlpha
                     }
-                )
-            }
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = {}
+                    )
+                    .testTag("account_connections_sheet"),
+                horizontalAlignment = Alignment.End
+            ) {
+                // Top-right pointer caret aligned with the ProjectsTopBar profile avatar
+                Canvas(
+                    modifier = Modifier
+                        .padding(end = 16.dp)
+                        .size(width = 16.dp, height = 8.dp)
+                ) {
+                    val path = Path().apply {
+                        moveTo(size.width / 2f, 0f)
+                        lineTo(size.width, size.height)
+                        lineTo(0f, size.height)
+                        close()
+                    }
+                    drawPath(path = path, color = colors.surface)
+                    drawPath(path = path, color = colors.hairlineStrong, style = Stroke(width = 1.dp.toPx()))
+                }
 
-            // Inline error callout with smart one-tap Google collision recovery CTA
-            if (!accountState.authErrorMessage.isNullOrBlank()) {
-                Spacer(modifier = Modifier.height(12.dp))
+                // Popover surface card
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(colors.canvas)
-                        .border(1.dp, colors.error.copy(alpha = 0.65f), RoundedCornerShape(10.dp))
-                        .padding(12.dp)
-                        .testTag("account_auth_error_banner")
+                        .heightIn(max = 580.dp)
+                        .shadow(
+                            elevation = if (colors.isLightSurface) 14.dp else 24.dp,
+                            shape = popoverShape,
+                            ambientColor = colors.ink.copy(alpha = if (colors.isLightSurface) 0.12f else 0.16f),
+                            spotColor = Color.Black.copy(alpha = if (colors.isLightSurface) 0.22f else 0.85f)
+                        )
+                        .clip(popoverShape)
+                        .background(colors.surface)
+                        .border(1.dp, colors.hairlineStrong, popoverShape)
+                        .animateContentSize(animationSpec = codeveanQuickSpring())
+                        .verticalScroll(rememberScrollState())
+                        .padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    Row(verticalAlignment = Alignment.Top) {
-                        RedDotIndicator(
-                            size = 6.dp,
-                            modifier = Modifier.padding(top = 5.dp)
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text(
-                            text = accountState.authErrorMessage,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = colors.textPrimary
-                        )
+                    // Popover top bar: Eyebrow + Title + Close button
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(7.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            RedDotIndicator(size = 6.dp)
+                            Text(
+                                text = stringResource(R.string.account_sheet_title),
+                                style = MaterialTheme.typography.titleMedium.copy(
+                                    fontWeight = FontWeight.SemiBold
+                                ),
+                                color = colors.textPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        IconButton(
+                            onClick = onDismiss,
+                            modifier = Modifier
+                                .size(34.dp)
+                                .testTag("account_sheet_close_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Close,
+                                contentDescription = stringResource(R.string.sheet_close_cd),
+                                tint = colors.textSecondary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
                     }
-                    if (accountState.pendingCollisionEmail != null) {
-                        Spacer(modifier = Modifier.height(10.dp))
-                        PrimaryPillButton(
-                            text = stringResource(R.string.account_continue_google_to_link),
-                            onClick = onContinueWithGoogle,
-                            leadingIcon = Icons.Outlined.AccountCircle,
-                            enabled = !accountState.isAuthBusy,
-                            minHeight = 44.dp,
-                            modifier = Modifier.fillMaxWidth(),
-                            testTag = "account_collision_google_link_button"
+
+                    // Group 1: Identity Card (Signed-in profile or Offline local-first mode)
+                    ProfilePopoverGroupCard {
+                        if (signedInMode == null) {
+                            OfflineAuthBlock(
+                                isBusy = accountState.isAuthBusy,
+                                onContinueWithGitHub = onContinueWithGitHub,
+                                modifier = Modifier.padding(12.dp)
+                            )
+                        } else {
+                            SignedInProfileRow(
+                                signedIn = signedInMode,
+                                gitHubHandle = accountState.gitHubHandle,
+                                isBusy = accountState.isAuthBusy,
+                                onSignOutClick = {
+                                    clearPatOnSignOut = false
+                                    showSignOutDialog = true
+                                },
+                                modifier = Modifier.padding(12.dp)
+                            )
+                        }
+                    }
+
+                    // Inline auth error callout with one-tap Google collision recovery CTA
+                    if (!accountState.authErrorMessage.isNullOrBlank()) {
+                        val errorShape = colors.innerCardShape
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(errorShape)
+                                .background(colors.canvas)
+                                .border(1.dp, colors.error.copy(alpha = 0.65f), errorShape)
+                                .padding(12.dp)
+                                .testTag("account_auth_error_banner")
+                        ) {
+                            Row(verticalAlignment = Alignment.Top) {
+                                RedDotIndicator(
+                                    size = 6.dp,
+                                    modifier = Modifier.padding(top = 5.dp)
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text(
+                                    text = accountState.authErrorMessage,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = colors.textPrimary
+                                )
+                            }
+                            if (accountState.pendingCollisionEmail != null) {
+                                Spacer(modifier = Modifier.height(10.dp))
+                                PrimaryPillButton(
+                                    text = stringResource(R.string.account_continue_google_to_link),
+                                    onClick = onContinueWithGoogle,
+                                    leadingIcon = Icons.Outlined.AccountCircle,
+                                    enabled = !accountState.isAuthBusy,
+                                    minHeight = 42.dp,
+                                    modifier = Modifier.fillMaxWidth(),
+                                    testTag = "account_collision_google_link_button"
+                                )
+                            }
+                        }
+                    }
+
+                    // Group 2: Connected Accounts & Git Identity
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        CodeveanSectionLabel(
+                            text = stringResource(R.string.account_section_connections),
+                            modifier = Modifier.padding(horizontal = 4.dp)
                         )
+                        ProfilePopoverGroupCard {
+                            Box(modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
+                                GitHubConnectionPanel(
+                                    accountState = accountState,
+                                    signedInMode = signedInMode,
+                                    onContinueWithGitHub = onContinueWithGitHub,
+                                    onLinkGitHubAccount = onLinkGitHubAccount,
+                                    onOpenGitHubPatFallback = onOpenGitHubPatFallback
+                                )
+                            }
+
+                            HairlineDivider()
+
+                            val resolvedIdentitySummary = remember(defaultAuthorName, defaultAuthorEmail) {
+                                when {
+                                    defaultAuthorName.isNotBlank() && defaultAuthorEmail.isNotBlank() ->
+                                        "$defaultAuthorName <$defaultAuthorEmail>"
+                                    defaultAuthorName.isNotBlank() -> defaultAuthorName
+                                    defaultAuthorEmail.isNotBlank() -> defaultAuthorEmail
+                                    else -> ""
+                                }
+                            }
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .defaultMinSize(minHeight = 52.dp)
+                                    .clickable(
+                                        role = Role.Button,
+                                        onClick = {
+                                            draftAuthorName = defaultAuthorName
+                                            draftAuthorEmail = defaultAuthorEmail
+                                            showGitIdentityDialog = true
+                                        }
+                                    )
+                                    .padding(horizontal = 12.dp, vertical = 10.dp)
+                                    .testTag("account_git_identity_row"),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.Badge,
+                                    contentDescription = null,
+                                    tint = colors.textMuted,
+                                    modifier = Modifier.size(19.dp)
+                                )
+                                Spacer(modifier = Modifier.width(12.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = stringResource(R.string.account_git_identity_title),
+                                        style = MaterialTheme.typography.titleSmall,
+                                        color = colors.textPrimary
+                                    )
+                                    Spacer(modifier = Modifier.height(1.dp))
+                                    Text(
+                                        text = resolvedIdentitySummary.ifBlank {
+                                            stringResource(R.string.account_git_identity_placeholder)
+                                        },
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = colors.textMuted,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                                    contentDescription = null,
+                                    tint = colors.textMuted,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
+                    }
+
+                    // Group 3: AI & Workspace Preferences Shortcuts
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        CodeveanSectionLabel(
+                            text = stringResource(R.string.account_section_local_security),
+                            modifier = Modifier.padding(horizontal = 4.dp)
+                        )
+                        ProfilePopoverGroupCard {
+                            // Actionable BYOK API keys row
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .defaultMinSize(minHeight = 52.dp)
+                                    .clickable(
+                                        role = Role.Button,
+                                        onClick = onOpenByokKeys
+                                    )
+                                    .padding(horizontal = 12.dp, vertical = 10.dp)
+                                    .testTag("account_byok_keys_row"),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    imageVector = CodeveanIcons.CoreSparkle,
+                                    contentDescription = null,
+                                    tint = colors.redDot,
+                                    modifier = Modifier.size(19.dp)
+                                )
+                                Spacer(modifier = Modifier.width(12.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = stringResource(R.string.account_byok_title),
+                                        style = MaterialTheme.typography.titleSmall,
+                                        color = colors.textPrimary
+                                    )
+                                    Spacer(modifier = Modifier.height(1.dp))
+                                    Text(
+                                        text = accountState.byokProviderSummary,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = if (accountState.hasStoredApiKey) colors.textPrimary else colors.textMuted,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                                    contentDescription = null,
+                                    tint = colors.textMuted,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+
+                            HairlineDivider()
+
+                            // App settings row
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .defaultMinSize(minHeight = 52.dp)
+                                    .clickable(
+                                        role = Role.Button,
+                                        onClick = onOpenAppSettings
+                                    )
+                                    .padding(horizontal = 12.dp, vertical = 10.dp)
+                                    .testTag("account_app_settings_row"),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Tune,
+                                    contentDescription = null,
+                                    tint = colors.textMuted,
+                                    modifier = Modifier.size(19.dp)
+                                )
+                                Spacer(modifier = Modifier.width(12.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = stringResource(R.string.account_app_settings),
+                                        style = MaterialTheme.typography.titleSmall,
+                                        color = colors.textPrimary
+                                    )
+                                    Spacer(modifier = Modifier.height(1.dp))
+                                    Text(
+                                        text = "Theme, editor, cloud runner & updates",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = colors.textMuted,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                                    contentDescription = null,
+                                    tint = colors.textMuted,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
+                    }
+
+                    // Group 4: Separated Destructive Sign-out Row when signed in
+                    if (signedInMode != null) {
+                        ProfilePopoverGroupCard {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .defaultMinSize(minHeight = 48.dp)
+                                    .clickable(
+                                        enabled = !accountState.isAuthBusy,
+                                        role = Role.Button,
+                                        onClick = {
+                                            clearPatOnSignOut = false
+                                            showSignOutDialog = true
+                                        }
+                                    )
+                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Rounded.Logout,
+                                    contentDescription = null,
+                                    tint = colors.error,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(modifier = Modifier.width(12.dp))
+                                Text(
+                                    text = stringResource(R.string.account_sign_out),
+                                    style = MaterialTheme.typography.titleSmall.copy(
+                                        fontWeight = FontWeight.SemiBold
+                                    ),
+                                    color = colors.error,
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
+                        }
                     }
                 }
-            }
-
-            Spacer(modifier = Modifier.height(16.dp))
-            HairlineDivider()
-            Spacer(modifier = Modifier.height(16.dp))
-
-            // CONNECTIONS section
-            CodeveanSectionLabel(text = stringResource(R.string.account_section_connections))
-            Spacer(modifier = Modifier.height(12.dp))
-
-            // GitHub connection panel (status badge, scopes check, expired reconnect, PAT fallback)
-            GitHubConnectionPanel(
-                accountState = accountState,
-                signedInMode = signedInMode,
-                onContinueWithGitHub = onContinueWithGitHub,
-                onLinkGitHubAccount = onLinkGitHubAccount,
-                onOpenGitHubPatFallback = onOpenGitHubPatFallback
-            )
-
-            Spacer(modifier = Modifier.height(10.dp))
-            HairlineDivider()
-
-            // Git commit identity row (read-only summary + editable dialog for local/remote commits)
-            val resolvedIdentitySummary = remember(defaultAuthorName, defaultAuthorEmail) {
-                when {
-                    defaultAuthorName.isNotBlank() && defaultAuthorEmail.isNotBlank() ->
-                        "$defaultAuthorName <$defaultAuthorEmail>"
-                    defaultAuthorName.isNotBlank() -> defaultAuthorName
-                    defaultAuthorEmail.isNotBlank() -> defaultAuthorEmail
-                    else -> ""
-                }
-            }
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .defaultMinSize(minHeight = 56.dp)
-                    .clickable(
-                        role = Role.Button,
-                        onClick = { showGitIdentityDialog = true }
-                    )
-                    .padding(vertical = 12.dp)
-                    .testTag("account_git_identity_row"),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Icon(
-                    imageVector = Icons.Outlined.Badge,
-                    contentDescription = null,
-                    tint = colors.textMuted,
-                    modifier = Modifier.size(20.dp)
-                )
-                Spacer(modifier = Modifier.width(14.dp))
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = stringResource(R.string.account_git_identity_title),
-                        style = MaterialTheme.typography.titleMedium,
-                        color = colors.textPrimary
-                    )
-                    Spacer(modifier = Modifier.height(2.dp))
-                    Text(
-                        text = resolvedIdentitySummary.ifBlank {
-                            stringResource(R.string.account_git_identity_placeholder)
-                        },
-                        style = MaterialTheme.typography.bodySmall,
-                        color = colors.textMuted,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-                Spacer(modifier = Modifier.width(8.dp))
-                Icon(
-                    imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
-                    contentDescription = null,
-                    tint = colors.textMuted,
-                    modifier = Modifier.size(20.dp)
-                )
-            }
-
-            HairlineDivider()
-            Spacer(modifier = Modifier.height(16.dp))
-
-            // LOCAL SECURITY section
-            CodeveanSectionLabel(text = stringResource(R.string.account_section_local_security))
-            Spacer(modifier = Modifier.height(8.dp))
-
-            // Actionable BYOK API keys row
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .defaultMinSize(minHeight = 56.dp)
-                    .clickable(
-                        role = Role.Button,
-                        onClick = onOpenByokKeys
-                    )
-                    .padding(vertical = 12.dp)
-                    .testTag("account_byok_keys_row"),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Icon(
-                    imageVector = CodeveanIcons.CoreSparkle,
-                    contentDescription = null,
-                    tint = colors.redDot,
-                    modifier = Modifier.size(20.dp)
-                )
-                Spacer(modifier = Modifier.width(14.dp))
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = stringResource(R.string.account_byok_title),
-                        style = MaterialTheme.typography.titleMedium,
-                        color = colors.textPrimary
-                    )
-                    Spacer(modifier = Modifier.height(2.dp))
-                    Text(
-                        text = accountState.byokProviderSummary,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = if (accountState.hasStoredApiKey) colors.textPrimary else colors.textMuted,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-                Spacer(modifier = Modifier.width(8.dp))
-                Icon(
-                    imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
-                    contentDescription = null,
-                    tint = colors.textMuted,
-                    modifier = Modifier.size(20.dp)
-                )
-            }
-
-            Spacer(modifier = Modifier.height(4.dp))
-            HairlineDivider()
-
-            // App settings row
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .defaultMinSize(minHeight = 56.dp)
-                    .clickable(
-                        role = Role.Button,
-                        onClick = onOpenAppSettings
-                    )
-                    .padding(vertical = 12.dp)
-                    .testTag("account_app_settings_row"),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.Tune,
-                    contentDescription = null,
-                    tint = colors.textMuted,
-                    modifier = Modifier.size(20.dp)
-                )
-                Spacer(modifier = Modifier.width(14.dp))
-                Text(
-                    text = stringResource(R.string.account_app_settings),
-                    style = MaterialTheme.typography.titleMedium,
-                    color = colors.textPrimary,
-                    modifier = Modifier.weight(1f)
-                )
-                Spacer(modifier = Modifier.width(8.dp))
-                Icon(
-                    imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
-                    contentDescription = null,
-                    tint = colors.textMuted,
-                    modifier = Modifier.size(20.dp)
-                )
             }
         }
     }
@@ -543,6 +715,7 @@ fun AccountConnectionsSheet(
             containerColor = colors.surface,
             titleContentColor = colors.textPrimary,
             textContentColor = colors.textSecondary,
+            shape = colors.cardShape,
             modifier = Modifier.testTag("account_sign_out_dialog"),
             title = {
                 Text(
@@ -562,7 +735,7 @@ fun AccountConnectionsSheet(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .defaultMinSize(minHeight = 48.dp)
-                                .clip(RoundedCornerShape(8.dp))
+                                .clip(colors.innerCardShape)
                                 .clickable(role = Role.Checkbox) {
                                     clearPatOnSignOut = !clearPatOnSignOut
                                 }
@@ -625,6 +798,7 @@ fun AccountConnectionsSheet(
             containerColor = colors.surface,
             titleContentColor = colors.textPrimary,
             textContentColor = colors.textSecondary,
+            shape = colors.cardShape,
             modifier = Modifier.testTag("account_git_identity_dialog"),
             title = {
                 Text(
@@ -682,12 +856,56 @@ fun AccountConnectionsSheet(
 }
 
 @Composable
+private fun ProfilePopoverGroupCard(
+    modifier: Modifier = Modifier,
+    content: @Composable ColumnScope.() -> Unit
+) {
+    val colors = LocalCodeveanColors.current
+    val shape = colors.innerCardShape
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(shape)
+            .background(colors.canvas)
+            .border(1.dp, colors.hairline, shape),
+        content = content
+    )
+}
+
+@Composable
 private fun OfflineAuthBlock(
     isBusy: Boolean,
-    onContinueWithGitHub: () -> Unit
+    onContinueWithGitHub: () -> Unit,
+    modifier: Modifier = Modifier
 ) {
-    Column(modifier = Modifier.fillMaxWidth()) {
-        // Crisp white primary pill CTA: Continue with GitHub
+    val colors = LocalCodeveanColors.current
+    Column(
+        modifier = modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            ProfileMonogramAvatar(
+                label = "Local",
+                modifier = Modifier.size(36.dp)
+            )
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "Local-only workspace",
+                    style = MaterialTheme.typography.titleSmall,
+                    color = colors.textPrimary
+                )
+                Text(
+                    text = "Sign in to sync GitHub repos & cloud builds",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.textMuted,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
         PrimaryPillButton(
             text = if (isBusy) {
                 stringResource(R.string.account_connecting)
@@ -697,7 +915,7 @@ private fun OfflineAuthBlock(
             onClick = onContinueWithGitHub,
             leadingIcon = CodeveanIcons.GitHubMark,
             enabled = !isBusy,
-            minHeight = 46.dp,
+            minHeight = 44.dp,
             modifier = Modifier.fillMaxWidth(),
             testTag = "account_continue_github_button"
         )
@@ -709,7 +927,8 @@ private fun SignedInProfileRow(
     signedIn: AuthMode.SignedIn,
     gitHubHandle: String,
     isBusy: Boolean,
-    onSignOutClick: () -> Unit
+    onSignOutClick: () -> Unit,
+    modifier: Modifier = Modifier
 ) {
     val colors = LocalCodeveanColors.current
     val primaryTitle = when (signedIn.primaryProvider) {
@@ -730,9 +949,7 @@ private fun SignedInProfileRow(
     }
 
     Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(vertical = 6.dp)
+        modifier = modifier.fillMaxWidth()
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -792,11 +1009,12 @@ private fun SignedInProfileRow(
 @Composable
 private fun ProviderPill(label: String) {
     val colors = LocalCodeveanColors.current
+    val shape = colors.chipShape
     Box(
         modifier = Modifier
-            .clip(CircleShape)
+            .clip(shape)
             .background(colors.surfaceElevated)
-            .border(1.dp, colors.hairline, CircleShape)
+            .border(1.dp, colors.hairline, shape)
             .padding(horizontal = 10.dp, vertical = 3.dp)
     ) {
         Text(
@@ -836,26 +1054,30 @@ private fun GitHubConnectionPanel(
     }
 
     Column(modifier = Modifier.fillMaxWidth()) {
+        val isPrimaryGitHubSession = signedInMode?.primaryProvider == AuthProvider.GITHUB &&
+            accountState.isGitHubConnected && !isExpired
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(vertical = 6.dp),
+                .padding(vertical = 2.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            GitHubIdenticonAvatar(modifier = Modifier.size(36.dp))
-            Spacer(modifier = Modifier.width(12.dp))
+            if (!isPrimaryGitHubSession) {
+                GitHubIdenticonAvatar(modifier = Modifier.size(34.dp))
+                Spacer(modifier = Modifier.width(12.dp))
+            }
             Column(modifier = Modifier.weight(1f)) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Text(
-                        text = if (accountState.isGitHubConnected) {
-                            accountState.gitHubHandle
-                        } else {
-                            "GitHub"
+                        text = when {
+                            isPrimaryGitHubSession -> stringResource(R.string.account_github_access_title)
+                            accountState.isGitHubConnected -> accountState.gitHubHandle
+                            else -> "GitHub"
                         },
-                        style = MaterialTheme.typography.titleMedium,
+                        style = MaterialTheme.typography.titleSmall,
                         color = colors.textPrimary,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
@@ -874,7 +1096,7 @@ private fun GitHubConnectionPanel(
                     else -> null
                 }
                 if (statusSubtitle != null) {
-                    Spacer(modifier = Modifier.height(3.dp))
+                    Spacer(modifier = Modifier.height(2.dp))
                     Text(
                         text = statusSubtitle,
                         style = MaterialTheme.typography.bodySmall,
@@ -903,7 +1125,7 @@ private fun GitHubConnectionPanel(
                 style = MaterialTheme.typography.labelSmall,
                 color = colors.textMuted,
                 modifier = Modifier
-                    .padding(start = 48.dp, bottom = 4.dp)
+                    .padding(start = if (isPrimaryGitHubSession) 0.dp else 46.dp, bottom = 2.dp)
                     .testTag("account_github_missing_scopes_hint")
             )
         }
@@ -925,12 +1147,11 @@ private fun GitHubConnectionPanel(
                 },
                 leadingIcon = CodeveanIcons.GitHubMark,
                 enabled = !accountState.isAuthBusy,
-                minHeight = 44.dp,
+                minHeight = 42.dp,
                 modifier = Modifier.fillMaxWidth(),
                 testTag = "account_github_reconnect_button"
             )
         } else if (signedInMode?.primaryProvider == AuthProvider.GOOGLE && !accountState.isGitHubConnected) {
-            // Signed in with Google (not yet linked to GitHub): prominent Link GitHub CTA + subtle PAT fallback
             Spacer(modifier = Modifier.height(10.dp))
             PrimaryPillButton(
                 text = if (accountState.isAuthBusy) {
@@ -941,15 +1162,15 @@ private fun GitHubConnectionPanel(
                 onClick = onLinkGitHubAccount,
                 leadingIcon = CodeveanIcons.GitHubMark,
                 enabled = !accountState.isAuthBusy,
-                minHeight = 44.dp,
+                minHeight = 42.dp,
                 modifier = Modifier.fillMaxWidth(),
                 testTag = "account_link_github_button"
             )
-            Spacer(modifier = Modifier.height(6.dp))
+            Spacer(modifier = Modifier.height(4.dp))
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .defaultMinSize(minHeight = 48.dp)
+                    .defaultMinSize(minHeight = 42.dp)
                     .clickable(role = Role.Button, onClick = onOpenGitHubPatFallback)
                     .testTag("account_paste_pat_fallback"),
                 contentAlignment = Alignment.Center
@@ -963,14 +1184,13 @@ private fun GitHubConnectionPanel(
                 )
             }
             FineGrainedPatChecklist(
-                modifier = Modifier.padding(top = 2.dp, bottom = 4.dp)
+                modifier = Modifier.padding(top = 2.dp, bottom = 2.dp)
             )
         } else if (signedInMode == null && !accountState.isGitHubConnected) {
-            // Offline mode subtle PAT fallback link
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .defaultMinSize(minHeight = 48.dp)
+                    .defaultMinSize(minHeight = 40.dp)
                     .clickable(role = Role.Button, onClick = onOpenGitHubPatFallback)
                     .testTag("account_paste_pat_fallback"),
                 contentAlignment = Alignment.CenterStart
@@ -984,7 +1204,7 @@ private fun GitHubConnectionPanel(
                 )
             }
             FineGrainedPatChecklist(
-                modifier = Modifier.padding(top = 2.dp, bottom = 4.dp)
+                modifier = Modifier.padding(top = 2.dp, bottom = 2.dp)
             )
         }
     }
@@ -995,12 +1215,13 @@ private fun FineGrainedPatChecklist(
     modifier: Modifier = Modifier
 ) {
     val colors = LocalCodeveanColors.current
+    val shape = colors.innerCardShape
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(10.dp))
-            .background(colors.canvas.copy(alpha = 0.65f))
-            .border(1.dp, colors.hairline, RoundedCornerShape(10.dp))
+            .clip(shape)
+            .background(colors.surface.copy(alpha = 0.65f))
+            .border(1.dp, colors.hairline, shape)
             .padding(horizontal = 10.dp, vertical = 8.dp)
             .testTag("account_pat_permissions_checklist"),
         verticalArrangement = Arrangement.spacedBy(2.dp)
@@ -1051,11 +1272,12 @@ private fun GitHubHealthBadge(
         GitHubConnectionHealth.DISCONNECTED -> return
     }
 
+    val shape = colors.chipShape
     Row(
         modifier = Modifier
-            .clip(CircleShape)
+            .clip(shape)
             .background(accentColor.copy(alpha = 0.14f))
-            .border(1.dp, accentColor.copy(alpha = 0.45f), CircleShape)
+            .border(1.dp, accentColor.copy(alpha = 0.45f), shape)
             .padding(horizontal = 8.dp, vertical = 2.dp)
             .testTag(tag),
         verticalAlignment = Alignment.CenterVertically
@@ -1087,11 +1309,12 @@ internal fun ProfileMonogramAvatar(
 ) {
     val colors = LocalCodeveanColors.current
     val initial = label.trim().firstOrNull()?.uppercaseChar()?.toString() ?: "C"
+    val avatarShape = if (colors.isPaperTheme) RoundedCornerShape(4.dp) else CircleShape
     Box(
         modifier = modifier
-            .clip(CircleShape)
+            .clip(avatarShape)
             .background(colors.surfaceElevated)
-            .border(1.dp, colors.hairline, CircleShape),
+            .border(1.dp, colors.hairline, avatarShape),
         contentAlignment = Alignment.Center
     ) {
         Text(
@@ -1130,18 +1353,19 @@ private fun SheetCompactOutlinedButton(
     testTag: String
 ) {
     val colors = LocalCodeveanColors.current
+    val shape = colors.pillShape
     OutlinedButton(
         onClick = onClick,
         enabled = enabled,
-        shape = CircleShape,
-        border = BorderStroke(1.dp, colors.surfaceElevated),
+        shape = shape,
+        border = BorderStroke(1.dp, colors.hairlineStrong),
         colors = ButtonDefaults.outlinedButtonColors(
             containerColor = colors.surfaceSubtle,
             contentColor = colors.textPrimary
         ),
-        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
+        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
         modifier = Modifier
-            .defaultMinSize(minHeight = 48.dp)
+            .defaultMinSize(minHeight = 40.dp)
             .testTag(testTag)
     ) {
         Text(
@@ -1163,6 +1387,7 @@ private fun GitHubIdenticonAvatar(
     modifier: Modifier = Modifier
 ) {
     val colors = LocalCodeveanColors.current
+    val shape = if (colors.isPaperTheme) RoundedCornerShape(4.dp) else RoundedCornerShape(8.dp)
     val grid = listOf(
         listOf(1, 0, 1, 0, 1),
         listOf(0, 1, 1, 1, 0),
@@ -1172,12 +1397,12 @@ private fun GitHubIdenticonAvatar(
     )
     Box(
         modifier = modifier
-            .clip(RoundedCornerShape(8.dp))
+            .clip(shape)
             .background(colors.surfaceMuted),
         contentAlignment = Alignment.Center
     ) {
         Canvas(
-            modifier = Modifier.size(28.dp)
+            modifier = Modifier.size(26.dp)
         ) {
             val cells = 5
             val gap = size.width * 0.06f

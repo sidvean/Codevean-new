@@ -44,7 +44,8 @@ data class CoreModelOption(
 
 enum class ThreadGroup {
     TODAY,
-    PAST_7_DAYS
+    PAST_7_DAYS,
+    OLDER
 }
 
 enum class CoreMessageRole {
@@ -312,12 +313,9 @@ data class CoreUiState(
         }
 
     val modelPillLabel: String
-        get() {
-            val modeShort = when (permissionMode) {
-                CorePermissionMode.DEFAULT -> "Default"
-                CorePermissionMode.AUTO_EDIT -> "Auto-Edit"
-                CorePermissionMode.PLAN_READ_ONLY -> "Read-Only"
-            }
-            return "${selectedModel.displayName} • $modeShort"
+        get() = when (permissionMode) {
+            CorePermissionMode.DEFAULT -> selectedModel.displayName
+            CorePermissionMode.AUTO_EDIT -> "${selectedModel.displayName} · Auto-Edit"
+            CorePermissionMode.PLAN_READ_ONLY -> "${selectedModel.displayName} · Read-Only"
         }
 }

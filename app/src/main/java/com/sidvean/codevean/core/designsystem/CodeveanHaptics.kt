@@ -1,5 +1,8 @@
 package com.sidvean.codevean.core.designsystem
 
+import android.os.Build
+import android.view.HapticFeedbackConstants
+import android.view.View
 import androidx.compose.animation.core.FiniteAnimationSpec
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
@@ -9,44 +12,74 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.hapticfeedback.HapticFeedback
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.IntSize
 
 /**
- * Lightweight tactile feedback helper backed by Compose's [LocalHapticFeedback].
- * Provides crisp, subtle ticks on navigation tab switches, Core Write/Execute gate
- * approvals/rejections, and Run/Build completion without requiring extra permissions.
+ * Differentiated tactile feedback helper backed by Android [View.performHapticFeedback]
+ * (with Compose [HapticFeedback] fallback), providing distinct tactile signatures for
+ * navigation ticks, confirmations, rejections, and build outcomes.
  */
 @Immutable
 class CodeveanHaptics(
-    private val haptic: HapticFeedback
+    private val haptic: HapticFeedback,
+    private val view: View? = null
 ) {
-    /** Subtle tick on 4-tab navigation switching. */
+    /** Crisp subtle clock tick on navigation tab switching and lightweight toggles. */
     fun navTick() {
-        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+        val performed = view?.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK) == true
+        if (!performed) {
+            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+        }
     }
 
-    /** Decisive confirmation tick when approving a Core Write or Execute gate. */
+    /** Decisive confirmation pulse when approving a Core Write or Execute gate. */
     fun gateApproved() {
-        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+        val constant = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            HapticFeedbackConstants.CONFIRM
+        } else {
+            HapticFeedbackConstants.VIRTUAL_KEY
+        }
+        val performed = view?.performHapticFeedback(constant) == true
+        if (!performed) {
+            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+        }
     }
 
-    /** Light tick when rejecting or denying a Core gate. */
+    /** Distinct rejection buzz when denying a Core gate or cancelling a destructive action. */
     fun gateRejected() {
-        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+        val constant = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            HapticFeedbackConstants.REJECT
+        } else {
+            HapticFeedbackConstants.LONG_PRESS
+        }
+        val performed = view?.performHapticFeedback(constant) == true
+        if (!performed) {
+            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+        }
     }
 
-    /** Completion feedback when a workspace Run/Build transitions out of RUNNING. */
+    /** Completion feedback differentiating passed vs failed workspace Run/Build outcomes. */
     fun buildCompleted(passed: Boolean) {
-        haptic.performHapticFeedback(
-            if (passed) HapticFeedbackType.LongPress else HapticFeedbackType.TextHandleMove
-        )
+        val constant = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            if (passed) HapticFeedbackConstants.CONFIRM else HapticFeedbackConstants.REJECT
+        } else {
+            if (passed) HapticFeedbackConstants.VIRTUAL_KEY else HapticFeedbackConstants.LONG_PRESS
+        }
+        val performed = view?.performHapticFeedback(constant) == true
+        if (!performed) {
+            haptic.performHapticFeedback(
+                if (passed) HapticFeedbackType.LongPress else HapticFeedbackType.TextHandleMove
+            )
+        }
     }
 }
 
 @Composable
 fun rememberCodeveanHaptics(): CodeveanHaptics {
     val feedback = LocalHapticFeedback.current
-    return remember(feedback) { CodeveanHaptics(feedback) }
+    val view = LocalView.current
+    return remember(feedback, view) { CodeveanHaptics(feedback, view) }
 }
 
 /**

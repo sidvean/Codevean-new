@@ -368,6 +368,24 @@ class AuthRepositoryTest {
             )
         )
 
+        // Missing or blank expected collision email -> rejected (never auto-link arbitrary Google account)
+        assertFalse(
+            AuthRepository.canAutoLinkPendingGitHub(
+                expectedEmail = null,
+                capturedAtMs = capturedAt,
+                signedInEmail = "alice@codevean.dev",
+                nowMs = capturedAt + 10_000L
+            )
+        )
+        assertFalse(
+            AuthRepository.canAutoLinkPendingGitHub(
+                expectedEmail = "   ",
+                capturedAtMs = capturedAt,
+                signedInEmail = "alice@codevean.dev",
+                nowMs = capturedAt + 10_000L
+            )
+        )
+
         // Expired (> 5 minutes) -> rejected even when email matches
         assertFalse(
             AuthRepository.canAutoLinkPendingGitHub(

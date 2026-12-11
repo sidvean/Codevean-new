@@ -2,6 +2,7 @@ package com.sidvean.codevean.core.data.workspace
 
 import android.content.Context
 import com.sidvean.codevean.feature.projects.LanguageTemplate
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.BufferedInputStream
@@ -358,7 +359,28 @@ class WorkspaceFileManager(context: Context) {
         val projectDir = resolveConfinedProjectDir(projectPath)
         val source = resolveConfinedEntry(projectPath, relativePath)
         require(source.exists()) { "Entry not found: $relativePath" }
-        val destination = File(source.parentFile, cleanName).canonicalFile
+        if (source.name == cleanName) {
+            return@withContext source.relativeTo(projectDir).invariantSeparatorsPath
+        }
+        val parentDir = source.parentFile?.canonicalFile
+            ?: error("Missing parent directory for '${source.name}'.")
+        if (parentDir != projectDir) {
+            ensureConfined(projectDir, parentDir)
+        }
+        val isCaseOnlyRename = source.name.equals(cleanName, ignoreCase = true)
+        if (isCaseOnlyRename) {
+            val tempTarget = File(parentDir, ".codevean_rename_${System.nanoTime()}_${source.name}")
+            val finalDestination = File(parentDir, cleanName)
+            if (!source.renameTo(tempTarget)) {
+                error("Could not stage case rename for '${source.name}'.")
+            }
+            if (!tempTarget.renameTo(finalDestination)) {
+                tempTarget.renameTo(source)
+                error("Could not rename '${source.name}' to '$cleanName'.")
+            }
+            return@withContext finalDestination.relativeTo(projectDir).invariantSeparatorsPath
+        }
+        val destination = File(parentDir, cleanName).canonicalFile
         ensureConfined(projectDir, destination)
         require(!destination.exists()) { "An entry named '$cleanName' already exists." }
         if (!source.renameTo(destination)) {
@@ -789,6 +811,7 @@ class WorkspaceFileManager(context: Context) {
                     out.toByteArray()
                 }
             } catch (err: Throwable) {
+                if (err is CancellationException) throw err
                 return EditorFileLoadResult.Error(err.message ?: "Unable to read $relativePath")
             }
 

@@ -88,7 +88,7 @@ object CodeFormatter {
             EditorLanguage.HTML -> formatHtmlLanguage(normalized, safeTabWidth)
             EditorLanguage.PYTHON,
             EditorLanguage.MARKDOWN,
-            EditorLanguage.PLAIN -> formatIndentPreservingLanguage(normalized, safeTabWidth)
+            EditorLanguage.PLAIN -> formatIndentPreservingLanguage(normalized, safeTabWidth, language)
         }
     }
 
@@ -102,15 +102,18 @@ object CodeFormatter {
         var consecutiveBlanks = 0
 
         for (rawLine in lines) {
-            val trimmedRight = rawLine.trimEnd()
-
             val activeLiteralDelim = inMultilineLiteralDelim
             if (activeLiteralDelim != null) {
-                out.add(trimmedRight)
-                val closeIdx = findClosingMultilineDelim(trimmedRight, activeLiteralDelim, startIndex = 0)
-                if (closeIdx >= 0) {
+                val closeIdx = findClosingMultilineDelim(rawLine, activeLiteralDelim, startIndex = 0)
+                if (closeIdx < 0) {
+                    // Preserve exact interior lines (including trailing whitespace) inside raw/template strings
+                    out.add(rawLine)
+                } else {
+                    val closeEnd = closeIdx + activeLiteralDelim.length
+                    val literalPrefix = rawLine.substring(0, closeEnd)
+                    val remainder = rawLine.substring(closeEnd).trimEnd()
+                    out.add(literalPrefix + remainder)
                     inMultilineLiteralDelim = null
-                    val remainder = trimmedRight.substring(closeIdx + activeLiteralDelim.length)
                     val scan = scanLineForBracesAndMultilineState(remainder)
                     indentLevel = (indentLevel + scan.netBraceDelta).coerceAtLeast(0)
                     inBlockComment = scan.endsInBlockComment
@@ -119,14 +122,15 @@ object CodeFormatter {
                 continue
             }
 
-            val trimmed = trimmedRight.trim()
-            if (trimmed.isEmpty()) {
+            val trimmedLeft = rawLine.trimStart()
+            if (trimmedLeft.isBlank()) {
                 consecutiveBlanks++
                 if (consecutiveBlanks <= 1) out.add("")
                 continue
             }
             consecutiveBlanks = 0
 
+            val trimmed = trimmedLeft.trimEnd()
             if (inBlockComment) {
                 out.add(indentUnit.repeat(indentLevel) + " " + trimmed)
                 val closeCommentIdx = trimmed.indexOf("*/")
@@ -141,17 +145,19 @@ object CodeFormatter {
                 continue
             }
 
+            val scan = scanLineForBracesAndMultilineState(trimmedLeft)
             val leadingCloses = countLeadingClosers(trimmed)
             val effectiveIndent = (indentLevel - leadingCloses).coerceAtLeast(0)
-            out.add(indentUnit.repeat(effectiveIndent) + trimmed)
+            // Keep trailing whitespace when the line opens a raw/multiline literal that continues onto the next line
+            val formattedBody = if (scan.endsInMultilineDelim != null) trimmedLeft else trimmed
+            out.add(indentUnit.repeat(effectiveIndent) + formattedBody)
 
-            val scan = scanLineForBracesAndMultilineState(trimmed)
             indentLevel = (indentLevel + scan.netBraceDelta).coerceAtLeast(0)
             inBlockComment = scan.endsInBlockComment
             inMultilineLiteralDelim = scan.endsInMultilineDelim
         }
 
-        return out.joinToString("\n").trimEnd() + "\n"
+        return out.dropLastWhile { it.isEmpty() }.joinToString("\n") + "\n"
     }
 
     private fun formatHtmlLanguage(content: String, tabWidth: Int): String {
@@ -186,12 +192,50 @@ object CodeFormatter {
         return out.joinToString("\n").trimEnd() + "\n"
     }
 
-    private fun formatIndentPreservingLanguage(content: String, tabWidth: Int): String {
+    private fun formatIndentPreservingLanguage(
+        content: String,
+        tabWidth: Int,
+        language: EditorLanguage
+    ): String {
         val tabSpaces = " ".repeat(tabWidth)
         val lines = content.split('\n')
         val out = ArrayList<String>(lines.size)
         var consecutiveBlanks = 0
+        var pyMultilineDelim: String? = null
+
         for (rawLine in lines) {
+            if (language == EditorLanguage.PYTHON) {
+                val activeDelim = pyMultilineDelim
+                if (activeDelim != null) {
+                    consecutiveBlanks = 0
+                    val closeIdx = findClosingPythonMultilineDelim(rawLine, activeDelim, startIndex = 0)
+                    if (closeIdx < 0) {
+                        out.add(rawLine)
+                    } else {
+                        val closeEnd = closeIdx + activeDelim.length
+                        val literalPrefix = rawLine.substring(0, closeEnd)
+                        val remainder = rawLine.substring(closeEnd)
+                        pyMultilineDelim = scanPythonLineForMultilineState(remainder)
+                        val formattedRemainder = if (pyMultilineDelim != null) {
+                            remainder
+                        } else {
+                            remainder.replace("\t", tabSpaces).trimEnd()
+                        }
+                        out.add(literalPrefix + formattedRemainder)
+                    }
+                    continue
+                }
+
+                val endsInDelim = scanPythonLineForMultilineState(rawLine)
+                if (endsInDelim != null) {
+                    consecutiveBlanks = 0
+                    val leadingTabsExpanded = expandLeadingTabsOnly(rawLine, tabSpaces)
+                    out.add(leadingTabsExpanded)
+                    pyMultilineDelim = endsInDelim
+                    continue
+                }
+            }
+
             val expanded = rawLine.replace("\t", tabSpaces).trimEnd()
             if (expanded.isEmpty()) {
                 consecutiveBlanks++
@@ -201,7 +245,84 @@ object CodeFormatter {
                 out.add(expanded)
             }
         }
-        return out.joinToString("\n").trimEnd() + "\n"
+        return out.dropLastWhile { it.isEmpty() }.joinToString("\n") + "\n"
+    }
+
+    private fun expandLeadingTabsOnly(line: String, tabSpaces: String): String {
+        var i = 0
+        val sb = StringBuilder(line.length)
+        while (i < line.length && (line[i] == ' ' || line[i] == '\t')) {
+            if (line[i] == '\t') sb.append(tabSpaces) else sb.append(' ')
+            i++
+        }
+        sb.append(line, i, line.length)
+        return sb.toString()
+    }
+
+    private fun findClosingPythonMultilineDelim(line: String, delim: String, startIndex: Int): Int {
+        var i = startIndex
+        while (i <= line.length - delim.length) {
+            if (line[i] == '\\') {
+                i += 2
+                continue
+            }
+            if (line.startsWith(delim, i)) {
+                return i
+            }
+            i++
+        }
+        return -1
+    }
+
+    private fun scanPythonLineForMultilineState(line: String): String? {
+        var inDouble = false
+        var inSingle = false
+        var escaped = false
+        var i = 0
+        while (i < line.length) {
+            val ch = line[i]
+            if (escaped) {
+                escaped = false
+                i++
+                continue
+            }
+            if (ch == '\\' && (inDouble || inSingle)) {
+                escaped = true
+                i++
+                continue
+            }
+            if (inDouble) {
+                if (ch == '"') inDouble = false
+                i++
+                continue
+            }
+            if (inSingle) {
+                if (ch == '\'') inSingle = false
+                i++
+                continue
+            }
+            if (ch == '#') break
+            if (line.startsWith("\"\"\"", i)) {
+                val close = findClosingPythonMultilineDelim(line, "\"\"\"", i + 3)
+                if (close >= 0) {
+                    i = close + 3
+                    continue
+                }
+                return "\"\"\""
+            }
+            if (line.startsWith("'''", i)) {
+                val close = findClosingPythonMultilineDelim(line, "'''", i + 3)
+                if (close >= 0) {
+                    i = close + 3
+                    continue
+                }
+                return "'''"
+            }
+            if (ch == '"') inDouble = true
+            else if (ch == '\'') inSingle = true
+            i++
+        }
+        return null
     }
 
     private fun countLeadingClosers(trimmed: String): Int {
@@ -230,6 +351,11 @@ object CodeFormatter {
                 continue
             }
             if (line.startsWith(delim, i)) {
+                if (delim == "\"\"\"") {
+                    while (i + 3 < line.length && line[i + 3] == '"') {
+                        i++
+                    }
+                }
                 return i
             }
             i++

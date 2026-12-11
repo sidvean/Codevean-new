@@ -1,11 +1,15 @@
 package com.sidvean.codevean.core.navigation
 
 import android.Manifest
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
 import android.os.Build
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.annotation.StringRes
+import androidx.browser.customtabs.CustomTabsIntent
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.Spring
@@ -65,6 +69,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -99,6 +104,9 @@ import com.sidvean.codevean.core.data.runtime.UpdateUiState
 import com.sidvean.codevean.core.designsystem.CodeveanIcons
 import com.sidvean.codevean.core.designsystem.LocalCodeveanColors
 import com.sidvean.codevean.core.designsystem.LocalFloatingDockBottomPadding
+import com.sidvean.codevean.core.designsystem.dockPillShape
+import com.sidvean.codevean.core.designsystem.dockShape
+import com.sidvean.codevean.core.designsystem.innerCardShape
 import com.sidvean.codevean.core.designsystem.rememberCodeveanHaptics
 import com.sidvean.codevean.core.di.AppContainer
 import com.sidvean.codevean.core.notifications.CodeveanMessagingService
@@ -118,7 +126,6 @@ import com.sidvean.codevean.feature.tools.KeyboardAccessorySettingsScreen
 import com.sidvean.codevean.feature.tools.RepoLinkPickerSheet
 import com.sidvean.codevean.feature.tools.ToolsUiState
 import com.sidvean.codevean.feature.tools.ToolsViewModel
-import com.sidvean.codevean.feature.tools.launchChromeCustomTabOrFallback
 import com.sidvean.codevean.feature.weave.WeaveScreen
 import com.sidvean.codevean.feature.weave.WeaveViewModel
 import kotlinx.coroutines.launch
@@ -246,10 +253,12 @@ fun CodeveanAppShell(
     }
 
     var isImmersiveDockHidden by remember { mutableStateOf(false) }
+    var isCoreDrawerOpen by remember { mutableStateOf(false) }
 
     LaunchedEffect(isWorkspaceRoute, activeTab) {
-        if (!isWorkspaceRoute || activeTab == WorkspaceTab.GITHUB) {
-            isImmersiveDockHidden = false
+        isImmersiveDockHidden = false
+        if (!isWorkspaceRoute || activeTab != WorkspaceTab.CORE) {
+            isCoreDrawerOpen = false
         }
         if (isWorkspaceRoute && activeTab == WorkspaceTab.GITHUB) {
             toolsViewModel.refreshGitHubTokenState()
@@ -276,24 +285,74 @@ fun CodeveanAppShell(
         }
     }
 
-    val navigateToWorkspaceTab: (WorkspaceTab) -> Unit = remember(navController, pagerState, coroutineScope) {
+    var pendingWorkspaceTab by remember { mutableStateOf<WorkspaceTab?>(null) }
+    var pendingWorkspaceTabAnimate by remember { mutableStateOf(false) }
+
+    LaunchedEffect(isWorkspaceRoute, pendingWorkspaceTab) {
+        val targetTab = pendingWorkspaceTab ?: return@LaunchedEffect
+        if (!isWorkspaceRoute) return@LaunchedEffect
+        val animate = pendingWorkspaceTabAnimate
+        pendingWorkspaceTab = null
+        pendingWorkspaceTabAnimate = false
+        if (animate) {
+            pagerState.animateScrollToPage(
+                page = targetTab.ordinal,
+                animationSpec = spring(
+                    dampingRatio = 0.86f,
+                    stiffness = Spring.StiffnessMediumLow
+                )
+            )
+        } else {
+            pagerState.scrollToPage(targetTab.ordinal)
+        }
+    }
+
+    val availableWorkspaces = (projectsUiState.loadState as? com.sidvean.codevean.feature.projects.ProjectsLoadState.Content)
+        ?.workspaces
+        .orEmpty()
+
+    val navigateToWorkspaceTab: (WorkspaceTab) -> Unit = remember(
+        navController,
+        pagerState,
+        coroutineScope,
+        coreUiState.activeWorkspaceId,
+        availableWorkspaces
+    ) {
         { tab ->
             isImmersiveDockHidden = false
-            coroutineScope.launch {
-                val activeRoute = navController.currentBackStackEntry?.destination?.route
-                if (activeRoute != ROUTE_WORKSPACE) {
+            val activeRoute = navController.currentBackStackEntry?.destination?.route
+            if (activeRoute == ROUTE_WORKSPACE) {
+                coroutineScope.launch {
+                    pagerState.animateScrollToPage(
+                        page = tab.ordinal,
+                        animationSpec = spring(
+                            dampingRatio = 0.86f,
+                            stiffness = Spring.StiffnessMediumLow
+                        )
+                    )
+                }
+            } else {
+                val hasWorkspace = !coreUiState.activeWorkspaceId.isNullOrBlank() ||
+                    availableWorkspaces.isNotEmpty()
+                if (!hasWorkspace) {
+                    if (tab == WorkspaceTab.GITHUB) {
+                        navController.navigate(ROUTE_TOOLS_GITHUB) { launchSingleTop = true }
+                    } else {
+                        coroutineScope.launch {
+                            snackbarHostState.showSnackbar("Create or open a workspace first.")
+                        }
+                    }
+                } else {
+                    if (coreUiState.activeWorkspaceId.isNullOrBlank()) {
+                        availableWorkspaces.firstOrNull()?.id?.let { projectsViewModel.openWorkspace(it) }
+                    }
+                    pendingWorkspaceTab = tab
+                    pendingWorkspaceTabAnimate = true
                     val popped = navController.popBackStack(ROUTE_WORKSPACE, inclusive = false)
                     if (!popped) {
                         navController.navigate(ROUTE_WORKSPACE) { launchSingleTop = true }
                     }
                 }
-                pagerState.animateScrollToPage(
-                    page = tab.ordinal,
-                    animationSpec = spring(
-                        dampingRatio = 0.86f,
-                        stiffness = Spring.StiffnessMediumLow
-                    )
-                )
             }
         }
     }
@@ -308,10 +367,13 @@ fun CodeveanAppShell(
             projectsViewModel.openWorkspace(projectId)
             isImmersiveDockHidden = false
             if (navController.currentBackStackEntry?.destination?.route != ROUTE_WORKSPACE) {
+                pendingWorkspaceTab = initialTab
+                pendingWorkspaceTabAnimate = false
                 navController.navigate(ROUTE_WORKSPACE) { launchSingleTop = true }
-            }
-            coroutineScope.launch {
-                pagerState.scrollToPage(initialTab.ordinal)
+            } else {
+                coroutineScope.launch {
+                    pagerState.scrollToPage(initialTab.ordinal)
+                }
             }
         }
     }
@@ -332,39 +394,66 @@ fun CodeveanAppShell(
         projectsViewModel.consumePendingOpenWorkspace()
         isImmersiveDockHidden = false
         if (navController.currentBackStackEntry?.destination?.route != ROUTE_WORKSPACE) {
+            pendingWorkspaceTab = WorkspaceTab.CODE
+            pendingWorkspaceTabAnimate = false
             navController.navigate(ROUTE_WORKSPACE) { launchSingleTop = true }
+        } else {
+            pagerState.scrollToPage(WorkspaceTab.CODE.ordinal)
         }
-        pagerState.scrollToPage(WorkspaceTab.CODE.ordinal)
     }
 
-    // Notification deep links -> ensure ROUTE_WORKSPACE is on stack, jump to WorkspaceTab.GITHUB
+    // Notification deep links -> focus target background job; guard empty workspace state
     LaunchedEffect(pendingBackgroundJobId) {
-        if (pendingBackgroundJobId.isNullOrBlank()) return@LaunchedEffect
+        val targetJobId = pendingBackgroundJobId?.trim().takeIf { !it.isNullOrEmpty() } ?: return@LaunchedEffect
         isImmersiveDockHidden = false
-        val activeRoute = navController.currentBackStackEntry?.destination?.route
-        if (activeRoute != ROUTE_WORKSPACE) {
-            val popped = navController.popBackStack(ROUTE_WORKSPACE, inclusive = false)
-            if (!popped) {
-                navController.navigate(ROUTE_WORKSPACE) { launchSingleTop = true }
+        toolsViewModel.focusBackgroundJob(targetJobId)
+        val hasActiveWorkspace = !coreUiState.activeWorkspaceId.isNullOrBlank()
+        val fallbackProjectId = availableWorkspaces.firstOrNull()?.id
+        if (hasActiveWorkspace || fallbackProjectId != null) {
+            if (!hasActiveWorkspace && fallbackProjectId != null) {
+                projectsViewModel.openWorkspace(fallbackProjectId)
             }
+            val activeRoute = navController.currentBackStackEntry?.destination?.route
+            if (activeRoute != ROUTE_WORKSPACE) {
+                pendingWorkspaceTab = WorkspaceTab.GITHUB
+                pendingWorkspaceTabAnimate = false
+                val popped = navController.popBackStack(ROUTE_WORKSPACE, inclusive = false)
+                if (!popped) {
+                    navController.navigate(ROUTE_WORKSPACE) { launchSingleTop = true }
+                }
+            } else {
+                pagerState.scrollToPage(WorkspaceTab.GITHUB.ordinal)
+            }
+        } else {
+            navController.navigate(ROUTE_TOOLS_GITHUB) { launchSingleTop = true }
         }
-        pagerState.scrollToPage(WorkspaceTab.GITHUB.ordinal)
-        toolsViewModel.refreshBackgroundJobs()
         onConsumePendingBackgroundJobId()
     }
 
     LaunchedEffect(pendingWorkflowRunId) {
         val targetRunId = pendingWorkflowRunId ?: return@LaunchedEffect
         isImmersiveDockHidden = false
-        val activeRoute = navController.currentBackStackEntry?.destination?.route
-        if (activeRoute != ROUTE_WORKSPACE) {
-            val popped = navController.popBackStack(ROUTE_WORKSPACE, inclusive = false)
-            if (!popped) {
-                navController.navigate(ROUTE_WORKSPACE) { launchSingleTop = true }
-            }
-        }
-        pagerState.scrollToPage(WorkspaceTab.GITHUB.ordinal)
         toolsViewModel.watchWorkflowRun(targetRunId)
+        val hasActiveWorkspace = !coreUiState.activeWorkspaceId.isNullOrBlank()
+        val fallbackProjectId = availableWorkspaces.firstOrNull()?.id
+        if (hasActiveWorkspace || fallbackProjectId != null) {
+            if (!hasActiveWorkspace && fallbackProjectId != null) {
+                projectsViewModel.openWorkspace(fallbackProjectId)
+            }
+            val activeRoute = navController.currentBackStackEntry?.destination?.route
+            if (activeRoute != ROUTE_WORKSPACE) {
+                pendingWorkspaceTab = WorkspaceTab.GITHUB
+                pendingWorkspaceTabAnimate = false
+                val popped = navController.popBackStack(ROUTE_WORKSPACE, inclusive = false)
+                if (!popped) {
+                    navController.navigate(ROUTE_WORKSPACE) { launchSingleTop = true }
+                }
+            } else {
+                pagerState.scrollToPage(WorkspaceTab.GITHUB.ordinal)
+            }
+        } else {
+            navController.navigate(ROUTE_TOOLS_GITHUB) { launchSingleTop = true }
+        }
         onConsumePendingWorkflowRunId()
     }
 
@@ -383,10 +472,42 @@ fun CodeveanAppShell(
         val density = androidx.compose.ui.platform.LocalDensity.current
         val isImeVisible = WindowInsets.ime.getBottom(density) > 0
         val canUseFloatingDock = isWorkspaceRoute && !useNavigationRail && !isFullScreenDiffRoute
-        val isDockVisible = canUseFloatingDock && !isImeVisible && !isImmersiveDockHidden
+        val showUpdateSheet = when (val state = updateUiState) {
+            is UpdateUiState.UpdateAvailable -> !state.isDismissed
+            is UpdateUiState.Downloading -> true
+            is UpdateUiState.ReadyToInstall -> true
+            is UpdateUiState.Error -> state.info != null
+            else -> false
+        }
+        val isWeaveOverlayOpen = weaveUiState.commandsVisible ||
+            weaveUiState.workspaceSearch.visible ||
+            weaveUiState.terminalVisible ||
+            weaveUiState.runBuild.visible ||
+            weaveUiState.filesDialog != com.sidvean.codevean.feature.weave.FilesDialogState.None ||
+            weaveUiState.unsavedChangesPrompt != com.sidvean.codevean.feature.weave.UnsavedChangesPrompt.None
+        val isCoreOverlayOpen = isCoreDrawerOpen ||
+            coreUiState.isAttachmentSheetVisible ||
+            coreUiState.isModelSheetVisible ||
+            coreUiState.isCheckpointsSheetVisible
+        val isGitHubOverlayOpen = toolsUiState.github.isRepoPickerVisible ||
+            toolsUiState.github.isBranchSheetVisible ||
+            toolsUiState.github.pendingBranchSwitch != null ||
+            toolsUiState.github.isCreateBranchSheetVisible ||
+            toolsUiState.github.isCreatePrSheetVisible ||
+            toolsUiState.github.isCreateRepoSheetVisible ||
+            toolsUiState.github.isPullPreviewSheetVisible ||
+            toolsUiState.github.activeFailureLogSheetReport != null ||
+            toolsUiState.isRuntimeInfoSheetVisible ||
+            toolsUiState.isAddIssueSheetVisible
+        val isWorkspaceOverlayOpen = showUpdateSheet ||
+            isWeaveOverlayOpen ||
+            isCoreOverlayOpen ||
+            isGitHubOverlayOpen
+        val hasDockClearance = canUseFloatingDock && !isImeVisible && !isImmersiveDockHidden
+        val isDockVisible = hasDockClearance && !isWorkspaceOverlayOpen
         val navBarBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
         val dockBottomClearance by animateDpAsState(
-            targetValue = if (isDockVisible) 76.dp else 0.dp,
+            targetValue = if (hasDockClearance) 76.dp else 0.dp,
             animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing),
             label = "floating_dock_clearance"
         )
@@ -451,6 +572,8 @@ fun CodeveanAppShell(
                             updateUiState = updateUiState,
                             appUpdateManager = appUpdateManager,
                             isDockHidden = isImmersiveDockHidden,
+                            isCoreDrawerOpen = isCoreDrawerOpen,
+                            onCoreDrawerOpenChanged = { isCoreDrawerOpen = it },
                             onOpenWorkspace = openWorkspaceAndNavigate,
                             onExitWorkspace = exitWorkspaceToProjectsHome,
                             onNavigateToTab = navigateToWorkspaceTab,
@@ -465,7 +588,7 @@ fun CodeveanAppShell(
                                 activeTab = activeTab,
                                 pageProgress = pageProgress,
                                 isVisible = isDockVisible,
-                                isImmersiveHidden = isImmersiveDockHidden,
+                                isImmersiveHidden = isImmersiveDockHidden && !isWorkspaceOverlayOpen,
                                 isImeVisible = isImeVisible,
                                 onTabSelected = navigateToWorkspaceTab,
                                 onRevealDock = { isImmersiveDockHidden = false },
@@ -477,13 +600,6 @@ fun CodeveanAppShell(
             }
         }
 
-        val showUpdateSheet = when (val state = updateUiState) {
-            is UpdateUiState.UpdateAvailable -> !state.isDismissed
-            is UpdateUiState.Downloading -> true
-            is UpdateUiState.ReadyToInstall -> true
-            is UpdateUiState.Error -> state.info != null
-            else -> false
-        }
         if (showUpdateSheet) {
             AppUpdateSheet(
                 state = updateUiState,
@@ -514,6 +630,8 @@ private fun CodeveanNavHost(
     updateUiState: UpdateUiState,
     appUpdateManager: AppUpdateManager,
     isDockHidden: Boolean,
+    isCoreDrawerOpen: Boolean = false,
+    onCoreDrawerOpenChanged: (Boolean) -> Unit = {},
     onOpenWorkspace: (projectId: String, initialTab: WorkspaceTab) -> Unit,
     onExitWorkspace: () -> Unit,
     onNavigateToTab: (WorkspaceTab) -> Unit,
@@ -525,9 +643,12 @@ private fun CodeveanNavHost(
     val context = androidx.compose.ui.platform.LocalContext.current
     val coroutineScope = rememberCoroutineScope()
 
+    var launchedExportProjectId by rememberSaveable { mutableStateOf<String?>(null) }
+
     val exportZipLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("application/zip")
     ) { uri ->
+        launchedExportProjectId = null
         val project = projectsUiState.pendingExportProject
         if (uri != null && project != null) {
             coroutineScope.launch(kotlinx.coroutines.Dispatchers.IO) {
@@ -564,8 +685,36 @@ private fun CodeveanNavHost(
         }
     }
 
-    LaunchedEffect(projectsUiState.pendingExportProject) {
-        val projectToExport = projectsUiState.pendingExportProject ?: return@LaunchedEffect
+    // Hoisted above HorizontalPager so it is never disposed when swiping between tabs (beyondViewportPageCount = 0)
+    val coreNotificationPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) {
+        toolsViewModel.refreshNotificationPermissionState()
+    }
+    val requestCoreNotificationsForBackgroundJob: (String) -> Unit = remember(
+        coreNotificationPermissionLauncher,
+        context
+    ) {
+        { execId ->
+            if (execId.startsWith("exec_bg_") &&
+                Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                !CodeveanMessagingService.hasPostNotificationsPermission(context)
+            ) {
+                coreNotificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+            }
+        }
+    }
+
+    LaunchedEffect(projectsUiState.pendingExportProject?.id) {
+        val projectToExport = projectsUiState.pendingExportProject
+        if (projectToExport == null) {
+            launchedExportProjectId = null
+            return@LaunchedEffect
+        }
+        if (launchedExportProjectId == projectToExport.id) {
+            return@LaunchedEffect
+        }
+        launchedExportProjectId = projectToExport.id
         exportZipLauncher.launch(projectsViewModel.suggestedZipFileName(projectToExport))
     }
 
@@ -574,6 +723,14 @@ private fun CodeveanNavHost(
             weaveViewModel.consumePendingOpenCloudShell()
             weaveViewModel.dismissTerminal()
             toolsViewModel.openCloudShell()
+        }
+    }
+
+    val popRouteSafely: (String) -> Unit = { expectedRoute ->
+        if (navController.currentDestination?.route == expectedRoute &&
+            navController.previousBackStackEntry != null
+        ) {
+            navController.popBackStack()
         }
     }
 
@@ -679,7 +836,9 @@ private fun CodeveanNavHost(
         composable(route = ROUTE_WORKSPACE) {
             // Priority #2 & #3 back handling (inner overlays inside HorizontalPager run first!)
             BackHandler(enabled = true) {
-                if (pagerState.currentPage != WorkspaceTab.CODE.ordinal) {
+                if (isDockHidden) {
+                    onSetDockHidden(false)
+                } else if (pagerState.currentPage != WorkspaceTab.CODE.ordinal) {
                     coroutineScope.launch {
                         pagerState.animateScrollToPage(
                             page = WorkspaceTab.CODE.ordinal,
@@ -691,19 +850,10 @@ private fun CodeveanNavHost(
                 }
             }
 
-            val isWeaveUnwrappedEditorActive = pagerState.currentPage == WorkspaceTab.CODE.ordinal &&
-                weaveUiState.surfaceMode == com.sidvean.codevean.feature.weave.WeaveSurfaceMode.EDITOR &&
-                weaveUiState.activeTab != null &&
-                !weaveUiState.settings.wordWrap
-            val swipeScrollEnabled = !weaveUiState.commandsVisible &&
-                !weaveUiState.workspaceSearch.visible &&
-                !toolsUiState.github.isRepoPickerVisible &&
-                !isWeaveUnwrappedEditorActive
-
             HorizontalPager(
                 state = pagerState,
-                userScrollEnabled = swipeScrollEnabled,
-                beyondViewportPageCount = 1,
+                userScrollEnabled = false,
+                beyondViewportPageCount = 0,
                 modifier = Modifier.fillMaxSize()
             ) { page ->
                 Box(modifier = Modifier.fillMaxSize().clipToBounds()) {
@@ -727,11 +877,12 @@ private fun CodeveanNavHost(
                                 onSetSurfaceMode = weaveViewModel::setSurfaceMode,
                                 onToggleFilesSearch = weaveViewModel::toggleFilesSearch,
                                 onFilesSearchQueryChanged = weaveViewModel::onFilesSearchQueryChanged,
-                                onOpenFile = { path, line -> weaveViewModel.openFile(path, line) },
+                                onOpenFile = { path, line, col -> weaveViewModel.openFile(path, line, col) },
                                 onConsumePendingJump = weaveViewModel::consumePendingJump,
                                 onSelectTab = weaveViewModel::selectTab,
                                 onCloseTab = weaveViewModel::closeTab,
                                 onEditorTextChanged = weaveViewModel::onEditorTextChanged,
+                                onTabDirty = weaveViewModel::markTabDirty,
                                 onCursorPositionChanged = weaveViewModel::onCursorPositionChanged,
                                 onSaveFile = weaveViewModel::saveActiveFile,
                                 onToggleFindReplace = weaveViewModel::toggleFindReplace,
@@ -760,13 +911,13 @@ private fun CodeveanNavHost(
                                 onInstallDebugApk = {
                                     val apkPath = weaveUiState.runBuild.downloadedApkPath
                                     if (apkPath.isNullOrBlank()) {
-                                        onShowSnackbar("No downloaded debug APK yet. Link a GitHub repo and run Actions first.")
+                                        onShowSnackbar("No downloaded APK yet. Link a GitHub repo and run Actions first.")
                                     } else {
                                         when (val res = ApkInstaller.installDebugApk(context, File(apkPath))) {
                                             ApkInstallResult.LaunchedInstaller ->
                                                 onShowSnackbar("Launched Android Package Installer.")
                                             ApkInstallResult.PermissionSettingsOpened ->
-                                                onShowSnackbar("Allow 'Install unknown apps' for Codevean, then tap Install Debug APK again.")
+                                                onShowSnackbar("Allow 'Install unknown apps' for Codevean, then tap Install APK again.")
                                             is ApkInstallResult.Error ->
                                                 onShowSnackbar(res.message)
                                         }
@@ -775,7 +926,7 @@ private fun CodeveanNavHost(
                                 onShareApk = {
                                     val apkPath = weaveUiState.runBuild.downloadedApkPath
                                     if (apkPath.isNullOrBlank()) {
-                                        onShowSnackbar("No downloaded debug APK available to share yet.")
+                                        onShowSnackbar("No downloaded APK available to share yet.")
                                     } else {
                                         ApkInstaller.shareApk(context, File(apkPath)).onFailure { err ->
                                             onShowSnackbar(err.message ?: "Unable to share APK.")
@@ -800,7 +951,7 @@ private fun CodeveanNavHost(
                                         onShowSnackbar("Sign in with GitHub or add a PAT to launch Codespaces Cloud Shell.")
                                     }
                                 },
-                                onScrollPositionChanged = weaveViewModel::onScrollPositionChanged,
+                                onFlushViewport = weaveViewModel::onFlushTabViewport,
                                 onConfirmUnsavedSave = weaveViewModel::confirmUnsavedPromptSave,
                                 onConfirmUnsavedDiscard = weaveViewModel::confirmUnsavedPromptDiscard,
                                 onDismissUnsavedPrompt = weaveViewModel::dismissUnsavedPrompt,
@@ -841,19 +992,6 @@ private fun CodeveanNavHost(
                         }
 
                         WorkspaceTab.CORE -> {
-                            val coreNotificationPermissionLauncher = rememberLauncherForActivityResult(
-                                contract = ActivityResultContracts.RequestPermission()
-                            ) {
-                                toolsViewModel.refreshNotificationPermissionState()
-                            }
-                            val requestCoreNotificationsForBackgroundJob: (String) -> Unit = { execId ->
-                                if (execId.startsWith("exec_bg_") &&
-                                    Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-                                    !CodeveanMessagingService.hasPostNotificationsPermission(context)
-                                ) {
-                                    coreNotificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-                                }
-                            }
                             CoreScreen(
                                 uiState = coreUiState,
                                 onComposerInputChanged = coreViewModel::onComposerInputChanged,
@@ -918,6 +1056,7 @@ private fun CodeveanNavHost(
                                 isDockHidden = isDockHidden,
                                 onToggleDockVisibility = onToggleDockVisibility,
                                 onSetDockHidden = onSetDockHidden,
+                                onDrawerOpenChanged = onCoreDrawerOpenChanged,
                                 isTabActive = pagerState.currentPage == WorkspaceTab.CORE.ordinal
                             )
                         }
@@ -942,9 +1081,7 @@ private fun CodeveanNavHost(
         composable(route = ROUTE_CORE_REVIEW) {
             val activeWriteGate = coreUiState.activeReviewWriteApproval
             val popReviewSafely: () -> Unit = {
-                if (navController.currentDestination?.route == ROUTE_CORE_REVIEW) {
-                    navController.popBackStack()
-                }
+                popRouteSafely(ROUTE_CORE_REVIEW)
             }
             ReviewEditScreen(
                 writeApproval = activeWriteGate,
@@ -978,7 +1115,9 @@ private fun CodeveanNavHost(
                 weaveUiState = weaveUiState,
                 onSplitRatioDelta = coreViewModel::updateSplitRatio,
                 onEditorTextChanged = weaveViewModel::onEditorTextChanged,
+                onTabDirty = weaveViewModel::markTabDirty,
                 onCursorPositionChanged = weaveViewModel::onCursorPositionChanged,
+                onFlushViewport = weaveViewModel::onFlushTabViewport,
                 onConsumePendingJump = weaveViewModel::consumePendingJump,
                 onComposerInputChanged = coreViewModel::onComposerInputChanged,
                 onToggleAttachmentChips = coreViewModel::toggleAttachmentChipsRow,
@@ -986,13 +1125,32 @@ private fun CodeveanNavHost(
                 onSendMessage = coreViewModel::sendMessage,
                 onStopStreaming = coreViewModel::stopStreaming,
                 onExpandCore = {
-                    if (navController.currentDestination?.route == ROUTE_CORE_SPLIT) {
-                        navController.popBackStack()
-                    }
+                    popRouteSafely(ROUTE_CORE_SPLIT)
                 },
                 onReviewEdit = {
                     coreViewModel.openReviewForWriteGate(coreUiState.latestWriteApproval?.id)
                     navController.navigate(ROUTE_CORE_REVIEW) { launchSingleTop = true }
+                },
+                onQuickPromptClick = coreViewModel::sendQuickPrompt,
+                onToggleWriteInlineExpand = coreViewModel::toggleInlineDiffExpanded,
+                onOpenFullReviewEdit = { writeId ->
+                    coreViewModel.openReviewForWriteGate(writeId)
+                    navController.navigate(ROUTE_CORE_REVIEW) { launchSingleTop = true }
+                },
+                onAcceptWriteGate = { writeId -> coreViewModel.acceptWriteApproval(writeId) },
+                onRejectWriteGate = coreViewModel::rejectWriteApproval,
+                onExplainInLearnMode = { writeId ->
+                    coreViewModel.openLearnModeForWriteGate(writeId)
+                    navController.navigate(ROUTE_CORE_LEARN) { launchSingleTop = true }
+                },
+                onDenyExecuteGate = coreViewModel::denyExecuteCommand,
+                onAllowSessionExecuteGate = { execId ->
+                    requestCoreNotificationsForBackgroundJob(execId)
+                    coreViewModel.approveExecuteCommand(execId, allowForSession = true)
+                },
+                onRunOnceExecuteGate = { execId ->
+                    requestCoreNotificationsForBackgroundJob(execId)
+                    coreViewModel.approveExecuteCommand(execId, allowForSession = false)
                 },
                 onDismissAttachmentSheet = coreViewModel::dismissAttachmentSheet,
                 onAttachCameraPhoto = { uri -> coreViewModel.attachImageUri(uri, fromCamera = true) },
@@ -1025,9 +1183,7 @@ private fun CodeveanNavHost(
                     onNavigateToTab(WorkspaceTab.CORE)
                 },
                 onClose = {
-                    if (navController.currentDestination?.route == ROUTE_CORE_LEARN) {
-                        navController.popBackStack()
-                    }
+                    popRouteSafely(ROUTE_CORE_LEARN)
                 }
             )
         }
@@ -1035,7 +1191,7 @@ private fun CodeveanNavHost(
         composable(route = ROUTE_TOOLS_AI_BRAIN) {
             AiBrainKeysScreen(
                 uiState = toolsUiState,
-                onNavigateBack = { navController.popBackStack() },
+                onNavigateBack = { popRouteSafely(ROUTE_TOOLS_AI_BRAIN) },
                 onSelectProvider = toolsViewModel::selectAiProvider,
                 onCustomBaseUrlChanged = toolsViewModel::onCustomBaseUrlChanged,
                 onSaveCustomBaseUrl = toolsViewModel::saveCustomBaseUrl,
@@ -1068,7 +1224,7 @@ private fun CodeveanNavHost(
                 coreViewModel = coreViewModel,
                 navController = navController,
                 isWorkspaceTab = false,
-                onNavigateBack = { navController.popBackStack() },
+                onNavigateBack = { popRouteSafely(ROUTE_TOOLS_GITHUB) },
                 onNavigateToTab = onNavigateToTab,
                 onShowSnackbar = onShowSnackbar
             )
@@ -1077,7 +1233,7 @@ private fun CodeveanNavHost(
         composable(route = ROUTE_TOOLS_ISSUES) {
             IssuesMilestonesScreen(
                 uiState = toolsUiState,
-                onNavigateBack = { navController.popBackStack() },
+                onNavigateBack = { popRouteSafely(ROUTE_TOOLS_ISSUES) },
                 onSelectFilter = toolsViewModel::selectIssueFilter,
                 onToggleIssueDone = toolsViewModel::toggleIssueDone,
                 onDeleteIssue = toolsViewModel::deleteIssue,
@@ -1099,14 +1255,18 @@ private fun CodeveanNavHost(
         composable(route = ROUTE_TOOLS_APP_SETTINGS) {
             AppSettingsScreen(
                 uiState = toolsUiState,
-                onNavigateBack = { navController.popBackStack() },
+                onNavigateBack = { popRouteSafely(ROUTE_TOOLS_APP_SETTINGS) },
                 onFontSizeChanged = toolsViewModel::setEditorFontSize,
                 onTabWidthChanged = toolsViewModel::setTabWidth,
                 onWordWrapChanged = toolsViewModel::setWordWrap,
                 onAutoSaveChanged = toolsViewModel::setAutoSave,
-                onThemeModeChanged = toolsViewModel::setThemeMode,
+                onThemeFamilyChanged = toolsViewModel::setThemeFamily,
+                onThemeSurfaceModeChanged = toolsViewModel::setThemeSurfaceMode,
                 onOpenKeyboardAccessory = {
                     navController.navigate(ROUTE_TOOLS_KEYBOARD_ACCESSORY) { launchSingleTop = true }
+                },
+                onOpenAiBrainKeys = {
+                    navController.navigate(ROUTE_TOOLS_AI_BRAIN) { launchSingleTop = true }
                 },
                 onClearOfflineCache = toolsViewModel::clearOfflineEngineCache,
                 onCustomRunnerUrlChanged = toolsViewModel::onCustomRunnerUrlChanged,
@@ -1135,7 +1295,7 @@ private fun CodeveanNavHost(
         composable(route = ROUTE_TOOLS_KEYBOARD_ACCESSORY) {
             KeyboardAccessorySettingsScreen(
                 settings = toolsUiState.settings,
-                onNavigateBack = { navController.popBackStack() },
+                onNavigateBack = { popRouteSafely(ROUTE_TOOLS_KEYBOARD_ACCESSORY) },
                 onTogglePairedSymbols = toolsViewModel::setAccessoryPairedSymbols,
                 onToggleQuickOperators = toolsViewModel::setAccessoryQuickOperators,
                 onToggleTabKey = toolsViewModel::setAccessoryTabKey,
@@ -1297,9 +1457,6 @@ private fun GitHubBuildsContent(
     )
 }
 
-private val ActiveTabBackdropRed = Color(0xFF3A0D12)
-private val ActiveTabIconRed = Color(0xFFFF2A3C)
-
 /**
  * Icon-only slidable floating bottom pill dock ("island") shown inside `ROUTE_WORKSPACE`:
  * - Spans cleanly across compact screens (`padding(horizontal = 24.dp)`, `widthIn(max = 360.dp)`).
@@ -1341,6 +1498,8 @@ private fun CodeveanBottomNavigationBar(
     var isDragging by remember { mutableStateOf(false) }
     var dragCenterX by remember { mutableFloatStateOf(0f) }
     var dragHoveredIndex by remember { mutableIntStateOf(activeIndex) }
+    var totalDragX by remember { mutableFloatStateOf(0f) }
+    val flickThresholdPx = with(density) { 24.dp.toPx() }
     var tapPulseCounter by remember { mutableIntStateOf(0) }
     val tapPulseAnim = remember { Animatable(0f) }
 
@@ -1409,7 +1568,8 @@ private fun CodeveanBottomNavigationBar(
     )
     val pillWidthDp = with(density) { pillWidthPx.toDp() }
     val pillHeightDp = with(density) { pillHeightPx.toDp() }
-    val pillShape = RoundedCornerShape(percent = 50)
+    val dockContainerShape = colors.dockShape
+    val pillShape = colors.dockPillShape
 
     val highlightedIndex = if (isDragging) {
         dragHoveredIndex
@@ -1447,153 +1607,171 @@ private fun CodeveanBottomNavigationBar(
             }
         }
 
-        Box(
-            modifier = Modifier
-                .padding(horizontal = 24.dp)
-                .widthIn(max = 360.dp)
-                .fillMaxWidth()
-                .graphicsLayer {
-                    this.translationY = translationY
-                    this.alpha = dockAlpha
-                }
-                .shadow(
-                    elevation = 20.dp,
-                    shape = CircleShape,
-                    clip = false,
-                    ambientColor = colors.textPrimary.copy(alpha = 0.14f),
-                    spotColor = Color.Black.copy(alpha = 0.78f)
-                )
-                .clip(CircleShape)
-                .background(colors.surfaceElevated.copy(alpha = 0.86f))
-                .border(1.dp, colors.textPrimary.copy(alpha = 0.13f), CircleShape)
-                .padding(horizontal = 8.dp, vertical = 6.dp)
-        ) {
+        if (isVisible || dockAlpha > 0.01f) {
             Box(
                 modifier = Modifier
+                    .padding(horizontal = 24.dp)
+                    .widthIn(max = 360.dp)
                     .fillMaxWidth()
-                    .height(48.dp)
-                    .onSizeChanged { trackWidthPx = it.width.toFloat() }
-                    .pointerInput(Unit) {
-                        detectHorizontalDragGestures(
-                            onDragStart = { offset ->
-                                if (!latestIsVisible.value || trackWidthPx <= 0f) return@detectHorizontalDragGestures
-                                val n = tabs.size
-                                val slotW = trackWidthPx / n
-                                val clampedX = offset.x.coerceIn(slotW * 0.5f, trackWidthPx - slotW * 0.5f)
-                                val idx = (offset.x / slotW).toInt().coerceIn(0, n - 1)
-                                isDragging = true
-                                dragCenterX = clampedX
-                                dragHoveredIndex = idx
-                                haptics.navTick()
-                            },
-                            onHorizontalDrag = { change, dragAmount ->
-                                if (!isDragging || trackWidthPx <= 0f) return@detectHorizontalDragGestures
-                                change.consume()
-                                val n = tabs.size
-                                val slotW = trackWidthPx / n
-                                val nextX = (dragCenterX + dragAmount).coerceIn(slotW * 0.5f, trackWidthPx - slotW * 0.5f)
-                                dragCenterX = nextX
-                                val idx = (nextX / slotW).toInt().coerceIn(0, n - 1)
-                                if (idx != dragHoveredIndex) {
+                    .graphicsLayer {
+                        this.translationY = translationY
+                        this.alpha = dockAlpha
+                    }
+                    .shadow(
+                        elevation = if (colors.isLightSurface) 10.dp else 20.dp,
+                        shape = dockContainerShape,
+                        clip = false,
+                        ambientColor = colors.ink.copy(alpha = if (colors.isLightSurface) 0.10f else 0.14f),
+                        spotColor = Color.Black.copy(alpha = if (colors.isLightSurface) 0.18f else 0.78f)
+                    )
+                    .clip(dockContainerShape)
+                    .background(colors.surfaceElevated.copy(alpha = if (colors.isLightSurface) 0.96f else 0.88f))
+                    .border(1.dp, colors.hairlineStrong, dockContainerShape)
+                    .padding(horizontal = 8.dp, vertical = 6.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .onSizeChanged { trackWidthPx = it.width.toFloat() }
+                        .pointerInput(isVisible) {
+                            if (!isVisible) return@pointerInput
+                            detectHorizontalDragGestures(
+                                onDragStart = { offset ->
+                                    if (!latestIsVisible.value || trackWidthPx <= 0f) return@detectHorizontalDragGestures
+                                    val n = tabs.size
+                                    val slotW = trackWidthPx / n
+                                    val clampedX = offset.x.coerceIn(slotW * 0.5f, trackWidthPx - slotW * 0.5f)
+                                    val idx = (offset.x / slotW).toInt().coerceIn(0, n - 1)
+                                    totalDragX = 0f
+                                    isDragging = true
+                                    dragCenterX = clampedX
                                     dragHoveredIndex = idx
                                     haptics.navTick()
+                                },
+                                onHorizontalDrag = { change, dragAmount ->
+                                    if (!isDragging || trackWidthPx <= 0f) return@detectHorizontalDragGestures
+                                    change.consume()
+                                    totalDragX += dragAmount
+                                    val n = tabs.size
+                                    val slotW = trackWidthPx / n
+                                    val nextX = (dragCenterX + dragAmount).coerceIn(slotW * 0.5f, trackWidthPx - slotW * 0.5f)
+                                    dragCenterX = nextX
+                                    val idx = (nextX / slotW).toInt().coerceIn(0, n - 1)
+                                    if (idx != dragHoveredIndex) {
+                                        dragHoveredIndex = idx
+                                        haptics.navTick()
+                                    }
+                                },
+                                onDragEnd = {
+                                    if (!isDragging) return@detectHorizontalDragGestures
+                                    val currentActiveIndex = tabs.indexOf(latestActiveTab.value).coerceAtLeast(0)
+                                    val hoveredIdx = dragHoveredIndex.coerceIn(0, tabs.lastIndex)
+                                    val draggedDelta = totalDragX
+                                    isDragging = false
+                                    totalDragX = 0f
+                                    tapPulseCounter++
+                                    if (hoveredIdx != currentActiveIndex) {
+                                        val targetTab = tabs[hoveredIdx]
+                                        latestOnTabSelected.value(targetTab)
+                                    } else if (abs(draggedDelta) >= flickThresholdPx) {
+                                        val step = if (draggedDelta > 0f) 1 else -1
+                                        val targetIdx = (currentActiveIndex + step).coerceIn(0, tabs.lastIndex)
+                                        if (targetIdx != currentActiveIndex) {
+                                            val targetTab = tabs[targetIdx]
+                                            haptics.navTick()
+                                            latestOnTabSelected.value(targetTab)
+                                        }
+                                    }
+                                },
+                                onDragCancel = {
+                                    isDragging = false
+                                    totalDragX = 0f
                                 }
-                            },
-                            onDragEnd = {
-                                if (!isDragging) return@detectHorizontalDragGestures
-                                val targetTab = tabs[dragHoveredIndex.coerceIn(0, tabs.lastIndex)]
-                                isDragging = false
-                                tapPulseCounter++
-                                if (targetTab != latestActiveTab.value) {
-                                    latestOnTabSelected.value(targetTab)
-                                }
-                            },
-                            onDragCancel = {
-                                isDragging = false
-                            }
-                        )
-                    },
-                contentAlignment = Alignment.CenterStart
-            ) {
-                if (trackWidthPx > 0f) {
-                    Box(
-                        modifier = Modifier
-                            .offset {
-                                IntOffset(
-                                    x = (animatedIndicatorCenterX - pillWidthPx / 2f).roundToInt(),
-                                    y = 0
-                                )
-                            }
-                            .size(width = pillWidthDp, height = pillHeightDp)
-                            .clip(pillShape)
-                            .background(ActiveTabBackdropRed)
-                    )
-                }
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically
+                            )
+                        },
+                    contentAlignment = Alignment.CenterStart
                 ) {
-                    tabs.forEachIndexed { index, tab ->
-                        val selected = index == highlightedIndex
-                        val iconTint = if (selected) ActiveTabIconRed else colors.textMuted
-                        val iconScale = if (selected) 1.04f + tapPulse * 0.12f else 1f
-                        val interactionSource = remember { MutableInteractionSource() }
-
+                    if (trackWidthPx > 0f) {
                         Box(
                             modifier = Modifier
-                                .weight(1f)
-                                .height(48.dp)
+                                .offset {
+                                    IntOffset(
+                                        x = (animatedIndicatorCenterX - pillWidthPx / 2f).roundToInt(),
+                                        y = 0
+                                    )
+                                }
+                                .size(width = pillWidthDp, height = pillHeightDp)
                                 .clip(pillShape)
-                                .clickable(
-                                    enabled = isVisible && !isDragging,
-                                    interactionSource = interactionSource,
-                                    indication = ripple(bounded = true, color = colors.textPrimary),
-                                    role = Role.Tab,
-                                    onClick = {
-                                        if (tab != activeTab) haptics.navTick()
-                                        tapPulseCounter++
-                                        onTabSelected(tab)
-                                    }
-                                )
-                                .testTag(tab.testTag),
-                            contentAlignment = Alignment.Center
-                        ) {
+                                .background(colors.accentSoft)
+                        )
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        tabs.forEachIndexed { index, tab ->
+                            val selected = index == highlightedIndex
+                            val iconTint = if (selected) colors.accent else colors.textMuted
+                            val iconScale = if (selected) 1.04f + tapPulse * 0.12f else 1f
+                            val interactionSource = remember { MutableInteractionSource() }
+
                             Box(
-                                modifier = if (trackWidthPx <= 0f && selected) {
-                                    Modifier
-                                        .size(width = pillWidthDp, height = pillHeightDp)
-                                        .clip(pillShape)
-                                        .background(ActiveTabBackdropRed)
-                                } else {
-                                    Modifier.size(width = pillWidthDp, height = pillHeightDp)
-                                },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(48.dp)
+                                    .clip(pillShape)
+                                    .clickable(
+                                        enabled = isVisible && !isDragging,
+                                        interactionSource = interactionSource,
+                                        indication = ripple(bounded = true, color = colors.textPrimary),
+                                        role = Role.Tab,
+                                        onClick = {
+                                            if (tab != activeTab) haptics.navTick()
+                                            tapPulseCounter++
+                                            onTabSelected(tab)
+                                        }
+                                    )
+                                    .testTag(tab.testTag),
                                 contentAlignment = Alignment.Center
                             ) {
-                                if (tab == WorkspaceTab.CORE) {
-                                    Icon(
-                                        painter = painterResource(id = R.drawable.ic_core_hex),
-                                        contentDescription = stringResource(tab.labelRes),
-                                        tint = iconTint,
-                                        modifier = Modifier
-                                            .size(22.dp)
-                                            .graphicsLayer {
-                                                scaleX = iconScale
-                                                scaleY = iconScale
-                                            }
-                                    )
-                                } else {
-                                    Icon(
-                                        imageVector = tab.icon(),
-                                        contentDescription = stringResource(tab.labelRes),
-                                        tint = iconTint,
-                                        modifier = Modifier
-                                            .size(22.dp)
-                                            .graphicsLayer {
-                                                scaleX = iconScale
-                                                scaleY = iconScale
-                                            }
-                                    )
+                                Box(
+                                    modifier = if (trackWidthPx <= 0f && selected) {
+                                        Modifier
+                                            .size(width = pillWidthDp, height = pillHeightDp)
+                                            .clip(pillShape)
+                                            .background(colors.accentSoft)
+                                    } else {
+                                        Modifier.size(width = pillWidthDp, height = pillHeightDp)
+                                    },
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    if (tab == WorkspaceTab.CORE) {
+                                        Icon(
+                                            painter = painterResource(id = R.drawable.ic_core_hex),
+                                            contentDescription = stringResource(tab.labelRes),
+                                            tint = iconTint,
+                                            modifier = Modifier
+                                                .size(22.dp)
+                                                .graphicsLayer {
+                                                    scaleX = iconScale
+                                                    scaleY = iconScale
+                                                }
+                                        )
+                                    } else {
+                                        Icon(
+                                            imageVector = tab.icon(),
+                                            contentDescription = stringResource(tab.labelRes),
+                                            tint = iconTint,
+                                            modifier = Modifier
+                                                .size(22.dp)
+                                                .graphicsLayer {
+                                                    scaleX = iconScale
+                                                    scaleY = iconScale
+                                                }
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -1630,9 +1808,9 @@ private fun CodeveanNavigationRail(
         Box(
             modifier = Modifier
                 .size(48.dp)
-                .clip(CircleShape)
+                .clip(colors.dockPillShape)
                 .background(colors.surface)
-                .border(1.dp, colors.hairline, CircleShape)
+                .border(1.dp, colors.hairline, colors.dockPillShape)
                 .clickable(
                     role = Role.Button,
                     onClick = {
@@ -1660,11 +1838,11 @@ private fun CodeveanNavigationRail(
 
         WorkspaceTab.entries.forEach { tab ->
             val selected = tab == activeTab
-            val iconTint = if (selected) ActiveTabIconRed else colors.textMuted
+            val iconTint = if (selected) colors.accent else colors.textMuted
             Box(
                 modifier = Modifier
                     .size(48.dp)
-                    .clip(CircleShape)
+                    .clip(colors.dockPillShape)
                     .clickable(
                         role = Role.Tab,
                         onClick = {
@@ -1679,8 +1857,8 @@ private fun CodeveanNavigationRail(
                     modifier = if (selected) {
                         Modifier
                             .size(44.dp)
-                            .clip(CircleShape)
-                            .background(ActiveTabBackdropRed)
+                            .clip(colors.dockPillShape)
+                            .background(colors.accentSoft)
                     } else {
                         Modifier.size(44.dp)
                     },
@@ -1723,7 +1901,32 @@ private fun CodeveanSnackbarHost(
             snackbarData = data,
             containerColor = colors.surfaceElevated,
             contentColor = colors.textPrimary,
-            shape = RoundedCornerShape(10.dp)
+            shape = colors.innerCardShape
         )
+    }
+}
+
+private fun launchChromeCustomTabOrFallback(context: Context, url: String) {
+    val uri = runCatching { Uri.parse(url) }.getOrNull() ?: return
+    if (!uri.scheme.equals("https", ignoreCase = true)) return
+    val launchedCustomTab = runCatching {
+        val customTabsIntent = CustomTabsIntent.Builder()
+            .setShowTitle(true)
+            .build()
+        if (context !is android.app.Activity) {
+            customTabsIntent.intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        customTabsIntent.launchUrl(context, uri)
+        true
+    }.getOrDefault(false)
+    if (!launchedCustomTab) {
+        runCatching {
+            val fallbackIntent = Intent(Intent.ACTION_VIEW, uri).apply {
+                if (context !is android.app.Activity) {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+            }
+            context.startActivity(fallbackIntent)
+        }
     }
 }

@@ -30,13 +30,8 @@ import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.CloudQueue
 import androidx.compose.material.icons.outlined.GridView
-import androidx.compose.material.icons.outlined.Keyboard
 import androidx.compose.material.icons.outlined.NotificationsActive
-import androidx.compose.material.icons.outlined.ScreenSearchDesktop
-import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.Tune
-import androidx.compose.material.icons.outlined.Videocam
-import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material3.CircularProgressIndicator
@@ -52,7 +47,6 @@ import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -323,7 +317,7 @@ fun ToolsScreen(
 
                         ToolsNavigationRow(
                             icon = CodeveanIcons.CoreSparkle,
-                            iconTint = colors.redDot,
+                            iconTint = colors.accent,
                             title = stringResource(R.string.tools_row_ai_brain_title),
                             subtitle = aiSubtitle,
                             statusLabel = aiStatusLabel,
@@ -389,94 +383,27 @@ fun ToolsScreen(
                         )
                         HairlineDivider()
 
-                        Spacer(modifier = Modifier.height(16.dp))
-                        BackgroundAgentJobsCard(
-                            isRunnerConfigured = uiState.settings.customRunnerUrl.isNotBlank(),
-                            jobs = uiState.backgroundJobs,
-                            isLoading = uiState.isLoadingBackgroundJobs,
-                            errorMessage = uiState.backgroundJobsError,
-                            activeApprovalJobId = uiState.activeApprovalJobId,
-                            showNotificationPrompt = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-                                !uiState.hasNotificationPermission,
-                            onEnableNotifications = requestNotificationPermissionIfNeeded,
-                            onConfigureRunner = onOpenAppSettings,
-                            onRefresh = onRefreshBackgroundJobs,
-                            onApprove = { jobId ->
-                                requestNotificationPermissionIfNeeded()
-                                onApproveBackgroundJob(jobId)
-                            },
-                            onReject = onRejectBackgroundJob
-                        )
-                    }
-
-                    // 02 // EXPERIMENTAL section — strictly quarantined disabled "Coming in v2" rows
-                    item {
-                        Spacer(modifier = Modifier.height(26.dp))
-                        CodeveanIndexHeader(
-                            index = "02",
-                            title = stringResource(R.string.tools_section_experimental),
-                            trailing = {
-                                CodeveanStatusBadge(
-                                    label = "V2",
-                                    state = CodeveanStatusGlyph.IDLE
-                                )
-                            }
-                        )
-                        Spacer(modifier = Modifier.height(4.dp))
-
-                        QuarantinedExperimentalRow(
-                            icon = Icons.Outlined.Videocam,
-                            title = stringResource(R.string.tools_exp_lens_title),
-                            showDisabledSwitch = false,
-                            testTag = "tools_exp_lens_row"
-                        )
-                        HairlineDivider()
-
-                        QuarantinedExperimentalRow(
-                            icon = Icons.Outlined.ScreenSearchDesktop,
-                            title = stringResource(R.string.tools_exp_live_screen_title),
-                            showDisabledSwitch = true,
-                            testTag = "tools_exp_live_screen_row"
-                        )
-                        HairlineDivider()
-
-                        QuarantinedExperimentalRow(
-                            icon = Icons.Outlined.Visibility,
-                            title = stringResource(R.string.tools_exp_guided_vision_title),
-                            showDisabledSwitch = true,
-                            testTag = "tools_exp_guided_vision_row"
-                        )
-                        HairlineDivider()
-                    }
-
-                    // 03 // APP section
-                    item {
-                        Spacer(modifier = Modifier.height(26.dp))
-                        CodeveanIndexHeader(
-                            index = "03",
-                            title = stringResource(R.string.tools_section_app)
-                        )
-                        Spacer(modifier = Modifier.height(4.dp))
-
-                        ToolsNavigationRow(
-                            icon = Icons.Outlined.Settings,
-                            iconTint = colors.textPrimary,
-                            title = stringResource(R.string.account_app_settings),
-                            onClick = onOpenAppSettings,
-                            testTag = "tools_row_app_settings"
-                        )
-                        HairlineDivider()
-
-                        ToolsNavigationRow(
-                            icon = Icons.Outlined.Keyboard,
-                            iconTint = colors.textPrimary,
-                            title = stringResource(R.string.tools_row_keyboard_bar_title),
-                            onClick = onOpenKeyboardAccessory,
-                            testTag = "tools_row_keyboard_bar"
-                        )
-                        HairlineDivider()
-
-                        Spacer(modifier = Modifier.height(28.dp))
+                        if (uiState.settings.customRunnerUrl.isNotBlank() || uiState.backgroundJobs.isNotEmpty()) {
+                            Spacer(modifier = Modifier.height(16.dp))
+                            BackgroundAgentJobsCard(
+                                isRunnerConfigured = uiState.settings.customRunnerUrl.isNotBlank(),
+                                jobs = uiState.backgroundJobs,
+                                isLoading = uiState.isLoadingBackgroundJobs,
+                                errorMessage = uiState.backgroundJobsError,
+                                activeApprovalJobId = uiState.activeApprovalJobId,
+                                showNotificationPrompt = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                                    !uiState.hasNotificationPermission,
+                                onEnableNotifications = requestNotificationPermissionIfNeeded,
+                                onConfigureRunner = onOpenAppSettings,
+                                onRefresh = onRefreshBackgroundJobs,
+                                onApprove = { jobId ->
+                                    requestNotificationPermissionIfNeeded()
+                                    onApproveBackgroundJob(jobId)
+                                },
+                                onReject = onRejectBackgroundJob
+                            )
+                        }
+                        Spacer(modifier = Modifier.height(20.dp))
                     }
                 }
             }
@@ -570,71 +497,7 @@ private fun ToolsNavigationRow(
 }
 
 /**
- * Strictly quarantined v2 experimental row: disabled, non-clickable, labeled "Coming in v2".
- */
-@Composable
-private fun QuarantinedExperimentalRow(
-    icon: ImageVector,
-    title: String,
-    subtitle: String? = null,
-    showDisabledSwitch: Boolean,
-    testTag: String
-) {
-    val colors = LocalCodeveanColors.current
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .defaultMinSize(minHeight = 56.dp)
-            .alpha(0.55f)
-            .padding(vertical = 12.dp)
-            .testTag(testTag),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = null,
-            tint = colors.textMuted,
-            modifier = Modifier.size(20.dp)
-        )
-        Spacer(modifier = Modifier.width(14.dp))
-        Column(modifier = Modifier.weight(1f)) {
-            Text(
-                text = title,
-                style = MaterialTheme.typography.titleMedium,
-                color = colors.textSecondary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-            if (!subtitle.isNullOrBlank()) {
-                Spacer(modifier = Modifier.height(2.dp))
-                Text(
-                    text = subtitle,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = colors.textMuted,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-        }
-        Spacer(modifier = Modifier.width(10.dp))
-        CodeveanStatusBadge(
-            label = stringResource(R.string.tools_coming_in_v2_badge),
-            state = CodeveanStatusGlyph.IDLE
-        )
-        if (showDisabledSwitch) {
-            Spacer(modifier = Modifier.width(8.dp))
-            CarbonWhiteSwitch(
-                checked = false,
-                onCheckedChange = null,
-                enabled = false
-            )
-        }
-    }
-}
-
-/**
- * Standard preference toggle following Codevean's toggle color hierarchy:
- * Crisp White (#FFFFFF) thumb on active state — Red Dot (#FF2A3C) is NEVER used on standard toggles.
+ * Standard preference toggle tuned for all 6 themes (True Dark, Dark, and White).
  */
 @Composable
 fun CarbonWhiteSwitch(
@@ -650,15 +513,15 @@ fun CarbonWhiteSwitch(
         enabled = enabled,
         modifier = modifier,
         colors = SwitchDefaults.colors(
-            checkedThumbColor = colors.textPrimary,
-            checkedTrackColor = colors.surfaceElevated,
-            checkedBorderColor = colors.textPrimary.copy(alpha = 0.65f),
+            checkedThumbColor = colors.canvas,
+            checkedTrackColor = colors.textPrimary,
+            checkedBorderColor = colors.textPrimary,
             uncheckedThumbColor = colors.textMuted,
-            uncheckedTrackColor = colors.surface,
-            uncheckedBorderColor = colors.hairline,
-            disabledCheckedThumbColor = colors.textSubtle,
-            disabledCheckedTrackColor = colors.surface,
-            disabledUncheckedThumbColor = colors.textDim,
+            uncheckedTrackColor = colors.surfaceElevated,
+            uncheckedBorderColor = colors.hairlineStrong,
+            disabledCheckedThumbColor = colors.canvas,
+            disabledCheckedTrackColor = colors.textSubtle,
+            disabledUncheckedThumbColor = colors.textMuted,
             disabledUncheckedTrackColor = colors.surface,
             disabledUncheckedBorderColor = colors.hairline
         )
@@ -728,7 +591,7 @@ internal fun ExecutionRuntimeInfoSheet(
         sheetState = sheetState,
         containerColor = colors.surface,
         contentColor = colors.textPrimary,
-        scrimColor = Color.Black.copy(alpha = 0.72f),
+        scrimColor = Color.Black.copy(alpha = if (colors.isLightSurface) 0.36f else 0.72f),
         shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp),
         dragHandle = { CodeveanSheetDragHandle() },
         modifier = Modifier.testTag("tools_runtime_info_sheet")

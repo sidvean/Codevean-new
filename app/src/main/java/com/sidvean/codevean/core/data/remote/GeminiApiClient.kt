@@ -2,8 +2,10 @@ package com.sidvean.codevean.core.data.remote
 
 import com.sidvean.codevean.core.data.security.SecretVault
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.buffer
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.withContext
@@ -395,7 +397,7 @@ class GeminiApiClient(
             }
             toCancel?.cancel()
         }
-    }.flowOn(Dispatchers.IO)
+    }.buffer(Channel.UNLIMITED).flowOn(Dispatchers.IO)
 
     internal fun buildEffectiveRequest(
         requestPayload: GeminiGenerateRequest,
@@ -519,15 +521,15 @@ class GeminiApiClient(
     private fun sanitizeErrorReason(raw: String): String {
         // Strip any accidental key-like query parameter or token patterns
         return raw
-            .replace(Regex("AIza[0-9A-Za-z_-]{10,}"), "[REDACTED]")
-            .replace(Regex("key=[^&\\s]+"), "key=[REDACTED]")
+            .replace(GEMINI_KEY_REDACTION_REGEX, "[REDACTED]")
+            .replace(KEY_QUERY_PARAM_REDACTION_REGEX, "key=[REDACTED]")
             .take(220)
             .ifBlank { "Request error" }
     }
 
     private fun normalizeModelId(rawId: String): String {
         val candidate = rawId.trim().removePrefix("models/")
-            .replace(Regex("[^A-Za-z0-9._-]"), "")
+            .replace(MODEL_ID_SANITIZE_REGEX, "")
         return candidate.ifEmpty { DEFAULT_MODEL_ID }
     }
 
@@ -550,6 +552,9 @@ class GeminiApiClient(
         private const val BASE_URL = "https://generativelanguage.googleapis.com/v1beta"
         private const val DEFAULT_MODEL_ID = "gemini-2.5-flash"
         private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
+        private val GEMINI_KEY_REDACTION_REGEX = Regex("AIza[0-9A-Za-z_-]{10,}")
+        private val KEY_QUERY_PARAM_REDACTION_REGEX = Regex("key=[^&\\s]+")
+        private val MODEL_ID_SANITIZE_REGEX = Regex("[^A-Za-z0-9._-]")
 
         private val sharedJson = Json {
             ignoreUnknownKeys = true

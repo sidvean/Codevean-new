@@ -4,9 +4,12 @@ import android.content.Context
 import com.sidvean.codevean.core.data.local.WorkspaceCheckpointDao
 import com.sidvean.codevean.core.data.local.WorkspaceCheckpointEntity
 import com.sidvean.codevean.core.util.suspendRunCatching
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
@@ -19,6 +22,7 @@ import java.io.FileOutputStream
 import android.util.Base64
 import java.nio.charset.StandardCharsets
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 
 data class WorkspaceCheckpointItem(
     val id: String,
@@ -55,6 +59,12 @@ class WorkspaceCheckpointManager(
     private val json = Json {
         ignoreUnknownKeys = true
         encodeDefaults = true
+    }
+    private val projectLocks = ConcurrentHashMap<String, Mutex>()
+
+    private fun mutexForProject(projectId: String): Mutex {
+        val safeId = sanitizeProjectId(projectId)
+        return projectLocks.computeIfAbsent(safeId) { Mutex() }
     }
 
     fun observeCheckpoints(projectId: String): Flow<List<WorkspaceCheckpointItem>> =
@@ -112,61 +122,64 @@ class WorkspaceCheckpointManager(
                 .distinct()
             require(cleanPaths.isNotEmpty()) { "At least one path is required for a checkpoint." }
 
-            var totalCapturedBytes = 0L
-            val entries = cleanPaths.map { relPath ->
-                val target = workspaceFileManager.resolveConfinedFile(workspacePath, relPath)
-                if (target.exists() && target.isFile) {
-                    val bytes = readBoundedBytes(target, MAX_CHECKPOINT_FILE_BYTES)
-                    totalCapturedBytes += bytes.size
-                    require(totalCapturedBytes <= MAX_CHECKPOINT_TOTAL_BYTES) {
-                        "Checkpoint exceeds ${MAX_CHECKPOINT_TOTAL_BYTES / (1024 * 1024)} MB safety limit."
+            mutexForProject(projectId).withLock {
+                var totalCapturedBytes = 0L
+                val entries = cleanPaths.map { relPath ->
+                    val target = workspaceFileManager.resolveConfinedFile(workspacePath, relPath)
+                    if (target.exists() && target.isFile) {
+                        val bytes = readBoundedBytes(target, MAX_CHECKPOINT_FILE_BYTES)
+                        totalCapturedBytes += bytes.size
+                        require(totalCapturedBytes <= MAX_CHECKPOINT_TOTAL_BYTES) {
+                            "Checkpoint exceeds ${MAX_CHECKPOINT_TOTAL_BYTES / (1024 * 1024)} MB safety limit."
+                        }
+                        CheckpointFileEntry(
+                            relativePath = relPath,
+                            existedBefore = true,
+                            previousContent = null,
+                            previousBytesBase64 = Base64.encodeToString(bytes, Base64.NO_WRAP)
+                        )
+                    } else {
+                        CheckpointFileEntry(
+                            relativePath = relPath,
+                            existedBefore = false,
+                            previousContent = null,
+                            previousBytesBase64 = null
+                        )
                     }
-                    CheckpointFileEntry(
-                        relativePath = relPath,
-                        existedBefore = true,
-                        previousContent = null,
-                        previousBytesBase64 = Base64.encodeToString(bytes, Base64.NO_WRAP)
-                    )
-                } else {
-                    CheckpointFileEntry(
-                        relativePath = relPath,
-                        existedBefore = false,
-                        previousContent = null,
-                        previousBytesBase64 = null
-                    )
                 }
-            }
 
-            val checkpointId = "chk_${UUID.randomUUID().toString().replace("-", "").take(12)}"
-            val projectDir = resolveConfinedProjectSnapshotDir(projectId)
-            val snapshotFile = File(projectDir, "$checkpointId.json").canonicalFile
-            val projectPrefix = projectDir.path.trimEnd(File.separatorChar) + File.separator
-            require(snapshotFile.path.startsWith(projectPrefix)) {
-                "Snapshot file escapes project checkpoint directory."
-            }
+                val checkpointId = "chk_${UUID.randomUUID().toString().replace("-", "").take(12)}"
+                val projectDir = resolveConfinedProjectSnapshotDir(projectId)
+                val snapshotFile = File(projectDir, "$checkpointId.json").canonicalFile
+                val projectPrefix = projectDir.path.trimEnd(File.separatorChar) + File.separator
+                require(snapshotFile.path.startsWith(projectPrefix)) {
+                    "Snapshot file escapes project checkpoint directory."
+                }
 
-            snapshotFile.writeText(
-                json.encodeToString(CheckpointSnapshotPayload(entries = entries)),
-                StandardCharsets.UTF_8
-            )
+                snapshotFile.writeText(
+                    json.encodeToString(CheckpointSnapshotPayload(entries = entries)),
+                    StandardCharsets.UTF_8
+                )
 
-            val now = System.currentTimeMillis()
-            val entity = WorkspaceCheckpointEntity(
-                id = checkpointId,
-                projectId = projectId,
-                label = label.trim().ifBlank { "Before AI edit" },
-                touchedFilesJson = json.encodeToString(cleanPaths),
-                snapshotPath = snapshotFile.absolutePath,
-                createdAt = now
-            )
-            try {
-                checkpointDao.insert(entity)
-            } catch (t: Throwable) {
-                snapshotFile.delete()
-                throw t
+                val now = System.currentTimeMillis()
+                val entity = WorkspaceCheckpointEntity(
+                    id = checkpointId,
+                    projectId = projectId,
+                    label = label.trim().ifBlank { "Before AI edit" },
+                    touchedFilesJson = json.encodeToString(cleanPaths),
+                    snapshotPath = snapshotFile.absolutePath,
+                    createdAt = now
+                )
+                try {
+                    checkpointDao.insert(entity)
+                } catch (t: Throwable) {
+                    snapshotFile.delete()
+                    if (t is CancellationException) throw t
+                    throw t
+                }
+                pruneOverflowCheckpoints(projectId)
+                entity.toDomain()
             }
-            pruneOverflowCheckpoints(projectId)
-            entity.toDomain()
         }
     }
 
@@ -180,78 +193,90 @@ class WorkspaceCheckpointManager(
         projectId: String? = null
     ): Result<List<String>> = withContext(Dispatchers.IO) {
         suspendRunCatching {
-            val entity = checkpointDao.getById(checkpointId)
+            val initialEntity = checkpointDao.getById(checkpointId)
                 ?: error("Checkpoint no longer exists.")
             if (!projectId.isNullOrBlank()) {
-                require(entity.projectId == projectId) {
+                require(initialEntity.projectId == projectId) {
                     "Checkpoint belongs to a different project."
                 }
             }
 
-            val canonicalRoot = snapshotsRoot.canonicalFile
-            val snapshotFile = File(entity.snapshotPath).canonicalFile
-            val rootPrefix = canonicalRoot.path.trimEnd(File.separatorChar) + File.separator
-            require(snapshotFile.path.startsWith(rootPrefix)) {
-                "Checkpoint snapshot path escapes confinement root."
-            }
-            if (!snapshotFile.exists() || !snapshotFile.isFile) {
-                error("Checkpoint snapshot file is missing on disk.")
-            }
-
-            val payload = json.decodeFromString<CheckpointSnapshotPayload>(
-                snapshotFile.readText(StandardCharsets.UTF_8)
-            )
-            val affectedPaths = mutableListOf<String>()
-
-            payload.entries.forEach { entry ->
-                val target = workspaceFileManager.resolveConfinedFile(workspacePath, entry.relativePath)
-                if (entry.existedBefore) {
-                    val parent = target.parentFile
-                    if (parent != null && !parent.exists() && !parent.mkdirs() && !parent.isDirectory) {
-                        error("Unable to create parent folder for '${entry.relativePath}'.")
-                    }
-                    val restoredBytes = when {
-                        entry.previousBytesBase64 != null ->
-                            Base64.decode(entry.previousBytesBase64, Base64.DEFAULT)
-                        entry.previousContent != null ->
-                            entry.previousContent.toByteArray(StandardCharsets.UTF_8)
-                        else -> ByteArray(0)
-                    }
-                    FileOutputStream(target).use { fos ->
-                        fos.write(restoredBytes)
-                    }
-                } else if (target.exists()) {
-                    if (!target.delete() && target.exists()) {
-                        error("Unable to remove newly created file '${entry.relativePath}' during rollback.")
-                    }
+            mutexForProject(initialEntity.projectId).withLock {
+                val entity = checkpointDao.getById(checkpointId)
+                    ?: error("Checkpoint no longer exists.")
+                val canonicalRoot = snapshotsRoot.canonicalFile
+                val snapshotFile = File(entity.snapshotPath).canonicalFile
+                val rootPrefix = canonicalRoot.path.trimEnd(File.separatorChar) + File.separator
+                require(snapshotFile.path.startsWith(rootPrefix)) {
+                    "Checkpoint snapshot path escapes confinement root."
                 }
-                affectedPaths += entry.relativePath
+                if (!snapshotFile.exists() || !snapshotFile.isFile) {
+                    error("Checkpoint snapshot file is missing on disk.")
+                }
+
+                val payload = json.decodeFromString<CheckpointSnapshotPayload>(
+                    snapshotFile.readText(StandardCharsets.UTF_8)
+                )
+                val affectedPaths = mutableListOf<String>()
+
+                payload.entries.forEach { entry ->
+                    val target = workspaceFileManager.resolveConfinedFile(workspacePath, entry.relativePath)
+                    if (entry.existedBefore) {
+                        if (target.exists() && target.isDirectory && !target.deleteRecursively()) {
+                            error("Unable to replace directory '${entry.relativePath}' during rollback.")
+                        }
+                        val parent = target.parentFile
+                        if (parent != null && !parent.exists() && !parent.mkdirs() && !parent.isDirectory) {
+                            error("Unable to create parent folder for '${entry.relativePath}'.")
+                        }
+                        val restoredBytes = when {
+                            entry.previousBytesBase64 != null ->
+                                Base64.decode(entry.previousBytesBase64, Base64.DEFAULT)
+                            entry.previousContent != null ->
+                                entry.previousContent.toByteArray(StandardCharsets.UTF_8)
+                            else -> ByteArray(0)
+                        }
+                        FileOutputStream(target).use { fos ->
+                            fos.write(restoredBytes)
+                        }
+                    } else if (target.exists()) {
+                        if (!target.deleteRecursively() && target.exists()) {
+                            error("Unable to remove newly created path '${entry.relativePath}' during rollback.")
+                        }
+                    }
+                    affectedPaths += entry.relativePath
+                }
+                affectedPaths
             }
-            affectedPaths
         }
     }
 
     suspend fun deleteCheckpoint(checkpointId: String) = withContext(Dispatchers.IO) {
         suspendRunCatching {
-            val entity = checkpointDao.getById(checkpointId)
-            entity?.snapshotPath?.let { path ->
-                val file = File(path)
-                if (file.exists()) {
-                    file.delete()
+            val entity = checkpointDao.getById(checkpointId) ?: return@suspendRunCatching
+            mutexForProject(entity.projectId).withLock {
+                val current = checkpointDao.getById(checkpointId)
+                current?.snapshotPath?.let { path ->
+                    val file = File(path)
+                    if (file.exists()) {
+                        file.delete()
+                    }
                 }
+                checkpointDao.deleteById(checkpointId)
             }
-            checkpointDao.deleteById(checkpointId)
         }
     }
 
     suspend fun deleteProjectCheckpoints(projectId: String) = withContext(Dispatchers.IO) {
         suspendRunCatching {
-            val safeProjectId = sanitizeProjectId(projectId)
-            val canonicalRoot = snapshotsRoot.canonicalFile
-            val projectDir = File(canonicalRoot, safeProjectId).canonicalFile
-            val rootPrefix = canonicalRoot.path.trimEnd(File.separatorChar) + File.separator
-            if (projectDir.path.startsWith(rootPrefix) && projectDir.exists()) {
-                projectDir.deleteRecursively()
+            mutexForProject(projectId).withLock {
+                val safeProjectId = sanitizeProjectId(projectId)
+                val canonicalRoot = snapshotsRoot.canonicalFile
+                val projectDir = File(canonicalRoot, safeProjectId).canonicalFile
+                val rootPrefix = canonicalRoot.path.trimEnd(File.separatorChar) + File.separator
+                if (projectDir.path.startsWith(rootPrefix) && projectDir.exists()) {
+                    projectDir.deleteRecursively()
+                }
             }
         }
     }

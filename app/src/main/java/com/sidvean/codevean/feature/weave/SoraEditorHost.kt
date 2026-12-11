@@ -20,7 +20,8 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.res.ResourcesCompat
 import com.sidvean.codevean.R
 import com.sidvean.codevean.core.data.preferences.CodeveanSettings
-import com.sidvean.codevean.core.data.preferences.EditorThemeMode
+import com.sidvean.codevean.core.data.preferences.ThemeFamily
+import com.sidvean.codevean.core.data.preferences.ThemeSurfaceMode
 import kotlin.math.abs
 import io.github.rosemoe.sora.event.ContentChangeEvent
 import io.github.rosemoe.sora.event.ScrollEvent
@@ -55,13 +56,19 @@ class SoraEditorController {
     private var activeLanguage: EditorLanguage? = null
     private var isSwappingBuffer: Boolean = false
     internal var lastAppliedFontSizeSp: Int = -1
-    internal var lastAppliedThemeMode: EditorThemeMode? = null
+    internal var lastAppliedTheme: Pair<ThemeFamily, ThemeSurfaceMode>? = null
+    internal var completionAdapter: WeaveCompletionAdapter? = null
     private val completionContextHolder = WeaveCompletionContextHolder()
 
     private val savedScrollByTab = mutableMapOf<String, Pair<Int, Int>>()
     private val savedCursorByTab = mutableMapOf<String, Pair<Int, Int>>()
-    private val recentEmittedTexts = ArrayDeque<String>()
-    private var lastSyncedContent: String? = null
+    private var lastBoundRevision: Long = -1L
+    private var lastAppliedJumpId: Long = -1L
+    private var pendingEmitRunnable: Runnable? = null
+    private var pendingEmitTabKey: String? = null
+    private var pendingEmitCallback: ((String, String) -> Unit)? = null
+    private var pendingCursorRunnable: Runnable? = null
+    private var lastCursorEmitMs: Long = 0L
     private var pendingSearchQuery: String = ""
     private var pendingSearchCaseSensitive: Boolean = false
     private var pendingSearchUseRegex: Boolean = false
@@ -103,14 +110,78 @@ class SoraEditorController {
 
     internal fun currentTabKey(): String? = activeTabKey
 
-    internal fun recordUserEmittedText(emitted: String) {
-        lastSyncedContent = emitted
-        if (recentEmittedTexts.lastOrNull() != emitted) {
-            if (recentEmittedTexts.size >= 24) {
-                recentEmittedTexts.removeFirst()
+    internal fun recordScrollPosition(tabKey: String, scrollX: Int, scrollY: Int) {
+        savedScrollByTab[tabKey] = scrollX.coerceAtLeast(0) to scrollY.coerceAtLeast(0)
+    }
+
+    internal fun recordCursorPosition(
+        tabKey: String,
+        lineZeroBased: Int,
+        columnZeroBased: Int,
+        onCursorChanged: (Int, Int) -> Unit
+    ) {
+        savedCursorByTab[tabKey] = lineZeroBased.coerceAtLeast(0) to columnZeroBased.coerceAtLeast(0)
+        val ed = editor
+        val line1 = lineZeroBased + 1
+        val col1 = columnZeroBased + 1
+        val now = System.currentTimeMillis()
+        pendingCursorRunnable?.let { ed?.removeCallbacks(it) }
+        pendingCursorRunnable = null
+        if (ed == null || now - lastCursorEmitMs >= CURSOR_THROTTLE_MS) {
+            lastCursorEmitMs = now
+            onCursorChanged(line1, col1)
+        } else {
+            val delayMs = (CURSOR_THROTTLE_MS - (now - lastCursorEmitMs)).coerceAtLeast(16L)
+            val runnable = Runnable {
+                pendingCursorRunnable = null
+                lastCursorEmitMs = System.currentTimeMillis()
+                if (activeTabKey == tabKey) {
+                    val current = savedCursorByTab[tabKey]
+                    val l = (current?.first ?: lineZeroBased) + 1
+                    val c = (current?.second ?: columnZeroBased) + 1
+                    onCursorChanged(l, c)
+                }
             }
-            recentEmittedTexts.addLast(emitted)
+            pendingCursorRunnable = runnable
+            ed.postDelayed(runnable, delayMs)
         }
+    }
+
+    internal fun scheduleDebouncedContentEmit(
+        tabKey: String,
+        onTabDirty: (String) -> Unit,
+        onContentChanged: (String, String) -> Unit
+    ) {
+        val ed = editor ?: return
+        onTabDirty(tabKey)
+        pendingEmitRunnable?.let { ed.removeCallbacks(it) }
+        pendingEmitTabKey = tabKey
+        pendingEmitCallback = onContentChanged
+        val runnable = Runnable {
+            flushPendingContentEmit()
+        }
+        pendingEmitRunnable = runnable
+        ed.postDelayed(runnable, CONTENT_DEBOUNCE_MS)
+    }
+
+    fun flushPendingContentEmit() {
+        val ed = editor
+        pendingEmitRunnable?.let { ed?.removeCallbacks(it) }
+        pendingEmitRunnable = null
+        val key = pendingEmitTabKey
+        val cb = pendingEmitCallback
+        pendingEmitTabKey = null
+        pendingEmitCallback = null
+        if (ed != null && key != null && cb != null && activeTabKey == key) {
+            cb(key, ed.text.toString())
+        }
+    }
+
+    private fun cancelPendingContentEmit() {
+        pendingEmitRunnable?.let { editor?.removeCallbacks(it) }
+        pendingEmitRunnable = null
+        pendingEmitTabKey = null
+        pendingEmitCallback = null
     }
 
     fun pruneClosedTabState(removedTabKey: String) {
@@ -132,13 +203,19 @@ class SoraEditorController {
 
     internal fun detachAndRelease() {
         val current = editor
+        pendingEmitRunnable?.let { current?.removeCallbacks(it) }
+        pendingEmitRunnable = null
+        pendingEmitTabKey = null
+        pendingEmitCallback = null
+        pendingCursorRunnable?.let { current?.removeCallbacks(it) }
+        pendingCursorRunnable = null
         editor = null
         activeTabKey = null
         activeLanguage = null
+        lastBoundRevision = -1L
+        lastAppliedJumpId = -1L
         lastAppliedFontSizeSp = -1
-        lastAppliedThemeMode = null
-        recentEmittedTexts.clear()
-        lastSyncedContent = null
+        lastAppliedTheme = null
         runCatching { current?.searcher?.stopSearch() }
         runCatching { current?.release() }
     }
@@ -146,11 +223,16 @@ class SoraEditorController {
     /**
      * Switches the editor buffer cleanly to [tabKey] without triggering false dirty events,
      * preserving scroll and cursor coordinates per open file tab across tab switches and rotation.
+     * Only replaces editor text when [tabKey] changes or [externalRevision] increases.
      */
     fun bindTabBuffer(
         tabKey: String,
         content: String,
+        externalRevision: Long = 0L,
         language: EditorLanguage,
+        pendingJump: JumpToLineRequest? = null,
+        onJumpConsumed: (() -> Unit)? = null,
+        onFlushViewport: ((tabKey: String, line: Int, col: Int, scrollX: Int, scrollY: Int) -> Unit)? = null,
         initialCursorLine: Int = 1,
         initialCursorColumn: Int = 1,
         initialScrollX: Int = 0,
@@ -159,10 +241,17 @@ class SoraEditorController {
         val ed = editor ?: return
         val previousKey = activeTabKey
         if (previousKey != null && previousKey != tabKey) {
-            savedScrollByTab[previousKey] = ed.offsetX to ed.offsetY
-            savedCursorByTab[previousKey] = ed.cursor.leftLine to ed.cursor.leftColumn
-            recentEmittedTexts.clear()
-            lastSyncedContent = null
+            flushPendingContentEmit()
+            pendingCursorRunnable?.let { ed.removeCallbacks(it) }
+            pendingCursorRunnable = null
+            val prevScrollX = ed.offsetX
+            val prevScrollY = ed.offsetY
+            val prevLine = ed.cursor.leftLine
+            val prevCol = ed.cursor.leftColumn
+            savedScrollByTab[previousKey] = prevScrollX to prevScrollY
+            savedCursorByTab[previousKey] = prevLine to prevCol
+            onFlushViewport?.invoke(previousKey, prevLine + 1, prevCol + 1, prevScrollX, prevScrollY)
+            lastBoundRevision = -1L
         }
 
         if (savedScrollByTab.size > MAX_CACHED_TAB_STATES) {
@@ -186,12 +275,13 @@ class SoraEditorController {
             ed.setEditorLanguage(createSoraLanguage(language, completionContextHolder))
         }
 
-        val currentEditorText = ed.text.toString()
-        val isStaleEchoFromFastTyping = previousKey == tabKey &&
-            (content == lastSyncedContent || content in recentEmittedTexts)
-        val needsTextReplace = previousKey != tabKey ||
-            (currentEditorText != content && !isStaleEchoFromFastTyping)
+        val matchingJump = pendingJump?.takeIf {
+            it.filePath == tabKey && it.requestId != lastAppliedJumpId
+        }
+        val needsTextReplace = previousKey != tabKey || externalRevision > lastBoundRevision
+
         if (needsTextReplace) {
+            cancelPendingContentEmit()
             if (previousKey == tabKey) {
                 savedScrollByTab[tabKey] = ed.offsetX to ed.offsetY
                 savedCursorByTab[tabKey] = ed.cursor.leftLine to ed.cursor.leftColumn
@@ -199,36 +289,57 @@ class SoraEditorController {
             isSwappingBuffer = true
             try {
                 ed.setText(content)
-                recentEmittedTexts.clear()
-                recentEmittedTexts.addLast(content)
-                lastSyncedContent = content
-                val savedCursor = savedCursorByTab[tabKey]
-                if (savedCursor != null) {
+                lastBoundRevision = externalRevision
+                if (matchingJump != null) {
                     val lineCount = ed.text.lineCount.coerceAtLeast(1)
-                    val safeLine = savedCursor.first.coerceIn(0, lineCount - 1)
-                    val safeCol = savedCursor.second.coerceIn(0, ed.text.getColumnCount(safeLine))
+                    val safeLine = (matchingJump.line - 1).coerceIn(0, lineCount - 1)
+                    val safeCol = (matchingJump.column - 1).coerceIn(0, ed.text.getColumnCount(safeLine))
                     ed.setSelection(safeLine, safeCol)
-                }
-                val savedScroll = savedScrollByTab[tabKey]
-                if (savedScroll != null) {
-                    ed.post {
-                        runCatching {
-                            ed.scroller.startScroll(
-                                ed.offsetX,
-                                ed.offsetY,
-                                savedScroll.first - ed.offsetX,
-                                savedScroll.second - ed.offsetY,
-                                0
-                            )
-                            ed.invalidate()
+                    ed.ensureSelectionVisible()
+                    savedCursorByTab[tabKey] = safeLine to safeCol
+                    lastAppliedJumpId = matchingJump.requestId
+                } else {
+                    val savedCursor = savedCursorByTab[tabKey]
+                    if (savedCursor != null) {
+                        val lineCount = ed.text.lineCount.coerceAtLeast(1)
+                        val safeLine = savedCursor.first.coerceIn(0, lineCount - 1)
+                        val safeCol = savedCursor.second.coerceIn(0, ed.text.getColumnCount(safeLine))
+                        ed.setSelection(safeLine, safeCol)
+                    }
+                    val savedScroll = savedScrollByTab[tabKey]
+                    if (savedScroll != null) {
+                        ed.post {
+                            if (activeTabKey != tabKey) return@post
+                            runCatching {
+                                ed.scroller.startScroll(
+                                    ed.offsetX,
+                                    ed.offsetY,
+                                    savedScroll.first - ed.offsetX,
+                                    savedScroll.second - ed.offsetY,
+                                    0
+                                )
+                                ed.invalidate()
+                            }
                         }
                     }
                 }
             } finally {
                 isSwappingBuffer = false
             }
+            activeTabKey = tabKey
+            if (matchingJump != null) {
+                onJumpConsumed?.invoke()
+            }
+        } else {
+            activeTabKey = tabKey
+            if (matchingJump != null) {
+                jumpToLine(matchingJump.line, matchingJump.column)
+                savedCursorByTab[tabKey] = (matchingJump.line - 1).coerceAtLeast(0) to
+                    (matchingJump.column - 1).coerceAtLeast(0)
+                lastAppliedJumpId = matchingJump.requestId
+                onJumpConsumed?.invoke()
+            }
         }
-        activeTabKey = tabKey
         applyPendingSearchIfNeeded(ed)
     }
 
@@ -382,6 +493,8 @@ class SoraEditorController {
 
     companion object {
         private const val MAX_CACHED_TAB_STATES = 32
+        private const val CONTENT_DEBOUNCE_MS = 150L
+        private const val CURSOR_THROTTLE_MS = 80L
     }
 }
 
@@ -397,18 +510,20 @@ fun SoraEditorHost(
     controller: SoraEditorController,
     tabKey: String,
     content: String,
+    externalRevision: Long = 0L,
     language: EditorLanguage,
     settings: CodeveanSettings,
     diagnostics: List<CodeDiagnostic>,
     pendingJump: JumpToLineRequest?,
     onJumpConsumed: () -> Unit,
-    onContentChanged: (String) -> Unit,
+    onContentChanged: (tabKey: String, newText: String) -> Unit,
     onCursorChanged: (line: Int, column: Int) -> Unit,
+    onTabDirty: (tabKey: String) -> Unit = {},
     initialCursorLine: Int = 1,
     initialCursorColumn: Int = 1,
     initialScrollX: Int = 0,
     initialScrollY: Int = 0,
-    onScrollChanged: (tabKey: String, scrollX: Int, scrollY: Int) -> Unit = { _, _, _ -> },
+    onFlushViewport: (tabKey: String, line: Int, column: Int, scrollX: Int, scrollY: Int) -> Unit = { _, _, _, _, _ -> },
     onSelectedTextChanged: (String) -> Unit = {},
     workspaceSymbols: List<CodeSymbol> = emptyList(),
     ghostSuggestion: GhostTextSuggestion? = null,
@@ -416,20 +531,26 @@ fun SoraEditorHost(
     modifier: Modifier = Modifier
 ) {
     val latestOnContentChanged = rememberUpdatedState(onContentChanged)
+    val latestOnTabDirty = rememberUpdatedState(onTabDirty)
     val latestOnCursorChanged = rememberUpdatedState(onCursorChanged)
-    val latestOnScrollChanged = rememberUpdatedState(onScrollChanged)
+    val latestOnFlushViewport = rememberUpdatedState(onFlushViewport)
+    val latestOnJumpConsumed = rememberUpdatedState(onJumpConsumed)
     val latestOnSelectedTextChanged = rememberUpdatedState(onSelectedTextChanged)
     val latestTabKey = rememberUpdatedState(tabKey)
 
     DisposableEffect(Unit) {
         onDispose {
+            controller.flushPendingContentEmit()
             val key = controller.currentTabKey() ?: latestTabKey.value
             controller.snapshotCurrentViewport()?.let { (cursor, scroll) ->
-                latestOnCursorChanged.value(cursor.first, cursor.second)
-                latestOnScrollChanged.value(key, scroll.first, scroll.second)
+                latestOnFlushViewport.value(key, cursor.first, cursor.second, scroll.first, scroll.second)
             }
             controller.detachAndRelease()
         }
+    }
+
+    LaunchedEffect(diagnostics, tabKey) {
+        controller.applyDiagnostics(diagnostics)
     }
 
     AndroidView(
@@ -438,8 +559,10 @@ fun SoraEditorHost(
             val monoTypeface = ResourcesCompat.getFont(context, R.font.jetbrains_mono)
                 ?: Typeface.MONOSPACE
             CodeveanCodeEditor(context).apply {
-                colorScheme = CodeveanEditorColorScheme(settings.themeMode)
-                controller.lastAppliedThemeMode = settings.themeMode
+                val themePair = settings.themeFamily to settings.themeSurfaceMode
+                colorScheme = CodeveanEditorColorScheme(settings.themeFamily, settings.themeSurfaceMode)
+                applyThemeTokens(settings.themeFamily, settings.themeSurfaceMode)
+                controller.lastAppliedTheme = themePair
                 typefaceText = monoTypeface
                 typefaceLineNumber = monoTypeface
                 setTextSize(settings.editorFontSizeSp.toFloat())
@@ -458,16 +581,23 @@ fun SoraEditorHost(
                 runCatching {
                     val autoCompletion = getComponent(EditorAutoCompletion::class.java)
                     autoCompletion.isEnabled = true
-                    autoCompletion.setAdapter(WeaveCompletionAdapter())
+                    val adapter = WeaveCompletionAdapter(settings.themeFamily, settings.themeSurfaceMode)
+                    controller.completionAdapter = adapter
+                    autoCompletion.setAdapter(adapter)
                     autoCompletion.setMaxHeight((220 * context.resources.displayMetrics.density).toInt())
                 }
 
                 subscribeEvent(ContentChangeEvent::class.java) { _, _ ->
                     if (!controller.isIgnoringContentEvents()) {
                         setGhostSuggestion(null)
-                        val updatedText = text.toString()
-                        controller.recordUserEmittedText(updatedText)
-                        latestOnContentChanged.value(updatedText)
+                        val key = controller.currentTabKey() ?: latestTabKey.value
+                        controller.scheduleDebouncedContentEmit(
+                            tabKey = key,
+                            onTabDirty = { dirtyKey -> latestOnTabDirty.value(dirtyKey) },
+                            onContentChanged = { changedKey, updatedText ->
+                                latestOnContentChanged.value(changedKey, updatedText)
+                            }
+                        )
                     }
                 }
                 subscribeEvent(SelectionChangeEvent::class.java) { event, _ ->
@@ -475,9 +605,12 @@ fun SoraEditorHost(
                         if (event.isSelected || !matchesGhostPosition(event.left.line, event.left.column)) {
                             setGhostSuggestion(null)
                         }
-                        latestOnCursorChanged.value(
-                            event.left.line + 1,
-                            event.left.column + 1
+                        val key = controller.currentTabKey() ?: latestTabKey.value
+                        controller.recordCursorPosition(
+                            tabKey = key,
+                            lineZeroBased = event.left.line,
+                            columnZeroBased = event.left.column,
+                            onCursorChanged = { line, col -> latestOnCursorChanged.value(line, col) }
                         )
                         val selectedSnippet = if (event.isSelected) {
                             runCatching {
@@ -492,7 +625,7 @@ fun SoraEditorHost(
                 subscribeEvent(ScrollEvent::class.java) { event, _ ->
                     if (!controller.isIgnoringContentEvents()) {
                         val key = controller.currentTabKey() ?: latestTabKey.value
-                        latestOnScrollChanged.value(key, event.endX, event.endY)
+                        controller.recordScrollPosition(key, event.endX, event.endY)
                     }
                 }
 
@@ -505,7 +638,13 @@ fun SoraEditorHost(
                 controller.bindTabBuffer(
                     tabKey = tabKey,
                     content = content,
+                    externalRevision = externalRevision,
                     language = language,
+                    pendingJump = pendingJump,
+                    onJumpConsumed = { latestOnJumpConsumed.value() },
+                    onFlushViewport = { k, l, c, sx, sy ->
+                        latestOnFlushViewport.value(k, l, c, sx, sy)
+                    },
                     initialCursorLine = initialCursorLine,
                     initialCursorColumn = initialCursorColumn,
                     initialScrollX = initialScrollX,
@@ -516,9 +655,12 @@ fun SoraEditorHost(
             }
         },
         update = { editor ->
-            if (controller.lastAppliedThemeMode != settings.themeMode) {
-                editor.colorScheme = CodeveanEditorColorScheme(settings.themeMode)
-                controller.lastAppliedThemeMode = settings.themeMode
+            val currentTheme = settings.themeFamily to settings.themeSurfaceMode
+            if (controller.lastAppliedTheme != currentTheme) {
+                editor.colorScheme = CodeveanEditorColorScheme(settings.themeFamily, settings.themeSurfaceMode)
+                editor.applyThemeTokens(settings.themeFamily, settings.themeSurfaceMode)
+                controller.completionAdapter?.updateTheme(settings.themeFamily, settings.themeSurfaceMode)
+                controller.lastAppliedTheme = currentTheme
             }
             if (controller.lastAppliedFontSizeSp != settings.editorFontSizeSp) {
                 editor.setTextSize(settings.editorFontSizeSp.toFloat())
@@ -539,24 +681,21 @@ fun SoraEditorHost(
             controller.bindTabBuffer(
                 tabKey = tabKey,
                 content = content,
+                externalRevision = externalRevision,
                 language = language,
+                pendingJump = pendingJump,
+                onJumpConsumed = { latestOnJumpConsumed.value() },
+                onFlushViewport = { k, l, c, sx, sy ->
+                    latestOnFlushViewport.value(k, l, c, sx, sy)
+                },
                 initialCursorLine = initialCursorLine,
                 initialCursorColumn = initialCursorColumn,
                 initialScrollX = initialScrollX,
                 initialScrollY = initialScrollY
             )
-            controller.applyDiagnostics(diagnostics)
             controller.applyGhostSuggestion(ghostSuggestion)
         }
     )
-
-    LaunchedEffect(pendingJump?.requestId, tabKey) {
-        val jump = pendingJump ?: return@LaunchedEffect
-        if (jump.filePath == tabKey && controller.currentTabKey() == tabKey) {
-            controller.jumpToLine(jump.line, jump.column)
-            onJumpConsumed()
-        }
-    }
 }
 
 /**
@@ -573,18 +712,26 @@ internal class CodeveanCodeEditor(context: Context) : CodeEditor(context) {
     private var touchDownY: Float = 0f
 
     private val ghostTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = GHOST_TEXT_COLOR
+        color = 0xFF8C8C96.toInt()
         textSkewX = -0.10f
     }
     private val ghostCardBgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.FILL
-        color = GHOST_CARD_BG_COLOR
+        color = 0xF00D0D0F.toInt()
     }
     private val ghostCardBorderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
-        color = GHOST_CARD_BORDER_COLOR
+        color = 0x33F5F5F7.toInt()
     }
     private val ghostCardRect = RectF()
+
+    fun applyThemeTokens(family: ThemeFamily, surfaceMode: ThemeSurfaceMode) {
+        val tokens = CodeveanEditorColorScheme.resolveTokens(family, surfaceMode)
+        ghostTextPaint.color = tokens.textMuted
+        ghostCardBgPaint.color = (tokens.surface and 0x00FFFFFF) or 0xF2000000.toInt()
+        ghostCardBorderPaint.color = tokens.completionCorner
+        invalidate()
+    }
 
     fun setBottomOverlayClearancePx(clearancePx: Int) {
         val clamped = clearancePx.coerceAtLeast(0)
@@ -704,11 +851,6 @@ internal class CodeveanCodeEditor(context: Context) : CodeEditor(context) {
         canvas.restore()
     }
 
-    companion object {
-        private val GHOST_TEXT_COLOR = Color.parseColor("#8A837B")
-        private val GHOST_CARD_BG_COLOR = Color.parseColor("#F00D0D0C")
-        private val GHOST_CARD_BORDER_COLOR = Color.parseColor("#2E2C29")
-    }
 }
 
 /**
@@ -814,8 +956,10 @@ private class CodeveanSimpleAnalyzeManager(
                 }
             }
 
-            ANNOTATION_REGEX.findAll(line).forEach { m ->
-                fillRange(colStyles, m.range, keywordStyle)
+            if (language != EditorLanguage.HTML) {
+                ANNOTATION_REGEX.findAll(line).forEach { m ->
+                    fillRange(colStyles, m.range, keywordStyle)
+                }
             }
 
             STRING_REGEX.findAll(line).forEach { m ->

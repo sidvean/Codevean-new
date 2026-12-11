@@ -103,7 +103,7 @@ fun CreateGitHubRepoSheet(
         sheetState = sheetState,
         containerColor = colors.surface,
         contentColor = colors.textPrimary,
-        scrimColor = Color.Black.copy(alpha = 0.72f),
+        scrimColor = Color.Black.copy(alpha = if (colors.isLightSurface) 0.36f else 0.72f),
         shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp),
         dragHandle = { CodeveanSheetDragHandle() },
         modifier = Modifier.testTag("create_github_repo_sheet")

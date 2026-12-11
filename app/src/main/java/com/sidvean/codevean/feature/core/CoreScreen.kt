@@ -78,7 +78,9 @@ import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -127,13 +129,22 @@ import com.sidvean.codevean.core.designsystem.PrimaryPillButton
 import com.sidvean.codevean.core.designsystem.RedDotIndicator
 import com.sidvean.codevean.core.designsystem.RobotoMonoFontFamily
 import com.sidvean.codevean.core.designsystem.SecondaryPillButton
+import com.sidvean.codevean.core.designsystem.cardShape
+import com.sidvean.codevean.core.designsystem.chipShape
 import com.sidvean.codevean.core.designsystem.codeveanQuickSpring
+import com.sidvean.codevean.core.designsystem.innerCardShape
+import com.sidvean.codevean.core.designsystem.pillShape
+import com.sidvean.codevean.core.designsystem.sheetTopShape
 import com.sidvean.codevean.feature.projects.CodeveanSheetDragHandle
-import java.text.SimpleDateFormat
-import java.util.Date
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 import java.util.Locale
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+
+private val CHECKPOINT_TIME_FORMATTER: DateTimeFormatter =
+    DateTimeFormatter.ofPattern("MMM d · h:mm a", Locale.getDefault())
 
 /**
  * Main Core AI screen (Screens 06, 07, 08, 24) wrapped in a real Material 3
@@ -189,12 +200,30 @@ fun CoreScreen(
     isDockHidden: Boolean = false,
     onToggleDockVisibility: () -> Unit = {},
     onSetDockHidden: (Boolean) -> Unit = {},
+    onDrawerOpenChanged: (Boolean) -> Unit = {},
     isTabActive: Boolean = true,
     modifier: Modifier = Modifier
 ) {
     val colors = LocalCodeveanColors.current
     val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
     val scope = rememberCoroutineScope()
+    val isDrawerVisible = drawerState.isOpen ||
+        drawerState.targetValue == DrawerValue.Open ||
+        drawerState.isAnimationRunning
+
+    LaunchedEffect(isDrawerVisible) {
+        onDrawerOpenChanged(isDrawerVisible)
+    }
+
+    androidx.compose.runtime.DisposableEffect(Unit) {
+        onDispose { onDrawerOpenChanged(false) }
+    }
+
+    LaunchedEffect(isTabActive) {
+        if (!isTabActive && drawerState.isOpen) {
+            drawerState.close()
+        }
+    }
 
     BackHandler(enabled = isTabActive && drawerState.isOpen) {
         scope.launch { drawerState.close() }
@@ -202,8 +231,8 @@ fun CoreScreen(
 
     ModalNavigationDrawer(
         drawerState = drawerState,
-        gesturesEnabled = drawerState.isOpen || drawerState.isAnimationRunning,
-        scrimColor = colors.canvas.copy(alpha = 0.72f),
+        gesturesEnabled = isTabActive && (drawerState.isOpen || drawerState.isAnimationRunning),
+        scrimColor = Color.Black.copy(alpha = if (colors.isLightSurface) 0.36f else 0.72f),
         drawerContent = {
             ChatHistoryDrawerContent(
                 uiState = uiState,
@@ -230,12 +259,18 @@ fun CoreScreen(
                 checkpointCount = uiState.checkpoints.size,
                 isDockHidden = isDockHidden,
                 onNavigateToProjects = onNavigateToProjects,
-                onOpenDrawer = { scope.launch { drawerState.open() } },
+                onOpenDrawer = {
+                    onSetDockHidden(false)
+                    scope.launch { drawerState.open() }
+                },
                 onOpenModelSheet = onOpenModelSheet,
                 onOpenCheckpointsSheet = onOpenCheckpointsSheet,
                 onOpenSplitView = onOpenSplitView,
                 onToggleDockVisibility = onToggleDockVisibility,
-                onNewChatClick = onNewChatClick
+                onNewChatClick = {
+                    onSetDockHidden(false)
+                    onNewChatClick()
+                }
             )
             HairlineDivider()
 
@@ -258,6 +293,8 @@ fun CoreScreen(
                     is CoreScreenState.Loading -> CoreLoadingState()
                     is CoreScreenState.Empty -> CoreEmptyState(
                         workspaceName = uiState.workspaceName,
+                        activeFileName = uiState.activeFilePath?.substringAfterLast('/')
+                            ?: uiState.activeFileName.takeIf { it.isNotBlank() },
                         onQuickPromptClick = onQuickPromptClick,
                         bottomClearance = dynamicBottomClearance
                     )
@@ -266,22 +303,24 @@ fun CoreScreen(
                         onRetry = onRetryAfterError,
                         onCheckKey = onOpenModelSheet
                     )
-                    is CoreScreenState.Content -> CoreConversationFeed(
-                        messages = uiState.activeMessages,
-                        isStreaming = uiState.isStreaming,
-                        showThinking = uiState.showThinking,
-                        bottomContentPadding = dynamicBottomClearance,
-                        onSetDockHidden = onSetDockHidden,
-                        onQuickPromptClick = onQuickPromptClick,
-                        onToggleWriteInlineExpand = onToggleWriteInlineExpand,
-                        onOpenFullReviewEdit = onOpenFullReviewEdit,
-                        onAcceptWriteGate = onAcceptWriteGate,
-                        onRejectWriteGate = onRejectWriteGate,
-                        onExplainInLearnMode = onExplainInLearnMode,
-                        onDenyExecuteGate = onDenyExecuteGate,
-                        onAllowSessionExecuteGate = onAllowSessionExecuteGate,
-                        onRunOnceExecuteGate = onRunOnceExecuteGate
-                    )
+                    is CoreScreenState.Content -> key(uiState.activeThreadId) {
+                        CoreConversationFeed(
+                            messages = uiState.activeMessages,
+                            isStreaming = uiState.isStreaming,
+                            showThinking = uiState.showThinking,
+                            bottomContentPadding = dynamicBottomClearance,
+                            onSetDockHidden = onSetDockHidden,
+                            onQuickPromptClick = onQuickPromptClick,
+                            onToggleWriteInlineExpand = onToggleWriteInlineExpand,
+                            onOpenFullReviewEdit = onOpenFullReviewEdit,
+                            onAcceptWriteGate = onAcceptWriteGate,
+                            onRejectWriteGate = onRejectWriteGate,
+                            onExplainInLearnMode = onExplainInLearnMode,
+                            onDenyExecuteGate = onDenyExecuteGate,
+                            onAllowSessionExecuteGate = onAllowSessionExecuteGate,
+                            onRunOnceExecuteGate = onRunOnceExecuteGate
+                        )
+                    }
                 }
 
                 Column(
@@ -384,9 +423,9 @@ private fun CoreInlineErrorBar(
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(10.dp))
+            .clip(colors.innerCardShape)
             .background(colors.surface)
-            .border(1.dp, colors.hairline, RoundedCornerShape(10.dp))
+            .border(1.dp, colors.hairline, colors.innerCardShape)
             .padding(12.dp)
             .testTag("core_inline_error_bar"),
         verticalArrangement = Arrangement.spacedBy(8.dp)
@@ -500,35 +539,40 @@ private fun CoreTopBar(
 
         Spacer(modifier = Modifier.width(2.dp))
 
-        Row(
+        Box(
             modifier = Modifier
-                .weight(1f, fill = false)
-                .height(36.dp)
-                .clip(CircleShape)
-                .background(colors.surface)
-                .border(1.dp, colors.hairline, CircleShape)
-                .clickable(role = Role.Button, onClick = onOpenModelSheet)
-                .padding(horizontal = 12.dp)
-                .testTag("core_model_pill_button"),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                .weight(1f)
+                .padding(end = 4.dp),
+            contentAlignment = Alignment.CenterStart
         ) {
-            Text(
-                text = modelPillLabel,
-                style = MaterialTheme.typography.labelLarge.copy(fontSize = 13.sp),
-                color = colors.textPrimary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-            Icon(
-                imageVector = Icons.Rounded.KeyboardArrowDown,
-                contentDescription = null,
-                tint = colors.textMuted,
-                modifier = Modifier.size(16.dp)
-            )
+            Row(
+                modifier = Modifier
+                    .height(36.dp)
+                    .clip(colors.pillShape)
+                    .background(colors.surface)
+                    .border(1.dp, colors.hairline, colors.pillShape)
+                    .clickable(role = Role.Button, onClick = onOpenModelSheet)
+                    .padding(horizontal = 12.dp)
+                    .testTag("core_model_pill_button"),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Text(
+                    text = modelPillLabel,
+                    style = MaterialTheme.typography.labelLarge.copy(fontSize = 13.sp),
+                    color = colors.textPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false)
+                )
+                Icon(
+                    imageVector = Icons.Rounded.KeyboardArrowDown,
+                    contentDescription = null,
+                    tint = colors.textMuted,
+                    modifier = Modifier.size(16.dp)
+                )
+            }
         }
-
-        Spacer(modifier = Modifier.weight(1f))
 
         IconButton(
             onClick = onOpenCheckpointsSheet,
@@ -633,10 +677,22 @@ private fun CoreLoadingState() {
 @Composable
 private fun CoreEmptyState(
     workspaceName: String,
+    activeFileName: String? = null,
     onQuickPromptClick: (String) -> Unit,
     bottomClearance: androidx.compose.ui.unit.Dp = 0.dp
 ) {
     val colors = LocalCodeveanColors.current
+    val cleanWorkspace = workspaceName.ifBlank { "this workspace" }
+    val primaryChipLabel = if (!activeFileName.isNullOrBlank()) {
+        "Inspect $activeFileName"
+    } else {
+        "Inspect $cleanWorkspace"
+    }
+    val primaryPrompt = if (!activeFileName.isNullOrBlank()) {
+        "Review $activeFileName in $cleanWorkspace for bugs, edge cases, or missing imports."
+    } else {
+        "Inspect the $cleanWorkspace workspace structure and highlight any issues."
+    }
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -650,18 +706,19 @@ private fun CoreEmptyState(
                 .widthIn(max = 420.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
+            val iconBoxShape = if (colors.isPaperTheme) RoundedCornerShape(4.dp) else RoundedCornerShape(12.dp)
             Box(
                 modifier = Modifier
                     .size(48.dp)
-                    .clip(RoundedCornerShape(12.dp))
+                    .clip(iconBoxShape)
                     .background(colors.surface)
-                    .border(1.dp, colors.hairline, RoundedCornerShape(12.dp)),
+                    .border(1.dp, colors.hairline, iconBoxShape),
                 contentAlignment = Alignment.Center
             ) {
                 Icon(
                     imageVector = CodeveanIcons.CoreSparkle,
                     contentDescription = null,
-                    tint = colors.redDot,
+                    tint = colors.accent,
                     modifier = Modifier.size(22.dp)
                 )
             }
@@ -679,10 +736,9 @@ private fun CoreEmptyState(
 
             Spacer(modifier = Modifier.height(18.dp))
 
-            // Primary prompt chip matching Screen 24
             SecondaryPillButton(
-                text = stringResource(R.string.core_prompt_fix_diagnostic),
-                onClick = { onQuickPromptClick("Fix the unresolved NoteList reference and check the debug build.") },
+                text = primaryChipLabel,
+                onClick = { onQuickPromptClick(primaryPrompt) },
                 minHeight = 44.dp,
                 testTag = "core_empty_prompt_diagnostic"
             )
@@ -695,12 +751,12 @@ private fun CoreEmptyState(
             ) {
                 QuickHintChip(
                     label = stringResource(R.string.core_prompt_architecture),
-                    onClick = { onQuickPromptClick("Show architecture diagram, build metrics chart, and a quick quiz.") },
+                    onClick = { onQuickPromptClick("Explain the architecture and key files in $cleanWorkspace.") },
                     testTag = "core_empty_prompt_rich"
                 )
                 QuickHintChip(
-                    label = stringResource(R.string.core_prompt_debug_build),
-                    onClick = { onQuickPromptClick("Run the local debug Gradle build check.") },
+                    label = stringResource(R.string.core_prompt_next_step),
+                    onClick = { onQuickPromptClick("Suggest the highest-impact next improvement for $cleanWorkspace.") },
                     testTag = "core_empty_prompt_build"
                 )
             }
@@ -717,9 +773,9 @@ private fun QuickHintChip(
     val colors = LocalCodeveanColors.current
     Box(
         modifier = Modifier
-            .clip(CircleShape)
+            .clip(colors.chipShape)
             .background(colors.surface)
-            .border(1.dp, colors.hairline, CircleShape)
+            .border(1.dp, colors.hairline, colors.chipShape)
             .clickable(role = Role.Button, onClick = onClick)
             .padding(horizontal = 12.dp, vertical = 8.dp)
             .testTag(testTag)
@@ -753,9 +809,9 @@ private fun CoreErrorRecoveryState(
             modifier = Modifier
                 .fillMaxWidth()
                 .widthIn(max = 420.dp)
-                .clip(RoundedCornerShape(12.dp))
+                .clip(colors.cardShape)
                 .background(colors.surface)
-                .border(1.dp, colors.hairline, RoundedCornerShape(12.dp))
+                .border(1.dp, colors.hairline, colors.cardShape)
                 .padding(18.dp)
                 .testTag("core_error_recovery_card"),
             verticalArrangement = Arrangement.spacedBy(10.dp)
@@ -818,42 +874,10 @@ private fun CoreConversationFeed(
     onRunOnceExecuteGate: (String) -> Unit
 ) {
     val listState = rememberLazyListState()
-    val density = LocalDensity.current
-    val hideThresholdPx = remember(density) { with(density) { 56.dp.toPx() } }
-    val revealThresholdPx = remember(density) { with(density) { 36.dp.toPx() } }
-    val scrollDockConnection = remember(hideThresholdPx, revealThresholdPx, onSetDockHidden) {
-        object : NestedScrollConnection {
-            private var accumulatedDeltaY = 0f
-
-            override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
-                if (source != NestedScrollSource.UserInput) return Offset.Zero
-                val dy = available.y
-                if (dy < 0f) {
-                    // User scrolling down through conversation -> hide floating dock after threshold
-                    if (accumulatedDeltaY > 0f) accumulatedDeltaY = 0f
-                    accumulatedDeltaY += dy
-                    if (accumulatedDeltaY <= -hideThresholdPx &&
-                        (listState.canScrollForward || listState.canScrollBackward)
-                    ) {
-                        onSetDockHidden(true)
-                        accumulatedDeltaY = 0f
-                    }
-                } else if (dy > 0f) {
-                    // User scrolling back up -> reveal floating dock
-                    if (accumulatedDeltaY < 0f) accumulatedDeltaY = 0f
-                    accumulatedDeltaY += dy
-                    if (accumulatedDeltaY >= revealThresholdPx) {
-                        onSetDockHidden(false)
-                        accumulatedDeltaY = 0f
-                    }
-                }
-                return Offset.Zero
-            }
-        }
-    }
     val lastMsg = messages.lastOrNull()
     var isPinnedToBottom by remember { mutableStateOf(true) }
     var previousMessageCount by remember { mutableIntStateOf(messages.size) }
+    var lastAutoScrollAtMs by remember { mutableLongStateOf(0L) }
 
     LaunchedEffect(listState) {
         snapshotFlow {
@@ -865,7 +889,8 @@ private fun CoreConversationFeed(
                 lastVisible == null -> true
                 lastVisible.index >= totalItems - 1 -> {
                     val itemBottom = lastVisible.offset + lastVisible.size
-                    itemBottom <= info.viewportEndOffset + 72
+                    val effectiveViewportEnd = info.viewportEndOffset - info.afterContentPadding
+                    itemBottom <= effectiveViewportEnd + 72
                 }
                 else -> false
             }
@@ -897,12 +922,21 @@ private fun CoreConversationFeed(
         if (messageAdded && lastIsUser) {
             isPinnedToBottom = true
         }
-        if (isPinnedToBottom) {
+        if (isPinnedToBottom && !listState.isScrollInProgress) {
             val targetIndex = bottomAnchorIndex.coerceAtLeast(0)
             if (messageAdded) {
+                lastAutoScrollAtMs = System.currentTimeMillis()
                 listState.animateScrollToItem(targetIndex)
             } else {
-                listState.scrollToItem(targetIndex)
+                val now = System.currentTimeMillis()
+                val elapsed = now - lastAutoScrollAtMs
+                if (elapsed < 90L) {
+                    delay(90L - elapsed)
+                }
+                if (isPinnedToBottom && !listState.isScrollInProgress) {
+                    lastAutoScrollAtMs = System.currentTimeMillis()
+                    listState.scrollToItem(targetIndex)
+                }
             }
         }
     }
@@ -911,7 +945,6 @@ private fun CoreConversationFeed(
         state = listState,
         modifier = Modifier
             .fillMaxSize()
-            .nestedScroll(scrollDockConnection)
             .testTag("core_chat_list"),
         contentPadding = PaddingValues(
             start = 16.dp,
@@ -972,9 +1005,9 @@ private fun UserMessageBubble(message: CoreMessage) {
         Column(
             modifier = Modifier
                 .widthIn(max = 310.dp)
-                .clip(RoundedCornerShape(16.dp))
+                .clip(colors.cardShape)
                 .background(colors.surface)
-                .border(1.dp, colors.hairline, RoundedCornerShape(16.dp))
+                .border(1.dp, colors.hairline, colors.cardShape)
                 .padding(horizontal = 14.dp, vertical = 12.dp)
         ) {
             if (message.attachedContexts.isNotEmpty()) {
@@ -1110,9 +1143,6 @@ private fun AssistantMessageBlock(
     }
 }
 
-private val ReasoningMutedText = Color(0xFF9CA3AF)
-private val ReasoningRailColor = Color(0xFF27272A)
-
 internal fun formatThinkingSeconds(durationMs: Long): String {
     val secs = ((durationMs.coerceAtLeast(0L) + 500L) / 1000L).coerceAtLeast(1L)
     return "${secs}s"
@@ -1134,15 +1164,17 @@ private fun AgentTraceCard(
     traceSteps: List<AgentTraceStep>
 ) {
     val colors = LocalCodeveanColors.current
-    val shape = RoundedCornerShape(10.dp)
+    val shape = colors.innerCardShape
     val hasThought = thoughtText.isNotBlank()
     var isExpanded by rememberSaveable(messageId) { mutableStateOf(false) }
+    var wasThinking by rememberSaveable(messageId) { mutableStateOf(isThinking) }
 
-    // Auto-collapse smoothly once reasoning finishes
+    // Auto-collapse smoothly only when reasoning transitions from active -> finished
     LaunchedEffect(isThinking) {
-        if (!isThinking) {
+        if (wasThinking && !isThinking) {
             isExpanded = false
         }
+        wasThinking = isThinking
     }
 
     val chevronRotation by animateFloatAsState(
@@ -1263,7 +1295,7 @@ private fun AgentTraceCard(
                                 .width(2.dp)
                                 .fillMaxHeight()
                                 .clip(CircleShape)
-                                .background(ReasoningRailColor)
+                                .background(colors.hairlineStrong)
                         )
                         Spacer(modifier = Modifier.width(10.dp))
                         Text(
@@ -1273,7 +1305,7 @@ private fun AgentTraceCard(
                                 fontSize = 13.sp,
                                 lineHeight = 19.sp
                             ),
-                            color = ReasoningMutedText.copy(alpha = 0.72f),
+                            color = colors.textMuted.copy(alpha = 0.80f),
                             maxLines = 2,
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f)
@@ -1293,7 +1325,7 @@ private fun AgentTraceCard(
                             .width(2.dp)
                             .fillMaxHeight()
                             .clip(CircleShape)
-                            .background(ReasoningRailColor)
+                            .background(colors.hairlineStrong)
                     )
                     Spacer(modifier = Modifier.width(10.dp))
                     Text(
@@ -1303,7 +1335,7 @@ private fun AgentTraceCard(
                             fontSize = 13.sp,
                             lineHeight = 19.sp
                         ),
-                        color = ReasoningMutedText,
+                        color = colors.textMuted,
                         modifier = Modifier.weight(1f)
                     )
                 }
@@ -1510,7 +1542,7 @@ private fun MessageActionChip(
 @Composable
 private fun ReadStatusCard(data: ReadStatusCardData) {
     val colors = LocalCodeveanColors.current
-    val shape = RoundedCornerShape(10.dp)
+    val shape = colors.innerCardShape
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -1591,11 +1623,12 @@ fun CoreComposerBar(
     hasAttachments: Boolean = false
 ) {
     val colors = LocalCodeveanColors.current
-    val shape = RoundedCornerShape(29.dp)
-    val visibleChips = if (showExtraChips) {
+    val shape = if (colors.isPaperTheme) RoundedCornerShape(6.dp) else RoundedCornerShape(29.dp)
+    val actionBtnShape = if (colors.isPaperTheme) RoundedCornerShape(4.dp) else CircleShape
+    val activeChips = if (showExtraChips) {
         ComposerContextChip.entries
     } else {
-        listOf(ComposerContextChip.FILE, ComposerContextChip.TERMINAL)
+        ComposerContextChip.entries.filter { it in selectedChips }
     }
 
     Row(
@@ -1659,26 +1692,26 @@ fun CoreComposerBar(
                     }
                 }
             )
-            if (!compact) {
+            if (!compact && activeChips.isNotEmpty()) {
                 Spacer(modifier = Modifier.height(4.dp))
                 Row(
                     modifier = Modifier.horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    visibleChips.forEach { chip ->
+                    activeChips.forEach { chip ->
                         val active = chip in selectedChips
                         Text(
                             text = chip.tag,
                             style = MaterialTheme.typography.labelMedium.copy(
                                 fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal
                             ),
-                            color = if (active) colors.textPrimary else colors.textMuted,
+                            color = if (active) colors.accent else colors.textMuted,
                             modifier = Modifier
-                                .clip(CircleShape)
-                                .background(if (active) colors.surfaceElevated else colors.surface)
+                                .clip(colors.chipShape)
+                                .background(if (active) colors.accentSoft else colors.surface)
                                 .clickable(role = Role.Checkbox) { onToggleContextChip(chip) }
-                                .padding(horizontal = if (active) 8.dp else 4.dp, vertical = 2.dp)
+                                .padding(horizontal = 8.dp, vertical = 2.dp)
                                 .testTag("core_chip_${chip.name.lowercase()}")
                         )
                     }
@@ -1692,9 +1725,9 @@ fun CoreComposerBar(
             Box(
                 modifier = Modifier
                     .size(44.dp)
-                    .clip(CircleShape)
+                    .clip(actionBtnShape)
                     .background(colors.surfaceElevated)
-                    .border(1.dp, colors.redDot, CircleShape)
+                    .border(1.dp, colors.redDot, actionBtnShape)
                     .clickable(role = Role.Button, onClick = onStop)
                     .testTag("core_composer_stop_button"),
                 contentAlignment = Alignment.Center
@@ -1711,8 +1744,8 @@ fun CoreComposerBar(
             Box(
                 modifier = Modifier
                     .size(44.dp)
-                    .clip(CircleShape)
-                    .background(if (canSend) colors.primaryButtonBg else colors.textPrimary)
+                    .clip(actionBtnShape)
+                    .background(if (canSend) colors.primaryButtonBg else colors.surfaceElevated)
                     .clickable(
                         enabled = canSend,
                         role = Role.Button,
@@ -1724,7 +1757,7 @@ fun CoreComposerBar(
                 Icon(
                     imageVector = Icons.Rounded.ArrowUpward,
                     contentDescription = stringResource(R.string.core_send_message_cd),
-                    tint = colors.primaryButtonContent,
+                    tint = if (canSend) colors.primaryButtonContent else colors.textDim,
                     modifier = Modifier.size(20.dp)
                 )
             }
@@ -1748,8 +1781,8 @@ fun CheckpointsBottomSheet(
         sheetState = sheetState,
         containerColor = colors.surface,
         contentColor = colors.textPrimary,
-        scrimColor = Color.Black.copy(alpha = 0.72f),
-        shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp),
+        scrimColor = Color.Black.copy(alpha = if (colors.isLightSurface) 0.36f else 0.72f),
+        shape = colors.sheetTopShape,
         dragHandle = { CodeveanSheetDragHandle() },
         modifier = Modifier.testTag("checkpoints_bottom_sheet")
     ) {
@@ -1844,7 +1877,11 @@ private fun CheckpointRow(
     onDelete: () -> Unit
 ) {
     val colors = LocalCodeveanColors.current
-    val timeLabel = SimpleDateFormat("MMM d · h:mm a", Locale.getDefault()).format(Date(item.createdAt))
+    val timeLabel = remember(item.createdAt) {
+        CHECKPOINT_TIME_FORMATTER.format(
+            Instant.ofEpochMilli(item.createdAt).atZone(ZoneId.systemDefault())
+        )
+    }
     val filesSummary = item.touchedFiles.joinToString(", ") { it.substringAfterLast('/') }
 
     Row(

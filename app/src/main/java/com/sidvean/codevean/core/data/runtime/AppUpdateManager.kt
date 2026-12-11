@@ -35,9 +35,9 @@ import java.io.IOException
 import java.lang.ref.WeakReference
 import java.net.SocketTimeoutException
 import java.net.UnknownHostException
-import java.text.SimpleDateFormat
+import java.time.Instant
+import java.time.OffsetDateTime
 import java.util.Locale
-import java.util.TimeZone
 import java.util.concurrent.TimeUnit
 import java.util.zip.ZipFile
 import java.util.zip.ZipInputStream
@@ -183,7 +183,7 @@ class AppUpdateManager(
     private val nightlyBaseUrl: String = "https://nightly.link",
     private val installedPackageUpdateTimeMsProvider: (() -> Long)? = null,
     private val apkValidator: (Context, File) -> String? = { ctx, file ->
-        validateApkForInstall(ctx, file)
+        validateApkForInstall(ctx, file, currentVersionCode)
     }
 ) {
     private val appContext: Context = context.applicationContext
@@ -214,6 +214,8 @@ class AppUpdateManager(
         try {
             val currentState = _uiState.value
             if (currentState is UpdateUiState.Downloading) return
+            val existingReady = (currentState as? UpdateUiState.ReadyToInstall)
+                ?.takeIf { it.apkFile.exists() && it.apkFile.length() > 0L }
 
             val shouldSkipThrottledCheck = withContext(Dispatchers.IO) {
                 reconcilePendingInstallMarker()
@@ -225,7 +227,7 @@ class AppUpdateManager(
                 return
             }
 
-            if (force) {
+            if (force && existingReady == null) {
                 _uiState.value = UpdateUiState.Checking
             }
 
@@ -247,17 +249,21 @@ class AppUpdateManager(
                         } else {
                             remoteInfo
                         }
-                        _uiState.value = UpdateUiState.UpdateAvailable(
-                            info = effectiveInfo,
-                            isDismissed = false
-                        )
+                        if (existingReady != null && isSameUpdateVersion(existingReady.info, effectiveInfo)) {
+                            _uiState.value = existingReady.copy(info = effectiveInfo)
+                        } else {
+                            _uiState.value = UpdateUiState.UpdateAvailable(
+                                info = effectiveInfo,
+                                isDismissed = false
+                            )
+                        }
                     } else {
                         _uiState.value = UpdateUiState.UpToDate(checkedAtMs = clockMs())
                     }
                 },
                 onFailure = { err ->
                     if (err is CancellationException) throw err
-                    if (force) {
+                    if (force && existingReady == null) {
                         _uiState.value = UpdateUiState.Error(
                             message = formatFriendlyError(err),
                             info = null
@@ -894,6 +900,7 @@ class AppUpdateManager(
                 }
             } catch (t: Throwable) {
                 runCatching { partFile.delete() }
+                if (t is CancellationException) throw t
                 throw t
             }
         }
@@ -905,9 +912,11 @@ class AppUpdateManager(
 
         val extractedFile = File(updatesDir, "$UPDATE_APK_FILE_NAME.extracted")
         if (extractedFile.exists()) extractedFile.delete()
+        val callContext = currentCoroutineContext()
         val extractedInnerApk = extractInnerApkIfWrapperZip(
             downloadedFile = partFile,
-            destApkFile = extractedFile
+            destApkFile = extractedFile,
+            checkCancelled = { callContext.ensureActive() }
         )
         val finalSourceFile = if (extractedInnerApk && extractedFile.exists() && extractedFile.length() > 0L) {
             runCatching { partFile.delete() }
@@ -965,7 +974,16 @@ class AppUpdateManager(
         private const val UPDATE_APK_FILE_NAME = "codevean-update.apk"
         private const val UPDATE_MANIFEST_FILE = "update.json"
         private const val PROGRESS_REPORT_STEP_BYTES = 64 * 1024L
+        internal const val MAX_EXTRACTED_APK_BYTES = 150L * 1024L * 1024L
         internal const val CHECK_THROTTLE_MS = 30L * 60L * 1000L
+
+        internal fun isSameUpdateVersion(existing: AppUpdateInfo, incoming: AppUpdateInfo): Boolean {
+            if (existing.remoteRunId > 0L && incoming.remoteRunId > 0L) {
+                return existing.remoteRunId == incoming.remoteRunId
+            }
+            return existing.remoteVersionCode == incoming.remoteVersionCode &&
+                existing.remoteVersionName == incoming.remoteVersionName
+        }
 
         internal fun selectApkAsset(
             assets: List<GitHubReleaseAssetDto>,
@@ -1053,7 +1071,11 @@ class AppUpdateManager(
             }
         }.getOrDefault(false)
 
-        internal fun validateApkForInstall(context: Context, apkFile: File): String? {
+        internal fun validateApkForInstall(
+            context: Context,
+            apkFile: File,
+            currentVersionCode: Int = BuildConfig.VERSION_CODE
+        ): String? {
             if (!isValidApkArchive(apkFile)) {
                 return "Downloaded update file is not a valid Android APK (${ApkInstaller.formatSize(apkFile.length())})."
             }
@@ -1062,22 +1084,33 @@ class AppUpdateManager(
             if (meta.packageName != context.packageName) {
                 return "Downloaded APK package (${meta.packageName}) does not match ${context.packageName}."
             }
+            if (meta.versionCode < currentVersionCode.toLong()) {
+                return "Downloaded APK (build ${meta.versionCode}) is older than the installed version (build $currentVersionCode) and cannot downgrade."
+            }
             return null
         }
 
         /**
          * Inspects [downloadedFile] to determine if it is a GitHub Actions artifact wrapper `.zip`
          * containing an inner `.apk` entry (rather than a direct `.apk` containing `AndroidManifest.xml`).
-         * If an inner `.apk` entry is found, extracts it to [destApkFile] and returns `true`.
+         * If an inner `.apk` entry is found, extracts it to [destApkFile] enforcing [maxExtractedBytes]
+         * and returns `true`.
          */
         internal fun extractInnerApkIfWrapperZip(
             downloadedFile: File,
-            destApkFile: File
-        ): Boolean = runCatching {
+            destApkFile: File,
+            maxExtractedBytes: Long = MAX_EXTRACTED_APK_BYTES,
+            checkCancelled: () -> Unit = {}
+        ): Boolean {
             if (!downloadedFile.exists() || downloadedFile.length() < 4L) return false
             val magic = ByteArray(4)
-            FileInputStream(downloadedFile).use { fis ->
-                if (fis.read(magic) < 4) return false
+            try {
+                FileInputStream(downloadedFile).use { fis ->
+                    if (fis.read(magic) < 4) return false
+                }
+            } catch (t: Throwable) {
+                if (t is CancellationException) throw t
+                return false
             }
             val isPkZip = magic[0] == 0x50.toByte() &&
                 magic[1] == 0x4B.toByte() &&
@@ -1085,44 +1118,69 @@ class AppUpdateManager(
                 magic[3] == 0x04.toByte()
             if (!isPkZip) return false
 
-            ZipFile(downloadedFile).use { zip ->
-                if (zip.getEntry("AndroidManifest.xml") != null || zip.getEntry("classes.dex") != null) {
-                    // Top-level APK structure — downloadedFile is already an APK
-                    return false
-                }
-                val apkEntries = zip.entries().asSequence()
-                    .filter { entry ->
-                        val name = entry.name.replace('\\', '/')
-                        !entry.isDirectory &&
-                            name.endsWith(".apk", ignoreCase = true) &&
-                            !name.contains("unsigned", ignoreCase = true) &&
-                            !name.contains("androidTest", ignoreCase = true)
+            return try {
+                ZipFile(downloadedFile).use { zip ->
+                    if (zip.getEntry("AndroidManifest.xml") != null || zip.getEntry("classes.dex") != null) {
+                        // Top-level APK structure — downloadedFile is already an APK
+                        return false
                     }
-                    .toList()
-                val chosenEntry = apkEntries.firstOrNull {
-                    it.name.contains("debug", ignoreCase = true) &&
-                        it.name.contains("arm64-v8a", ignoreCase = true)
-                } ?: apkEntries.firstOrNull {
-                    it.name.contains("debug", ignoreCase = true)
-                } ?: apkEntries.firstOrNull {
-                    it.name.contains("arm64-v8a", ignoreCase = true)
-                } ?: apkEntries.firstOrNull()
-                    ?: return false
-
-                zip.getInputStream(chosenEntry).use { input ->
-                    FileOutputStream(destApkFile).use { fos ->
-                        val buffer = ByteArray(16 * 1024)
-                        while (true) {
-                            val read = input.read(buffer)
-                            if (read < 0) break
-                            if (read > 0) fos.write(buffer, 0, read)
+                    val apkEntries = zip.entries().asSequence()
+                        .filter { entry ->
+                            val name = entry.name.replace('\\', '/')
+                            !entry.isDirectory &&
+                                name.endsWith(".apk", ignoreCase = true) &&
+                                !name.contains("unsigned", ignoreCase = true) &&
+                                !name.contains("androidTest", ignoreCase = true)
                         }
-                        fos.flush()
+                        .toList()
+                    val chosenEntry = apkEntries.firstOrNull {
+                        it.name.contains("debug", ignoreCase = true) &&
+                            it.name.contains("arm64-v8a", ignoreCase = true)
+                    } ?: apkEntries.firstOrNull {
+                        it.name.contains("debug", ignoreCase = true)
+                    } ?: apkEntries.firstOrNull {
+                        it.name.contains("arm64-v8a", ignoreCase = true)
+                    } ?: apkEntries.firstOrNull()
+                        ?: return false
+
+                    zip.getInputStream(chosenEntry).use { input ->
+                        FileOutputStream(destApkFile).use { fos ->
+                            val buffer = ByteArray(16 * 1024)
+                            var extractedBytes = 0L
+                            while (true) {
+                                checkCancelled()
+                                val read = input.read(buffer)
+                                if (read < 0) break
+                                if (read > 0) {
+                                    extractedBytes += read
+                                    if (extractedBytes > maxExtractedBytes) {
+                                        throw IOException(
+                                            "Extracted update APK exceeds ${ApkInstaller.formatSize(maxExtractedBytes)} safety limit."
+                                        )
+                                    }
+                                    fos.write(buffer, 0, read)
+                                }
+                            }
+                            fos.flush()
+                        }
                     }
+                    destApkFile.exists() && destApkFile.length() > 0L
                 }
-                destApkFile.exists() && destApkFile.length() > 0L
+            } catch (ce: CancellationException) {
+                runCatching { destApkFile.delete() }
+                throw ce
+            } catch (ioe: IOException) {
+                runCatching { destApkFile.delete() }
+                if (ioe.message?.contains("safety limit", ignoreCase = true) == true) {
+                    throw ioe
+                }
+                false
+            } catch (t: Throwable) {
+                if (t is CancellationException) throw t
+                runCatching { destApkFile.delete() }
+                false
             }
-        }.getOrDefault(false)
+        }
 
         internal fun inferVersionCodeFromTag(rawTag: String): Int {
             val cleaned = rawTag.trim().removePrefix("v").removePrefix("V")
@@ -1155,20 +1213,10 @@ class AppUpdateManager(
 
         internal fun parseIso8601EpochMs(rawIso: String?): Long {
             val cleaned = rawIso?.trim()?.takeIf { it.isNotEmpty() } ?: return 0L
-            val patterns = listOf(
-                "yyyy-MM-dd'T'HH:mm:ss'Z'",
-                "yyyy-MM-dd'T'HH:mm:ss.SSS'Z'"
-            )
-            for (pattern in patterns) {
-                val parsed = runCatching {
-                    val sdf = SimpleDateFormat(pattern, Locale.US).apply {
-                        timeZone = TimeZone.getTimeZone("UTC")
-                    }
-                    sdf.parse(cleaned)?.time ?: 0L
-                }.getOrDefault(0L)
-                if (parsed > 0L) return parsed
-            }
-            return 0L
+            return runCatching { Instant.parse(cleaned).toEpochMilli() }
+                .recoverCatching { OffsetDateTime.parse(cleaned).toInstant().toEpochMilli() }
+                .getOrDefault(0L)
+                .coerceAtLeast(0L)
         }
 
         private suspend fun OkHttpClient.awaitResponse(request: Request): Response =

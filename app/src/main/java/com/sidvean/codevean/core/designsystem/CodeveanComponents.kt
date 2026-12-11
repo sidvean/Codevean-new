@@ -1,6 +1,7 @@
 package com.sidvean.codevean.core.designsystem
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -30,8 +31,11 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
@@ -72,7 +76,7 @@ fun PrimaryPillButton(
     testTag: String? = null
 ) {
     val colors = LocalCodeveanColors.current
-    val buttonShape = if (colors.isPaperTheme) RoundedCornerShape(8.dp) else CircleShape
+    val buttonShape = colors.pillShape
     Button(
         onClick = onClick,
         enabled = enabled,
@@ -125,7 +129,7 @@ fun SecondaryPillButton(
     testTag: String? = null
 ) {
     val colors = LocalCodeveanColors.current
-    val buttonShape = if (colors.isPaperTheme) RoundedCornerShape(8.dp) else CircleShape
+    val buttonShape = colors.pillShape
     OutlinedButton(
         onClick = onClick,
         enabled = enabled,
@@ -135,7 +139,7 @@ fun SecondaryPillButton(
             containerColor = colors.secondaryButtonBg,
             contentColor = colors.secondaryButtonContent,
             disabledContainerColor = colors.paper,
-            disabledContentColor = colors.textDim
+            disabledContentColor = colors.textMuted
         ),
         contentPadding = PaddingValues(horizontal = 18.dp, vertical = 10.dp),
         modifier = modifier
@@ -221,7 +225,8 @@ fun CodeveanIndexHeader(
                         letterSpacing = 1.2.sp
                     ),
                     color = colors.inkMuted,
-                    maxLines = 1
+                    maxLines = 1,
+                    modifier = if (isDisplay) Modifier.alignByBaseline() else Modifier
                 )
                 Text(
                     text = if (isDisplay) title else title.uppercase(),
@@ -239,7 +244,8 @@ fun CodeveanIndexHeader(
                     },
                     color = colors.ink,
                     maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = if (isDisplay) Modifier.alignByBaseline() else Modifier
                 )
             }
             if (trailing != null) {
@@ -275,7 +281,7 @@ fun CodeveanStatusBadge(
     val colors = LocalCodeveanColors.current
     if (!colors.isPaperTheme) {
         val dotColor = accentColor ?: when (state) {
-            CodeveanStatusGlyph.ACTIVE -> colors.redDot
+            CodeveanStatusGlyph.ACTIVE -> colors.accent
             CodeveanStatusGlyph.IDLE -> colors.textMuted
             CodeveanStatusGlyph.ATTENTION -> colors.error
         }
@@ -341,16 +347,35 @@ fun CodeveanStatusBadge(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(5.dp)
     ) {
-        Text(
-            text = state.glyph,
-            style = MaterialTheme.typography.labelSmall.copy(
-                fontFamily = JetBrainsMonoFontFamily,
-                fontSize = 9.5.sp,
-                letterSpacing = 0.sp
-            ),
-            color = glyphColor,
-            maxLines = 1
-        )
+        Canvas(
+            modifier = Modifier.size(7.dp)
+        ) {
+            when (state) {
+                CodeveanStatusGlyph.ACTIVE -> {
+                    drawRoundRect(
+                        color = glyphColor,
+                        cornerRadius = CornerRadius(1.5.dp.toPx(), 1.5.dp.toPx())
+                    )
+                }
+                CodeveanStatusGlyph.IDLE -> {
+                    val strokePx = 1.25.dp.toPx()
+                    drawRoundRect(
+                        color = glyphColor,
+                        cornerRadius = CornerRadius(1.5.dp.toPx(), 1.5.dp.toPx()),
+                        style = Stroke(width = strokePx)
+                    )
+                }
+                CodeveanStatusGlyph.ATTENTION -> {
+                    val path = Path().apply {
+                        moveTo(0f, 0f)
+                        lineTo(size.width, 0f)
+                        lineTo(0f, size.height)
+                        close()
+                    }
+                    drawPath(path = path, color = glyphColor)
+                }
+            }
+        }
         Text(
             text = label.uppercase(),
             style = MaterialTheme.typography.labelSmall.copy(
@@ -455,7 +480,7 @@ fun CodeveanFieldCard(
     testTag: String? = null
 ) {
     val colors = LocalCodeveanColors.current
-    val shape = RoundedCornerShape(8.dp)
+    val shape = colors.inputShape
     val valueStyle = if (monospaceValue) {
         TextStyle(
             fontFamily = JetBrainsMonoFontFamily,
@@ -495,7 +520,7 @@ fun CodeveanFieldCard(
                 Text(
                     text = value.ifEmpty { placeholder },
                     style = valueStyle.copy(
-                        color = if (value.isEmpty()) colors.textDim else colors.textPrimary
+                        color = if (value.isEmpty()) colors.textMuted else colors.textPrimary
                     ),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -516,7 +541,7 @@ fun CodeveanFieldCard(
                             if (value.isEmpty()) {
                                 Text(
                                     text = placeholder,
-                                    style = valueStyle.copy(color = colors.textDim),
+                                    style = valueStyle.copy(color = colors.textMuted),
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )

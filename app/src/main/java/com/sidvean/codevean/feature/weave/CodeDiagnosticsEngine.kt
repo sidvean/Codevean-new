@@ -33,6 +33,8 @@ object CodeDiagnosticsEngine {
         val templateInterpolationStack = ArrayDeque<Int>()
         var inHtmlTag = false
         var inHtmlComment = false
+        var inHtmlRawTextTag: String? = null
+        var pendingHtmlRawTextTag: String? = null
 
         val supportsBlockComments = language == EditorLanguage.KOTLIN ||
             language == EditorLanguage.C ||
@@ -58,8 +60,28 @@ object CodeDiagnosticsEngine {
 
             var i = 0
             while (i < line.length) {
-                // 0. HTML comments <!-- ... -->
+                // 0. HTML raw text (<script> / <style>) and comments <!-- ... -->
                 if (language == EditorLanguage.HTML) {
+                    val rawTag = inHtmlRawTextTag
+                    if (rawTag != null) {
+                        val closePrefix = "</$rawTag"
+                        if (line.regionMatches(i, closePrefix, 0, closePrefix.length, ignoreCase = true)) {
+                            val afterIdx = i + closePrefix.length
+                            if (afterIdx >= line.length || line[afterIdx] == '>' || line[afterIdx].isWhitespace()) {
+                                inHtmlRawTextTag = null
+                                val gtIdx = line.indexOf('>', afterIdx)
+                                if (gtIdx >= 0) {
+                                    i = gtIdx + 1
+                                } else {
+                                    inHtmlTag = true
+                                    i = afterIdx
+                                }
+                                continue
+                            }
+                        }
+                        i++
+                        continue
+                    }
                     if (inHtmlComment) {
                         val endComment = line.indexOf("-->", i)
                         if (endComment >= 0) {
@@ -101,6 +123,12 @@ object CodeDiagnosticsEngine {
                         continue
                     }
                     if (line.startsWith(activeRawDelim, i)) {
+                        if (activeRawDelim == "\"\"\"" && language == EditorLanguage.KOTLIN) {
+                            // Kotlin raw strings close on the final 3 quotes of a run (e.g. """hello"""").
+                            while (i + 3 < line.length && line[i + 3] == '"') {
+                                i++
+                            }
+                        }
                         rawStringDelim = null
                         i += activeRawDelim.length
                         continue
@@ -159,13 +187,22 @@ object CodeDiagnosticsEngine {
                 }
 
                 if (language == EditorLanguage.HTML) {
-                    if (ch == '<') {
-                        inHtmlTag = true
+                    if (!inHtmlTag && ch == '<') {
+                        val next = line.getOrNull(i + 1)
+                        if (next != null && (next.isLetter() || next == '/' || next == '!' || next == '?')) {
+                            inHtmlTag = true
+                            pendingHtmlRawTextTag = detectHtmlRawTextOpener(line, i)
+                        }
                         i++
                         continue
                     }
-                    if (ch == '>') {
+                    if (inHtmlTag && ch == '>') {
                         inHtmlTag = false
+                        val isSelfClosing = i > 0 && line[i - 1] == '/'
+                        if (pendingHtmlRawTextTag != null && !isSelfClosing) {
+                            inHtmlRawTextTag = pendingHtmlRawTextTag
+                        }
+                        pendingHtmlRawTextTag = null
                         i++
                         continue
                     }
@@ -212,8 +249,10 @@ object CodeDiagnosticsEngine {
                 }
                 if (supportsBacktickTemplate && ch == '`') {
                     inTemplateLiteral = true
-                    templateStartLine = lineNumber
-                    templateStartCol = i + 1
+                    if (templateInterpolationStack.isEmpty()) {
+                        templateStartLine = lineNumber
+                        templateStartCol = i + 1
+                    }
                     i++
                     continue
                 }
@@ -224,6 +263,10 @@ object CodeDiagnosticsEngine {
                     continue
                 }
                 if (ch == '\'') {
+                    if (language == EditorLanguage.C && isCppDigitSeparator(line, i)) {
+                        i++
+                        continue
+                    }
                     inSingleQuote = true
                     singleQuoteStartCol = i + 1
                     i++
@@ -264,6 +307,18 @@ object CodeDiagnosticsEngine {
                                 } else {
                                     stack.removeLast()
                                 }
+                                if (ch == '}' && templateInterpolationStack.isNotEmpty() &&
+                                    stack.size == templateInterpolationStack.last()
+                                ) {
+                                    templateInterpolationStack.removeLast()
+                                    inTemplateLiteral = true
+                                } else {
+                                    while (templateInterpolationStack.isNotEmpty() &&
+                                        stack.size < templateInterpolationStack.last()
+                                    ) {
+                                        templateInterpolationStack.removeLast()
+                                    }
+                                }
                             } else {
                                 stack.removeLast()
                                 if (ch == '}' && templateInterpolationStack.isNotEmpty() &&
@@ -289,7 +344,7 @@ object CodeDiagnosticsEngine {
                     )
                 )
             }
-            if (inSingleQuote && language != EditorLanguage.KOTLIN) {
+            if (inSingleQuote) {
                 diagnostics.add(
                     CodeDiagnostic(
                         filePath = relativePath,
@@ -382,9 +437,70 @@ object CodeDiagnosticsEngine {
             trimmed == "finally" ||
             trimmed.startsWith("with ") ||
             trimmed.startsWith("async with ") ||
-            trimmed.startsWith("match ") ||
-            trimmed.startsWith("case ")
+            isPythonSoftKeywordBlock(trimmed, "match") ||
+            isPythonSoftKeywordBlock(trimmed, "case")
     }
+
+    /**
+     * Python 3.10+ `match` and `case` are soft keywords and valid identifier names.
+     * Reject assignments, comparisons, and expressions like `match = 1` or `case += 1`.
+     */
+    private fun isPythonSoftKeywordBlock(trimmed: String, keyword: String): Boolean {
+        if (trimmed.length <= keyword.length) return false
+        if (!trimmed.startsWith(keyword)) return false
+        val sep = trimmed[keyword.length]
+        if (sep != ' ' && sep != '\t') return false
+        val rest = trimmed.substring(keyword.length).trimStart()
+        if (rest.isEmpty()) return false
+
+        val first = rest[0]
+        if (first in "=!<>.,;)]}+*/%&|^:") return false
+        if (first == '-' && (rest.length == 1 || rest[1] == '=' || rest[1].isWhitespace())) return false
+        for (opKeyword in PYTHON_SOFT_KEYWORD_FOLLOW_OPS) {
+            if (rest.startsWith(opKeyword)) return false
+        }
+        return true
+    }
+
+    private fun detectHtmlRawTextOpener(line: String, ltIndex: Int): String? {
+        for (tag in HTML_RAW_TEXT_TAGS) {
+            val opener = "<$tag"
+            if (line.regionMatches(ltIndex, opener, 0, opener.length, ignoreCase = true)) {
+                val afterIdx = ltIndex + opener.length
+                val next = line.getOrNull(afterIdx)
+                if (next == null || next == '>' || next == '/' || next.isWhitespace()) {
+                    return tag
+                }
+            }
+        }
+        return null
+    }
+
+    private fun isCppDigitSeparator(line: String, quoteIndex: Int): Boolean {
+        if (quoteIndex <= 0 || quoteIndex + 1 >= line.length) return false
+        val prev = line[quoteIndex - 1]
+        val next = line[quoteIndex + 1]
+        if (!isHexDigit(prev) || !isHexDigit(next)) return false
+
+        // Walk back to the start of the numeric literal to verify it starts with a digit
+        var k = quoteIndex - 1
+        while (k >= 0) {
+            val c = line[k]
+            if (isHexDigit(c) || c == '\'' || c == 'x' || c == 'X' || c == 'b' || c == 'B' || c == '.') {
+                k--
+            } else {
+                break
+            }
+        }
+        val literalStart = k + 1
+        if (literalStart >= quoteIndex) return false
+        if (!line[literalStart].isDigit()) return false
+        if (k >= 0 && (line[k].isLetter() || line[k] == '_')) return false
+        return true
+    }
+
+    private fun isHexDigit(ch: Char): Boolean =
+        ch in '0'..'9' || ch in 'a'..'f' || ch in 'A'..'F'
 
     private fun tryConsumeJsRegexLiteral(line: String, slashIndex: Int): Int {
         if (slashIndex + 1 >= line.length) return slashIndex
@@ -517,57 +633,67 @@ object CodeDiagnosticsEngine {
             when (language) {
                 EditorLanguage.KOTLIN -> {
                     KOTLIN_SYMBOL_REGEX.find(stripped)?.let { m ->
+                        val symName = m.groupValues[2]
                         symbols.add(
                             CodeSymbol(
-                                name = "${m.groupValues[2]}${if (m.groupValues[1] == "fun") "()" else ""}",
+                                name = "$symName${if (m.groupValues[1] == "fun") "()" else ""}",
                                 kind = m.groupValues[1],
                                 filePath = relativePath,
-                                line = lineNum
+                                line = lineNum,
+                                column = findSymbolColumn(rawLine, symName)
                             )
                         )
                     }
                 }
                 EditorLanguage.PYTHON -> {
                     PYTHON_SYMBOL_REGEX.find(stripped)?.let { m ->
+                        val symName = m.groupValues[2]
                         symbols.add(
                             CodeSymbol(
-                                name = "${m.groupValues[2]}${if (m.groupValues[1] == "def") "()" else ""}",
+                                name = "$symName${if (m.groupValues[1] == "def") "()" else ""}",
                                 kind = m.groupValues[1],
                                 filePath = relativePath,
-                                line = lineNum
+                                line = lineNum,
+                                column = findSymbolColumn(rawLine, symName)
                             )
                         )
                     }
                 }
                 EditorLanguage.JAVASCRIPT -> {
                     JS_CLASS_REGEX.find(stripped)?.let { m ->
+                        val symName = m.groupValues[1]
                         symbols.add(
                             CodeSymbol(
-                                name = m.groupValues[1],
+                                name = symName,
                                 kind = "class",
                                 filePath = relativePath,
-                                line = lineNum
+                                line = lineNum,
+                                column = findSymbolColumn(rawLine, symName)
                             )
                         )
                     } ?: JS_FUNCTION_REGEX.find(stripped)?.let { m ->
+                        val symName = m.groupValues[1]
                         symbols.add(
                             CodeSymbol(
-                                name = "${m.groupValues[1]}()",
+                                name = "$symName()",
                                 kind = "function",
                                 filePath = relativePath,
-                                line = lineNum
+                                line = lineNum,
+                                column = findSymbolColumn(rawLine, symName)
                             )
                         )
                     }
                 }
                 EditorLanguage.C -> {
                     C_STRUCT_REGEX.find(stripped)?.let { m ->
+                        val symName = m.groupValues[2]
                         symbols.add(
                             CodeSymbol(
-                                name = m.groupValues[2],
+                                name = symName,
                                 kind = m.groupValues[1],
                                 filePath = relativePath,
-                                line = lineNum
+                                line = lineNum,
+                                column = findSymbolColumn(rawLine, symName)
                             )
                         )
                     } ?: C_FUNCTION_REGEX.find(stripped)?.let { m ->
@@ -578,7 +704,8 @@ object CodeDiagnosticsEngine {
                                     name = "$name()",
                                     kind = "fn",
                                     filePath = relativePath,
-                                    line = lineNum
+                                    line = lineNum,
+                                    column = findSymbolColumn(rawLine, name)
                                 )
                             )
                         }
@@ -587,6 +714,14 @@ object CodeDiagnosticsEngine {
             }
         }
         return symbols
+    }
+
+    private fun findSymbolColumn(rawLine: String, symbolName: String): Int {
+        val wordMatch = Regex("\\b${Regex.escape(symbolName)}\\b").find(rawLine)
+        val idx = wordMatch?.range?.first
+            ?: rawLine.indexOf(symbolName).takeIf { it >= 0 }
+            ?: rawLine.indexOfFirst { !it.isWhitespace() }.coerceAtLeast(0)
+        return idx + 1
     }
 
     private fun stripCommentsAndStringsForSymbols(
@@ -680,6 +815,8 @@ object CodeDiagnosticsEngine {
         else -> close
     }
 
+    private val HTML_RAW_TEXT_TAGS = listOf("script", "style")
+    private val PYTHON_SOFT_KEYWORD_FOLLOW_OPS = listOf("and ", "or ", "in ", "is ", "not ")
     private val JS_REGEX_PRECEDING_KEYWORDS = setOf(
         "return", "typeof", "void", "case", "in", "of", "delete", "throw", "yield", "await"
     )

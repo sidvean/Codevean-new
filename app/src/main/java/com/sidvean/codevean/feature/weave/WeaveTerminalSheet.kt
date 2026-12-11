@@ -93,7 +93,7 @@ fun WeaveTerminalSheet(
     onFixProblemWithCore: (CodeDiagnostic) -> Unit = {},
     onOpenCloudShell: () -> Unit = {},
     onRunCheckClick: () -> Unit,
-    onJumpToFileLine: (String, Int) -> Unit
+    onJumpToFileLine: (String, Int, Int) -> Unit
 ) {
     val colors = LocalCodeveanColors.current
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -110,7 +110,7 @@ fun WeaveTerminalSheet(
         sheetState = sheetState,
         containerColor = colors.surface,
         contentColor = colors.textPrimary,
-        scrimColor = Color.Black.copy(alpha = 0.72f),
+        scrimColor = Color.Black.copy(alpha = if (colors.isLightSurface) 0.36f else 0.72f),
         shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp),
         dragHandle = { CodeveanSheetDragHandle() },
         modifier = Modifier.testTag("weave_terminal_sheet")
@@ -395,7 +395,7 @@ fun WeaveTerminalSheet(
                                             .fillMaxWidth()
                                             .clip(RoundedCornerShape(8.dp))
                                             .clickable(role = Role.Button) {
-                                                onJumpToFileLine(diag.filePath, diag.line)
+                                                onJumpToFileLine(diag.filePath, diag.line, diag.column)
                                             }
                                             .padding(vertical = 6.dp, horizontal = 4.dp),
                                         verticalAlignment = Alignment.Top
@@ -574,7 +574,7 @@ private fun TerminalTabLabel(
 @Composable
 private fun TerminalOutputLine(
     line: TerminalLine,
-    onJump: (String, Int) -> Unit
+    onJump: (String, Int, Int) -> Unit
 ) {
     val colors = LocalCodeveanColors.current
     val textColor = when {
@@ -588,7 +588,7 @@ private fun TerminalOutputLine(
             modifier = Modifier
                 .fillMaxWidth()
                 .clickable(role = Role.Button) {
-                    onJump(line.jumpFilePath, line.jumpLine ?: 1)
+                    onJump(line.jumpFilePath, line.jumpLine ?: 1, line.jumpColumn)
                 }
                 .padding(vertical = 2.dp),
             verticalAlignment = Alignment.CenterVertically

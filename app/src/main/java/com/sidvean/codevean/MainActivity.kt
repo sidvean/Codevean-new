@@ -7,10 +7,12 @@ import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
 import com.sidvean.codevean.core.data.preferences.CodeveanSettings
+import com.sidvean.codevean.core.data.preferences.ThemeSurfaceMode
 import com.sidvean.codevean.core.designsystem.CodeveanTheme
 import com.sidvean.codevean.core.navigation.CodeveanAppShell
 import com.sidvean.codevean.core.notifications.CodeveanMessagingService
@@ -38,9 +40,28 @@ class MainActivity : ComponentActivity() {
         setContent {
             val settings by appContainer.settingsRepository.settingsFlow
                 .collectAsStateWithLifecycle(initialValue = CodeveanSettings())
+            val isLightSurface = settings.themeSurfaceMode == ThemeSurfaceMode.WHITE
+            DisposableEffect(isLightSurface) {
+                enableEdgeToEdge(
+                    statusBarStyle = if (isLightSurface) {
+                        SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT)
+                    } else {
+                        SystemBarStyle.dark(Color.TRANSPARENT)
+                    },
+                    navigationBarStyle = if (isLightSurface) {
+                        SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT)
+                    } else {
+                        SystemBarStyle.dark(Color.TRANSPARENT)
+                    }
+                )
+                onDispose {}
+            }
             val activeBackgroundJobId by pendingBackgroundJobId.collectAsStateWithLifecycle()
             val activeWorkflowRunId by pendingWorkflowRunId.collectAsStateWithLifecycle()
-            CodeveanTheme(themeMode = settings.themeMode) {
+            CodeveanTheme(
+                themeFamily = settings.themeFamily,
+                themeSurfaceMode = settings.themeSurfaceMode
+            ) {
                 CodeveanAppShell(
                     appContainer = appContainer,
                     pendingBackgroundJobId = activeBackgroundJobId,

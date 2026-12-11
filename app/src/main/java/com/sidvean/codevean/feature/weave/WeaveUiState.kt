@@ -49,7 +49,8 @@ data class CodeSymbol(
     val name: String,
     val kind: String,
     val filePath: String,
-    val line: Int
+    val line: Int,
+    val column: Int = 1
 )
 
 data class JumpToLineRequest(
@@ -83,7 +84,9 @@ data class OpenEditorTab(
     val cursorColumn: Int = 1,
     val scrollX: Int = 0,
     val scrollY: Int = 0,
-    val savedContent: String = content
+    val savedContent: String = content,
+    val externalRevision: Long = 0L,
+    val isBufferEvicted: Boolean = false
 ) {
     val language: EditorLanguage get() = EditorLanguage.fromPath(relativePath)
     val hasUnsavedChanges: Boolean get() = isDirty
@@ -118,7 +121,8 @@ data class TerminalLine(
     val isError: Boolean = false,
     val isSuccess: Boolean = false,
     val jumpFilePath: String? = null,
-    val jumpLine: Int? = null
+    val jumpLine: Int? = null,
+    val jumpColumn: Int = 1
 )
 
 data class RunBuildState(
@@ -169,7 +173,8 @@ sealed interface QuickAccessItem {
         override val title: String,
         override val subtitle: String,
         val filePath: String,
-        val line: Int
+        val line: Int,
+        val column: Int = 1
     ) : QuickAccessItem
 
     data class ActionItem(
@@ -231,6 +236,8 @@ data class WeaveUiState(
     val isFilesSearchActive: Boolean = false,
     val openTabs: List<OpenEditorTab> = emptyList(),
     val activeTabPath: String? = null,
+    val activeCursorLine: Int = 1,
+    val activeCursorColumn: Int = 1,
     val pendingJump: JumpToLineRequest? = null,
     val findReplace: FindReplaceState = FindReplaceState(),
     val diagnostics: List<CodeDiagnostic> = emptyList(),
@@ -280,15 +287,15 @@ data class WeaveUiState(
 
     val cursorLineAndColumn: Pair<Int, Int>
         get() {
-            val tab = activeTab ?: return 1 to 1
-            return tab.cursorLine to tab.cursorColumn
+            if (activeTab == null) return 1 to 1
+            return activeCursorLine to activeCursorColumn
         }
 
     val activeBreadcrumb: String
         get() {
             val tab = activeTab ?: return ""
             val nearest = symbols
-                .filter { it.filePath == tab.relativePath && it.line <= tab.cursorLine }
+                .filter { it.filePath == tab.relativePath && it.line <= activeCursorLine }
                 .maxByOrNull { it.line }
             return if (nearest != null) {
                 "${nearest.kind} · ${nearest.name}"

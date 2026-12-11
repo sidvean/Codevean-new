@@ -4,10 +4,12 @@ import com.sidvean.codevean.core.data.security.SecretVault
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.buffer
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
@@ -209,7 +211,10 @@ class MultiProviderAiClient private constructor(
             pendingToolCalls.entries.sortedBy { it.key }.forEach { (idx, acc) ->
                 val fnName = acc.name.trim()
                 if (fnName.isNotEmpty()) {
-                    val parsedArgs = parseToolArgsJsonObject(acc.argumentsBuffer.toString())
+                    val parsedArgs = parseToolArgsJsonObject(
+                        raw = acc.argumentsBuffer.toString(),
+                        toolName = fnName
+                    )
                     emit(
                         GeminiStreamEvent.FunctionCallReceived(
                             GeminiFunctionCall(
@@ -552,7 +557,7 @@ class MultiProviderAiClient private constructor(
             throw apiErr
         } catch (ioe: IOException) {
             currentCoroutineContext().ensureActive()
-            if (sawDone || lastFinishReason != null || receivedAnyEvent) {
+            if (sawDone || lastFinishReason != null) {
                 flushReasoningDetailsOnce()
                 flushToolCallsOnce()
                 emitCompletedOnce()
@@ -718,6 +723,7 @@ class MultiProviderAiClient private constructor(
         var inputTokens = 0
         var outputTokens = 0
         var lastStopReason: String? = null
+        var sawMessageStop = false
         var completedSent = false
         var receivedAnyEvent = false
 
@@ -885,7 +891,13 @@ class MultiProviderAiClient private constructor(
                             if (toolBlock.name.isNotBlank()) {
                                 val rawArgs = toolBlock.jsonBuffer.toString().trim()
                                 val args = if (rawArgs.isNotEmpty()) {
-                                    parseToolArgsJsonObject(rawArgs)
+                                    try {
+                                        parseToolArgsJsonObject(rawArgs, toolBlock.name)
+                                    } catch (err: GeminiApiException) {
+                                        close(err)
+                                        eventSource.cancel()
+                                        return
+                                    }
                                 } else {
                                     toolBlock.initialInput ?: JsonObject(emptyMap())
                                 }
@@ -924,6 +936,10 @@ class MultiProviderAiClient private constructor(
                             }
                         }
 
+                        "message_stop" -> {
+                            sawMessageStop = true
+                        }
+
                         "error" -> {
                             val msg = root["error"]?.let(::extractErrorMessage)
                                 ?: "Anthropic streaming error."
@@ -948,17 +964,22 @@ class MultiProviderAiClient private constructor(
                         val rawError = runCatching { response.body?.string().orEmpty() }.getOrDefault("")
                         response.close()
                         close(mapProviderHttpError(AiProvider.ANTHROPIC, code, rawError))
-                    } else if (receivedAnyEvent) {
+                    } else if (t is IOException) {
+                        response?.close()
+                        if (sawMessageStop || lastStopReason != null) {
+                            emitCompletedOnce()
+                            close()
+                        } else {
+                            close(
+                                GeminiApiException.NetworkUnavailable(
+                                    sanitizeErrorReason(t.message ?: "connection interrupted")
+                                )
+                            )
+                        }
+                    } else if (sawMessageStop || lastStopReason != null) {
                         response?.close()
                         emitCompletedOnce()
                         close()
-                    } else if (t is IOException) {
-                        response?.close()
-                        close(
-                            GeminiApiException.NetworkUnavailable(
-                                sanitizeErrorReason(t.message ?: "connection interrupted")
-                            )
-                        )
                     } else if (t != null) {
                         response?.close()
                         close(
@@ -979,7 +1000,7 @@ class MultiProviderAiClient private constructor(
         )
 
         awaitClose { eventSource.cancel() }
-    }.flowOn(Dispatchers.IO)
+    }.buffer(Channel.UNLIMITED).flowOn(Dispatchers.IO)
 
     private suspend fun fetchAnthropicModels(): Result<List<GeminiModelDescriptor>> =
         withContext(Dispatchers.IO) {
@@ -1632,14 +1653,19 @@ class MultiProviderAiClient private constructor(
         else -> element
     }
 
-    private fun parseToolArgsJsonObject(raw: String): JsonObject {
+    internal fun parseToolArgsJsonObject(raw: String, toolName: String = "tool"): JsonObject {
         val trimmed = raw.trim()
         if (trimmed.isEmpty()) return JsonObject(emptyMap())
-        return runCatching {
+        val parsed = runCatching {
             json.parseToJsonElement(trimmed).jsonObject
-        }.getOrElse {
-            JsonObject(emptyMap())
+        }.getOrNull()
+        if (parsed == null) {
+            throw GeminiApiException.ServerError(
+                httpCode = 0,
+                detail = "Malformed or truncated JSON arguments for tool '$toolName'. Please retry."
+            )
         }
+        return parsed
     }
 
     internal fun mapProviderHttpError(
@@ -1790,11 +1816,11 @@ class MultiProviderAiClient private constructor(
     }
 
     private fun sanitizeErrorReason(raw: String): String = raw
-        .replace(Regex("AIza[0-9A-Za-z_-]{10,}"), "[REDACTED]")
-        .replace(Regex("sk-(or-|ant-|proj-)?[0-9A-Za-z_-]{10,}"), "[REDACTED]")
-        .replace(Regex("(?:github_pat_|gh[pousr]_)[0-9A-Za-z_]{10,}"), "[REDACTED]")
-        .replace(Regex("Bearer\\s+[0-9A-Za-z._-]{10,}", RegexOption.IGNORE_CASE), "Bearer [REDACTED]")
-        .replace(Regex("key=[^&\\s]+"), "key=[REDACTED]")
+        .replace(GEMINI_KEY_REDACTION_REGEX, "[REDACTED]")
+        .replace(SK_KEY_REDACTION_REGEX, "[REDACTED]")
+        .replace(GITHUB_TOKEN_REDACTION_REGEX, "[REDACTED]")
+        .replace(BEARER_TOKEN_REDACTION_REGEX, "Bearer [REDACTED]")
+        .replace(KEY_QUERY_PARAM_REDACTION_REGEX, "key=[REDACTED]")
         .take(240)
         .ifBlank { "Request error" }
 
@@ -1892,6 +1918,12 @@ class MultiProviderAiClient private constructor(
         private const val ANTHROPIC_VERSION = "2023-06-01"
         private const val OPENROUTER_REFERER = "https://codevean.app"
         private const val OPENROUTER_TITLE = "Codevean"
+
+        private val GEMINI_KEY_REDACTION_REGEX = Regex("AIza[0-9A-Za-z_-]{10,}")
+        private val SK_KEY_REDACTION_REGEX = Regex("sk-(or-|ant-|proj-)?[0-9A-Za-z_-]{10,}")
+        private val GITHUB_TOKEN_REDACTION_REGEX = Regex("(?:github_pat_|gh[pousr]_)[0-9A-Za-z_]{10,}")
+        private val BEARER_TOKEN_REDACTION_REGEX = Regex("Bearer\\s+[0-9A-Za-z._-]{10,}", RegexOption.IGNORE_CASE)
+        private val KEY_QUERY_PARAM_REDACTION_REGEX = Regex("key=[^&\\s]+")
 
         internal const val CODEVEAN_CLOUD_401_MESSAGE =
             "Sign in with GitHub in Profile to use Codevean Cloud Beta."

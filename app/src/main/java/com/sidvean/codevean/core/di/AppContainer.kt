@@ -20,6 +20,7 @@ import com.sidvean.codevean.feature.projects.ProjectsRepository
 import com.sidvean.codevean.feature.projects.ProjectsViewModel
 import com.sidvean.codevean.feature.tools.ToolsViewModel
 import com.sidvean.codevean.feature.weave.WeaveViewModel
+import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import okhttp3.OkHttpClient
 
@@ -66,19 +67,65 @@ class AppContainer(context: Context) {
         SecretVault(appContext)
     }
 
+    val baseHttpClient: OkHttpClient by lazy {
+        OkHttpClient.Builder()
+            .connectTimeout(20, java.util.concurrent.TimeUnit.SECONDS)
+            .readTimeout(30, java.util.concurrent.TimeUnit.SECONDS)
+            .writeTimeout(25, java.util.concurrent.TimeUnit.SECONDS)
+            .retryOnConnectionFailure(true)
+            .build()
+    }
+
+    val streamingHttpClient: OkHttpClient by lazy {
+        baseHttpClient.newBuilder()
+            .readTimeout(0, java.util.concurrent.TimeUnit.SECONDS)
+            .build()
+    }
+
+    val gitHubHttpClient: OkHttpClient by lazy {
+        baseHttpClient.newBuilder()
+            .connectTimeout(20, java.util.concurrent.TimeUnit.SECONDS)
+            .readTimeout(45, java.util.concurrent.TimeUnit.SECONDS)
+            .writeTimeout(30, java.util.concurrent.TimeUnit.SECONDS)
+            .build()
+    }
+
+    val sharedHttpClient: OkHttpClient by lazy {
+        baseHttpClient.newBuilder()
+            .connectTimeout(20, java.util.concurrent.TimeUnit.SECONDS)
+            .readTimeout(90, java.util.concurrent.TimeUnit.SECONDS)
+            .writeTimeout(30, java.util.concurrent.TimeUnit.SECONDS)
+            .build()
+    }
+
+    val otaHttpClient: OkHttpClient by lazy {
+        baseHttpClient.newBuilder()
+            .connectTimeout(20, java.util.concurrent.TimeUnit.SECONDS)
+            .readTimeout(120, java.util.concurrent.TimeUnit.SECONDS)
+            .writeTimeout(30, java.util.concurrent.TimeUnit.SECONDS)
+            .build()
+    }
+
     val geminiApiClient: GeminiApiClient by lazy {
-        GeminiApiClient(secretVault = secretVault)
+        GeminiApiClient(
+            secretVault = secretVault,
+            okHttpClient = streamingHttpClient
+        )
     }
 
     val multiProviderAiClient: MultiProviderAiClient by lazy {
         MultiProviderAiClient(
             secretVault = secretVault,
-            geminiApiClient = geminiApiClient
+            geminiApiClient = geminiApiClient,
+            okHttpClient = streamingHttpClient
         )
     }
 
     val gitHubApiClient: GitHubApiClient by lazy {
-        GitHubApiClient(secretVault = secretVault)
+        GitHubApiClient(
+            secretVault = secretVault,
+            okHttpClient = gitHubHttpClient
+        )
     }
 
     val authRepository: AuthRepository by lazy {
@@ -87,10 +134,6 @@ class AppContainer(context: Context) {
             secretVault = secretVault,
             gitHubApiClient = gitHubApiClient
         )
-    }
-
-    val sharedHttpClient: OkHttpClient by lazy {
-        ExecutionRuntimeManager.defaultCustomRunnerHttpClient()
     }
 
     val executionRuntimeManager: ExecutionRuntimeManager by lazy {
@@ -115,7 +158,7 @@ class AppContainer(context: Context) {
     val appUpdateManager: AppUpdateManager by lazy {
         AppUpdateManager(
             context = appContext,
-            okHttpClient = sharedHttpClient,
+            okHttpClient = otaHttpClient,
             secretVault = secretVault
         )
     }
@@ -135,7 +178,10 @@ class AppContainer(context: Context) {
     }
 
     val workspaceFileChanges: MutableSharedFlow<WorkspaceFileChangeEvent> =
-        MutableSharedFlow(extraBufferCapacity = 16)
+        MutableSharedFlow(
+            extraBufferCapacity = 32,
+            onBufferOverflow = BufferOverflow.DROP_OLDEST
+        )
 
     val projectsRepository: ProjectsRepository by lazy {
         LocalProjectsRepository(

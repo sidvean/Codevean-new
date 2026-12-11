@@ -17,15 +17,19 @@ import com.sidvean.codevean.core.data.remote.GitHubRepoDto
 import com.sidvean.codevean.core.data.security.SecretVault
 import com.sidvean.codevean.core.data.workspace.GitSyncBaselineStore
 import com.sidvean.codevean.core.data.workspace.WorkspaceFileManager
+import com.sidvean.codevean.core.util.suspendRunCatching
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -44,22 +48,15 @@ class ProjectsViewModel(
     private val _uiState = MutableStateFlow(
         ProjectsUiState(
             account = AccountConnectionsState(
-                byokKeystoreActive = true,
-                hasStoredApiKey = secretVault.hasAnyAiApiKey(),
-                byokProviderSummary = buildByokProviderSummary(AiProvider.GEMINI),
-                isGitHubConnected = secretVault.hasGitHubToken(),
-                gitHubTokenSource = secretVault.getGitHubTokenSource(),
-                gitHubHealth = if (secretVault.hasGitHubToken()) {
-                    GitHubConnectionHealth.UNKNOWN
-                } else {
-                    GitHubConnectionHealth.DISCONNECTED
-                }
+                byokKeystoreActive = true
             )
         )
     )
     val uiState: StateFlow<ProjectsUiState> = _uiState.asStateFlow()
 
     private var observationJob: Job? = null
+    private var refreshGitHubJob: Job? = null
+    private var cloneBranchesJob: Job? = null
     private var lastSelectedAiProvider: AiProvider = AiProvider.GEMINI
     private val globalRepoSearchCoordinator = GlobalRepoSearchCoordinator(
         scope = viewModelScope,
@@ -93,21 +90,57 @@ class ProjectsViewModel(
         observeAuthState()
         observeSecretVaultChanges()
         viewModelScope.launch {
-            val hasToken = withContext(Dispatchers.IO) { secretVault.hasGitHubToken() }
-            if (hasToken) {
+            val snapshot = readVaultSnapshotIo(lastSelectedAiProvider)
+            _uiState.update { state ->
+                state.copy(
+                    account = state.account.copy(
+                        hasStoredApiKey = snapshot.hasAnyAiApiKey,
+                        byokProviderSummary = snapshot.byokProviderSummary,
+                        isGitHubConnected = snapshot.hasGitHubToken,
+                        gitHubTokenSource = snapshot.gitHubTokenSource,
+                        gitHubHealth = if (snapshot.hasGitHubToken) {
+                            state.account.gitHubHealth.takeIf { it != GitHubConnectionHealth.DISCONNECTED }
+                                ?: GitHubConnectionHealth.UNKNOWN
+                        } else {
+                            GitHubConnectionHealth.DISCONNECTED
+                        }
+                    )
+                )
+            }
+            if (snapshot.hasGitHubToken) {
                 refreshGitHubAccountStatus()
             }
         }
     }
 
+    private data class VaultSnapshot(
+        val hasAnyAiApiKey: Boolean,
+        val byokProviderSummary: String,
+        val hasGitHubToken: Boolean,
+        val gitHubTokenSource: GitHubTokenSource
+    )
+
+    private suspend fun readVaultSnapshotIo(selectedProvider: AiProvider): VaultSnapshot =
+        withContext(Dispatchers.IO) {
+            VaultSnapshot(
+                hasAnyAiApiKey = secretVault.hasAnyAiApiKey(),
+                byokProviderSummary = buildByokProviderSummary(selectedProvider),
+                hasGitHubToken = secretVault.hasGitHubToken(),
+                gitHubTokenSource = secretVault.getGitHubTokenSource()
+            )
+        }
+
     private fun observeSecretVaultChanges() {
         viewModelScope.launch {
             secretVault.vaultChanges.collect {
+                val (hasAnyAiKey, summary) = withContext(Dispatchers.IO) {
+                    secretVault.hasAnyAiApiKey() to buildByokProviderSummary(lastSelectedAiProvider)
+                }
                 _uiState.update { state ->
                     state.copy(
                         account = state.account.copy(
-                            hasStoredApiKey = secretVault.hasAnyAiApiKey(),
-                            byokProviderSummary = buildByokProviderSummary(lastSelectedAiProvider)
+                            hasStoredApiKey = hasAnyAiKey,
+                            byokProviderSummary = summary
                         )
                     )
                 }
@@ -203,16 +236,19 @@ class ProjectsViewModel(
                 }
                 .collect { (allProjects, recentProject, settings) ->
                     val savedActiveId = settings.activeWorkspaceId
+                    lastSelectedAiProvider = settings.selectedAiProvider
+                    val (hasAnyAiKey, byokSummary) = withContext(Dispatchers.IO) {
+                        secretVault.hasAnyAiApiKey() to buildByokProviderSummary(settings.selectedAiProvider)
+                    }
                     _uiState.update { current ->
                         val resolvedActiveId = savedActiveId
                             ?.takeIf { id -> allProjects.any { it.id == id } }
                             ?: recentProject?.id
                             ?: allProjects.firstOrNull()?.id
 
-                        lastSelectedAiProvider = settings.selectedAiProvider
                         val updatedAccount = current.account.copy(
-                            hasStoredApiKey = secretVault.hasAnyAiApiKey(),
-                            byokProviderSummary = buildByokProviderSummary(settings.selectedAiProvider),
+                            hasStoredApiKey = hasAnyAiKey,
+                            byokProviderSummary = byokSummary,
                             gitAuthorName = settings.gitAuthorName,
                             gitAuthorEmail = settings.gitAuthorEmail
                         )
@@ -256,8 +292,13 @@ class ProjectsViewModel(
                 )
             }
         }
-        if (active && secretVault.hasGitHubToken() && _uiState.value.account.authorizedRepos.isEmpty()) {
-            refreshGitHubAccountStatus()
+        if (active && _uiState.value.account.authorizedRepos.isEmpty()) {
+            viewModelScope.launch {
+                val hasToken = withContext(Dispatchers.IO) { secretVault.hasGitHubToken() }
+                if (hasToken && _uiState.value.account.authorizedRepos.isEmpty()) {
+                    refreshGitHubAccountStatus()
+                }
+            }
         }
     }
 
@@ -290,8 +331,13 @@ class ProjectsViewModel(
         if (scope == ProjectsSearchScope.LOCAL) {
             homeGitHubSearchCoordinator.cancel()
         } else {
-            if (secretVault.hasGitHubToken() && _uiState.value.account.authorizedRepos.isEmpty()) {
-                refreshGitHubAccountStatus()
+            if (_uiState.value.account.authorizedRepos.isEmpty()) {
+                viewModelScope.launch {
+                    val hasToken = withContext(Dispatchers.IO) { secretVault.hasGitHubToken() }
+                    if (hasToken && _uiState.value.account.authorizedRepos.isEmpty()) {
+                        refreshGitHubAccountStatus()
+                    }
+                }
             }
             if (shouldSearch) {
                 triggerHomeGitHubSearch(
@@ -424,10 +470,18 @@ class ProjectsViewModel(
                 )
             )
         }
+        val parsed = validateGitHubRepoInput(repo.fullName)
+        if (parsed is GitHubUrlValidationResult.Valid) {
+            refreshCloneBranchesForSlug(parsed.owner, parsed.repo, resolvedBranch)
+        }
     }
 
     fun onQuickCloneHomeGitHubRepo(repo: GitHubRepoDto) {
         onSelectHomeGitHubRepo(repo)
+        if (repo.size > LARGE_REPO_WARNING_KB) {
+            // Leave the Clone sheet open with the >100 MB warning visible so the user explicitly confirms.
+            return
+        }
         submitCloneRepository()
     }
 
@@ -446,6 +500,10 @@ class ProjectsViewModel(
                     searchMode = GitHubSearchMode.MY_REPOS
                 )
             )
+        }
+        val parsed = validateGitHubRepoInput(repo.slug)
+        if (parsed is GitHubUrlValidationResult.Valid) {
+            refreshCloneBranchesForSlug(parsed.owner, parsed.repo, resolvedBranch)
         }
     }
 
@@ -530,32 +588,31 @@ class ProjectsViewModel(
     fun openAccountConnectionsSheet() {
         authRepository.clearError()
         _uiState.update { state ->
-            state.copy(
-                account = state.account.copy(
-                    hasStoredApiKey = secretVault.hasAnyAiApiKey(),
-                    byokProviderSummary = buildByokProviderSummary(lastSelectedAiProvider),
-                    isGitHubConnected = secretVault.hasGitHubToken(),
-                    gitHubTokenSource = secretVault.getGitHubTokenSource()
-                ),
-                activeSheet = ProjectsSheetState.AccountConnections
-            )
+            state.copy(activeSheet = ProjectsSheetState.AccountConnections)
+        }
+        viewModelScope.launch {
+            val snapshot = readVaultSnapshotIo(lastSelectedAiProvider)
+            _uiState.update { state ->
+                state.copy(
+                    account = state.account.copy(
+                        hasStoredApiKey = snapshot.hasAnyAiApiKey,
+                        byokProviderSummary = snapshot.byokProviderSummary,
+                        isGitHubConnected = snapshot.hasGitHubToken,
+                        gitHubTokenSource = snapshot.gitHubTokenSource
+                    )
+                )
+            }
         }
         refreshGitHubAccountStatus()
     }
 
     fun openCreateProjectSheet(initialTemplate: LanguageTemplate = LanguageTemplate.KOTLIN_ANDROID) {
-        val defaultName = when (initialTemplate) {
-            LanguageTemplate.KOTLIN_ANDROID -> "Nimbus Notes"
-            LanguageTemplate.PYTHON -> "Pulse Script"
-            LanguageTemplate.C -> "Kernel Lab"
-            LanguageTemplate.WEB -> "Studio Web"
-        }
         _uiState.update {
             it.copy(
                 activeSheet = ProjectsSheetState.CreateLocalProject(
                     selectedTemplate = initialTemplate,
-                    projectName = defaultName,
-                    workspacePath = workspaceFileManager.previewWorkspacePath(defaultName)
+                    projectName = "",
+                    workspacePath = workspaceFileManager.previewWorkspacePath("")
                 )
             )
         }
@@ -563,7 +620,8 @@ class ProjectsViewModel(
 
     fun openCloneRepoSheet() {
         globalRepoSearchCoordinator.cancel()
-        val defaultSearchMode = if (secretVault.hasGitHubToken() || _uiState.value.account.isGitHubConnected) {
+        cloneBranchesJob?.cancel()
+        val defaultSearchMode = if (_uiState.value.account.isGitHubConnected) {
             GitHubSearchMode.MY_REPOS
         } else {
             GitHubSearchMode.ALL_GITHUB
@@ -583,8 +641,9 @@ class ProjectsViewModel(
     }
 
     private fun refreshGitHubAccountStatus() {
-        viewModelScope.launch {
-            val hasToken = secretVault.hasGitHubToken()
+        refreshGitHubJob?.cancel()
+        refreshGitHubJob = viewModelScope.launch {
+            val hasToken = withContext(Dispatchers.IO) { secretVault.hasGitHubToken() }
             if (!hasToken) {
                 authRepository.syncGitHubConnectionState(
                     health = GitHubConnectionHealth.DISCONNECTED,
@@ -605,6 +664,10 @@ class ProjectsViewModel(
                 return@launch
             }
             val userResult = gitHubApiClient.getAuthenticatedUser()
+            // Re-verify token presence after suspending network call so sign-out cannot be clobbered.
+            if (!withContext(Dispatchers.IO) { secretVault.hasGitHubToken() }) {
+                return@launch
+            }
             val user = userResult.getOrNull()
             val failure = userResult.exceptionOrNull()
             val apiError = failure as? GitHubApiException
@@ -634,11 +697,25 @@ class ProjectsViewModel(
                 }
             }
 
-            val repos = if (isUnauthorized401 || isOffline) {
-                emptyList()
-            } else {
-                gitHubApiClient.listUserRepos().getOrDefault(emptyList())
+            if (isUnauthorized401) {
+                _uiState.update { state ->
+                    state.copy(
+                        account = state.account.copy(authorizedRepos = emptyList())
+                    )
+                }
+                return@launch
             }
+
+            // Preserve cached authorizedRepos when transiently offline.
+            if (isOffline) {
+                return@launch
+            }
+
+            val reposResult = gitHubApiClient.listUserRepos()
+            if (!withContext(Dispatchers.IO) { secretVault.hasGitHubToken() }) {
+                return@launch
+            }
+            val repos = reposResult.getOrNull() ?: return@launch
             val mappedRepos = repos.map { dto ->
                 val template = when (dto.language?.lowercase()) {
                     "python" -> LanguageTemplate.PYTHON
@@ -652,7 +729,8 @@ class ProjectsViewModel(
                     defaultBranch = dto.defaultBranch,
                     branches = listOf(dto.defaultBranch, "main", "develop").distinct(),
                     defaultDirectoryName = dto.name,
-                    template = template
+                    template = template,
+                    language = dto.language
                 )
             }
             _uiState.update { state ->
@@ -666,7 +744,14 @@ class ProjectsViewModel(
     }
 
     fun dismissSheet() {
+        val currentSheet = _uiState.value.activeSheet
+        if ((currentSheet is ProjectsSheetState.CreateLocalProject && currentSheet.isCreating) ||
+            (currentSheet is ProjectsSheetState.CloneGitHubRepo && currentSheet.isCloning)
+        ) {
+            return
+        }
         globalRepoSearchCoordinator.cancel()
+        cloneBranchesJob?.cancel()
         _uiState.update { it.copy(activeSheet = ProjectsSheetState.None) }
     }
 
@@ -779,8 +864,11 @@ class ProjectsViewModel(
     }
 
     fun signOut(clearManualPat: Boolean = false) {
+        refreshGitHubJob?.cancel()
         viewModelScope.launch {
-            val hadPat = secretVault.getGitHubTokenSource() == GitHubTokenSource.PAT
+            val hadPat = withContext(Dispatchers.IO) {
+                secretVault.getGitHubTokenSource() == GitHubTokenSource.PAT
+            }
             authRepository.signOut(clearManualPat = clearManualPat)
             val message = when {
                 hadPat && !clearManualPat ->
@@ -795,21 +883,21 @@ class ProjectsViewModel(
     }
 
     fun toggleGitHubConnection() {
-        val hasToken = secretVault.hasGitHubToken()
-        if (hasToken) {
-            viewModelScope.launch {
-                secretVault.clearGitHubToken()
+        viewModelScope.launch {
+            val hasToken = withContext(Dispatchers.IO) { secretVault.hasGitHubToken() }
+            if (hasToken) {
+                withContext(Dispatchers.IO) { secretVault.clearGitHubToken() }
                 authRepository.syncGitHubConnectionState()
                 refreshGitHubAccountStatus()
                 _uiState.update { state ->
                     state.copy(snackbarMessage = "Disconnected GitHub token from Android Keystore.")
                 }
-            }
-        } else {
-            _uiState.update { state ->
-                state.copy(
-                    snackbarMessage = "Sign in with GitHub or add a Fine-Grained PAT in Tools -> GitHub & builds."
-                )
+            } else {
+                _uiState.update { state ->
+                    state.copy(
+                        snackbarMessage = "Sign in with GitHub or add a Fine-Grained PAT in Tools -> GitHub & builds."
+                    )
+                }
             }
         }
     }
@@ -907,16 +995,20 @@ class ProjectsViewModel(
     // --- Clone GitHub repo sheet events (live GitHub zipball download) ---
 
     fun onCloneRepositoryInputChanged(input: String) {
+        val parsed = validateGitHubRepoInput(input)
+        var preferredDefaultBranch: String? = null
         _uiState.update { state ->
             val sheet = state.activeSheet as? ProjectsSheetState.CloneGitHubRepo
                 ?: return@update state
-            val folderSeed = when (val parsed = validateGitHubRepoInput(input)) {
+            val folderSeed = when (parsed) {
                 is GitHubUrlValidationResult.Valid -> parsed.repo
                 is GitHubUrlValidationResult.Invalid -> input.substringAfterLast('/', input)
             }
+            val canonicalSlug = (parsed as? GitHubUrlValidationResult.Valid)?.slug ?: input.trim()
             val matchedRepo = state.account.authorizedRepos.firstOrNull {
-                it.slug.equals(input.trim(), ignoreCase = true)
+                it.slug.equals(canonicalSlug, ignoreCase = true)
             }
+            preferredDefaultBranch = matchedRepo?.defaultBranch
             state.copy(
                 activeSheet = sheet.copy(
                     repositoryInput = input,
@@ -927,6 +1019,52 @@ class ProjectsViewModel(
                     infoMessage = null
                 )
             )
+        }
+        if (parsed is GitHubUrlValidationResult.Valid) {
+            refreshCloneBranchesForSlug(parsed.owner, parsed.repo, preferredDefaultBranch)
+        } else {
+            cloneBranchesJob?.cancel()
+        }
+    }
+
+    private fun refreshCloneBranchesForSlug(
+        owner: String,
+        repo: String,
+        preferredBranch: String?
+    ) {
+        val expectedSlug = "$owner/$repo"
+        cloneBranchesJob?.cancel()
+        cloneBranchesJob = viewModelScope.launch {
+            delay(220L)
+            val branches = gitHubApiClient.listBranches(owner, repo).getOrNull()
+                ?.map { it.name.trim() }
+                ?.filter { it.isNotEmpty() }
+                ?.distinct()
+                .orEmpty()
+            if (branches.isEmpty()) return@launch
+            _uiState.update { state ->
+                val sheet = state.activeSheet as? ProjectsSheetState.CloneGitHubRepo
+                    ?: return@update state
+                val currentParsed = validateGitHubRepoInput(sheet.repositoryInput)
+                if (currentParsed !is GitHubUrlValidationResult.Valid ||
+                    !currentParsed.slug.equals(expectedSlug, ignoreCase = true)
+                ) {
+                    return@update state
+                }
+                val resolvedSelected = when {
+                    preferredBranch != null && branches.any { it.equals(preferredBranch, ignoreCase = false) } ->
+                        preferredBranch
+                    branches.contains(sheet.selectedBranch) -> sheet.selectedBranch
+                    branches.contains("main") -> "main"
+                    else -> branches.first()
+                }
+                state.copy(
+                    activeSheet = sheet.copy(
+                        availableBranches = branches,
+                        selectedBranch = resolvedSelected
+                    )
+                )
+            }
         }
     }
 
@@ -1098,10 +1236,18 @@ class ProjectsViewModel(
                 )
             )
         }
+        val parsed = validateGitHubRepoInput(repo.fullName)
+        if (parsed is GitHubUrlValidationResult.Valid) {
+            refreshCloneBranchesForSlug(parsed.owner, parsed.repo, resolvedBranch)
+        }
     }
 
     fun onQuickCloneGlobalSearchRepo(repo: GitHubRepoDto) {
         onSelectGlobalSearchRepo(repo)
+        if (repo.size > LARGE_REPO_WARNING_KB) {
+            // Preserve the >100 MB warning banner so the user explicitly confirms before cloning.
+            return
+        }
         submitCloneRepository()
     }
 
@@ -1208,7 +1354,8 @@ class ProjectsViewModel(
 
             cloneResult.fold(
                 onSuccess = { extracted ->
-                    runCatching {
+                    var registeredProject: WorkspaceProject? = null
+                    try {
                         val template = LanguageTemplate.fromId(extracted.detectedTemplateHint)
                         val project = projectsRepository.registerClonedGitHubProject(
                             name = validation.repo,
@@ -1218,6 +1365,7 @@ class ProjectsViewModel(
                             template = template,
                             workspaceDir = destDir
                         )
+                        registeredProject = project
                         val headSha = runCatching {
                             gitHubApiClient.fetchBranchHeadSha(
                                 owner = validation.owner,
@@ -1233,8 +1381,6 @@ class ProjectsViewModel(
                             headSha = headSha
                         )
                         settingsRepository.setActiveWorkspaceId(project.id)
-                        project
-                    }.onSuccess { project ->
                         _uiState.update { state ->
                             state.copy(
                                 isSearchActive = false,
@@ -1249,10 +1395,15 @@ class ProjectsViewModel(
                                 snackbarMessage = "Cloned ${validation.slug} (${extracted.filesExtracted} files)"
                             )
                         }
-                    }.onFailure { err ->
-                        withContext(Dispatchers.IO) {
+                    } catch (err: Throwable) {
+                        val orphanProject = registeredProject
+                        withContext(NonCancellable + Dispatchers.IO) {
+                            if (orphanProject != null) {
+                                runCatching { projectsRepository.deleteProject(orphanProject) }
+                            }
                             runCatching { destDir.deleteRecursively() }
                         }
+                        if (err is CancellationException) throw err
                         val msg = err.message ?: "Failed to register cloned workspace."
                         _uiState.update { state ->
                             val currentSheet = state.activeSheet as? ProjectsSheetState.CloneGitHubRepo
@@ -1303,9 +1454,12 @@ class ProjectsViewModel(
         _uiState.update { it.copy(pendingDeleteProject = null) }
 
         viewModelScope.launch {
-            runCatching {
+            suspendRunCatching {
+                val persistedActiveId = settingsRepository.settingsFlow.first().activeWorkspaceId
                 projectsRepository.deleteProject(target)
-                if (_uiState.value.activeWorkspaceId == target.id) {
+                if (persistedActiveId == target.id ||
+                    settingsRepository.settingsFlow.first().activeWorkspaceId == target.id
+                ) {
                     settingsRepository.setActiveWorkspaceId(null)
                 }
             }.onSuccess {
@@ -1406,9 +1560,11 @@ class ProjectsViewModel(
         inputStream: InputStream
     ) {
         viewModelScope.launch {
-            runCatching {
-                inputStream.use { stream ->
-                    projectsRepository.importProjectFromZip(displayName, stream)
+            suspendRunCatching {
+                withContext(Dispatchers.IO) {
+                    inputStream.use { stream ->
+                        projectsRepository.importProjectFromZip(displayName, stream)
+                    }
                 }
             }.onSuccess { imported ->
                 settingsRepository.setActiveWorkspaceId(imported.id)

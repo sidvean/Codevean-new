@@ -469,8 +469,8 @@ private fun PendingAttachmentChip(
                 CoreAttachmentKind.GITHUB_REPO -> Icons.Outlined.AccountTree
             }
             val iconTint = when (attachment.kind) {
-                CoreAttachmentKind.GITHUB_REPO -> Color(0xFF4ADE80)
-                CoreAttachmentKind.FILE -> Color(0xFF7DD3FC)
+                CoreAttachmentKind.GITHUB_REPO -> colors.success
+                CoreAttachmentKind.FILE -> colors.codeBlue
                 else -> colors.textPrimary
             }
             Box(
@@ -569,7 +569,7 @@ fun CoreAttachmentSheet(
         sheetState = sheetState,
         containerColor = colors.surface,
         contentColor = colors.textPrimary,
-        scrimColor = colors.canvas.copy(alpha = 0.72f),
+        scrimColor = Color.Black.copy(alpha = if (colors.isLightSurface) 0.36f else 0.72f),
         shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp)
     ) {
         Column(

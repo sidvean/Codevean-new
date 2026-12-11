@@ -5,6 +5,8 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.nio.ByteBuffer
+import java.nio.charset.CodingErrorAction
 import java.nio.charset.StandardCharsets
 
 data class WorkspaceSearchMatch(
@@ -371,7 +373,10 @@ object WorkspaceSearchEngine {
             for (i in 0 until sampleLen) {
                 if (bytes[i] == 0.toByte()) return null
             }
-            String(bytes, StandardCharsets.UTF_8)
+            val decoder = StandardCharsets.UTF_8.newDecoder()
+                .onMalformedInput(CodingErrorAction.REPORT)
+                .onUnmappableCharacter(CodingErrorAction.REPORT)
+            decoder.decode(ByteBuffer.wrap(bytes)).toString()
         }.getOrNull()
     }
 }

@@ -14,9 +14,11 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -177,10 +179,12 @@ fun ExecuteApprovalCard(
 
         Spacer(modifier = Modifier.height(10.dp))
 
-        // Monospace shell command preview
+        // Monospace shell command preview (full command visible & scrollable before execution)
         Box(
             modifier = Modifier
                 .fillMaxWidth()
+                .heightIn(max = 180.dp)
+                .verticalScroll(rememberScrollState())
                 .horizontalScroll(rememberScrollState())
         ) {
             Text(
@@ -190,8 +194,7 @@ fun ExecuteApprovalCard(
                     fontSize = 13.sp,
                     lineHeight = 19.sp,
                     color = colors.textPrimary
-                ),
-                maxLines = 2
+                )
             )
         }
 
@@ -292,8 +295,10 @@ fun ExecuteApprovalCard(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .heightIn(max = 260.dp)
                     .clip(RoundedCornerShape(8.dp))
                     .background(colors.canvas)
+                    .verticalScroll(rememberScrollState())
                     .padding(10.dp)
             ) {
                 Text(

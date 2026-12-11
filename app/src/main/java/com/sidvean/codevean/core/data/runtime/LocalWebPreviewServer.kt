@@ -145,8 +145,9 @@ class LocalWebPreviewServer {
                 }
 
                 val method = parts[0].uppercase(Locale.US)
+                val includeBody = method != "HEAD"
                 if (method != "GET" && method != "HEAD") {
-                    writeSimpleResponse(output, 405, "Method Not Allowed", "Only GET and HEAD are supported.")
+                    writeSimpleResponse(output, 405, "Method Not Allowed", "Only GET and HEAD are supported.", includeBody = true)
                     return
                 }
 
@@ -160,13 +161,13 @@ class LocalWebPreviewServer {
                 val decodedPath = runCatching {
                     decodeUrlPath(rawTarget)
                 }.getOrElse {
-                    writeSimpleResponse(output, 400, "Bad Request", "Invalid URL encoding.")
+                    writeSimpleResponse(output, 400, "Bad Request", "Invalid URL encoding.", includeBody = includeBody)
                     return
                 }
 
                 val relativePath = decodedPath.trimStart('/')
                 if (relativePath == LIVE_RELOAD_ENDPOINT) {
-                    writeSimpleResponse(output, 200, "OK", revisionCounter.get().toString())
+                    writeSimpleResponse(output, 200, "OK", revisionCounter.get().toString(), includeBody = includeBody)
                     return
                 }
 
@@ -180,7 +181,7 @@ class LocalWebPreviewServer {
                     val direct = File(rootCanonical, relativePath)
                     val canonicalDirect = direct.canonicalFile
                     if (canonicalDirect.path != rootCanonical.path && !canonicalDirect.path.startsWith(rootPrefix)) {
-                        writeSimpleResponse(output, 403, "Forbidden", "Access denied.")
+                        writeSimpleResponse(output, 403, "Forbidden", "Access denied.", includeBody = includeBody)
                         return
                     }
                     if (canonicalDirect.exists() && canonicalDirect.isDirectory) {
@@ -197,12 +198,12 @@ class LocalWebPreviewServer {
 
                 val canonicalTarget = candidate.canonicalFile
                 if (canonicalTarget.path != rootCanonical.path && !canonicalTarget.path.startsWith(rootPrefix)) {
-                    writeSimpleResponse(output, 403, "Forbidden", "Access denied.")
+                    writeSimpleResponse(output, 403, "Forbidden", "Access denied.", includeBody = includeBody)
                     return
                 }
 
                 if (!canonicalTarget.exists() || !canonicalTarget.isFile) {
-                    writeSimpleResponse(output, 404, "Not Found", "File not found: /$relativePath")
+                    writeSimpleResponse(output, 404, "Not Found", "File not found: /$relativePath", includeBody = includeBody)
                     return
                 }
 
@@ -282,7 +283,8 @@ class LocalWebPreviewServer {
         output: OutputStream,
         statusCode: Int,
         reason: String,
-        body: String
+        body: String,
+        includeBody: Boolean = true
     ) {
         val bodyBytes = body.toByteArray(StandardCharsets.UTF_8)
         val headers = buildString {
@@ -294,7 +296,9 @@ class LocalWebPreviewServer {
             append("\r\n")
         }
         output.write(headers.toByteArray(StandardCharsets.US_ASCII))
-        output.write(bodyBytes)
+        if (includeBody) {
+            output.write(bodyBytes)
+        }
         output.flush()
     }
 

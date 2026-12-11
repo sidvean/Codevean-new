@@ -598,43 +598,11 @@ class AuthRepository internal constructor(
             }
         }
 
-        // Only save a freshly obtained token from updatedCredential.accessToken, never a stale token.
-        val freshAccessToken = (updatedCredential as? OAuthCredential)?.accessToken?.trim()
-        var ghUser: GitHubUserDto? = null
-        var resolvedHealth: GitHubConnectionHealth = _authState.value.gitHubHealth
-        if (!freshAccessToken.isNullOrBlank()) {
-            tokenStore.saveGitHubToken(freshAccessToken, GitHubTokenSource.OAUTH)
-            val ghResult = fetchGitHubUser()
-            ghUser = ghResult.getOrNull()
-            resolvedHealth = ghResult.fold(
-                onSuccess = { GitHubConnectionHealth.VALID },
-                onFailure = { classifyGitHubFailureHealth(it) }
-            )
-        }
-
         val isDifferentProviderCollision =
             collision.errorCode == "ERROR_ACCOUNT_EXISTS_WITH_DIFFERENT_CREDENTIAL"
         val existingSignedIn = _authState.value.mode as? AuthMode.SignedIn
         val realSignedIn = fallbackUser?.toAuthMode(preferredProvider = existingSignedIn?.primaryProvider)
             ?: auth.currentUser?.toAuthMode(preferredProvider = existingSignedIn?.primaryProvider)
-
-        if (realSignedIn != null && !freshAccessToken.isNullOrBlank()) {
-            _authState.update { state ->
-                state.copy(
-                    mode = realSignedIn,
-                    isGitHubConnected = true,
-                    gitHubUsername = ghUser?.login ?: state.gitHubUsername,
-                    gitHubTokenSource = GitHubTokenSource.OAUTH,
-                    gitHubHealth = resolvedHealth,
-                    gitHubScopes = ghUser?.scopes ?: state.gitHubScopes,
-                    pendingCollisionEmail = null,
-                    isFirebaseAvailable = true,
-                    isBusy = false,
-                    errorMessage = null
-                )
-            }
-            return AuthOutcome.Success(realSignedIn)
-        }
 
         val decision = mapFirebaseAuthError(collision, providerLabel = "GitHub")
         val errorMessage = if (fallbackUser != null && !isDifferentProviderCollision) {
@@ -649,14 +617,15 @@ class AuthRepository internal constructor(
             state.copy(
                 mode = realSignedIn ?: AuthMode.Offline,
                 isGitHubConnected = hasToken,
-                gitHubUsername = ghUser?.login ?: if (hasToken) state.gitHubUsername else null,
+                gitHubUsername = if (hasToken) state.gitHubUsername else null,
                 gitHubTokenSource = source,
                 gitHubHealth = if (hasToken) {
-                    if (!freshAccessToken.isNullOrBlank()) resolvedHealth else state.gitHubHealth
+                    state.gitHubHealth.takeIf { it != GitHubConnectionHealth.DISCONNECTED }
+                        ?: GitHubConnectionHealth.UNKNOWN
                 } else {
                     GitHubConnectionHealth.DISCONNECTED
                 },
-                gitHubScopes = ghUser?.scopes ?: if (hasToken) state.gitHubScopes else emptySet(),
+                gitHubScopes = if (hasToken) state.gitHubScopes else emptySet(),
                 pendingCollisionEmail = if (isDifferentProviderCollision) {
                     collisionEmail ?: ""
                 } else {
@@ -676,6 +645,10 @@ class AuthRepository internal constructor(
         fallbackUser: FirebaseUser? = null,
         preferredProvider: AuthProvider?
     ): AuthMode.SignedIn {
+        val user = authResult.user ?: fallbackUser ?: auth.currentUser
+            ?: throw IllegalStateException("GitHub authentication succeeded without a Firebase user.")
+        val signedIn = user.toAuthMode(preferredProvider = preferredProvider)
+
         val accessToken = (authResult.credential as? OAuthCredential)?.accessToken?.trim()
         if (!accessToken.isNullOrBlank()) {
             tokenStore.saveGitHubToken(accessToken, GitHubTokenSource.OAUTH)
@@ -698,10 +671,6 @@ class AuthRepository internal constructor(
                 resolvedHealth = classifyGitHubFailureHealth(err)
             }
         }
-
-        val user = authResult.user ?: fallbackUser ?: auth.currentUser
-            ?: throw IllegalStateException("GitHub authentication succeeded without a Firebase user.")
-        val signedIn = user.toAuthMode(preferredProvider = preferredProvider)
 
         pendingGitHubLink = null
         _authState.update { state ->
@@ -1005,7 +974,7 @@ class AuthRepository internal constructor(
             val ageMs = nowMs - capturedAtMs
             if (ageMs < 0L || ageMs > PENDING_LINK_TTL_MS) return false
             val normalizedExpected = expectedEmail?.trim().orEmpty()
-            if (normalizedExpected.isEmpty()) return true
+            if (normalizedExpected.isEmpty()) return false
             val normalizedSignedIn = signedInEmail?.trim().orEmpty()
             return normalizedSignedIn.isNotEmpty() &&
                 normalizedExpected.equals(normalizedSignedIn, ignoreCase = true)

@@ -47,7 +47,6 @@ import com.sidvean.codevean.core.designsystem.CodeveanSectionLabel
 import com.sidvean.codevean.core.designsystem.HairlineDivider
 import com.sidvean.codevean.core.designsystem.LocalCodeveanColors
 import com.sidvean.codevean.core.designsystem.LocalFloatingDockBottomPadding
-import com.sidvean.codevean.core.designsystem.PrimaryPillButton
 import com.sidvean.codevean.core.designsystem.RobotoMonoFontFamily
 
 /**
@@ -181,16 +180,7 @@ fun KeyboardAccessorySettingsScreen(
                         testTag = "accessory_toggle_extra_symbols"
                     )
                     HairlineDivider()
-
-                    Spacer(modifier = Modifier.height(20.dp))
-
-                    PrimaryPillButton(
-                        text = stringResource(R.string.core_done_cta),
-                        onClick = onNavigateBack,
-                        minHeight = 46.dp,
-                        modifier = Modifier.fillMaxWidth(),
-                        testTag = "keyboard_accessory_done_button"
-                    )
+                    Spacer(modifier = Modifier.height(12.dp))
                 }
             }
         }
@@ -260,20 +250,20 @@ private fun PreviewTokenKey(text: String) {
     val colors = LocalCodeveanColors.current
     Box(
         modifier = Modifier
-            .defaultMinSize(minWidth = 34.dp, minHeight = 32.dp)
-            .clip(RoundedCornerShape(6.dp))
-            .background(colors.canvas)
-            .border(1.dp, colors.hairline, RoundedCornerShape(6.dp))
-            .padding(horizontal = 9.dp, vertical = 5.dp),
+            .defaultMinSize(minWidth = 38.dp, minHeight = 36.dp)
+            .clip(RoundedCornerShape(8.dp))
+            .background(colors.surfaceElevated)
+            .border(1.dp, colors.hairline, RoundedCornerShape(8.dp))
+            .padding(horizontal = 10.dp, vertical = 6.dp),
         contentAlignment = Alignment.Center
     ) {
         Text(
             text = text,
-            style = MaterialTheme.typography.labelSmall.copy(
+            style = MaterialTheme.typography.labelMedium.copy(
                 fontFamily = RobotoMonoFontFamily,
                 fontSize = 12.sp
             ),
-            color = colors.redDot
+            color = colors.textPrimary
         )
     }
 }
@@ -283,18 +273,18 @@ private fun PreviewIconKey(icon: ImageVector) {
     val colors = LocalCodeveanColors.current
     Box(
         modifier = Modifier
-            .defaultMinSize(minWidth = 34.dp, minHeight = 32.dp)
-            .clip(RoundedCornerShape(6.dp))
-            .background(colors.canvas)
-            .border(1.dp, colors.hairline, RoundedCornerShape(6.dp))
-            .padding(horizontal = 7.dp, vertical = 5.dp),
+            .defaultMinSize(minWidth = 38.dp, minHeight = 36.dp)
+            .clip(RoundedCornerShape(8.dp))
+            .background(colors.surfaceElevated)
+            .border(1.dp, colors.hairline, RoundedCornerShape(8.dp))
+            .padding(horizontal = 8.dp, vertical = 6.dp),
         contentAlignment = Alignment.Center
     ) {
         Icon(
             imageVector = icon,
             contentDescription = null,
-            tint = colors.redDot,
-            modifier = Modifier.size(15.dp)
+            tint = colors.textPrimary,
+            modifier = Modifier.size(16.dp)
         )
     }
 }

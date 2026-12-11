@@ -168,7 +168,7 @@ fun RunBuildSheet(
         sheetState = sheetState,
         containerColor = colors.surface,
         contentColor = colors.textPrimary,
-        scrimColor = Color.Black.copy(alpha = 0.72f),
+        scrimColor = Color.Black.copy(alpha = if (colors.isLightSurface) 0.36f else 0.72f),
         shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp),
         dragHandle = { CodeveanSheetDragHandle() },
         modifier = Modifier.testTag("run_build_modal_sheet")
@@ -390,6 +390,9 @@ fun RunBuildSheet(
                         }
                     }
 
+                    var stdinExpanded by rememberSaveable(project.id, resolvedRuntime) {
+                        mutableStateOf(state.stdinInput.isNotEmpty())
+                    }
                     if (isNativeScriptRuntime) {
                         Spacer(modifier = Modifier.height(12.dp))
                         RunBuildStdinSection(
@@ -397,56 +400,64 @@ fun RunBuildSheet(
                             runtime = resolvedRuntime,
                             stdinInput = state.stdinInput,
                             isRunning = state.status == RunBuildStatus.RUNNING,
+                            expanded = stdinExpanded,
+                            onExpandedChange = { stdinExpanded = it },
                             onStdinChanged = onStdinChanged,
                             onRunWithInput = onRerunCheck
                         )
                     }
 
-                    Spacer(modifier = Modifier.height(16.dp))
+                    val showBottomAction = !(isNativeScriptRuntime && stdinExpanded &&
+                        state.status != RunBuildStatus.RUNNING &&
+                        state.status != RunBuildStatus.FAILED)
 
-                    if (state.status == RunBuildStatus.RUNNING) {
-                        SecondaryPillButton(
-                            text = stringResource(R.string.run_sheet_stop_build),
-                            onClick = onStopBuild,
-                            modifier = Modifier.fillMaxWidth(),
-                            testTag = "run_build_stop_button"
-                        )
-                    } else if (state.status == RunBuildStatus.FAILED) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            PrimaryPillButton(
-                                text = stringResource(R.string.weave_fix_with_core),
-                                onClick = {
-                                    val errorSummary = state.logs
-                                        .filter { it.isError }
-                                        .takeLast(12)
-                                        .joinToString("\n") { it.text }
-                                        .ifBlank {
-                                            state.logs.takeLast(10).joinToString("\n") { it.text }
-                                        }
-                                    onAskCoreToFixBuild(errorSummary)
-                                },
-                                modifier = Modifier.weight(1f),
-                                testTag = "run_build_fix_with_core_button"
+                    if (showBottomAction) {
+                        Spacer(modifier = Modifier.height(16.dp))
+
+                        if (state.status == RunBuildStatus.RUNNING) {
+                            SecondaryPillButton(
+                                text = stringResource(R.string.run_sheet_stop_build),
+                                onClick = onStopBuild,
+                                modifier = Modifier.fillMaxWidth(),
+                                testTag = "run_build_stop_button"
                             )
+                        } else if (state.status == RunBuildStatus.FAILED) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                PrimaryPillButton(
+                                    text = stringResource(R.string.weave_fix_with_core),
+                                    onClick = {
+                                        val errorSummary = state.logs
+                                            .filter { it.isError }
+                                            .takeLast(12)
+                                            .joinToString("\n") { it.text }
+                                            .ifBlank {
+                                                state.logs.takeLast(10).joinToString("\n") { it.text }
+                                            }
+                                        onAskCoreToFixBuild(errorSummary)
+                                    },
+                                    modifier = Modifier.weight(1f),
+                                    testTag = "run_build_fix_with_core_button"
+                                )
+                                SecondaryPillButton(
+                                    text = stringResource(R.string.weave_run_rerun),
+                                    onClick = onRerunCheck,
+                                    leadingIcon = Icons.Rounded.Refresh,
+                                    modifier = Modifier.weight(1f),
+                                    testTag = "run_build_rerun_button"
+                                )
+                            }
+                        } else {
                             SecondaryPillButton(
                                 text = stringResource(R.string.weave_run_rerun),
                                 onClick = onRerunCheck,
                                 leadingIcon = Icons.Rounded.Refresh,
-                                modifier = Modifier.weight(1f),
+                                modifier = Modifier.fillMaxWidth(),
                                 testTag = "run_build_rerun_button"
                             )
                         }
-                    } else {
-                        SecondaryPillButton(
-                            text = stringResource(R.string.weave_run_rerun),
-                            onClick = onRerunCheck,
-                            leadingIcon = Icons.Rounded.Refresh,
-                            modifier = Modifier.fillMaxWidth(),
-                            testTag = "run_build_rerun_button"
-                        )
                     }
                 }
 
@@ -464,13 +475,6 @@ fun RunBuildSheet(
                         var canGoBack by remember { mutableStateOf(false) }
                         var canGoForward by remember { mutableStateOf(false) }
                         var browserLaunchError by remember { mutableStateOf<String?>(null) }
-
-                        // Auto-reload the in-app WebView whenever an HTML, CSS, or JS file is saved in Weave
-                        LaunchedEffect(state.previewRevision) {
-                            if (state.previewRevision > 0L) {
-                                webViewRef?.reload()
-                            }
-                        }
 
                         // Real loopback HTTP browser preview — supports relative CSS/JS/assets + external browser launch
                         Column(
@@ -547,6 +551,7 @@ fun RunBuildSheet(
                                 serverUrl = serverUrl,
                                 htmlContent = previewHtml,
                                 baseUrl = baseUrl,
+                                previewRevision = state.previewRevision,
                                 onWebViewCreated = { webViewRef = it },
                                 onNavigationStateChanged = { url, back, forward ->
                                     if (!url.isNullOrBlank()) currentUrl = url
@@ -880,27 +885,44 @@ private fun ApkSummaryMetaRow(
  * so relative CSS, JavaScript, ES modules, images, and `localStorage` work identically to a desktop browser,
  * while keeping `allowFileAccess = false` and routing outbound `https://` links to the external browser.
  */
+internal fun isSameLocalPreviewOrigin(
+    targetUrl: String,
+    allowedServerUrl: String?
+): Boolean {
+    val allowed = allowedServerUrl?.trim()?.takeIf { it.isNotEmpty() } ?: return false
+    val targetUri = runCatching { java.net.URI(targetUrl.trim()) }.getOrNull() ?: return false
+    val allowedUri = runCatching { java.net.URI(allowed) }.getOrNull() ?: return false
+    val targetScheme = targetUri.scheme?.lowercase(java.util.Locale.US) ?: return false
+    val allowedScheme = allowedUri.scheme?.lowercase(java.util.Locale.US) ?: return false
+    val targetHost = targetUri.host?.lowercase(java.util.Locale.US) ?: return false
+    val allowedHost = allowedUri.host?.lowercase(java.util.Locale.US) ?: return false
+    val targetPort = effectivePreviewPort(targetScheme, targetUri.port)
+    val allowedPort = effectivePreviewPort(allowedScheme, allowedUri.port)
+    return targetScheme == allowedScheme && targetHost == allowedHost && targetPort == allowedPort
+}
+
+private fun effectivePreviewPort(scheme: String, port: Int): Int {
+    if (port > 0) return port
+    return when (scheme) {
+        "http" -> 80
+        "https" -> 443
+        else -> -1
+    }
+}
+
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
 private fun RealLocalWebPreviewView(
     serverUrl: String?,
     htmlContent: String?,
     baseUrl: String?,
+    previewRevision: Long,
     onWebViewCreated: (WebView) -> Unit,
     onNavigationStateChanged: (url: String?, canGoBack: Boolean, canGoForward: Boolean) -> Unit,
     onOpenExternalUrl: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val allowedOrigin = remember(serverUrl) {
-        serverUrl?.let { raw ->
-            runCatching {
-                val uri = Uri.parse(raw)
-                "${uri.scheme}://${uri.host}:${uri.port}/"
-            }.getOrNull()
-        }
-    }
-
-    val currentAllowedOrigin by androidx.compose.runtime.rememberUpdatedState(allowedOrigin)
+    val currentServerUrl by androidx.compose.runtime.rememberUpdatedState(serverUrl)
     val currentOnOpenExternalUrl by androidx.compose.runtime.rememberUpdatedState(onOpenExternalUrl)
     val currentOnNavigationStateChanged by androidx.compose.runtime.rememberUpdatedState(onNavigationStateChanged)
 
@@ -932,9 +954,7 @@ private fun RealLocalWebPreviewView(
                     ): Boolean {
                         val target = request?.url?.toString().orEmpty()
                         if (target.isEmpty()) return false
-                        val origin = currentAllowedOrigin
-                        val isLocalOrigin = origin != null && target.startsWith(origin)
-                        if (isLocalOrigin) return false
+                        if (isSameLocalPreviewOrigin(target, currentServerUrl)) return false
                         if (target.startsWith("http://") || target.startsWith("https://")) {
                             currentOnOpenExternalUrl(target)
                             return true
@@ -953,11 +973,10 @@ private fun RealLocalWebPreviewView(
                 }
                 onWebViewCreated(this)
                 if (!serverUrl.isNullOrBlank()) {
-                    val loadKey = "$serverUrl#${htmlContent?.hashCode() ?: 0}"
-                    tag = loadKey
+                    tag = Pair(serverUrl, previewRevision)
                     loadUrl(serverUrl)
                 } else if (htmlContent != null && baseUrl != null) {
-                    val fallbackKey = "$baseUrl#${htmlContent.hashCode()}"
+                    val fallbackKey = "$baseUrl#${htmlContent.hashCode()}#$previewRevision"
                     tag = fallbackKey
                     loadDataWithBaseURL(baseUrl, htmlContent, "text/html", "UTF-8", null)
                 }
@@ -966,13 +985,18 @@ private fun RealLocalWebPreviewView(
         update = { webView ->
             onWebViewCreated(webView)
             if (!serverUrl.isNullOrBlank()) {
-                val loadKey = "$serverUrl#${htmlContent?.hashCode() ?: 0}"
-                if (webView.tag != loadKey) {
-                    webView.tag = loadKey
+                val previous = webView.tag as? Pair<*, *>
+                val previousUrl = previous?.first as? String
+                val previousRevision = previous?.second as? Long
+                if (previousUrl != serverUrl) {
+                    webView.tag = Pair(serverUrl, previewRevision)
                     webView.loadUrl(serverUrl)
+                } else if (previousRevision != previewRevision) {
+                    webView.tag = Pair(serverUrl, previewRevision)
+                    webView.reload()
                 }
             } else if (htmlContent != null && baseUrl != null) {
-                val fallbackKey = "$baseUrl#${htmlContent.hashCode()}"
+                val fallbackKey = "$baseUrl#${htmlContent.hashCode()}#$previewRevision"
                 if (webView.tag != fallbackKey) {
                     webView.tag = fallbackKey
                     webView.loadDataWithBaseURL(baseUrl, htmlContent, "text/html", "UTF-8", null)
@@ -997,13 +1021,12 @@ private fun RunBuildStdinSection(
     runtime: ExecutionRuntime,
     stdinInput: String,
     isRunning: Boolean,
+    expanded: Boolean,
+    onExpandedChange: (Boolean) -> Unit,
     onStdinChanged: (String) -> Unit,
     onRunWithInput: () -> Unit
 ) {
     val colors = LocalCodeveanColors.current
-    var expanded by rememberSaveable(projectId, runtime.name) {
-        mutableStateOf(stdinInput.isNotEmpty())
-    }
     val hasInput = stdinInput.isNotBlank()
     val lineCount = if (stdinInput.isEmpty()) 0 else stdinInput.lines().size
 
@@ -1019,7 +1042,7 @@ private fun RunBuildStdinSection(
             modifier = Modifier
                 .fillMaxWidth()
                 .defaultMinSize(minHeight = 48.dp)
-                .clickable(role = Role.Button) { expanded = !expanded }
+                .clickable(role = Role.Button) { onExpandedChange(!expanded) }
                 .padding(horizontal = 12.dp, vertical = 10.dp)
                 .testTag("run_build_stdin_toggle"),
             verticalAlignment = Alignment.CenterVertically,

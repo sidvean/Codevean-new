@@ -12,6 +12,8 @@ import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.core.content.res.ResourcesCompat
 import com.sidvean.codevean.R
+import com.sidvean.codevean.core.data.preferences.ThemeFamily
+import com.sidvean.codevean.core.data.preferences.ThemeSurfaceMode
 import io.github.rosemoe.sora.lang.completion.CompletionItem
 import io.github.rosemoe.sora.lang.completion.CompletionItemKind
 import io.github.rosemoe.sora.lang.completion.CompletionPublisher
@@ -30,31 +32,41 @@ enum class WeaveCompletionKind(
     val badge: String,
     val soraKind: CompletionItemKind,
     val badgeBgColor: Int,
-    val badgeTextColor: Int
+    val badgeTextColor: Int,
+    val lightBadgeBgColor: Int,
+    val lightBadgeTextColor: Int
 ) {
     FUNCTION(
         badge = "fn",
         soraKind = CompletionItemKind.Function,
         badgeBgColor = 0xFF182334.toInt(),
-        badgeTextColor = 0xFFA8C9FF.toInt()
+        badgeTextColor = 0xFF7DB3FF.toInt(),
+        lightBadgeBgColor = 0xFFEBF2FF.toInt(),
+        lightBadgeTextColor = 0xFF1D4ED8.toInt()
     ),
     KEYWORD(
         badge = "kw",
         soraKind = CompletionItemKind.Keyword,
         badgeBgColor = 0xFF2A1716.toInt(),
-        badgeTextColor = 0xFFE2342A.toInt()
+        badgeTextColor = 0xFFE2342A.toInt(),
+        lightBadgeBgColor = 0xFFF6E4E1.toInt(),
+        lightBadgeTextColor = 0xFFDC2626.toInt()
     ),
     VARIABLE(
         badge = "var",
         soraKind = CompletionItemKind.Variable,
         badgeBgColor = 0xFF13261B.toInt(),
-        badgeTextColor = 0xFF22C55E.toInt()
+        badgeTextColor = 0xFF30D158.toInt(),
+        lightBadgeBgColor = 0xFFE6F4EA.toInt(),
+        lightBadgeTextColor = 0xFF15803D.toInt()
     ),
     SNIPPET(
         badge = "snip",
         soraKind = CompletionItemKind.Snippet,
         badgeBgColor = 0xFF24221F.toInt(),
-        badgeTextColor = 0xFFD7CFC6.toInt()
+        badgeTextColor = 0xFFD7CFC6.toInt(),
+        lightBadgeBgColor = 0xFFECEEF2.toInt(),
+        lightBadgeTextColor = 0xFF3F3F46.toInt()
     )
 }
 
@@ -132,7 +144,12 @@ class WeaveCompletionItem(
             tabWidth = tabWidth
         )
 
-        val startCol = (column - prefixLength).coerceAtLeast(0)
+        val startCol = WeaveCompletionProvider.computeReplacementStartColumn(
+            lineText = lineStr,
+            column = column,
+            prefixLength = prefixLength,
+            insertText = finalInsertText
+        )
         val startIdx = text.getCharIndex(line, startCol)
         val endIdx = text.getCharIndex(line, column)
         if (endIdx > startIdx) {
@@ -148,12 +165,22 @@ class WeaveCompletionItem(
 }
 
 /**
- * Codevean-styled Sora [EditorCompletionAdapter] matching the dark Obsidian + Bone Ink palette
+ * Theme-aware Sora [EditorCompletionAdapter] adapting to all 6 cells of the Codevean 2x3 theme matrix
  * with compact monospace kind badges (`fn`, `kw`, `var`, `snip`).
  */
-class WeaveCompletionAdapter : EditorCompletionAdapter() {
+class WeaveCompletionAdapter(
+    initialFamily: ThemeFamily = ThemeFamily.DEFAULT,
+    initialSurfaceMode: ThemeSurfaceMode = ThemeSurfaceMode.TRUE_DARK
+) : EditorCompletionAdapter() {
 
     private var cachedMonoTypeface: Typeface? = null
+    @Volatile
+    private var tokens: EditorColorTokens =
+        CodeveanEditorColorScheme.resolveTokens(initialFamily, initialSurfaceMode)
+
+    fun updateTheme(family: ThemeFamily, surfaceMode: ThemeSurfaceMode) {
+        tokens = CodeveanEditorColorScheme.resolveTokens(family, surfaceMode)
+    }
 
     private fun resolveMonoTypeface(ctx: Context): Typeface {
         cachedMonoTypeface?.let { return it }
@@ -175,6 +202,7 @@ class WeaveCompletionAdapter : EditorCompletionAdapter() {
     ): View {
         val ctx = context
         val density = ctx.resources.displayMetrics.density
+        val palette = tokens
 
         val holder: RowViewHolder
         val rowView: LinearLayout
@@ -201,7 +229,6 @@ class WeaveCompletionAdapter : EditorCompletionAdapter() {
             val badgeDrawable = GradientDrawable().apply {
                 shape = GradientDrawable.RECTANGLE
                 cornerRadius = 4f * density
-                setStroke((1 * density).toInt().coerceAtLeast(1), BADGE_BORDER_COLOR)
             }
 
             val badgeView = TextView(ctx).apply {
@@ -267,21 +294,29 @@ class WeaveCompletionAdapter : EditorCompletionAdapter() {
             else -> WeaveCompletionKind.KEYWORD
         }
 
-        val bgColor = if (isCurrentCursorPosition) SELECTED_ROW_BG else POPUP_ROW_BG
+        val bgColor = if (isCurrentCursorPosition) palette.completionCurrent else palette.completionBg
         rowView.setBackgroundColor(bgColor)
 
-        holder.badgeDrawable.setColor(weaveKind.badgeBgColor)
+        holder.badgeDrawable.setColor(
+            if (palette.isLightSurface) weaveKind.lightBadgeBgColor else weaveKind.badgeBgColor
+        )
+        holder.badgeDrawable.setStroke(
+            (1 * density).toInt().coerceAtLeast(1),
+            palette.completionCorner
+        )
         holder.badgeView.text = weaveKind.badge
-        holder.badgeView.setTextColor(weaveKind.badgeTextColor)
+        holder.badgeView.setTextColor(
+            if (palette.isLightSurface) weaveKind.lightBadgeTextColor else weaveKind.badgeTextColor
+        )
 
         holder.labelView.text = item.label ?: ""
-        holder.labelView.setTextColor(PRIMARY_INK)
+        holder.labelView.setTextColor(palette.textPrimary)
 
         val descText = item.desc?.toString().orEmpty()
         if (descText.isNotEmpty()) {
             holder.descView.visibility = View.VISIBLE
             holder.descView.text = descText
-            holder.descView.setTextColor(MUTED_INK)
+            holder.descView.setTextColor(palette.textMuted)
         } else {
             holder.descView.visibility = View.GONE
         }
@@ -295,14 +330,6 @@ class WeaveCompletionAdapter : EditorCompletionAdapter() {
         val labelView: TextView,
         val descView: TextView
     )
-
-    companion object {
-        private val POPUP_ROW_BG = 0xFF0D0D0C.toInt()
-        private val SELECTED_ROW_BG = 0xFF1D1C1A.toInt()
-        private val BADGE_BORDER_COLOR = 0xFF2A2825.toInt()
-        private val PRIMARY_INK = 0xFFD7CFC6.toInt()
-        private val MUTED_INK = 0xFF7A746D.toInt()
-    }
 }
 
 /**
@@ -349,6 +376,39 @@ object WeaveCompletionProvider {
         val caretOffset = if (markerIdx >= 0) markerIdx.coerceIn(0, finalText.length) else finalText.length
         return finalText to caretOffset
     }
+
+    /**
+     * Computes the 0-based start column to delete before inserting [insertText].
+     * When the user typed a leading trigger punctuation character (`<div`, `#inc`, `@med`, `:roo`,
+     * `<!doc`) and the snippet itself begins with that same prefix (`<div></div>`, `#include ...`,
+     * `@media ...`, `:root ...`, `<!DOCTYPE ...`), absorbs that leading punctuation so it is not doubled.
+     */
+    fun computeReplacementStartColumn(
+        lineText: String,
+        column: Int,
+        prefixLength: Int,
+        insertText: String
+    ): Int {
+        val safeCol = column.coerceIn(0, lineText.length)
+        var startCol = (safeCol - prefixLength.coerceAtLeast(0)).coerceIn(0, safeCol)
+        if (startCol > 0 && insertText.isNotEmpty()) {
+            if (startCol >= 2 &&
+                lineText[startCol - 2] == '<' &&
+                lineText[startCol - 1] == '!' &&
+                insertText.startsWith("<!")
+            ) {
+                startCol -= 2
+            } else {
+                val prevChar = lineText[startCol - 1]
+                if (prevChar in LEADING_SNIPPET_PUNCTUATION && insertText[0] == prevChar) {
+                    startCol -= 1
+                }
+            }
+        }
+        return startCol
+    }
+
+    private val LEADING_SNIPPET_PUNCTUATION = charArrayOf('<', '#', '@', ':')
     private const val MAX_GHOST_CHARS = 420
 
     private val IDENTIFIER_TOKEN_REGEX = Regex("\\b[A-Za-z_][A-Za-z0-9_]{1,63}\\b")

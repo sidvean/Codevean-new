@@ -10,6 +10,7 @@ import okhttp3.Protocol
 import okhttp3.Request
 import okhttp3.Response
 import okhttp3.ResponseBody.Companion.toResponseBody
+import okio.buffer
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -333,6 +334,97 @@ class MultiProviderAiClientTest {
             assertTrue(
                 "Expected clear non-stream diagnostic, got: ${err.userMessage}",
                 err.userMessage.contains("non-stream response", ignoreCase = true)
+            )
+        }
+    }
+
+    @Test
+    fun midStreamIoExceptionWithoutDoneOrFinishReasonThrowsNetworkUnavailable() = runBlocking {
+        val partialChunk =
+            "data: {\"choices\":[{\"delta\":{\"content\":\"Partial answer\"},\"finish_reason\":null}]}\n\n"
+                .toByteArray(Charsets.UTF_8)
+        val failingSource = object : okio.Source {
+            private var emitted = false
+            override fun read(sink: okio.Buffer, byteCount: Long): Long {
+                if (!emitted) {
+                    emitted = true
+                    sink.write(partialChunk)
+                    return partialChunk.size.toLong()
+                }
+                throw java.io.IOException("Simulated mid-stream TCP reset")
+            }
+
+            override fun timeout(): okio.Timeout = okio.Timeout.NONE
+            override fun close() = Unit
+        }
+        val body = object : okhttp3.ResponseBody() {
+            override fun contentType() = "text/event-stream".toMediaType()
+            override fun contentLength(): Long = -1L
+            override fun source(): okio.BufferedSource = failingSource.buffer()
+        }
+        val client = clientWithResponder(
+            secrets = mapOf(SecretVault.KEY_GITHUB_OAUTH_TOKEN to "gho_valid_token")
+        ) { request ->
+            Response.Builder()
+                .request(request)
+                .protocol(Protocol.HTTP_1_1)
+                .code(200)
+                .message("OK")
+                .header("Content-Type", "text/event-stream")
+                .body(body)
+                .build()
+        }
+
+        try {
+            client.streamGenerateContent(
+                provider = AiProvider.CODEVEAN_CLOUD,
+                modelId = "auto",
+                requestPayload = sampleRequest()
+            ).toList()
+            fail("Expected GeminiApiException.NetworkUnavailable on truncated mid-stream IOException")
+        } catch (_: GeminiApiException.NetworkUnavailable) {
+            // Expected: mid-stream drop without [DONE] or finish_reason must not silently complete
+        }
+    }
+
+    @Test
+    fun truncatedToolCallJsonArgumentsFailInsteadOfExecutingEmptyArgs() = runBlocking {
+        val ssePayload = buildString {
+            append(
+                "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_1\",\"type\":\"function\",\"function\":{\"name\":\"write_file\",\"arguments\":\"{\\\"path\\\":\\\"Main.kt\\\"\"}}]},\"finish_reason\":null}]}\n\n"
+            )
+            append("data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\n")
+            append("data: [DONE]\n\n")
+        }
+        val client = clientWithResponder(
+            secrets = mapOf(SecretVault.KEY_GITHUB_OAUTH_TOKEN to "gho_valid_token")
+        ) { request ->
+            Response.Builder()
+                .request(request)
+                .protocol(Protocol.HTTP_1_1)
+                .code(200)
+                .message("OK")
+                .header("Content-Type", "text/event-stream")
+                .body(ssePayload.toResponseBody("text/event-stream".toMediaType()))
+                .build()
+        }
+
+        val collected = mutableListOf<GeminiStreamEvent>()
+        try {
+            client.streamGenerateContent(
+                provider = AiProvider.CODEVEAN_CLOUD,
+                modelId = "auto",
+                requestPayload = sampleRequest()
+            ).collect { collected += it }
+            fail("Expected GeminiApiException.ServerError for malformed tool-call JSON")
+        } catch (err: GeminiApiException.ServerError) {
+            assertTrue(
+                "Expected malformed tool-call error message, got: ${err.userMessage}",
+                err.userMessage.contains("write_file", ignoreCase = true)
+            )
+            assertTrue(
+                "Malformed tool call must never be emitted for execution",
+                collected.filterIsInstance<GeminiStreamEvent.FunctionCallReceived>().isEmpty()
             )
         }
     }

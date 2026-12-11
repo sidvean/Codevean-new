@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -48,28 +49,9 @@ import com.sidvean.codevean.core.designsystem.PrimaryPillButton
 import com.sidvean.codevean.core.designsystem.RedDotIndicator
 import com.sidvean.codevean.core.designsystem.RobotoMonoFontFamily
 import com.sidvean.codevean.core.designsystem.SecondaryPillButton
-import com.sidvean.codevean.feature.weave.EditorLanguage
 import com.sidvean.codevean.feature.weave.SoraEditorHost
 import com.sidvean.codevean.feature.weave.WeaveUiState
 import com.sidvean.codevean.feature.weave.rememberSoraEditorController
-
-private const val FALLBACK_SPLIT_SNIPPET = """package dev.atlas.notes
-
-import androidx.compose.runtime.*
-import androidx.compose.material3.*
-
-@Composable
-fun MainScreen() {
-    val notes = remember { notes() }
-    Scaffold { padding ->
-        NoteList(notes, padding)
-    }
-}
-
-private fun notes() = listOf(
-    "Release checklist",
-    "Offline sync plan"
-)"""
 
 /**
  * Screen 13: Editor + Core split view.
@@ -81,8 +63,10 @@ fun EditorCoreSplitScreen(
     coreUiState: CoreUiState,
     weaveUiState: WeaveUiState,
     onSplitRatioDelta: (Float) -> Unit,
-    onEditorTextChanged: (String) -> Unit,
+    onEditorTextChanged: (String, String) -> Unit,
+    onTabDirty: (String) -> Unit = {},
     onCursorPositionChanged: (Int, Int) -> Unit,
+    onFlushViewport: (String, Int, Int, Int, Int) -> Unit = { _, _, _, _, _ -> },
     onConsumePendingJump: () -> Unit,
     onComposerInputChanged: (String) -> Unit,
     onToggleAttachmentChips: () -> Unit,
@@ -91,6 +75,15 @@ fun EditorCoreSplitScreen(
     onStopStreaming: () -> Unit,
     onExpandCore: () -> Unit,
     onReviewEdit: () -> Unit,
+    onQuickPromptClick: (String) -> Unit = {},
+    onToggleWriteInlineExpand: (String) -> Unit = {},
+    onOpenFullReviewEdit: (String) -> Unit = { onReviewEdit() },
+    onAcceptWriteGate: (String) -> Unit = {},
+    onRejectWriteGate: (String) -> Unit = {},
+    onExplainInLearnMode: (String) -> Unit = {},
+    onDenyExecuteGate: (String) -> Unit = {},
+    onAllowSessionExecuteGate: (String) -> Unit = {},
+    onRunOnceExecuteGate: (String) -> Unit = {},
     onDismissAttachmentSheet: () -> Unit = {},
     onAttachCameraPhoto: (Uri) -> Unit = {},
     onAttachGalleryPhoto: (Uri) -> Unit = {},
@@ -105,10 +98,6 @@ fun EditorCoreSplitScreen(
     val colors = LocalCodeveanColors.current
     val editorController = rememberSoraEditorController()
     val activeTab = weaveUiState.activeTab
-    val editorFileName = activeTab?.fileName ?: coreUiState.activeFileName
-    val editorTabKey = activeTab?.relativePath ?: "split_preview_$editorFileName"
-    val editorContent = activeTab?.content ?: FALLBACK_SPLIT_SNIPPET
-    val editorLanguage = activeTab?.language ?: EditorLanguage.KOTLIN
     val diagnosticText = weaveUiState.activeFileDiagnostics.firstOrNull()?.message
         ?: coreUiState.activeDiagnosticMessage
 
@@ -116,6 +105,7 @@ fun EditorCoreSplitScreen(
         modifier = modifier
             .fillMaxSize()
             .background(colors.canvas)
+            .navigationBarsPadding()
             .imePadding()
     ) {
         // 44dp Header matching Screen 13
@@ -186,7 +176,11 @@ fun EditorCoreSplitScreen(
                         .border(1.dp, colors.hairline, RoundedCornerShape(10.dp))
                 ) {
                     Text(
-                        text = "WEAVE  /  ${editorFileName.uppercase()}",
+                        text = if (activeTab != null) {
+                            "WEAVE  /  ${activeTab.fileName.uppercase()}"
+                        } else {
+                            "WEAVE  /  NO OPEN FILE"
+                        },
                         style = MaterialTheme.typography.labelSmall,
                         color = colors.textMuted,
                         maxLines = 1,
@@ -200,24 +194,58 @@ fun EditorCoreSplitScreen(
                             .weight(1f)
                             .fillMaxWidth()
                     ) {
-                        SoraEditorHost(
-                            controller = editorController,
-                            tabKey = editorTabKey,
-                            content = editorContent,
-                            language = editorLanguage,
-                            settings = weaveUiState.settings,
-                            diagnostics = weaveUiState.activeFileDiagnostics,
-                            pendingJump = weaveUiState.pendingJump,
-                            onJumpConsumed = onConsumePendingJump,
-                            onContentChanged = { updated ->
-                                if (activeTab != null) {
-                                    onEditorTextChanged(updated)
-                                }
-                            },
-                            onCursorChanged = onCursorPositionChanged,
-                            workspaceSymbols = weaveUiState.symbols,
-                            modifier = Modifier.fillMaxSize()
-                        )
+                        if (activeTab == null) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .padding(20.dp)
+                                    .testTag("split_empty_editor_state"),
+                                verticalArrangement = Arrangement.Center,
+                                horizontalAlignment = Alignment.CenterHorizontally
+                            ) {
+                                Text(
+                                    text = "No file open in Weave",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = colors.textPrimary
+                                )
+                                Spacer(modifier = Modifier.height(6.dp))
+                                Text(
+                                    text = "Open a file from the Code tab to edit alongside Core.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = colors.textMuted
+                                )
+                            }
+                        } else {
+                            SoraEditorHost(
+                                controller = editorController,
+                                tabKey = activeTab.relativePath,
+                                content = activeTab.content,
+                                externalRevision = activeTab.externalRevision,
+                                language = activeTab.language,
+                                settings = weaveUiState.settings,
+                                diagnostics = weaveUiState.activeFileDiagnostics,
+                                pendingJump = weaveUiState.pendingJump,
+                                onJumpConsumed = onConsumePendingJump,
+                                onContentChanged = { changedTabKey, updated ->
+                                    if (changedTabKey == activeTab.relativePath) {
+                                        onEditorTextChanged(changedTabKey, updated)
+                                    }
+                                },
+                                onTabDirty = { dirtyKey ->
+                                    if (dirtyKey == activeTab.relativePath) {
+                                        onTabDirty(dirtyKey)
+                                    }
+                                },
+                                onCursorChanged = onCursorPositionChanged,
+                                onFlushViewport = { k, l, c, sx, sy ->
+                                    if (k == activeTab.relativePath) {
+                                        onFlushViewport(k, l, c, sx, sy)
+                                    }
+                                },
+                                workspaceSymbols = weaveUiState.symbols,
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        }
                     }
 
                     // Live diagnostic footer inside editor card
@@ -284,52 +312,104 @@ fun EditorCoreSplitScreen(
                         .fillMaxWidth()
                         .padding(horizontal = 16.dp)
                 ) {
+                    val latestAssistant = coreUiState.activeMessages
+                        .lastOrNull { it.role == CoreMessageRole.ASSISTANT }
+                    val pendingWriteGates = coreUiState.activeMessages
+                        .mapNotNull { it.writeApproval }
+                        .filter { it.status == WriteGateStatus.PENDING }
+                    val pendingExecuteGates = coreUiState.activeMessages
+                        .mapNotNull { it.executeApproval }
+                        .filter {
+                            it.status == ExecuteGateStatus.PENDING ||
+                                it.status == ExecuteGateStatus.RUNNING
+                        }
+
                     Column(
                         modifier = Modifier
                             .weight(1f)
                             .verticalScroll(rememberScrollState()),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         Spacer(modifier = Modifier.height(2.dp))
-                        Text(
-                            text = stringResource(R.string.core_agent_drawer_overline),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = colors.textMuted
-                        )
-                        Text(
-                            text = stringResource(R.string.core_split_headline),
-                            style = MaterialTheme.typography.headlineMedium,
-                            color = colors.textPrimary
-                        )
-                        Text(
-                            text = coreUiState.activeMessages
-                                .lastOrNull { it.role == CoreMessageRole.ASSISTANT }
-                                ?.text
-                                ?.lineSequence()
-                                ?.firstOrNull()
-                                ?: stringResource(R.string.core_split_default_body, editorFileName),
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = colors.textSecondary,
-                            maxLines = 3,
-                            overflow = TextOverflow.Ellipsis
-                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = stringResource(R.string.core_agent_drawer_overline),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = colors.textMuted
+                            )
+                            if (coreUiState.isStreaming) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    RedDotIndicator(size = 6.dp)
+                                    Text(
+                                        text = "Streaming…",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = colors.textSecondary
+                                    )
+                                }
+                            }
+                        }
+
+                        if (latestAssistant != null && latestAssistant.text.isNotBlank()) {
+                            CoreBlockList(
+                                rawMarkdown = latestAssistant.text,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("split_core_latest_blocks")
+                            )
+                        } else if (!coreUiState.isStreaming) {
+                            Text(
+                                text = stringResource(
+                                    R.string.core_split_default_body,
+                                    activeTab?.fileName ?: coreUiState.workspaceName
+                                ),
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = colors.textSecondary
+                            )
+                        }
+
+                        pendingWriteGates.forEach { writeGate ->
+                            WriteApprovalCard(
+                                data = writeGate,
+                                onToggleInlineExpand = { onToggleWriteInlineExpand(writeGate.id) },
+                                onOpenFullReview = { onOpenFullReviewEdit(writeGate.id) },
+                                onAccept = { onAcceptWriteGate(writeGate.id) },
+                                onReject = { onRejectWriteGate(writeGate.id) },
+                                onExplainInLearnMode = { onExplainInLearnMode(writeGate.id) }
+                            )
+                        }
+
+                        pendingExecuteGates.forEach { execGate ->
+                            ExecuteApprovalCard(
+                                data = execGate,
+                                onDeny = { onDenyExecuteGate(execGate.id) },
+                                onAllowForSession = { onAllowSessionExecuteGate(execGate.id) },
+                                onRunOnce = { onRunOnceExecuteGate(execGate.id) }
+                            )
+                        }
 
                         // Context tags row
                         Row(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            SplitContextBadge(
-                                text = "@$editorFileName",
-                                highlighted = true
-                            )
+                            if (activeTab != null) {
+                                SplitContextBadge(
+                                    text = "@${activeTab.fileName}",
+                                    highlighted = true
+                                )
+                            }
                             SplitContextBadge(
                                 text = "@terminal",
                                 highlighted = ComposerContextChip.TERMINAL in coreUiState.selectedContextChips
                             )
                         }
-
-                        Spacer(modifier = Modifier.height(4.dp))
 
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -342,14 +422,17 @@ fun EditorCoreSplitScreen(
                                 modifier = Modifier.weight(1f),
                                 testTag = "split_expand_core_button"
                             )
-                            PrimaryPillButton(
-                                text = stringResource(R.string.core_review_edit),
-                                onClick = onReviewEdit,
-                                minHeight = 46.dp,
-                                modifier = Modifier.weight(1f),
-                                testTag = "split_review_edit_button"
-                            )
+                            if (coreUiState.latestWriteApproval != null) {
+                                PrimaryPillButton(
+                                    text = stringResource(R.string.core_review_edit),
+                                    onClick = onReviewEdit,
+                                    minHeight = 46.dp,
+                                    modifier = Modifier.weight(1f),
+                                    testTag = "split_review_edit_button"
+                                )
+                            }
                         }
+                        Spacer(modifier = Modifier.height(4.dp))
                     }
 
                     if (coreUiState.pendingAttachments.isNotEmpty() || coreUiState.isAttachingItem) {

@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -47,8 +48,8 @@ import com.sidvean.codevean.R
 import com.sidvean.codevean.core.designsystem.CodeveanSectionLabel
 import com.sidvean.codevean.core.designsystem.HairlineDivider
 import com.sidvean.codevean.core.designsystem.LocalCodeveanColors
-import com.sidvean.codevean.core.designsystem.LocalFloatingDockBottomPadding
 import com.sidvean.codevean.core.designsystem.RedDotIndicator
+import com.sidvean.codevean.core.designsystem.inputShape
 
 /**
  * Screen 20: Chat history & live BYOK context usage drawer (322dp width inside ModalNavigationDrawer).
@@ -78,6 +79,9 @@ fun ChatHistoryDrawerContent(
     val pastWeekThreads = remember(filteredThreads) {
         filteredThreads.filter { it.group == ThreadGroup.PAST_7_DAYS }
     }
+    val olderThreads = remember(filteredThreads) {
+        filteredThreads.filter { it.group == ThreadGroup.OLDER }
+    }
 
     ModalDrawerSheet(
         modifier = modifier
@@ -95,6 +99,7 @@ fun ChatHistoryDrawerContent(
                     .weight(1f)
                     .fillMaxHeight()
                     .navigationBarsPadding()
+                    .imePadding()
             ) {
                 // Header: "Chat history" + Close X
                 Row(
@@ -136,14 +141,15 @@ fun ChatHistoryDrawerContent(
                 Spacer(modifier = Modifier.height(12.dp))
 
                 // Search pill input
+                val searchBarShape = if (colors.isPaperTheme) colors.inputShape else CircleShape
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 16.dp)
                         .height(42.dp)
-                        .clip(CircleShape)
+                        .clip(searchBarShape)
                         .background(colors.canvas)
-                        .border(1.dp, colors.hairline, CircleShape)
+                        .border(1.dp, colors.hairline, searchBarShape)
                         .padding(horizontal = 14.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -176,6 +182,21 @@ fun ChatHistoryDrawerContent(
                             }
                         }
                     )
+                    if (uiState.drawerSearchQuery.isNotEmpty()) {
+                        IconButton(
+                            onClick = { onSearchChanged("") },
+                            modifier = Modifier
+                                .size(28.dp)
+                                .testTag("core_drawer_search_clear")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Close,
+                                contentDescription = stringResource(R.string.projects_clear_search_cd),
+                                tint = colors.textMuted,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
+                    }
                 }
 
                 Spacer(modifier = Modifier.height(14.dp))
@@ -221,7 +242,24 @@ fun ChatHistoryDrawerContent(
                         }
                     }
 
-                    if (todayThreads.isEmpty() && pastWeekThreads.isEmpty()) {
+                    if (olderThreads.isNotEmpty()) {
+                        item(key = "section_older") {
+                            CodeveanSectionLabel(
+                                text = stringResource(R.string.core_drawer_older),
+                                modifier = Modifier.padding(top = 16.dp, bottom = 6.dp)
+                            )
+                        }
+                        items(olderThreads, key = { it.id }) { thread ->
+                            DrawerThreadRow(
+                                thread = thread,
+                                isActive = thread.id == uiState.activeThreadId,
+                                onClick = { onThreadSelected(thread.id) }
+                            )
+                            HairlineDivider()
+                        }
+                    }
+
+                    if (todayThreads.isEmpty() && pastWeekThreads.isEmpty() && olderThreads.isEmpty()) {
                         item(key = "drawer_empty") {
                             Text(
                                 text = stringResource(R.string.core_drawer_no_matches),
@@ -243,7 +281,6 @@ fun ChatHistoryDrawerContent(
                     modelDisplayName = uiState.selectedModel.displayName,
                     hasLocalApiKey = uiState.hasLocalApiKey
                 )
-                Spacer(modifier = Modifier.height(LocalFloatingDockBottomPadding.current))
             }
 
             // Right edge 1dp hairline divider separating drawer from dimmed canvas
@@ -293,7 +330,11 @@ private fun DrawerThreadRow(
         }
         Spacer(modifier = Modifier.height(3.dp))
         Text(
-            text = if (isActive) stringResource(R.string.core_drawer_current_thread) else thread.subtitle,
+            text = if (isActive) {
+                stringResource(R.string.core_drawer_current_thread, thread.subtitle)
+            } else {
+                thread.subtitle
+            },
             style = MaterialTheme.typography.bodySmall,
             color = colors.textMuted,
             maxLines = 1,

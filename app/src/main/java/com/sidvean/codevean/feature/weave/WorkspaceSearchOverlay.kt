@@ -29,13 +29,18 @@ import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.FindReplace
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -59,14 +64,11 @@ data class WorkspaceSearchUiState(
     val replaceText: String = "",
     val showReplace: Boolean = false,
     val caseSensitive: Boolean = false,
-    val useRegex: Boolean = false,
     val isRegex: Boolean = false,
     val isSearching: Boolean = false,
     val matches: List<WorkspaceSearchMatch> = emptyList(),
-    val filesSearched: Int = 0,
     val scannedFiles: Int = 0,
     val truncated: Boolean = false,
-    val error: String? = null,
     val errorMessage: String? = null
 )
 
@@ -93,6 +95,55 @@ fun WorkspaceSearchOverlay(
     val colors = LocalCodeveanColors.current
     val groupedMatches = remember(state.matches) {
         state.matches.groupBy { it.relativePath }
+    }
+    var showReplaceAllConfirm by remember { mutableStateOf(false) }
+
+    if (showReplaceAllConfirm && state.matches.isNotEmpty()) {
+        val matchCount = state.matches.size
+        val fileCount = groupedMatches.size
+        AlertDialog(
+            onDismissRequest = { showReplaceAllConfirm = false },
+            containerColor = colors.surface,
+            titleContentColor = colors.textPrimary,
+            textContentColor = colors.textSecondary,
+            title = {
+                Text(
+                    text = "Replace all matches?",
+                    style = MaterialTheme.typography.titleMedium
+                )
+            },
+            text = {
+                Text(
+                    text = "Replace $matchCount match${if (matchCount == 1) "" else "es"} across $fileCount file${if (fileCount == 1) "" else "s"}? This updates files on disk and open tabs.",
+                    style = MaterialTheme.typography.bodyMedium
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showReplaceAllConfirm = false
+                        onReplaceAllInWorkspace()
+                    },
+                    modifier = Modifier.testTag("workspace_search_replace_all_confirm")
+                ) {
+                    Text(
+                        text = "Replace All",
+                        color = colors.redDot
+                    )
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { showReplaceAllConfirm = false },
+                    modifier = Modifier.testTag("workspace_search_replace_all_cancel")
+                ) {
+                    Text(
+                        text = "Cancel",
+                        color = colors.textMuted
+                    )
+                }
+            }
+        )
     }
 
     Box(
@@ -227,7 +278,7 @@ fun WorkspaceSearchOverlay(
                     )
                     SearchOptionToggleChip(
                         label = ".*",
-                        selected = state.useRegex || state.isRegex,
+                        selected = state.isRegex,
                         onClick = onToggleUseRegex,
                         testTag = "workspace_search_regex_toggle"
                     )
@@ -276,15 +327,15 @@ fun WorkspaceSearchOverlay(
 
                         PrimaryPillButton(
                             text = "Replace All",
-                            onClick = onReplaceAllInWorkspace,
-                            enabled = state.query.isNotBlank() && state.matches.isNotEmpty(),
+                            onClick = { showReplaceAllConfirm = true },
+                            enabled = state.query.isNotEmpty() && state.matches.isNotEmpty(),
                             minHeight = 40.dp,
                             testTag = "workspace_search_replace_all_button"
                         )
                     }
                 }
 
-                val activeError = state.error ?: state.errorMessage
+                val activeError = state.errorMessage
                 if (!activeError.isNullOrBlank()) {
                     Text(
                         text = activeError,
@@ -318,7 +369,7 @@ fun WorkspaceSearchOverlay(
                         )
                     }
                 }
-                state.query.isBlank() -> {
+                state.query.isEmpty() -> {
                     Box(
                         modifier = Modifier
                             .weight(1f)
@@ -341,9 +392,8 @@ fun WorkspaceSearchOverlay(
                             .padding(24.dp),
                         contentAlignment = Alignment.Center
                     ) {
-                        val fileCount = maxOf(state.filesSearched, state.scannedFiles)
                         Text(
-                            text = "No matches found for \"${state.query}\" across $fileCount files.",
+                            text = "No matches found for \"${state.query}\" across ${state.scannedFiles} files.",
                             style = MaterialTheme.typography.bodyMedium,
                             color = colors.textMuted
                         )

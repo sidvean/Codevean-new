@@ -111,7 +111,6 @@ data class GitHubWorkspaceUiState(
     val codespacePhaseLabel: String? = null,
     val codespaceTimedOut: Boolean = false,
     val codespaceError: String? = null,
-    val isCloudShellSheetVisible: Boolean = false,
     val launchCloudShellAfterRepoLink: Boolean = false,
     val isCreateRepoSheetVisible: Boolean = false,
     val createRepoNameInput: String = "",
@@ -143,7 +142,10 @@ data class GitHubWorkspaceUiState(
     val failureReportsByRunId: Map<Long, WorkflowFailureLogReport> = emptyMap(),
     val activeFailureLogSheetReport: WorkflowFailureLogReport? = null,
     val isLoadingFailureLogsRunId: Long? = null
-)
+) {
+    val linkedRepo: String?
+        get() = repoSlug.takeIf { isLinkedToGitHub }
+}
 
 data class WorkflowLiveStatus(
     val runId: Long,
@@ -189,6 +191,7 @@ data class ToolsUiState(
     val selectedAiProvider: AiProvider = AiProvider.GEMINI,
     val configuredAiProviders: Set<AiProvider> = emptySet(),
     val customBaseUrlInput: String = AiProvider.CUSTOM_OPENAI.defaultBaseUrl,
+    val customBaseUrlError: String? = null,
     val modelSearchQuery: String = "",
     val availableModels: List<CoreModelOption> = CoreModelOption.FALLBACK_MODELS,
     val draftSelectedModelId: String = CodeveanSettings.DEFAULT_MODEL_ID,
@@ -206,8 +209,11 @@ data class ToolsUiState(
     val issues: List<ProjectIssueItem> = emptyList(),
     val issueFilter: IssueFilter = IssueFilter.OPEN,
     val isSyncingIssues: Boolean = false,
+    val isSubmittingIssue: Boolean = false,
+    val inFlightIssueIds: Set<String> = emptySet(),
     val isShowingGitHubIssues: Boolean = false,
     val issuesSyncError: String? = null,
+    val addIssueError: String? = null,
     val isAddIssueSheetVisible: Boolean = false,
     val newIssueTitle: String = "",
     val newIssueFilePath: String = "",
@@ -227,6 +233,7 @@ data class ToolsUiState(
     val hasCustomRunnerToken: Boolean = false,
     val isTestingCustomRunner: Boolean = false,
     val isCustomRunnerHealthy: Boolean = false,
+    val isCustomRunnerDraftHealthy: Boolean = false,
     val customRunnerHealthMessage: String? = null,
     val isCustomRunnerHealthError: Boolean = false,
 
@@ -235,6 +242,7 @@ data class ToolsUiState(
     val isLoadingBackgroundJobs: Boolean = false,
     val backgroundJobsError: String? = null,
     val activeApprovalJobId: String? = null,
+    val focusedBackgroundJobId: String? = null,
     val hasNotificationPermission: Boolean = true,
 
     // Runtime info sheet (Screen 10)

@@ -42,6 +42,7 @@ import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
@@ -267,6 +268,10 @@ object ToolIntentRouter {
         Regex("\\b(?:open|show|start|launch)\\s+(?:the\\s+|a\\s+)?(?:(?:live|web|local)\\s+){0,2}preview\\b", RegexOption.IGNORE_CASE),
         Regex("\\brun\\s+[\\w./-]+\\.(?:c|py|html|htm)\\b", RegexOption.IGNORE_CASE)
     )
+    private val RUN_AND_FIX_EDIT_PATTERN = Regex(
+        "\\b(?:fix|patch|edit|modify|update|refactor|debug|repair|resolve|rewrite)\\b",
+        RegexOption.IGNORE_CASE
+    )
 
     private val EXPLICIT_SHELL_REQUEST_PATTERN = Regex(
         "(?:\\b(?:termux|shell|bash|terminal|cli\\s+command|run\\s+(?:a\\s+)?(?:shell\\s+)?command|gradlew|gradle|npm|npx|pip|python3|gcc|clang|git\\s+(?:status|log|diff|branch|checkout|rebase|stash|reset)|apt|pkg|curl)\\b|`\\./[^`]+`)",
@@ -327,6 +332,9 @@ object ToolIntentRouter {
             return ToolIntent.SEARCH_CODE
         }
         if (RUN_CODE_PATTERNS.any { it.containsMatchIn(cleaned) }) {
+            if (RUN_AND_FIX_EDIT_PATTERN.containsMatchIn(cleaned)) {
+                return ToolIntent.GENERAL
+            }
             return ToolIntent.RUN_CODE
         }
         return ToolIntent.GENERAL
@@ -509,11 +517,12 @@ class AgentEngine(
 
         val turnTools = declaredTools(
             includeRunCommand = effectiveAllowRawShell,
-            intent = detectedIntent
+            intent = detectedIntent,
+            forceIncludeRunCommand = effectiveAllowRawShell && (allowRawShellCommand == true || userRequestedShell)
         )
         val hasRawShellInTurn = turnTools.any { it.name == TOOL_RUN_COMMAND }
         val tools = listOf(GeminiTool(functionDeclarations = turnTools))
-        val baseSystemPromptText = buildSystemPrompt(
+        var baseSystemPromptText = buildSystemPrompt(
             workspaceName = currentWorkspaceName,
             permissionMode = permissionMode,
             projectTemplate = projectTemplate,
@@ -681,7 +690,19 @@ class AgentEngine(
                         sessionAllowedCommands = sessionAllowedCommands,
                         inspectedPaths = inspectedPaths,
                         callbacks = callbacks,
-                        onWorkspaceNameUpdated = { updated -> currentWorkspaceName = updated },
+                        onWorkspaceNameUpdated = { updated ->
+                            currentWorkspaceName = updated
+                            baseSystemPromptText = buildSystemPrompt(
+                                workspaceName = currentWorkspaceName,
+                                permissionMode = permissionMode,
+                                projectTemplate = projectTemplate,
+                                topWorkspaceFiles = topWorkspaceFiles,
+                                activeFilePath = activeFilePath,
+                                executionBackend = effectiveBackend,
+                                hasRawShellTool = hasRawShellInTurn,
+                                compactForSmallContext = isSmallContextProvider
+                            )
+                        },
                         remoteSlug = remoteSlug,
                         branch = branch
                     )
@@ -1573,6 +1594,26 @@ class AgentEngine(
 
         if (!targetFile.exists() || !targetFile.isFile) {
             val errMsg = "File '$relativePath' no longer exists on disk."
+            callbacks.onTraceStepAdded(
+                AgentTraceStep.FileOperation(actionLabel = "Deleted", path = relativePath, success = false)
+            )
+            if (permissionMode == CorePermissionMode.AUTO_EDIT) {
+                callbacks.onWriteAutoApplied(
+                    writeApproval.copy(status = WriteGateStatus.CONFLICT, conflictMessage = errMsg, isExpandedInline = true),
+                    errMsg
+                )
+            } else {
+                callbacks.onWriteResolved(gateId, WriteGateStatus.CONFLICT, null, errMsg)
+            }
+            return buildJsonObject {
+                put("status", "conflict")
+                put("error", errMsg)
+            }
+        }
+
+        val currentDiskHash = UnifiedDiffEngine.sha256Hex(targetFile)
+        if (writeApproval.originalHash.isNotEmpty() && currentDiskHash != writeApproval.originalHash) {
+            val errMsg = "File '$relativePath' changed on disk after delete was proposed; aborted to protect newer edits."
             callbacks.onTraceStepAdded(
                 AgentTraceStep.FileOperation(actionLabel = "Deleted", path = relativePath, success = false)
             )
@@ -2851,9 +2892,16 @@ class AgentEngine(
             } else {
                 null
             }
+            val baselineBinaryHashes = if (!projectId.isNullOrBlank() && filesDir != null) {
+                GitSyncBaselineStore.loadBinaryBaselineHashes(filesDir, projectId)
+            } else {
+                null
+            }
 
             val changedBytes = linkedMapOf<String, ByteArray>()
             val deletedPaths = linkedSetOf<String>()
+            val skippedFiles = mutableListOf<String>()
+            val capWarnings = mutableListOf<String>()
 
             if (requestedFiles != null) {
                 var totalBytes = 0L
@@ -2869,7 +2917,9 @@ class AgentEngine(
                             "Total push payload exceeds the ${MAX_GIT_PUSH_TOTAL_BYTES / (1024 * 1024)} MB limit."
                         }
                         changedBytes[path] = withContext(Dispatchers.IO) { confined.readBytes() }
-                    } else if (baselineMap != null && path in baselineMap) {
+                    } else if ((baselineMap != null && path in baselineMap) ||
+                        (baselineBinaryHashes != null && path in baselineBinaryHashes)
+                    ) {
                         deletedPaths += path
                     } else {
                         return@suspendRunCatching buildJsonObject {
@@ -2896,30 +2946,87 @@ class AgentEngine(
                     }
                 }
 
-                // Also detect non-text/binary files on disk that are not represented in the text baseline map
+                // Track non-text/binary files using persisted SHA-256 baseline hashes so unchanged binaries
+                // aren't re-uploaded on every commit and deleted binaries are properly detected.
                 val tree = workspaceFileManager.listWorkspaceTree(workspacePath)
+                val currentBinaryPaths = hashSetOf<String>()
+                val preloadedBinaryBytes = hashMapOf<String, ByteArray>()
                 for (node in tree) {
                     if (node.isDirectory) continue
                     val normalizedKey = node.relativePath.replace('\\', '/').trimStart('/')
                     if (isIgnoredWorkspacePath(normalizedKey)) continue
-                    if (normalizedKey !in currentTextMap && (baselineMap == null || normalizedKey !in baselineMap)) {
-                        changedCandidatePaths += normalizedKey
+                    if (normalizedKey !in currentTextMap) {
+                        currentBinaryPaths += normalizedKey
+                        val baselineHash = baselineBinaryHashes?.get(normalizedKey)
+                        val confined = workspaceFileManager.resolveConfinedFile(workspacePath, normalizedKey)
+                        if (baselineHash != null && confined.exists() && confined.isFile &&
+                            confined.length() <= MAX_GIT_PUSH_FILE_BYTES
+                        ) {
+                            val bytes = withContext(Dispatchers.IO) { confined.readBytes() }
+                            val currentHash = GitSyncBaselineStore.computeBinarySha256(bytes)
+                            if (currentHash != baselineHash) {
+                                preloadedBinaryBytes[normalizedKey] = bytes
+                                changedCandidatePaths += normalizedKey
+                            }
+                        } else if (baselineMap == null || normalizedKey !in baselineMap) {
+                            changedCandidatePaths += normalizedKey
+                        }
+                    }
+                }
+                baselineBinaryHashes?.keys?.forEach { relPath ->
+                    if (relPath !in currentBinaryPaths && relPath !in currentTextMap) {
+                        deletedPaths += relPath
                     }
                 }
 
+                val candidateList = changedCandidatePaths.toList()
+                if (candidateList.size > MAX_GIT_PUSH_FILES) {
+                    val overflow = candidateList.drop(MAX_GIT_PUSH_FILES)
+                    skippedFiles += overflow
+                    capWarnings += "Skipped ${overflow.size} file(s) exceeding the $MAX_GIT_PUSH_FILES-file per-push limit."
+                }
+
                 var totalBytes = 0L
-                for (path in changedCandidatePaths.take(MAX_GIT_PUSH_FILES)) {
+                var totalCapWarningRecorded = false
+                for (path in candidateList.take(MAX_GIT_PUSH_FILES)) {
                     val confined = workspaceFileManager.resolveConfinedFile(workspacePath, path)
                     if (!confined.exists() || !confined.isFile) continue
                     val size = confined.length()
-                    if (size > MAX_GIT_PUSH_FILE_BYTES) continue
-                    if (totalBytes + size > MAX_GIT_PUSH_TOTAL_BYTES) break
-                    changedBytes[path] = withContext(Dispatchers.IO) { confined.readBytes() }
+                    if (size > MAX_GIT_PUSH_FILE_BYTES) {
+                        skippedFiles += path
+                        capWarnings += "Skipped '$path' (exceeds ${MAX_GIT_PUSH_FILE_BYTES / (1024 * 1024)} MB per-file limit)."
+                        continue
+                    }
+                    if (totalBytes + size > MAX_GIT_PUSH_TOTAL_BYTES) {
+                        skippedFiles += path
+                        if (!totalCapWarningRecorded) {
+                            totalCapWarningRecorded = true
+                            capWarnings += "Skipped remaining file(s) after hitting the ${MAX_GIT_PUSH_TOTAL_BYTES / (1024 * 1024)} MB total push limit."
+                        }
+                        continue
+                    }
+                    changedBytes[path] = preloadedBinaryBytes[path]
+                        ?: withContext(Dispatchers.IO) { confined.readBytes() }
                     totalBytes += size
                 }
             }
 
             if (changedBytes.isEmpty() && deletedPaths.isEmpty()) {
+                if (skippedFiles.isNotEmpty()) {
+                    return@suspendRunCatching buildJsonObject {
+                        put("status", "skipped_by_limits")
+                        put("repository", "$owner/$repo")
+                        put("branch", targetBranch)
+                        put("filesCommitted", 0)
+                        put("skippedCount", skippedFiles.size)
+                        put("skippedFiles", buildJsonArray { skippedFiles.forEach { add(JsonPrimitive(it)) } })
+                        put("warnings", buildJsonArray { capWarnings.forEach { add(JsonPrimitive(it)) } })
+                        put(
+                            "message",
+                            "All ${skippedFiles.size} changed file(s) were skipped due to Git push size/count limits. ${capWarnings.joinToString(" ")}"
+                        )
+                    }
+                }
                 return@suspendRunCatching buildJsonObject {
                     put("status", "clean")
                     put("repository", "$owner/$repo")
@@ -2933,11 +3040,16 @@ class AgentEngine(
             val commandLabel = "git_commit_and_push($owner/$repo@$targetBranch, $totalChanges file(s))"
             val gateId = "exec_git_push_${System.nanoTime()}"
             val sessionKey = "$TOOL_GIT_COMMIT_AND_PUSH:$owner/$repo:$targetBranch"
+            val warningSuffix = if (capWarnings.isNotEmpty()) {
+                "\nNote: ${capWarnings.joinToString(" ")}"
+            } else {
+                ""
+            }
             val executeCard = ExecuteApprovalData(
                 id = gateId,
                 command = commandLabel,
                 workingDirectoryLabel = "~/${workspaceName.replace(" ", "")}",
-                safetyNote = "Commits and pushes ${changedBytes.size} modified/added and ${deletedPaths.size} deleted file(s) to $owner/$repo ($targetBranch): \"$message\"",
+                safetyNote = "Commits and pushes ${changedBytes.size} modified/added and ${deletedPaths.size} deleted file(s) to $owner/$repo ($targetBranch): \"$message\"$warningSuffix",
                 status = ExecuteGateStatus.PENDING
             )
 
@@ -2974,12 +3086,15 @@ class AgentEngine(
 
             if (!projectId.isNullOrBlank() && filesDir != null) {
                 val committedTextFiles = linkedMapOf<String, String>()
-                changedBytes.keys.forEach { relPath ->
+                val committedBinaryHashes = linkedMapOf<String, String>()
+                changedBytes.forEach { (relPath, bytes) ->
                     val load = workspaceFileManager.readEditorFileSafe(workspacePath, relPath)
                     if (load is EditorFileLoadResult.Success &&
                         load.text.length <= GitSyncBaselineStore.MAX_BASELINE_TEXT_CHARS
                     ) {
                         committedTextFiles[relPath] = load.text
+                    } else if (bytes.size <= GitSyncBaselineStore.MAX_BASELINE_BINARY_BYTES) {
+                        committedBinaryHashes[relPath] = GitSyncBaselineStore.computeBinarySha256(bytes)
                     }
                 }
                 GitSyncBaselineStore.applyCommittedDelta(
@@ -2987,7 +3102,8 @@ class AgentEngine(
                     projectId = projectId,
                     committedTextFiles = committedTextFiles,
                     deletedPaths = deletedPaths,
-                    headSha = commitResult.commitSha
+                    headSha = commitResult.commitSha,
+                    committedBinaryHashes = committedBinaryHashes
                 )
             }
 
@@ -3000,7 +3116,13 @@ class AgentEngine(
                 ExecuteGateStatus.RAN_ONCE
             }
             val shortSha = commitResult.commitSha.take(12)
-            val summary = "Pushed ${commitResult.filesCommitted} file(s) to $owner/$repo@$targetBranch ($shortSha)."
+            val summary = buildString {
+                append("Pushed ${commitResult.filesCommitted} file(s) to $owner/$repo@$targetBranch ($shortSha).")
+                if (capWarnings.isNotEmpty()) {
+                    append(" ")
+                    append(capWarnings.joinToString(" "))
+                }
+            }
             callbacks.onTraceStepAdded(AgentTraceStep.ExecutedCommand(cmd = commandLabel, success = true))
             callbacks.onExecuteResolved(
                 executeGateId = gateId,
@@ -3019,6 +3141,11 @@ class AgentEngine(
                 put("filesCommitted", commitResult.filesCommitted)
                 put("changedCount", changedBytes.size)
                 put("deletedCount", deletedPaths.size)
+                if (skippedFiles.isNotEmpty()) {
+                    put("skippedCount", skippedFiles.size)
+                    put("skippedFiles", buildJsonArray { skippedFiles.forEach { add(JsonPrimitive(it)) } })
+                    put("warnings", buildJsonArray { capWarnings.forEach { add(JsonPrimitive(it)) } })
+                }
                 put("message", message)
             }
         }.getOrElse { err ->
@@ -4001,17 +4128,25 @@ class AgentEngine(
         }
 
         val ext = normalizedPath.substringAfterLast('.', "").lowercase(Locale.ROOT)
+        if (ext !in setOf("c", "py", "html", "htm")) {
+            val errMsg = "Unsupported extension '${if (ext.isEmpty()) "(none)" else ".$ext"}' for run_code (supports .c, .py, .html, .htm)."
+            return buildJsonObject {
+                put("status", "error")
+                put("executed", false)
+                put("filePath", normalizedPath)
+                put("error", errMsg)
+            }
+        }
         val cloudRunnerUrl = suspendRunCatching {
             executionRuntimeManager.getConfiguredCustomRunnerUrl()
         }.getOrDefault("")
         val backendNote = when (ext) {
             "html", "htm" -> "Resolves local sandboxed Web Preview for $normalizedPath."
-            "c", "py" -> if (cloudRunnerUrl.isNotBlank()) {
+            else -> if (cloudRunnerUrl.isNotBlank()) {
                 "Runs $normalizedPath on your configured Custom Cloud Runner (POST /run)."
             } else {
                 "No Cloud Runner configured; falls back to Termux for $normalizedPath."
             }
-            else -> "Unsupported extension '.$ext' for run_code (supports .c, .py, .html)."
         }
 
         val workingDirLabel = "~/${workspaceName.replace(" ", "")}"
@@ -4978,7 +5113,8 @@ class AgentEngine(
 
     internal fun declaredTools(
         includeRunCommand: Boolean = true,
-        intent: ToolIntent = ToolIntent.GENERAL
+        intent: ToolIntent = ToolIntent.GENERAL,
+        forceIncludeRunCommand: Boolean = false
     ): List<GeminiFunctionDeclaration> {
         val all = buildAllDeclaredTools(includeRunCommand = includeRunCommand)
         val allowedNames: Set<String> = when (intent) {
@@ -5024,11 +5160,18 @@ class AgentEngine(
                 TOOL_LIST_FILES,
                 TOOL_GET_DIAGNOSTICS,
                 TOOL_GET_FILE_SYMBOLS,
+                TOOL_PROPOSE_EDIT,
+                TOOL_REPLACE_IN_WORKSPACE,
                 TOOL_DISPATCH_BACKGROUND_JOB
             )
             ToolIntent.GENERAL -> return all
         }
-        return all.filter { it.name in allowedNames }
+        val effectiveAllowed = if (forceIncludeRunCommand && includeRunCommand) {
+            allowedNames + TOOL_RUN_COMMAND
+        } else {
+            allowedNames
+        }
+        return all.filter { it.name in effectiveAllowed }
     }
 
     private fun buildAllDeclaredTools(includeRunCommand: Boolean = true): List<GeminiFunctionDeclaration> = buildList {

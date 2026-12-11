@@ -28,9 +28,13 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.ModalBottomSheetProperties
+import androidx.compose.material3.SheetValue
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -62,14 +66,21 @@ fun CreateProjectSheet(
     onSubmitCreate: () -> Unit
 ) {
     val colors = LocalCodeveanColors.current
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val currentIsCreating by rememberUpdatedState(state.isCreating)
+    val sheetState = rememberModalBottomSheetState(
+        skipPartiallyExpanded = true,
+        confirmValueChange = { nextValue ->
+            !currentIsCreating || nextValue != SheetValue.Hidden
+        }
+    )
 
     ModalBottomSheet(
-        onDismissRequest = onDismiss,
+        onDismissRequest = { if (!state.isCreating) onDismiss() },
         sheetState = sheetState,
+        properties = ModalBottomSheetProperties(shouldDismissOnBackPress = !state.isCreating),
         containerColor = colors.surface,
         contentColor = colors.textPrimary,
-        scrimColor = Color.Black.copy(alpha = 0.72f),
+        scrimColor = Color.Black.copy(alpha = if (colors.isLightSurface) 0.36f else 0.72f),
         shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp),
         dragHandle = { CodeveanSheetDragHandle() },
         modifier = Modifier.testTag("create_project_sheet")
@@ -95,13 +106,14 @@ fun CreateProjectSheet(
                     modifier = Modifier.weight(1f)
                 )
                 IconButton(
-                    onClick = onDismiss,
+                    onClick = { if (!state.isCreating) onDismiss() },
+                    enabled = !state.isCreating,
                     modifier = Modifier.testTag("create_sheet_close_button")
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.Close,
                         contentDescription = stringResource(R.string.sheet_close_cd),
-                        tint = colors.textPrimary,
+                        tint = if (state.isCreating) colors.textDim else colors.textPrimary,
                         modifier = Modifier.size(22.dp)
                     )
                 }
@@ -114,7 +126,7 @@ fun CreateProjectSheet(
                 secondLabel = stringResource(R.string.sheet_tab_clone_github),
                 selectedIndex = 0,
                 onSelect = { index ->
-                    if (index == 1) onSwitchToCloneGitHub()
+                    if (!state.isCreating && index == 1) onSwitchToCloneGitHub()
                 }
             )
 
@@ -144,11 +156,17 @@ fun CreateProjectSheet(
 
             Spacer(modifier = Modifier.height(14.dp))
 
+            val namePlaceholder = when (state.selectedTemplate) {
+                LanguageTemplate.KOTLIN_ANDROID -> "e.g. my-android-app"
+                LanguageTemplate.PYTHON -> "e.g. data-script"
+                LanguageTemplate.C -> "e.g. hello-c"
+                LanguageTemplate.WEB -> "e.g. portfolio-site"
+            }
             CodeveanFieldCard(
                 label = stringResource(R.string.create_label_project_name),
                 value = state.projectName,
                 onValueChange = onProjectNameChanged,
-                placeholder = "Nimbus Notes",
+                placeholder = namePlaceholder,
                 testTag = "create_project_name_input"
             )
 

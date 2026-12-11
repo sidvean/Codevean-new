@@ -97,7 +97,21 @@ object UnifiedDiffEngine {
 
         val hunks = buildHunks(rawOps, contextLines)
         val unifiedLines = if (hunks.isNotEmpty()) {
-            hunks.flatMap { it.lines }
+            buildList {
+                hunks.forEachIndexed { idx, hunk ->
+                    if (idx > 0) {
+                        add(
+                            DiffLine(
+                                kind = DiffLineKind.CONTEXT,
+                                text = hunk.header,
+                                oldLineNumber = null,
+                                newLineNumber = null
+                            )
+                        )
+                    }
+                    addAll(hunk.lines)
+                }
+            }
         } else {
             rawOps.take(12)
         }
@@ -228,7 +242,7 @@ object UnifiedDiffEngine {
 
     private fun splitLinesPreservingEmpty(content: String): List<String> {
         if (content.isEmpty()) return emptyList()
-        return content.replace("\r\n", "\n").split("\n")
+        return content.split("\n")
     }
 
     private fun computeLineEditScript(oldLines: List<String>, newLines: List<String>): List<DiffLine> {

@@ -19,10 +19,15 @@ private val Context.codeveanSettingsDataStore: DataStore<Preferences> by prefere
     name = "codevean_settings"
 )
 
-enum class EditorThemeMode {
-    OLED_BLACK,
-    DARK,
+enum class ThemeFamily {
+    DEFAULT,
     PAPER
+}
+
+enum class ThemeSurfaceMode {
+    TRUE_DARK,
+    DARK,
+    WHITE
 }
 
 enum class CorePermissionMode {
@@ -36,7 +41,8 @@ data class CodeveanSettings(
     val tabWidth: Int = DEFAULT_TAB_WIDTH,
     val wordWrap: Boolean = DEFAULT_WORD_WRAP,
     val autoSave: Boolean = DEFAULT_AUTO_SAVE,
-    val themeMode: EditorThemeMode = EditorThemeMode.OLED_BLACK,
+    val themeFamily: ThemeFamily = ThemeFamily.DEFAULT,
+    val themeSurfaceMode: ThemeSurfaceMode = ThemeSurfaceMode.TRUE_DARK,
     val defaultPermissionMode: CorePermissionMode = CorePermissionMode.DEFAULT,
     val selectedAiProvider: AiProvider = AiProvider.GEMINI,
     val customProviderBaseUrl: String = AiProvider.CUSTOM_OPENAI.defaultBaseUrl,
@@ -77,7 +83,9 @@ class SettingsRepository(context: Context) {
         val TAB_WIDTH = intPreferencesKey("tab_width")
         val WORD_WRAP = booleanPreferencesKey("word_wrap")
         val AUTO_SAVE = booleanPreferencesKey("auto_save")
-        val THEME_MODE = stringPreferencesKey("theme_mode")
+        val LEGACY_THEME_MODE = stringPreferencesKey("theme_mode")
+        val THEME_FAMILY = stringPreferencesKey("theme_family")
+        val THEME_SURFACE_MODE = stringPreferencesKey("theme_surface_mode")
         val PERMISSION_MODE = stringPreferencesKey("default_permission_mode")
         val SELECTED_AI_PROVIDER = stringPreferencesKey("selected_ai_provider")
         val CUSTOM_PROVIDER_BASE_URL = stringPreferencesKey("custom_provider_base_url")
@@ -110,15 +118,19 @@ class SettingsRepository(context: Context) {
             val resolvedModelId = storedModelId
                 ?.takeIf { isModelCompatibleWithProvider(it, provider) }
                 ?: provider.defaultModelId
+            val (resolvedFamily, resolvedSurfaceMode) = resolveThemeSelection(
+                rawFamily = prefs[Keys.THEME_FAMILY],
+                rawSurfaceMode = prefs[Keys.THEME_SURFACE_MODE],
+                legacyThemeMode = prefs[Keys.LEGACY_THEME_MODE]
+            )
             CodeveanSettings(
                 editorFontSizeSp = (prefs[Keys.EDITOR_FONT_SIZE] ?: CodeveanSettings.DEFAULT_FONT_SIZE_SP)
                     .coerceIn(10, 24),
                 tabWidth = normalizeTabWidth(prefs[Keys.TAB_WIDTH] ?: CodeveanSettings.DEFAULT_TAB_WIDTH),
                 wordWrap = prefs[Keys.WORD_WRAP] ?: CodeveanSettings.DEFAULT_WORD_WRAP,
                 autoSave = prefs[Keys.AUTO_SAVE] ?: CodeveanSettings.DEFAULT_AUTO_SAVE,
-                themeMode = prefs[Keys.THEME_MODE]
-                    ?.let { raw -> runCatching { EditorThemeMode.valueOf(raw) }.getOrNull() }
-                    ?: EditorThemeMode.OLED_BLACK,
+                themeFamily = resolvedFamily,
+                themeSurfaceMode = resolvedSurfaceMode,
                 defaultPermissionMode = prefs[Keys.PERMISSION_MODE]
                     ?.let { raw -> runCatching { CorePermissionMode.valueOf(raw) }.getOrNull() }
                     ?: CorePermissionMode.DEFAULT,
@@ -158,8 +170,34 @@ class SettingsRepository(context: Context) {
         dataStore.edit { it[Keys.AUTO_SAVE] = enabled }
     }
 
-    suspend fun setThemeMode(mode: EditorThemeMode) {
-        dataStore.edit { it[Keys.THEME_MODE] = mode.name }
+    suspend fun setThemeFamily(family: ThemeFamily) {
+        dataStore.edit { prefs ->
+            if (prefs[Keys.THEME_SURFACE_MODE] == null) {
+                val (_, migratedSurface) = resolveThemeSelection(
+                    rawFamily = null,
+                    rawSurfaceMode = null,
+                    legacyThemeMode = prefs[Keys.LEGACY_THEME_MODE]
+                )
+                prefs[Keys.THEME_SURFACE_MODE] = migratedSurface.name
+            }
+            prefs[Keys.THEME_FAMILY] = family.name
+            prefs.remove(Keys.LEGACY_THEME_MODE)
+        }
+    }
+
+    suspend fun setThemeSurfaceMode(surfaceMode: ThemeSurfaceMode) {
+        dataStore.edit { prefs ->
+            if (prefs[Keys.THEME_FAMILY] == null) {
+                val (migratedFamily, _) = resolveThemeSelection(
+                    rawFamily = null,
+                    rawSurfaceMode = null,
+                    legacyThemeMode = prefs[Keys.LEGACY_THEME_MODE]
+                )
+                prefs[Keys.THEME_FAMILY] = migratedFamily.name
+            }
+            prefs[Keys.THEME_SURFACE_MODE] = surfaceMode.name
+            prefs.remove(Keys.LEGACY_THEME_MODE)
+        }
     }
 
     suspend fun setDefaultPermissionMode(mode: CorePermissionMode) {
@@ -216,6 +254,26 @@ class SettingsRepository(context: Context) {
 
     companion object {
         internal fun normalizeTabWidth(width: Int): Int = width.coerceIn(2, 8)
+
+        internal fun resolveThemeSelection(
+            rawFamily: String?,
+            rawSurfaceMode: String?,
+            legacyThemeMode: String?
+        ): Pair<ThemeFamily, ThemeSurfaceMode> {
+            val migratedLegacy = when (legacyThemeMode?.trim()?.uppercase(java.util.Locale.US)) {
+                "OLED_BLACK" -> ThemeFamily.DEFAULT to ThemeSurfaceMode.TRUE_DARK
+                "DARK" -> ThemeFamily.DEFAULT to ThemeSurfaceMode.DARK
+                "PAPER" -> ThemeFamily.PAPER to ThemeSurfaceMode.TRUE_DARK
+                else -> ThemeFamily.DEFAULT to ThemeSurfaceMode.TRUE_DARK
+            }
+            val family = rawFamily?.trim()
+                ?.let { runCatching { ThemeFamily.valueOf(it) }.getOrNull() }
+                ?: migratedLegacy.first
+            val surfaceMode = rawSurfaceMode?.trim()
+                ?.let { runCatching { ThemeSurfaceMode.valueOf(it) }.getOrNull() }
+                ?: migratedLegacy.second
+            return family to surfaceMode
+        }
 
         private val ALLOWED_LOCAL_HTTP_HOSTS = setOf("localhost", "127.0.0.1", "10.0.2.2")
 

@@ -2,7 +2,6 @@ package com.sidvean.codevean.core.data.runtime
 
 import com.sidvean.codevean.core.data.remote.GitHubCodespaceDto
 import com.sidvean.codevean.core.data.remote.GitHubCodespaceRepoDto
-import com.sidvean.codevean.feature.tools.sanitizeCodespaceUserAgent
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -158,14 +157,5 @@ class CodespaceStateMachineTest {
         assertFalse(timedOut.session?.isAvailable == true)
         assertEquals(ExecutionRuntimeManager.PHASE_TIMED_OUT, phases.last())
         assertTrue(now >= ExecutionRuntimeManager.CODESPACE_STARTUP_TIMEOUT_MS)
-    }
-
-    @Test
-    fun sanitizeCodespaceUserAgentRemovesWebViewToken() {
-        val raw = "Mozilla/5.0 (Linux; Android 14; Pixel 8; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/126.0.0.0 Mobile Safari/537.36"
-        val cleaned = sanitizeCodespaceUserAgent(raw)
-        assertFalse(cleaned.contains("; wv"))
-        assertTrue(cleaned.contains("Pixel 8)"))
-        assertTrue(cleaned.contains("Chrome/126.0.0.0"))
     }
 }

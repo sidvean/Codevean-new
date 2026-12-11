@@ -156,7 +156,7 @@ fun AiBrainKeysScreen(
                     )
                     Spacer(modifier = Modifier.height(6.dp))
                     Text(
-                        text = "${activeProvider.displayName} · $activeModelId",
+                        text = "${uiState.settings.selectedAiProvider.displayName} · $activeModelId",
                         style = MaterialTheme.typography.bodySmall.copy(
                             fontFamily = JetBrainsMonoFontFamily
                         ),
@@ -224,6 +224,26 @@ fun AiBrainKeysScreen(
                             monospaceValue = true,
                             testTag = "ai_brain_custom_base_url_input"
                         )
+                        if (uiState.customBaseUrlError != null) {
+                            Spacer(modifier = Modifier.height(6.dp))
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                modifier = Modifier.testTag("ai_brain_base_url_error")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.ErrorOutline,
+                                    contentDescription = null,
+                                    tint = colors.error,
+                                    modifier = Modifier.size(15.dp)
+                                )
+                                Text(
+                                    text = uiState.customBaseUrlError,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = colors.error
+                                )
+                            }
+                        }
                         val isBaseUrlDirty = uiState.customBaseUrlInput.trim().trimEnd('/') !=
                             uiState.settings.customProviderBaseUrl.trim().trimEnd('/')
                         Spacer(modifier = Modifier.height(10.dp))
@@ -341,7 +361,7 @@ fun AiBrainKeysScreen(
                                             style = MaterialTheme.typography.bodySmall.copy(
                                                 fontFamily = JetBrainsMonoFontFamily
                                             ),
-                                            color = colors.textDim
+                                            color = colors.textMuted
                                         )
                                     }
                                     inner()
@@ -357,7 +377,9 @@ fun AiBrainKeysScreen(
                     items = uiState.filteredAvailableModels,
                     key = { "${activeProvider.name}_${it.id}" }
                 ) { model ->
-                    val isSelected = (isCodeveanCloud || uiState.customModelIdInput.isBlank()) &&
+                    val isSelected = (isCodeveanCloud ||
+                        uiState.customModelIdInput.isBlank() ||
+                        uiState.customModelIdInput.trim() == model.id) &&
                         uiState.draftSelectedModelId == model.id
                     ModelRadioRow(
                         model = model,
@@ -595,7 +617,7 @@ fun AiBrainKeysScreen(
                                                     style = MaterialTheme.typography.bodyMedium.copy(
                                                         fontFamily = JetBrainsMonoFontFamily
                                                     ),
-                                                    color = colors.textDim
+                                                    color = colors.textMuted
                                                 )
                                             }
                                             inner()
@@ -660,7 +682,8 @@ fun AiBrainKeysScreen(
                                     stringResource(R.string.tools_byok_test_connection)
                                 },
                                 onClick = onTestConnection,
-                                enabled = uiState.hasGeminiApiKey && uiState.apiKeyTestState !is ApiKeyTestState.Testing,
+                                enabled = (uiState.hasGeminiApiKey || activeProvider == AiProvider.CUSTOM_OPENAI) &&
+                                    uiState.apiKeyTestState !is ApiKeyTestState.Testing,
                                 minHeight = 42.dp,
                                 modifier = Modifier.fillMaxWidth(),
                                 testTag = "ai_brain_test_connection_button"
@@ -786,7 +809,7 @@ private fun ModelRadioRow(
                     text = model.description,
                     style = MaterialTheme.typography.bodySmall,
                     color = colors.textMuted,
-                    maxLines = 2,
+                    maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
             } else if (!model.id.equals(model.displayName, ignoreCase = true)) {
@@ -803,20 +826,25 @@ private fun ModelRadioRow(
             }
         }
         Spacer(modifier = Modifier.width(12.dp))
-        // Surgical Red Dot radio indicator
+        // Accent radio indicator
         Box(
             modifier = Modifier
                 .size(20.dp)
                 .clip(CircleShape)
                 .border(
                     width = 1.5.dp,
-                    color = if (selected) colors.redDot else colors.hairline,
+                    color = if (selected) colors.accent else colors.hairlineStrong,
                     shape = CircleShape
                 ),
             contentAlignment = Alignment.Center
         ) {
             if (selected) {
-                RedDotIndicator(size = 8.dp)
+                Box(
+                    modifier = Modifier
+                        .size(8.dp)
+                        .clip(CircleShape)
+                        .background(colors.accent)
+                )
             }
         }
     }

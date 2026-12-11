@@ -33,6 +33,14 @@ abstract class CodeveanDatabase : RoomDatabase() {
 
         val MIGRATION_1_2: Migration = object : Migration(1, 2) {
             override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    DELETE FROM `projects`
+                    WHERE `rowid` NOT IN (
+                        SELECT MAX(`rowid`) FROM `projects` GROUP BY `workspace_path`
+                    )
+                    """.trimIndent()
+                )
                 db.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS `index_projects_workspace_path` ON `projects` (`workspace_path`)")
                 db.execSQL("ALTER TABLE `chat_messages` ADD COLUMN `thought_text` TEXT")
                 db.execSQL("ALTER TABLE `chat_messages` ADD COLUMN `thinking_duration_ms` INTEGER NOT NULL DEFAULT 0")

@@ -23,6 +23,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -40,9 +41,13 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.ModalBottomSheetProperties
+import androidx.compose.material3.SheetValue
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -91,7 +96,18 @@ fun IssuesMilestonesScreen(
 ) {
     val colors = LocalCodeveanColors.current
     val workspaceName = uiState.activeProject?.name ?: "Workspace"
-    val activeMilestone = uiState.issues.firstOrNull()?.milestone ?: ToolsUiState.DEFAULT_MILESTONE_TITLE
+    val activeMilestone = uiState.issues.firstOrNull { it.milestone.isNotBlank() }?.milestone
+        ?: ToolsUiState.DEFAULT_MILESTONE_TITLE
+    val milestoneIssues = uiState.issues.filter {
+        it.milestone.ifBlank { ToolsUiState.DEFAULT_MILESTONE_TITLE } == activeMilestone
+    }
+    val milestoneDoneCount = milestoneIssues.count { it.isDone }
+    val milestoneTotalCount = milestoneIssues.size
+    val milestoneFraction = if (milestoneTotalCount == 0) {
+        0f
+    } else {
+        milestoneDoneCount.toFloat() / milestoneTotalCount.toFloat()
+    }
 
     Box(
         modifier = modifier
@@ -242,7 +258,7 @@ fun IssuesMilestonesScreen(
                         ) {
                             CodeveanSectionLabel(text = stringResource(R.string.tools_issues_milestone_eyebrow))
                             Text(
-                                text = "${(uiState.milestoneProgressFraction * 100).toInt()}%",
+                                text = "${(milestoneFraction * 100).toInt()}%",
                                 style = MaterialTheme.typography.labelSmall.copy(
                                     fontFamily = RobotoMonoFontFamily
                                 ),
@@ -259,15 +275,15 @@ fun IssuesMilestonesScreen(
                         Text(
                             text = stringResource(
                                 R.string.tools_issues_milestone_progress_format,
-                                uiState.doneIssuesCount,
-                                uiState.issues.size
+                                milestoneDoneCount,
+                                milestoneTotalCount
                             ),
                             style = MaterialTheme.typography.bodySmall,
                             color = colors.textMuted
                         )
                         Spacer(modifier = Modifier.height(12.dp))
                         LinearProgressIndicator(
-                            progress = { uiState.milestoneProgressFraction },
+                            progress = { milestoneFraction },
                             color = colors.textPrimary,
                             trackColor = colors.surfaceElevated,
                             modifier = Modifier
@@ -353,8 +369,10 @@ fun IssuesMilestonesScreen(
                         items = uiState.filteredIssues,
                         key = { it.id }
                     ) { issue ->
+                        val isBusy = issue.id in uiState.inFlightIssueIds
                         IssueChecklistRow(
                             issue = issue,
+                            isBusy = isBusy,
                             onToggleDone = { onToggleIssueDone(issue) },
                             onDelete = { onDeleteIssue(issue.id) },
                             onJumpToFileLine = {
@@ -371,24 +389,6 @@ fun IssuesMilestonesScreen(
                     }
                 }
             }
-
-            // Bottom primary CTA: + Add issue
-            HairlineDivider()
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(colors.canvas)
-                    .padding(horizontal = 16.dp, vertical = 12.dp)
-            ) {
-                PrimaryPillButton(
-                    text = stringResource(R.string.tools_issues_add_cta),
-                    onClick = onOpenAddIssueSheet,
-                    leadingIcon = Icons.Rounded.Add,
-                    minHeight = 46.dp,
-                    modifier = Modifier.fillMaxWidth(),
-                    testTag = "issues_add_button"
-                )
-            }
         }
     }
 
@@ -399,6 +399,8 @@ fun IssuesMilestonesScreen(
             lineNumber = uiState.newIssueLineNumber,
             milestone = uiState.newIssueMilestone,
             workspaceFiles = uiState.workspaceFiles,
+            isSubmitting = uiState.isSubmittingIssue,
+            errorMessage = uiState.addIssueError,
             onTitleChanged = onNewIssueTitleChanged,
             onFilePathChanged = onNewIssueFilePathChanged,
             onLineNumberChanged = onNewIssueLineNumberChanged,
@@ -419,7 +421,7 @@ private fun IssueFilterPill(
     val colors = LocalCodeveanColors.current
     Box(
         modifier = Modifier
-            .defaultMinSize(minHeight = 32.dp)
+            .defaultMinSize(minHeight = 40.dp)
             .clip(CircleShape)
             .background(if (selected) colors.textPrimary else colors.surface)
             .border(
@@ -445,6 +447,7 @@ private fun IssueFilterPill(
 @Composable
 private fun IssueChecklistRow(
     issue: ProjectIssueItem,
+    isBusy: Boolean = false,
     onToggleDone: () -> Unit,
     onDelete: () -> Unit,
     onJumpToFileLine: () -> Unit
@@ -462,7 +465,7 @@ private fun IssueChecklistRow(
         Box(
             modifier = Modifier
                 .size(44.dp)
-                .clickable(role = Role.Checkbox, onClick = onToggleDone)
+                .clickable(enabled = !isBusy, role = Role.Checkbox, onClick = onToggleDone)
                 .testTag("issue_checkbox_${issue.id}"),
             contentAlignment = Alignment.CenterStart
         ) {
@@ -553,6 +556,7 @@ private fun IssueChecklistRow(
         if (!issue.isRemoteGitHubIssue) {
             IconButton(
                 onClick = onDelete,
+                enabled = !isBusy,
                 modifier = Modifier.testTag("issue_delete_${issue.id}")
             ) {
                 Icon(
@@ -574,6 +578,8 @@ private fun AddIssueModalSheet(
     lineNumber: String,
     milestone: String,
     workspaceFiles: List<String>,
+    isSubmitting: Boolean,
+    errorMessage: String?,
     onTitleChanged: (String) -> Unit,
     onFilePathChanged: (String) -> Unit,
     onLineNumberChanged: (String) -> Unit,
@@ -582,14 +588,25 @@ private fun AddIssueModalSheet(
     onSubmit: () -> Unit
 ) {
     val colors = LocalCodeveanColors.current
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val latestIsSubmitting by rememberUpdatedState(isSubmitting)
+    val sheetState = rememberModalBottomSheetState(
+        skipPartiallyExpanded = true,
+        confirmValueChange = { targetValue ->
+            !latestIsSubmitting || targetValue != SheetValue.Hidden
+        }
+    )
 
     ModalBottomSheet(
-        onDismissRequest = onDismiss,
+        onDismissRequest = {
+            if (!isSubmitting) onDismiss()
+        },
         sheetState = sheetState,
+        properties = ModalBottomSheetProperties(
+            shouldDismissOnBackPress = !isSubmitting
+        ),
         containerColor = colors.surface,
         contentColor = colors.textPrimary,
-        scrimColor = Color.Black.copy(alpha = 0.72f),
+        scrimColor = Color.Black.copy(alpha = if (colors.isLightSurface) 0.36f else 0.72f),
         shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp),
         dragHandle = { CodeveanSheetDragHandle() },
         modifier = Modifier.testTag("add_issue_modal_sheet")
@@ -599,6 +616,7 @@ private fun AddIssueModalSheet(
                 .fillMaxWidth()
                 .navigationBarsPadding()
                 .imePadding()
+                .verticalScroll(rememberScrollState())
                 .padding(horizontal = 20.dp)
                 .padding(bottom = 22.dp)
         ) {
@@ -612,7 +630,10 @@ private fun AddIssueModalSheet(
                     style = MaterialTheme.typography.headlineMedium,
                     color = colors.textPrimary
                 )
-                IconButton(onClick = onDismiss) {
+                IconButton(
+                    onClick = onDismiss,
+                    enabled = !isSubmitting
+                ) {
                     Icon(
                         imageVector = Icons.Rounded.Close,
                         contentDescription = stringResource(R.string.sheet_close_cd),
@@ -621,6 +642,25 @@ private fun AddIssueModalSheet(
                 }
             }
             Spacer(modifier = Modifier.height(14.dp))
+
+            if (!errorMessage.isNullOrBlank()) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(colors.canvas)
+                        .border(1.dp, colors.error.copy(alpha = 0.45f), RoundedCornerShape(8.dp))
+                        .padding(horizontal = 12.dp, vertical = 10.dp)
+                        .testTag("add_issue_error_banner")
+                ) {
+                    Text(
+                        text = errorMessage,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.error
+                    )
+                }
+                Spacer(modifier = Modifier.height(10.dp))
+            }
 
             CodeveanFieldCard(
                 label = stringResource(R.string.tools_issues_field_title),
@@ -647,7 +687,9 @@ private fun AddIssueModalSheet(
                                 .clip(CircleShape)
                                 .background(if (selected) colors.textPrimary else colors.canvas)
                                 .border(1.dp, colors.hairline, CircleShape)
-                                .clickable(role = Role.Button) { onFilePathChanged(candidate) }
+                                .clickable(enabled = !isSubmitting, role = Role.Button) {
+                                    onFilePathChanged(candidate)
+                                }
                                 .padding(horizontal = 12.dp, vertical = 6.dp)
                         ) {
                             Text(
@@ -698,9 +740,9 @@ private fun AddIssueModalSheet(
 
             Spacer(modifier = Modifier.height(18.dp))
             PrimaryPillButton(
-                text = stringResource(R.string.tools_issues_save_cta),
+                text = if (isSubmitting) "Saving…" else stringResource(R.string.tools_issues_save_cta),
                 onClick = onSubmit,
-                enabled = title.isNotBlank(),
+                enabled = title.isNotBlank() && !isSubmitting,
                 modifier = Modifier.fillMaxWidth(),
                 testTag = "add_issue_submit_button"
             )

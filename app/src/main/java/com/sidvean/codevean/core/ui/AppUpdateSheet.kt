@@ -26,12 +26,17 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.ModalBottomSheetProperties
+import androidx.compose.material3.SheetValue
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -72,15 +77,25 @@ fun AppUpdateSheet(
     }
     val colors = LocalCodeveanColors.current
     val isDownloading = state is UpdateUiState.Downloading
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val latestIsDownloading by rememberUpdatedState(isDownloading)
+    val sheetState = rememberModalBottomSheetState(
+        skipPartiallyExpanded = true,
+        confirmValueChange = { targetValue ->
+            !latestIsDownloading || targetValue != SheetValue.Hidden
+        }
+    )
 
     ModalBottomSheet(
         onDismissRequest = {
             if (!isDownloading) onDismiss()
         },
         sheetState = sheetState,
+        properties = ModalBottomSheetProperties(
+            shouldDismissOnBackPress = !isDownloading
+        ),
         containerColor = colors.surface,
         contentColor = colors.textPrimary,
+        scrimColor = Color.Black.copy(alpha = if (colors.isLightSurface) 0.36f else 0.72f),
         dragHandle = {
             Box(
                 modifier = Modifier
@@ -225,7 +240,7 @@ fun AppUpdateSheet(
                     if (state.progress >= 0f) {
                         LinearProgressIndicator(
                             progress = { state.progress.coerceIn(0f, 1f) },
-                            color = colors.redDot,
+                            color = colors.accent,
                             trackColor = colors.surfaceMuted,
                             strokeCap = StrokeCap.Round,
                             modifier = Modifier
@@ -236,7 +251,7 @@ fun AppUpdateSheet(
                         )
                     } else {
                         LinearProgressIndicator(
-                            color = colors.redDot,
+                            color = colors.accent,
                             trackColor = colors.surfaceMuted,
                             strokeCap = StrokeCap.Round,
                             modifier = Modifier
@@ -259,9 +274,13 @@ fun AppUpdateSheet(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Icon(
-                            imageVector = Icons.Rounded.CheckCircle,
+                            imageVector = if (state.needsUnknownSourcesPermission) {
+                                Icons.Rounded.ErrorOutline
+                            } else {
+                                Icons.Rounded.CheckCircle
+                            },
                             contentDescription = null,
-                            tint = if (state.needsUnknownSourcesPermission) colors.redDot else colors.success,
+                            tint = if (state.needsUnknownSourcesPermission) colors.warning else colors.success,
                             modifier = Modifier.size(18.dp)
                         )
                         Spacer(modifier = Modifier.width(10.dp))
@@ -310,14 +329,14 @@ fun AppUpdateSheet(
                         Icon(
                             imageVector = Icons.Rounded.ErrorOutline,
                             contentDescription = null,
-                            tint = colors.redDot,
+                            tint = colors.error,
                             modifier = Modifier.size(18.dp)
                         )
                         Spacer(modifier = Modifier.width(10.dp))
                         Text(
                             text = state.message,
                             style = MaterialTheme.typography.bodySmall,
-                            color = colors.redDot
+                            color = colors.error
                         )
                     }
                     Spacer(modifier = Modifier.height(14.dp))

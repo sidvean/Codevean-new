@@ -15,10 +15,12 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -203,16 +205,31 @@ fun WriteApprovalCard(
                                 }
                             }
                             WriteGateStatus.PENDING -> {
-                                Text(
-                                    text = stringResource(R.string.core_diff_unified),
-                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                                    color = colors.textPrimary,
-                                    modifier = Modifier
-                                        .clip(CircleShape)
-                                        .clickable(role = Role.Button, onClick = onOpenFullReview)
-                                        .padding(horizontal = 8.dp, vertical = 4.dp)
-                                        .testTag("write_approval_unified_btn_${data.id}")
-                                )
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Text(
+                                        text = stringResource(R.string.core_diff_unified),
+                                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                        color = colors.textPrimary,
+                                        modifier = Modifier
+                                            .clip(CircleShape)
+                                            .clickable(role = Role.Button, onClick = onOpenFullReview)
+                                            .padding(horizontal = 8.dp, vertical = 4.dp)
+                                            .testTag("write_approval_unified_btn_${data.id}")
+                                    )
+                                    Text(
+                                        text = "Collapse",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = colors.textMuted,
+                                        modifier = Modifier
+                                            .clip(CircleShape)
+                                            .clickable(role = Role.Button, onClick = onToggleInlineExpand)
+                                            .padding(horizontal = 8.dp, vertical = 4.dp)
+                                            .testTag("write_approval_collapse_btn_${data.id}")
+                                    )
+                                }
                             }
                         }
                     }
@@ -235,10 +252,12 @@ fun WriteApprovalCard(
                 HairlineDivider()
                 Spacer(modifier = Modifier.height(10.dp))
 
-                // Unified diff hunk preview
+                // Unified diff hunk preview (bounded height so large diffs don't blow out chat scroll)
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .heightIn(max = 260.dp)
+                        .verticalScroll(rememberScrollState())
                         .horizontalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(3.dp)
                 ) {

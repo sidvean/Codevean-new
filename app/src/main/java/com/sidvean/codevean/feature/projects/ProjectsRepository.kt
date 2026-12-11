@@ -97,6 +97,7 @@ class LocalProjectsRepository(
             entity.toDomain()
         } catch (t: Throwable) {
             runCatching { projectDir.deleteRecursively() }
+            if (t is kotlinx.coroutines.CancellationException) throw t
             throw t
         }
     }
@@ -202,6 +203,7 @@ class LocalProjectsRepository(
                 entity.toDomain()
             } catch (t: Throwable) {
                 runCatching { destDir.deleteRecursively() }
+                if (t is kotlinx.coroutines.CancellationException) throw t
                 throw t
             }
         }
@@ -240,35 +242,53 @@ class LocalProjectsRepository(
             entity.toDomain()
         } catch (t: Throwable) {
             runCatching { destDir.deleteRecursively() }
+            if (t is kotlinx.coroutines.CancellationException) throw t
             throw t
         }
     }
 
-    private fun detectTemplateFromDirectory(dir: File): LanguageTemplate {
-        var hasKt = false
-        var hasHtml = false
-        var hasPy = false
-        var hasC = false
-        dir.walkTopDown()
-            .onEnter { sub ->
-                val n = sub.name
-                n != ".git" && n != "node_modules" && n != "build" && n != ".gradle"
-            }
-            .filter { it.isFile }
-            .forEach { file ->
-                when (file.extension.lowercase()) {
-                    "kt", "kts" -> hasKt = true
-                    "html", "htm" -> hasHtml = true
-                    "py" -> hasPy = true
-                    "c", "h" -> hasC = true
+    private fun detectTemplateFromDirectory(dir: File): LanguageTemplate =
+        Companion.detectTemplateFromDirectory(dir)
+
+    companion object {
+        internal fun detectTemplateFromDirectory(dir: File): LanguageTemplate {
+            var hasKt = false
+            var hasWeb = false
+            var hasPy = false
+            var hasCOrCpp = false
+            dir.walkTopDown()
+                .onEnter { sub ->
+                    val n = sub.name
+                    n != ".git" && n != "node_modules" && n != "build" && n != ".gradle"
                 }
+                .filter { it.isFile }
+                .forEach { file ->
+                    val nameLower = file.name.lowercase()
+                    val ext = file.extension.lowercase()
+                    when {
+                        ext == "kt" || ext == "kts" || nameLower == "build.gradle" || nameLower == "build.gradle.kts" ->
+                            hasKt = true
+                        ext == "html" || ext == "htm" ||
+                            ext == "js" || ext == "jsx" || ext == "mjs" || ext == "cjs" ||
+                            ext == "ts" || ext == "tsx" ||
+                            nameLower == "package.json" ->
+                            hasWeb = true
+                        ext == "py" || nameLower == "pyproject.toml" || nameLower == "requirements.txt" ->
+                            hasPy = true
+                        ext == "c" || ext == "h" ||
+                            ext == "cpp" || ext == "cc" || ext == "cxx" ||
+                            ext == "hpp" || ext == "hh" || ext == "hxx" ||
+                            nameLower == "cmakelists.txt" ->
+                            hasCOrCpp = true
+                    }
+                }
+            return when {
+                hasKt -> LanguageTemplate.KOTLIN_ANDROID
+                hasWeb -> LanguageTemplate.WEB
+                hasPy -> LanguageTemplate.PYTHON
+                hasCOrCpp -> LanguageTemplate.C
+                else -> LanguageTemplate.KOTLIN_ANDROID
             }
-        return when {
-            hasKt -> LanguageTemplate.KOTLIN_ANDROID
-            hasHtml -> LanguageTemplate.WEB
-            hasPy -> LanguageTemplate.PYTHON
-            hasC -> LanguageTemplate.C
-            else -> LanguageTemplate.KOTLIN_ANDROID
         }
     }
 

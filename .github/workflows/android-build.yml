@@ -203,7 +203,7 @@ jobs:
       - name: Run unit tests
         run: ./gradlew :app:testDebugUnitTest --stacktrace
 
-      - name: Assemble Debug APK & Prepare OTA Release Assets
+      - name: Assemble Debug APK
         id: build_apk
         env:
           GOOGLE_WEB_CLIENT_ID: ${{ secrets.GOOGLE_WEB_CLIENT_ID }}
@@ -213,81 +213,18 @@ jobs:
           EPOCH_SEC=$(date -u +%s)
           VERSION_CODE=$(( 1000 + (EPOCH_SEC - 1735689600) / 10 ))
           VERSION_NAME="1.1.${RUN_NUM}"
-          RELEASE_TAG="v${VERSION_NAME}"
 
           ./gradlew assembleDebug \
             -PcodeveanVersionCode="${VERSION_CODE}" \
             -PcodeveanVersionName="${VERSION_NAME}" \
             --stacktrace
 
-          APK_PATH="app/build/outputs/apk/debug/app-debug.apk"
-          if [ ! -f "${APK_PATH}" ]; then
-            APK_PATH=$(find app/build/outputs/apk/debug -maxdepth 3 -name "*debug*.apk" ! -name "*androidTest*" | head -n 1)
-          fi
-
-          mkdir -p release-assets
-          ASSET_NAME="Codevean-${RELEASE_TAG}-debug.apk"
-          cp "${APK_PATH}" "release-assets/${ASSET_NAME}"
-
-          NOTES=$(git log -n 5 --pretty=format:"• %s (%h)" || echo "Debug APK update for Codevean.")
-          DOWNLOAD_URL="https://github.com/${GITHUB_REPOSITORY}/releases/download/${RELEASE_TAG}/${ASSET_NAME}"
-          PUBLISHED_AT=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
-
-          jq -n \
-            --arg versionName "${VERSION_NAME}" \
-            --argjson versionCode "${VERSION_CODE}" \
-            --arg tagName "${RELEASE_TAG}" \
-            --arg apkFileName "${ASSET_NAME}" \
-            --arg apkUrl "${DOWNLOAD_URL}" \
-            --arg changelog "${NOTES}" \
-            --arg releaseNotes "${NOTES}" \
-            --arg publishedAt "${PUBLISHED_AT}" \
-            --argjson runId "${GITHUB_RUN_ID:-0}" \
-            --arg commitSha "${GITHUB_SHA:-}" \
-            '{
-              versionName: $versionName,
-              versionCode: $versionCode,
-              tagName: $tagName,
-              apkFileName: $apkFileName,
-              apkUrl: $apkUrl,
-              changelog: $changelog,
-              releaseNotes: $releaseNotes,
-              publishedAt: $publishedAt,
-              runId: $runId,
-              commitSha: $commitSha
-            }' > release-assets/update.json
-
-          echo "release_tag=${RELEASE_TAG}" >> "$GITHUB_OUTPUT"
-          echo "version_name=${VERSION_NAME}" >> "$GITHUB_OUTPUT"
-          echo "version_code=${VERSION_CODE}" >> "$GITHUB_OUTPUT"
-          echo "asset_name=${ASSET_NAME}" >> "$GITHUB_OUTPUT"
-
       - name: Upload app-debug.apk artifact
         uses: actions/upload-artifact@v4
         with:
           name: codevean-app-debug
-          path: |
-            app/build/outputs/apk/debug/app-debug.apk
-            release-assets/update.json
+          path: app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
-
-      - name: Publish OTA Debug Release (when pushed or dispatched on main)
-        if: github.event_name != 'pull_request'
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: ${{ steps.build_apk.outputs.release_tag }}
-          name: "Codevean ${{ steps.build_apk.outputs.release_tag }} (Debug APK)"
-          body: |
-            ### Codevean ${{ steps.build_apk.outputs.release_tag }} (Build ${{ steps.build_apk.outputs.version_code }})
-            Install `${{ steps.build_apk.outputs.asset_name }}` directly or update in-app via **Tools → App settings → App Updates**.
-          draft: false
-          prerelease: false
-          make_latest: "true"
-          files: |
-            release-assets/${{ steps.build_apk.outputs.asset_name }}
-            release-assets/update.json
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Clean up temporary files
         if: always()

@@ -84,9 +84,24 @@ fun ReviewEditScreen(
             writeApproval.proposedLines.joinToString("\n")
         }.orEmpty()
     }
-    var editableProposedText by remember(writeApproval?.id) {
+    var editableProposedText by rememberSaveable(writeApproval?.id) {
         mutableStateOf(initialProposedText)
     }
+    val liveDiff = remember(
+        writeApproval?.id,
+        writeApproval?.originalContent,
+        initialProposedText,
+        editableProposedText
+    ) {
+        if (writeApproval == null || editableProposedText == initialProposedText) {
+            null
+        } else {
+            UnifiedDiffEngine.generateDiff(writeApproval.originalContent, editableProposedText)
+        }
+    }
+    val effectiveBeforeLines = liveDiff?.beforeLines ?: writeApproval?.beforeLines.orEmpty()
+    val effectiveProposedLines = liveDiff?.proposedLines ?: writeApproval?.proposedLines.orEmpty()
+    val effectiveUnifiedLines = liveDiff?.unifiedLines ?: writeApproval?.unifiedLines.orEmpty()
 
     BoxWithConstraints(
         modifier = modifier
@@ -234,7 +249,10 @@ fun ReviewEditScreen(
                             )
                         }
                     } else if (showSideBySide) {
-                        // 50/50 Side-by-Side BEFORE | PROPOSED pane (Screen 14)
+                        // 50/50 Side-by-Side BEFORE | PROPOSED pane with synchronized vertical scrolling (Screen 14)
+                        val sideBySideVerticalScroll = rememberScrollState()
+                        val hasAlignedKinds = effectiveUnifiedLines.size == effectiveBeforeLines.size &&
+                            effectiveUnifiedLines.size == effectiveProposedLines.size
                         Row(
                             modifier = Modifier
                                 .weight(1f)
@@ -258,18 +276,24 @@ fun ReviewEditScreen(
                                 Column(
                                     modifier = Modifier
                                         .weight(1f)
-                                        .verticalScroll(rememberScrollState())
+                                        .verticalScroll(sideBySideVerticalScroll)
                                         .horizontalScroll(rememberScrollState()),
                                     verticalArrangement = Arrangement.spacedBy(4.dp)
                                 ) {
-                                    writeApproval.beforeLines.forEach { line ->
+                                    effectiveBeforeLines.forEachIndexed { idx, line ->
+                                        val kind = if (hasAlignedKinds) effectiveUnifiedLines[idx].kind else null
+                                        val prefix = if (kind == DiffLineKind.REMOVED) "- " else ""
+                                        val lineColor = when (kind) {
+                                            DiffLineKind.REMOVED -> colors.error
+                                            else -> colors.textMuted
+                                        }
                                         Text(
-                                            text = line.ifEmpty { " " },
+                                            text = if (line.isEmpty() && prefix.isEmpty()) " " else "$prefix$line",
                                             style = TextStyle(
                                                 fontFamily = RobotoMonoFontFamily,
                                                 fontSize = 12.5.sp,
                                                 lineHeight = 20.sp,
-                                                color = colors.textMuted
+                                                color = lineColor
                                             )
                                         )
                                     }
@@ -284,7 +308,7 @@ fun ReviewEditScreen(
                                     .background(colors.hairline)
                             )
 
-                            // PROPOSED column
+                            // PROPOSED column (renders actual proposedLines, never removed - lines)
                             Column(
                                 modifier = Modifier
                                     .weight(1f)
@@ -302,28 +326,24 @@ fun ReviewEditScreen(
                                 Column(
                                     modifier = Modifier
                                         .weight(1f)
-                                        .verticalScroll(rememberScrollState())
+                                        .verticalScroll(sideBySideVerticalScroll)
                                         .horizontalScroll(rememberScrollState()),
                                     verticalArrangement = Arrangement.spacedBy(4.dp)
                                 ) {
-                                    writeApproval.unifiedLines.forEach { diffLine ->
-                                        val prefix = when (diffLine.kind) {
-                                            DiffLineKind.ADDED -> "+ "
-                                            DiffLineKind.REMOVED -> "- "
-                                            DiffLineKind.CONTEXT -> ""
-                                        }
-                                        val color = when (diffLine.kind) {
+                                    effectiveProposedLines.forEachIndexed { idx, line ->
+                                        val kind = if (hasAlignedKinds) effectiveUnifiedLines[idx].kind else null
+                                        val prefix = if (kind == DiffLineKind.ADDED) "+ " else ""
+                                        val lineColor = when (kind) {
                                             DiffLineKind.ADDED -> colors.success
-                                            DiffLineKind.REMOVED -> colors.error
-                                            DiffLineKind.CONTEXT -> colors.textPrimary
+                                            else -> colors.textPrimary
                                         }
                                         Text(
-                                            text = "$prefix${diffLine.text}",
+                                            text = if (line.isEmpty() && prefix.isEmpty()) " " else "$prefix$line",
                                             style = TextStyle(
                                                 fontFamily = RobotoMonoFontFamily,
                                                 fontSize = 12.5.sp,
                                                 lineHeight = 20.sp,
-                                                color = color
+                                                color = lineColor
                                             )
                                         )
                                     }
@@ -353,7 +373,7 @@ fun ReviewEditScreen(
                                     .horizontalScroll(rememberScrollState()),
                                 verticalArrangement = Arrangement.spacedBy(4.dp)
                             ) {
-                                writeApproval.unifiedLines.forEach { diffLine ->
+                                effectiveUnifiedLines.forEach { diffLine ->
                                     val lineNum = (diffLine.newLineNumber ?: diffLine.oldLineNumber)?.toString()?.padStart(2, ' ') ?: "  "
                                     val prefix = when (diffLine.kind) {
                                         DiffLineKind.ADDED -> "+"

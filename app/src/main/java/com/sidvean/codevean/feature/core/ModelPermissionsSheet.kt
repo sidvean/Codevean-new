@@ -42,6 +42,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -85,19 +86,20 @@ fun ModelPermissionsSheet(
 ) {
     val colors = LocalCodeveanColors.current
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    var showKeyEditor by rememberSaveable { mutableStateOf(false) }
-    var apiKeyDraft by rememberSaveable { mutableStateOf("") }
-    var customBaseUrlDraft by rememberSaveable(uiState.customBaseUrl) {
-        mutableStateOf(uiState.customBaseUrl)
-    }
     val activeProvider = uiState.selectedProvider
     val isCodeveanCloud = activeProvider == AiProvider.CODEVEAN_CLOUD
+    var showKeyEditor by rememberSaveable(activeProvider.name) { mutableStateOf(false) }
+    var apiKeyDraft by rememberSaveable(activeProvider.name) { mutableStateOf("") }
+    var customBaseUrlDraft by rememberSaveable(activeProvider.name, uiState.customBaseUrl) {
+        mutableStateOf(uiState.customBaseUrl)
+    }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
         containerColor = colors.surface,
         contentColor = colors.textPrimary,
+        scrimColor = Color.Black.copy(alpha = if (colors.isLightSurface) 0.36f else 0.72f),
         tonalElevation = 0.dp,
         shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp),
         dragHandle = {
@@ -219,7 +221,7 @@ fun ModelPermissionsSheet(
 
             Spacer(modifier = Modifier.height(4.dp))
 
-            uiState.availableModels.take(8).forEach { model ->
+            uiState.availableModels.forEach { model ->
                 val selected = model.id == uiState.selectedModel.id
                 CarbonRedDotRadioRow(
                     title = model.displayName,
@@ -384,6 +386,14 @@ fun ModelPermissionsSheet(
                             }
                         }
                     )
+                    val trimmedApiKey = apiKeyDraft.trim()
+                    val trimmedBaseUrl = customBaseUrlDraft.trim()
+                    val canSave = if (activeProvider.requiresCustomBaseUrl) {
+                        (trimmedBaseUrl.isNotEmpty() && (trimmedApiKey.isEmpty() || trimmedApiKey.length >= 8)) ||
+                            trimmedApiKey.length >= 8
+                    } else {
+                        trimmedApiKey.length >= 8
+                    }
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -391,14 +401,16 @@ fun ModelPermissionsSheet(
                         PrimaryPillButton(
                             text = stringResource(R.string.core_byok_save),
                             onClick = {
-                                if (activeProvider.requiresCustomBaseUrl && customBaseUrlDraft.isNotBlank()) {
-                                    onSaveCustomBaseUrl(customBaseUrlDraft)
+                                if (activeProvider.requiresCustomBaseUrl && trimmedBaseUrl.isNotEmpty()) {
+                                    onSaveCustomBaseUrl(trimmedBaseUrl)
                                 }
-                                onSaveLocalApiKey(apiKeyDraft)
+                                if (trimmedApiKey.length >= 8) {
+                                    onSaveLocalApiKey(trimmedApiKey)
+                                }
                                 apiKeyDraft = ""
                                 showKeyEditor = false
                             },
-                            enabled = apiKeyDraft.trim().length >= 8,
+                            enabled = canSave,
                             minHeight = 44.dp,
                             modifier = Modifier.weight(1f),
                             testTag = "byok_save_key_button"

@@ -310,28 +310,36 @@ internal fun ProjectsHomeGitHubSearchContent(
             }
         }
 
-        item(key = "home_github_all_repos_header") {
-            val sectionIndex = if (authorizedMatches.isNotEmpty()) "02" else "01"
-            CodeveanIndexHeader(
-                index = sectionIndex,
-                title = stringResource(R.string.projects_search_github_all_repos_section),
-                trailing = {
-                    if (uiState.isSearchingHomeGitHub) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(14.dp),
-                            strokeWidth = 2.dp,
-                            color = colors.redDot
-                        )
-                    } else if (publicResults.isNotEmpty()) {
-                        CodeveanStatusBadge(
-                            label = "${publicResults.size} REPOS",
-                            state = CodeveanStatusGlyph.ACTIVE,
-                            accentColor = colors.ink
-                        )
-                    }
-                },
-                modifier = Modifier.padding(top = 6.dp)
-            )
+        val hideRedundantPublicEmpty = trimmedQuery.length >= 2 &&
+            !uiState.isSearchingHomeGitHub &&
+            uiState.homeGitHubSearchError == null &&
+            publicResults.isEmpty() &&
+            authorizedMatches.isNotEmpty()
+
+        if (!hideRedundantPublicEmpty) {
+            item(key = "home_github_all_repos_header") {
+                val sectionIndex = if (authorizedMatches.isNotEmpty()) "02" else "01"
+                CodeveanIndexHeader(
+                    index = sectionIndex,
+                    title = stringResource(R.string.projects_search_github_all_repos_section),
+                    trailing = {
+                        if (uiState.isSearchingHomeGitHub) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(14.dp),
+                                strokeWidth = 2.dp,
+                                color = colors.redDot
+                            )
+                        } else if (publicResults.isNotEmpty()) {
+                            CodeveanStatusBadge(
+                                label = "${publicResults.size} REPOS",
+                                state = CodeveanStatusGlyph.ACTIVE,
+                                accentColor = colors.ink
+                            )
+                        }
+                    },
+                    modifier = Modifier.padding(top = 6.dp)
+                )
+            }
         }
 
         when {
@@ -420,7 +428,7 @@ internal fun ProjectsHomeGitHubSearchContent(
                 }
             }
 
-            publicResults.isEmpty() -> {
+            publicResults.isEmpty() && authorizedMatches.isEmpty() -> {
                 item(key = "home_github_empty") {
                     Column(
                         modifier = Modifier

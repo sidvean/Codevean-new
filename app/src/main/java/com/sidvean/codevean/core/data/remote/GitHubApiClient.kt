@@ -447,6 +447,10 @@ sealed class GitHubApiException(
         userMessage = "GitHub API error ($httpCode): $detail"
     )
 
+    data class WorkspaceLimitExceeded(val detail: String) : GitHubApiException(
+        userMessage = detail
+    )
+
     data class NetworkFailure(val detail: String) : GitHubApiException(
         userMessage = "Network error reaching GitHub: $detail"
     )
@@ -623,8 +627,7 @@ class GitHubApiClient(
         retryDelayMs: Long = 350L
     ): Result<String?> = withContext(Dispatchers.IO) {
         com.sidvean.codevean.core.util.suspendRunCatching {
-            val token = secretVault?.getGitHubToken()?.trim()
-                ?.takeIf { it.isNotEmpty() }
+            val token = resolveOptionalToken()
             val safeOwner = encodeSegment(owner)
             val safeRepo = encodeSegment(repo)
             val safeBranch = encodeRefPath(branch.ifBlank { "main" })
@@ -665,8 +668,7 @@ class GitHubApiClient(
             com.sidvean.codevean.core.util.suspendRunCatching {
                 val safeOwner = encodeSegment(owner)
                 val safeRepo = encodeSegment(repo)
-                val token = secretVault?.getGitHubToken()?.trim()
-                    ?.takeIf { it.isNotEmpty() }
+                val token = resolveOptionalToken()
                 val body = executeJsonRequest(
                     method = "GET",
                     path = "/repos/$safeOwner/$safeRepo/branches?per_page=100",
@@ -773,7 +775,7 @@ class GitHubApiClient(
                 else -> "all"
             }
             val safePerPage = perPage.coerceIn(1, 100)
-            val token = secretVault?.getGitHubToken()?.trim()?.takeIf { it.isNotEmpty() }
+            val token = resolveOptionalToken()
             val resp = executeJsonRequest(
                 method = "GET",
                 path = "/repos/$safeOwner/$safeRepo/issues?state=$safeState&per_page=$safePerPage",
@@ -854,7 +856,7 @@ class GitHubApiClient(
         branch: String
     ): Result<Map<String, String>> = withContext(Dispatchers.IO) {
         com.sidvean.codevean.core.util.suspendRunCatching {
-            val token = secretVault?.getGitHubToken()?.trim()?.takeIf { it.isNotEmpty() }
+            val token = resolveOptionalToken()
             val safeOwner = encodeSegment(owner)
             val safeRepo = encodeSegment(repo)
             val headSha = fetchBranchHeadSha(owner, repo, branch).getOrThrow()
@@ -896,8 +898,7 @@ class GitHubApiClient(
             val safeOwner = encodeSegment(owner)
             val safeRepo = encodeSegment(repo)
             val safeRef = encodeRefPath(branch.ifBlank { "main" })
-            val token = secretVault?.getGitHubToken()?.trim()
-                ?.takeIf { it.isNotEmpty() }
+            val token = resolveOptionalToken()
 
             val entries = runCatching {
                 val body = executeJsonRequest(
@@ -963,8 +964,7 @@ class GitHubApiClient(
             val safeOwner = encodeSegment(owner)
             val safeRepo = encodeSegment(repo)
             val safeRef = encodeRefPath(branch.ifBlank { "main" })
-            val token = secretVault?.getGitHubToken()?.trim()
-                ?.takeIf { it.isNotEmpty() }
+            val token = resolveOptionalToken()
 
             val requestBuilder = Request.Builder()
                 .url("$API_BASE/repos/$safeOwner/$safeRepo/zipball/$safeRef")
@@ -1015,9 +1015,8 @@ class GitHubApiClient(
                         var entry = zipIn.nextEntry
                         while (entry != null) {
                             if (filesExtracted >= MAX_CLONE_FILES) {
-                                throw GitHubApiException.HttpFailure(
-                                    413,
-                                    "Repository exceeds local workspace file limit ($MAX_CLONE_FILES files)."
+                                throw GitHubApiException.WorkspaceLimitExceeded(
+                                    "Local workspace limit reached: repository has more than $MAX_CLONE_FILES files."
                                 )
                             }
                             val rawName = entry.name.replace('\\', '/')
@@ -1040,9 +1039,8 @@ class GitHubApiClient(
                                             if (read < 0) break
                                             totalBytes += read
                                             if (totalBytes > MAX_CLONE_TOTAL_BYTES) {
-                                                throw GitHubApiException.HttpFailure(
-                                                    413,
-                                                    "Repository archive exceeds 64 MB local safety limit."
+                                                throw GitHubApiException.WorkspaceLimitExceeded(
+                                                    "Local workspace limit reached: repository exceeds ${MAX_CLONE_TOTAL_BYTES / (1024L * 1024L)} MB."
                                                 )
                                             }
                                             out.write(buffer, 0, read)
@@ -1068,7 +1066,31 @@ class GitHubApiClient(
                             stagingDir.copyRecursively(canonicalDest, overwrite = true)
                         }
                     } else {
-                        stagingDir.copyRecursively(canonicalDest, overwrite = true)
+                        val backupDir = File(parentDir, ".clone_backup_${System.nanoTime()}").canonicalFile
+                        if (canonicalDest.renameTo(backupDir)) {
+                            val swapped = if (stagingDir.renameTo(canonicalDest)) {
+                                true
+                            } else {
+                                runCatching {
+                                    stagingDir.copyRecursively(canonicalDest, overwrite = true)
+                                    true
+                                }.getOrDefault(false)
+                            }
+                            if (swapped) {
+                                backupDir.deleteRecursively()
+                            } else {
+                                runCatching { canonicalDest.deleteRecursively() }
+                                backupDir.renameTo(canonicalDest)
+                                throw IOException("Failed to swap updated repository directory into place.")
+                            }
+                        } else {
+                            // Fallback when filesystem disallows renaming destination directly:
+                            // clear stale files first so deleted remote files and file<->dir swaps don't collide.
+                            canonicalDest.listFiles()?.forEach { child ->
+                                child.deleteRecursively()
+                            }
+                            stagingDir.copyRecursively(canonicalDest, overwrite = true)
+                        }
                     }
                 } finally {
                     if (stagingDir.exists()) {
@@ -1163,6 +1185,7 @@ class GitHubApiClient(
                     path.equals("README.md", ignoreCase = true)
                 } ?: sanitizedChangedFiles.entries.first()
 
+                val resolvedInitialAuthor = buildCommitAuthor(authorName, authorEmail)
                 val bootstrapSha = bootstrapEmptyRepoWithContentsApi(
                     safeOwner = safeOwner,
                     safeRepo = safeRepo,
@@ -1170,7 +1193,8 @@ class GitHubApiClient(
                     message = message.trim(),
                     relativePath = bootstrapEntry.key,
                     fileBytes = bootstrapEntry.value,
-                    token = token
+                    token = token,
+                    author = resolvedInitialAuthor
                 )
                 remainingFiles = sanitizedChangedFiles.filterKeys { it != bootstrapEntry.key }
                 if (remainingFiles.isEmpty() && sanitizedDeletedFiles.isEmpty()) {
@@ -1283,7 +1307,8 @@ class GitHubApiClient(
         message: String,
         relativePath: String,
         fileBytes: ByteArray,
-        token: String
+        token: String,
+        author: CreateCommitAuthor? = null
     ): String {
         val encodedRelPath = sanitizeGitRelativePath(relativePath)
             .split('/')
@@ -1293,7 +1318,8 @@ class GitHubApiClient(
             PutContentFileRequest(
                 message = message,
                 content = Base64.encodeToString(fileBytes, Base64.NO_WRAP),
-                branch = branch
+                branch = branch,
+                author = author
             )
         )
         val respBody = executeJsonRequest(
@@ -1794,7 +1820,7 @@ class GitHubApiClient(
                 val entryName = entry.name.replace('\\', '/')
                 if (!entry.isDirectory && entryName == preferredEntryName) {
                     val safeFileName = entryName.substringAfterLast('/')
-                        .replace(Regex("[^A-Za-z0-9._-]"), "_")
+                        .replace(SAFE_FILENAME_SANITIZE_REGEX, "_")
                         .ifBlank { "app-debug.apk" }
                     val target = File(canonicalOutDir, safeFileName).canonicalFile
                     if (!target.path.startsWith(canonicalOutDir.path + File.separator)) {
@@ -1920,8 +1946,11 @@ class GitHubApiClient(
     // Internal HTTP & Validation Helpers
     // -------------------------------------------------------------------------
 
+    private suspend fun resolveOptionalToken(): String? =
+        (tokenProvider?.invoke() ?: secretVault?.getGitHubToken())?.trim()?.takeIf { it.isNotEmpty() }
+
     private suspend fun requireToken(): String {
-        val token = (tokenProvider?.invoke() ?: secretVault?.getGitHubToken())?.trim().orEmpty()
+        val token = resolveOptionalToken().orEmpty()
         if (token.isEmpty()) throw GitHubApiException.MissingToken
         return token
     }
@@ -2067,13 +2096,13 @@ class GitHubApiClient(
         private const val USER_AGENT = "Codevean-Android-IDE"
         private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
         private const val ZIP_BUFFER_BYTES = 16 * 1024
-        private const val MAX_CLONE_FILES = 2_500
-        private const val MAX_CLONE_TOTAL_BYTES = 64L * 1024L * 1024L
+        internal const val MAX_CLONE_FILES = 6_000
+        internal const val MAX_CLONE_TOTAL_BYTES = 128L * 1024L * 1024L
         private const val MAX_ARTIFACT_BYTES = 150L * 1024L * 1024L
         private const val MAX_JOB_LOG_TAIL_BYTES = 256 * 1024
         private const val MAX_JOB_LOG_DOWNLOAD_BYTES = 8L * 1024L * 1024L
         private const val MAX_RUN_LOG_ZIP_ENTRY_TAIL_BYTES = 192 * 1024
-        private const val MAX_RUN_LOG_ZIP_TOTAL_UNCOMPRESSED_BYTES = 4L * 1024L * 1024L
+        internal const val MAX_RUN_LOG_ZIP_TOTAL_UNCOMPRESSED_BYTES = 4L * 1024L * 1024L
         private const val MAX_RUN_LOG_ZIP_ENTRIES = 120
 
         private val ANSI_ESCAPE_REGEX = Regex("""\u001B\[[0-9;?]*[ -/]*[@-~]""")
@@ -2091,19 +2120,28 @@ class GitHubApiClient(
         private val ERROR_PRIORITY_LINE_REGEX = Regex(
             """(?i)(\berror:|\be:\s|FAILURE:|Execution failed|Exception\b|FATAL\b|\bFAILED\b|Caused by:|Unresolved reference|Cannot find symbol|SyntaxError|Traceback|::error::|[A-Za-z0-9_./\\-]+\.(?:kt|java|kts|xml|c|cpp|h|py|js|ts|gradle):\d+(?::\d+)?)"""
         )
+        private val SAFE_FILENAME_SANITIZE_REGEX = Regex("[^A-Za-z0-9._-]")
+        private val LOWER_SLUG_SANITIZE_REGEX = Regex("[^a-z0-9._-]")
 
         internal fun readTailStringFromStream(
             stream: java.io.InputStream,
             maxTailBytes: Int,
             maxTotalBytes: Long
-        ): String {
+        ): String = readTailWithCountFromStream(stream, maxTailBytes, maxTotalBytes).first
+
+        internal fun readTailWithCountFromStream(
+            stream: java.io.InputStream,
+            maxTailBytes: Int,
+            maxTotalBytes: Long
+        ): Pair<String, Long> {
             val safeLimit = maxTailBytes.coerceIn(4_096, 1_024 * 1024)
             val ring = ByteArray(safeLimit)
             var writePos = 0
             var totalRead = 0L
             val chunk = ByteArray(8192)
-            while (true) {
-                val read = stream.read(chunk)
+            while (totalRead < maxTotalBytes) {
+                val maxThisRead = minOf(chunk.size.toLong(), maxTotalBytes - totalRead).toInt()
+                val read = stream.read(chunk, 0, maxThisRead)
                 if (read <= 0) break
                 var offset = 0
                 while (offset < read) {
@@ -2114,7 +2152,6 @@ class GitHubApiClient(
                     offset += toCopy
                 }
                 totalRead += read
-                if (totalRead >= maxTotalBytes) break
             }
             val bytes = if (totalRead <= safeLimit) {
                 ring.copyOf(totalRead.toInt())
@@ -2125,12 +2162,13 @@ class GitHubApiClient(
                 System.arraycopy(ring, 0, ordered, firstLen, writePos)
                 ordered
             }
-            return String(bytes, StandardCharsets.UTF_8)
+            return String(bytes, StandardCharsets.UTF_8) to totalRead
         }
 
         internal fun extractFailedEntriesFromRunLogZipStream(
             inputStream: java.io.InputStream,
-            targetJobs: List<GitHubWorkflowJobDto>
+            targetJobs: List<GitHubWorkflowJobDto>,
+            maxTotalUncompressedBytes: Long = MAX_RUN_LOG_ZIP_TOTAL_UNCOMPRESSED_BYTES
         ): List<Pair<String, String>> {
             data class ZipLogEntry(
                 val entryName: String,
@@ -2144,7 +2182,10 @@ class GitHubApiClient(
 
             ZipInputStream(BufferedInputStream(inputStream)).use { zipIn ->
                 var entry = zipIn.nextEntry
-                while (entry != null && entryCount < MAX_RUN_LOG_ZIP_ENTRIES) {
+                while (entry != null &&
+                    entryCount < MAX_RUN_LOG_ZIP_ENTRIES &&
+                    totalUncompressedRead < maxTotalUncompressedBytes
+                ) {
                     val rawName = entry.name.replace('\\', '/').trimStart('/')
                     if (!entry.isDirectory &&
                         rawName.endsWith(".txt", ignoreCase = true) &&
@@ -2154,15 +2195,15 @@ class GitHubApiClient(
                         val score = scoreRunLogZipEntry(rawName, targetJobs)
                         if (score > 0) {
                             val remainingBudget =
-                                (MAX_RUN_LOG_ZIP_TOTAL_UNCOMPRESSED_BYTES - totalUncompressedRead)
+                                (maxTotalUncompressedBytes - totalUncompressedRead)
                                     .coerceAtLeast(0L)
                             if (remainingBudget > 0L) {
-                                val text = readTailStringFromStream(
+                                val (text, bytesRead) = readTailWithCountFromStream(
                                     stream = zipIn,
                                     maxTailBytes = MAX_RUN_LOG_ZIP_ENTRY_TAIL_BYTES,
                                     maxTotalBytes = minOf(remainingBudget, MAX_JOB_LOG_DOWNLOAD_BYTES)
                                 )
-                                totalUncompressedRead += text.length
+                                totalUncompressedRead += bytesRead
                                 if (text.isNotBlank()) {
                                     entries += ZipLogEntry(
                                         entryName = rawName,
@@ -2201,7 +2242,7 @@ class GitHubApiClient(
             var best = 0
             for (job in targetJobs) {
                 val jobNameLower = job.name.lowercase()
-                val sanitizedJobName = jobNameLower.replace(Regex("[^a-z0-9._-]"), "_")
+                val sanitizedJobName = jobNameLower.replace(LOWER_SLUG_SANITIZE_REGEX, "_")
                 val matchesJob = normalizedEntry.startsWith("$jobNameLower/") ||
                     normalizedEntry.startsWith("$sanitizedJobName/") ||
                     normalizedEntry.contains(jobNameLower) ||
@@ -2212,7 +2253,7 @@ class GitHubApiClient(
                 val matchesFailedStep = failedSteps.any { step ->
                     val stepNumPrefix = "${step.number}_"
                     val stepNameLower = step.name.lowercase()
-                    val sanitizedStep = stepNameLower.replace(Regex("[^a-z0-9._-]"), "_")
+                    val sanitizedStep = stepNameLower.replace(LOWER_SLUG_SANITIZE_REGEX, "_")
                     filePart.startsWith(stepNumPrefix) ||
                         filePart.contains(stepNameLower) ||
                         filePart.contains(sanitizedStep)

@@ -13,8 +13,9 @@ import com.sidvean.codevean.core.data.auth.GitHubConnectionHealth
 import com.sidvean.codevean.core.data.auth.GitHubTokenSource
 import com.sidvean.codevean.core.data.local.IssueDao
 import com.sidvean.codevean.core.data.local.IssueEntity
-import com.sidvean.codevean.core.data.preferences.EditorThemeMode
 import com.sidvean.codevean.core.data.preferences.SettingsRepository
+import com.sidvean.codevean.core.data.preferences.ThemeFamily
+import com.sidvean.codevean.core.data.preferences.ThemeSurfaceMode
 import com.sidvean.codevean.core.data.remote.AiProvider
 import com.sidvean.codevean.core.data.remote.GeminiApiException
 import com.sidvean.codevean.core.data.remote.GitHubApiClient
@@ -92,7 +93,9 @@ class ToolsViewModel(
     private var observedRunnerUrl: String? = null
     private var workspaceObservationJob: Job? = null
     private var workspaceFilesJob: Job? = null
+    private var workspaceFileScanDebounceJob: Job? = null
     private var apiKeyRefreshJob: Job? = null
+    private var apiKeyTestJob: Job? = null
     private var fetchModelsJob: Job? = null
     private var gitHubRefreshJob: Job? = null
     private var gitHubIssuesJob: Job? = null
@@ -103,9 +106,66 @@ class ToolsViewModel(
     private var backgroundJobsRefreshJob: Job? = null
     private var workflowPollingJob: Job? = null
     private var workflowFailureFetchJob: Job? = null
+    private var pullPreviewJob: Job? = null
+    private var applyPullJob: Job? = null
+    private var commitPushJob: Job? = null
+    private var createRepoJob: Job? = null
+    private var createBranchJob: Job? = null
+    private var createPrJob: Job? = null
+    private var triggerBuildJob: Job? = null
+    private var downloadApkJob: Job? = null
+    private var prefetchFailureJob: Job? = null
+    private var linkRepoJob: Job? = null
+    private var issueSubmitJob: Job? = null
+    private val issueActionJobs: MutableMap<String, Job> = mutableMapOf()
     private var pendingWorkflowRunIdToWatch: Long? = null
     private var lastCodespaceRequest: Pair<String, String>? = null
     private var latestLocalRoomIssues: List<ProjectIssueItem> = emptyList()
+
+    private fun cancelWorkspaceScopedJobs() {
+        workspaceFilesJob?.cancel()
+        workspaceFilesJob = null
+        workspaceFileScanDebounceJob?.cancel()
+        workspaceFileScanDebounceJob = null
+        gitHubRefreshJob?.cancel()
+        gitHubRefreshJob = null
+        gitHubIssuesJob?.cancel()
+        gitHubIssuesJob = null
+        branchSwitchJob?.cancel()
+        branchSwitchJob = null
+        issuesObserverJob?.cancel()
+        issuesObserverJob = null
+        codespaceStartupJob?.cancel()
+        codespaceStartupJob = null
+        workflowPollingJob?.cancel()
+        workflowPollingJob = null
+        workflowFailureFetchJob?.cancel()
+        workflowFailureFetchJob = null
+        pullPreviewJob?.cancel()
+        pullPreviewJob = null
+        applyPullJob?.cancel()
+        applyPullJob = null
+        commitPushJob?.cancel()
+        commitPushJob = null
+        createRepoJob?.cancel()
+        createRepoJob = null
+        createBranchJob?.cancel()
+        createBranchJob = null
+        createPrJob?.cancel()
+        createPrJob = null
+        triggerBuildJob?.cancel()
+        triggerBuildJob = null
+        downloadApkJob?.cancel()
+        downloadApkJob = null
+        prefetchFailureJob?.cancel()
+        prefetchFailureJob = null
+        linkRepoJob?.cancel()
+        linkRepoJob = null
+        issueSubmitJob?.cancel()
+        issueSubmitJob = null
+        issueActionJobs.values.forEach { it.cancel() }
+        issueActionJobs.clear()
+    }
 
     init {
         observeWorkspaceAndSettings()
@@ -153,8 +213,15 @@ class ToolsViewModel(
         viewModelScope.launch {
             workspaceFileChanges.collect { event ->
                 val project = _uiState.value.activeProject ?: return@collect
-                if (project.workspacePath == event.workspacePath) {
-                    loadWorkspaceFilesForTools(project, triggerRemoteRefresh = false)
+                if (project.workspacePath != event.workspacePath) return@collect
+                val expectedProjectId = project.id
+                workspaceFileScanDebounceJob?.cancel()
+                workspaceFileScanDebounceJob = viewModelScope.launch {
+                    delay(WORKSPACE_FILE_SCAN_DEBOUNCE_MS)
+                    val current = _uiState.value.activeProject ?: return@launch
+                    if (current.id == expectedProjectId && current.workspacePath == event.workspacePath) {
+                        loadWorkspaceFilesForTools(current, triggerRemoteRefresh = false)
+                    }
                 }
             }
         }
@@ -211,10 +278,16 @@ class ToolsViewModel(
                     val providerChanged = observedProvider != settings.selectedAiProvider
                     observedProvider = settings.selectedAiProvider
                     _uiState.update { state ->
-                        val nextDraftModel = if (providerChanged || state.draftSelectedModelId == state.settings.selectedModelId) {
-                            settings.selectedModelId
+                        val nextSelectedProvider = if (providerChanged) {
+                            settings.selectedAiProvider
                         } else {
-                            state.draftSelectedModelId
+                            state.selectedAiProvider
+                        }
+                        val nextDraftModel = when {
+                            providerChanged -> settings.selectedModelId
+                            nextSelectedProvider == settings.selectedAiProvider &&
+                                state.draftSelectedModelId == state.settings.selectedModelId -> settings.selectedModelId
+                            else -> state.draftSelectedModelId
                         }
                         val nextModels = if (providerChanged) {
                             settings.selectedAiProvider.fallbackModels()
@@ -229,7 +302,7 @@ class ToolsViewModel(
                             },
                             activeProject = project,
                             settings = settings,
-                            selectedAiProvider = settings.selectedAiProvider,
+                            selectedAiProvider = nextSelectedProvider,
                             customBaseUrlInput = if (state.customBaseUrlInput == state.settings.customProviderBaseUrl || providerChanged) {
                                 settings.customProviderBaseUrl
                             } else {
@@ -267,30 +340,40 @@ class ToolsViewModel(
                     val nextProjectId = project?.id
                     if (nextProjectId != observedProjectId) {
                         observedProjectId = nextProjectId
-                        workflowPollingJob?.cancel()
-                        workflowPollingJob = null
-                        workflowFailureFetchJob?.cancel()
-                        workflowFailureFetchJob = null
+                        cancelWorkspaceScopedJobs()
+                        latestLocalRoomIssues = emptyList()
+                        lastCodespaceRequest = null
                         _uiState.update { state ->
+                            val preservedGitHub = state.github
                             state.copy(
-                                github = state.github.copy(
-                                    liveWorkflowStatus = null,
-                                    workflowRuns = emptyList(),
-                                    failureReportsByRunId = emptyMap()
+                                issues = emptyList(),
+                                workspaceFiles = emptyList(),
+                                isSyncingIssues = false,
+                                isSubmittingIssue = false,
+                                inFlightIssueIds = emptySet(),
+                                isShowingGitHubIssues = false,
+                                issuesSyncError = null,
+                                addIssueError = null,
+                                isAddIssueSheetVisible = false,
+                                newIssueTitle = "",
+                                newIssueFilePath = "",
+                                newIssueLineNumber = "",
+                                newIssueMilestone = ToolsUiState.DEFAULT_MILESTONE_TITLE,
+                                github = GitHubWorkspaceUiState(
+                                    hasGitHubToken = preservedGitHub.hasGitHubToken,
+                                    maskedGitHubToken = preservedGitHub.maskedGitHubToken,
+                                    gitHubUserLogin = preservedGitHub.gitHubUserLogin,
+                                    isTokenEditorVisible = preservedGitHub.isTokenEditorVisible,
+                                    tokenDraftInput = preservedGitHub.tokenDraftInput,
+                                    userRepos = preservedGitHub.userRepos,
+                                    isAuthExpired = preservedGitHub.isAuthExpired,
+                                    isReconnectingAuth = preservedGitHub.isReconnectingAuth
                                 )
                             )
                         }
                         if (project != null) {
                             observeProjectIssues(project.id)
                             loadWorkspaceFilesForTools(project)
-                        } else {
-                            issuesObserverJob?.cancel()
-                            _uiState.update {
-                                it.copy(
-                                    issues = emptyList(),
-                                    workspaceFiles = emptyList()
-                                )
-                            }
                         }
                     }
 
@@ -307,6 +390,7 @@ class ToolsViewModel(
         issuesObserverJob?.cancel()
         issuesObserverJob = viewModelScope.launch {
             issueDao.observeByProject(projectId).collect { entities ->
+                if (_uiState.value.activeProject?.id != projectId) return@collect
                 val mapped = entities.map { entity ->
                     ProjectIssueItem(
                         id = entity.id,
@@ -323,6 +407,7 @@ class ToolsViewModel(
                 }
                 latestLocalRoomIssues = mapped
                 _uiState.update { state ->
+                    if (state.activeProject?.id != projectId) return@update state
                     if (state.isShowingGitHubIssues) state else state.copy(issues = mapped)
                 }
             }
@@ -333,6 +418,8 @@ class ToolsViewModel(
         project: WorkspaceProject,
         triggerRemoteRefresh: Boolean = true
     ) {
+        workspaceFileScanDebounceJob?.cancel()
+        workspaceFileScanDebounceJob = null
         workspaceFilesJob?.cancel()
         workspaceFilesJob = viewModelScope.launch {
             val previouslyDeselected = _uiState.value.github.modifiedFiles
@@ -443,7 +530,11 @@ class ToolsViewModel(
                 )
             }
 
-            if (triggerRemoteRefresh && remoteSlug != null && secretVault.hasGitHubToken()) {
+            if (_uiState.value.activeProject?.id == project.id &&
+                triggerRemoteRefresh &&
+                remoteSlug != null &&
+                secretVault.hasGitHubToken()
+            ) {
                 refreshGitHubData()
                 refreshGitHubIssues()
             }
@@ -480,29 +571,38 @@ class ToolsViewModel(
     // AI Brain & API keys (Screen 15 — Gemini, OpenRouter, Claude, OpenAI, Custom)
     // -------------------------------------------------------------------------
 
+    private fun customBaseUrlValidationMessage(): String =
+        "Enter a valid HTTPS base URL (or http://localhost, 127.0.0.1, or 10.0.2.2)."
+
     fun selectAiProvider(provider: AiProvider) {
         if (provider == _uiState.value.selectedAiProvider) return
-        viewModelScope.launch {
-            settingsRepository.setSelectedAiProvider(provider, resetModelToDefault = true)
-            _uiState.update {
-                it.copy(
-                    selectedAiProvider = provider,
-                    availableModels = provider.fallbackModels(),
-                    draftSelectedModelId = provider.defaultModelId,
-                    customModelIdInput = "",
-                    modelSearchQuery = "",
-                    modelsError = null,
-                    apiKeyEditorVisible = false,
-                    apiKeyDraftInput = "",
-                    apiKeyTestState = ApiKeyTestState.Idle
-                )
-            }
-            refreshApiKeyState(fetchModelsIfKeyPresent = true)
+        apiKeyTestJob?.cancel()
+        apiKeyTestJob = null
+        val persisted = _uiState.value.settings
+        val nextDraftModel = if (provider == persisted.selectedAiProvider) {
+            persisted.selectedModelId
+        } else {
+            provider.defaultModelId
         }
+        _uiState.update {
+            it.copy(
+                selectedAiProvider = provider,
+                availableModels = provider.fallbackModels(),
+                draftSelectedModelId = nextDraftModel,
+                customModelIdInput = "",
+                modelSearchQuery = "",
+                modelsError = null,
+                customBaseUrlError = null,
+                apiKeyEditorVisible = false,
+                apiKeyDraftInput = "",
+                apiKeyTestState = ApiKeyTestState.Idle
+            )
+        }
+        refreshApiKeyState(fetchModelsIfKeyPresent = true)
     }
 
     fun onCustomBaseUrlChanged(input: String) {
-        _uiState.update { it.copy(customBaseUrlInput = input) }
+        _uiState.update { it.copy(customBaseUrlInput = input, customBaseUrlError = null) }
     }
 
     fun saveCustomBaseUrl() {
@@ -510,7 +610,7 @@ class ToolsViewModel(
         if (sanitized == null) {
             _uiState.update {
                 it.copy(
-                    modelsError = "Enter a valid HTTPS base URL (or http://localhost / 127.0.0.1 / 10.0.2.2).",
+                    customBaseUrlError = customBaseUrlValidationMessage(),
                     statusMessage = "Invalid custom base URL."
                 )
             }
@@ -521,6 +621,7 @@ class ToolsViewModel(
             _uiState.update {
                 it.copy(
                     customBaseUrlInput = sanitized,
+                    customBaseUrlError = null,
                     modelsError = null,
                     statusMessage = "Saved custom base URL."
                 )
@@ -578,12 +679,29 @@ class ToolsViewModel(
         fetchModelsJob?.cancel()
         fetchModelsJob = viewModelScope.launch {
             val provider = _uiState.value.selectedAiProvider
-            val baseUrl = _uiState.value.customBaseUrlInput.trim()
-            if (provider.requiresCustomBaseUrl && baseUrl.isNotEmpty()) {
-                settingsRepository.setCustomProviderBaseUrl(baseUrl)
+            val rawBaseUrl = _uiState.value.customBaseUrlInput.trim()
+            val effectiveBaseUrl = if (provider.requiresCustomBaseUrl) {
+                if (rawBaseUrl.isNotEmpty()) {
+                    val validated = SettingsRepository.sanitizeCustomProviderBaseUrl(rawBaseUrl)
+                    if (validated == null) {
+                        _uiState.update {
+                            it.copy(
+                                isFetchingModels = false,
+                                customBaseUrlError = customBaseUrlValidationMessage()
+                            )
+                        }
+                        return@launch
+                    }
+                    settingsRepository.setCustomProviderBaseUrl(validated)
+                    validated
+                } else {
+                    _uiState.value.settings.customProviderBaseUrl
+                }
+            } else {
+                rawBaseUrl
             }
-            _uiState.update { it.copy(isFetchingModels = true, modelsError = null) }
-            multiProviderAiClient.fetchAvailableModels(provider, baseUrl)
+            _uiState.update { it.copy(isFetchingModels = true, modelsError = null, customBaseUrlError = null) }
+            multiProviderAiClient.fetchAvailableModels(provider, effectiveBaseUrl)
                 .onSuccess { descriptors ->
                     val options = descriptors.map { dto ->
                         CoreModelOption(
@@ -628,9 +746,14 @@ class ToolsViewModel(
     fun onCustomModelIdChanged(input: String) {
         val cleaned = input.trim()
         _uiState.update {
+            val fallbackDraft = if (it.selectedAiProvider == it.settings.selectedAiProvider) {
+                it.settings.selectedModelId
+            } else {
+                it.selectedAiProvider.defaultModelId
+            }
             it.copy(
                 customModelIdInput = input,
-                draftSelectedModelId = if (cleaned.isNotEmpty()) cleaned else it.settings.selectedModelId
+                draftSelectedModelId = if (cleaned.isNotEmpty()) cleaned else fallbackDraft
             )
         }
     }
@@ -647,9 +770,24 @@ class ToolsViewModel(
             _uiState.update { it.copy(statusMessage = "Choose a model or enter a valid model ID.") }
             return
         }
+        val validatedCustomBaseUrl = if (provider.requiresCustomBaseUrl) {
+            val sanitized = SettingsRepository.sanitizeCustomProviderBaseUrl(state.customBaseUrlInput)
+            if (sanitized == null) {
+                _uiState.update {
+                    it.copy(
+                        customBaseUrlError = customBaseUrlValidationMessage(),
+                        statusMessage = "Invalid custom base URL."
+                    )
+                }
+                return
+            }
+            sanitized
+        } else {
+            null
+        }
         viewModelScope.launch {
-            if (provider.requiresCustomBaseUrl && state.customBaseUrlInput.isNotBlank()) {
-                settingsRepository.setCustomProviderBaseUrl(state.customBaseUrlInput)
+            if (validatedCustomBaseUrl != null) {
+                settingsRepository.setCustomProviderBaseUrl(validatedCustomBaseUrl)
             }
             settingsRepository.setSelectedAiProvider(provider, resetModelToDefault = false)
             settingsRepository.setSelectedModelId(targetModelId)
@@ -667,6 +805,9 @@ class ToolsViewModel(
                 it.copy(
                     availableModels = customAdded,
                     draftSelectedModelId = targetModelId,
+                    customModelIdInput = "",
+                    customBaseUrlInput = validatedCustomBaseUrl ?: it.customBaseUrlInput,
+                    customBaseUrlError = null,
                     statusMessage = "Saved ${provider.shortLabel} model: $targetModelId"
                 )
             }
@@ -705,13 +846,30 @@ class ToolsViewModel(
             _uiState.update { it.copy(statusMessage = "Enter a valid ${provider.displayName} API key (8+ characters).") }
             return
         }
+        val validatedCustomBaseUrl = if (provider.requiresCustomBaseUrl && _uiState.value.customBaseUrlInput.isNotBlank()) {
+            val sanitized = SettingsRepository.sanitizeCustomProviderBaseUrl(_uiState.value.customBaseUrlInput)
+            if (sanitized == null) {
+                _uiState.update {
+                    it.copy(
+                        customBaseUrlError = customBaseUrlValidationMessage(),
+                        statusMessage = "Invalid custom base URL."
+                    )
+                }
+                return
+            }
+            sanitized
+        } else {
+            null
+        }
         viewModelScope.launch {
-            if (provider.requiresCustomBaseUrl && _uiState.value.customBaseUrlInput.isNotBlank()) {
-                settingsRepository.setCustomProviderBaseUrl(_uiState.value.customBaseUrlInput)
+            if (validatedCustomBaseUrl != null) {
+                settingsRepository.setCustomProviderBaseUrl(validatedCustomBaseUrl)
             }
             secretVault.putSecret(provider.vaultKey, trimmed)
             _uiState.update {
                 it.copy(
+                    customBaseUrlInput = validatedCustomBaseUrl ?: it.customBaseUrlInput,
+                    customBaseUrlError = null,
                     apiKeyEditorVisible = false,
                     apiKeyDraftInput = "",
                     apiKeyTestState = ApiKeyTestState.Idle,
@@ -749,11 +907,25 @@ class ToolsViewModel(
     }
 
     fun testApiKeyConnection() {
-        viewModelScope.launch {
+        apiKeyTestJob?.cancel()
+        apiKeyTestJob = viewModelScope.launch {
             val provider = _uiState.value.selectedAiProvider
-            val baseUrl = _uiState.value.customBaseUrlInput.trim()
-            if (provider.requiresCustomBaseUrl && baseUrl.isNotEmpty()) {
-                settingsRepository.setCustomProviderBaseUrl(baseUrl)
+            val rawBaseUrl = _uiState.value.customBaseUrlInput.trim()
+            val effectiveBaseUrl = if (provider.requiresCustomBaseUrl) {
+                val validated = SettingsRepository.sanitizeCustomProviderBaseUrl(rawBaseUrl)
+                if (validated == null) {
+                    _uiState.update {
+                        it.copy(
+                            customBaseUrlError = customBaseUrlValidationMessage(),
+                            apiKeyTestState = ApiKeyTestState.Failure(customBaseUrlValidationMessage())
+                        )
+                    }
+                    return@launch
+                }
+                settingsRepository.setCustomProviderBaseUrl(validated)
+                validated
+            } else {
+                rawBaseUrl
             }
             if (provider != AiProvider.CUSTOM_OPENAI && !hasProviderCredential(provider)) {
                 _uiState.update {
@@ -763,8 +935,8 @@ class ToolsViewModel(
                 }
                 return@launch
             }
-            _uiState.update { it.copy(apiKeyTestState = ApiKeyTestState.Testing) }
-            multiProviderAiClient.fetchAvailableModels(provider, baseUrl)
+            _uiState.update { it.copy(customBaseUrlError = null, apiKeyTestState = ApiKeyTestState.Testing) }
+            multiProviderAiClient.fetchAvailableModels(provider, effectiveBaseUrl)
                 .onSuccess { models ->
                     val mapped = models.map { dto ->
                         CoreModelOption(
@@ -807,6 +979,7 @@ class ToolsViewModel(
         _uiState.update {
             it.copy(
                 isAddIssueSheetVisible = true,
+                addIssueError = null,
                 newIssueTitle = "",
                 newIssueFilePath = defaultFile,
                 newIssueLineNumber = "1",
@@ -816,11 +989,12 @@ class ToolsViewModel(
     }
 
     fun dismissAddIssueSheet() {
-        _uiState.update { it.copy(isAddIssueSheetVisible = false) }
+        if (_uiState.value.isSubmittingIssue) return
+        _uiState.update { it.copy(isAddIssueSheetVisible = false, addIssueError = null) }
     }
 
     fun onNewIssueTitleChanged(title: String) {
-        _uiState.update { it.copy(newIssueTitle = title) }
+        _uiState.update { it.copy(newIssueTitle = title, addIssueError = null) }
     }
 
     fun onNewIssueFilePathChanged(path: String) {
@@ -889,8 +1063,12 @@ class ToolsViewModel(
         }
     }
 
-    private fun GitHubIssueDto.toProjectIssueItem(projectId: String): ProjectIssueItem {
+    private fun GitHubIssueDto.toProjectIssueItem(
+        projectId: String,
+        fallbackMilestone: String? = null
+    ): ProjectIssueItem {
         val (parsedPath, parsedLine) = parseFileReferenceFromIssueBody(body)
+        val parsedMilestone = parseMilestoneFromIssueBody(body)
         return ProjectIssueItem(
             id = "gh_issue_$number",
             projectId = projectId,
@@ -898,6 +1076,8 @@ class ToolsViewModel(
             filePath = parsedPath,
             lineNumber = parsedLine,
             milestone = milestone?.title?.takeIf { it.isNotBlank() }
+                ?: parsedMilestone
+                ?: fallbackMilestone?.takeIf { it.isNotBlank() }
                 ?: ToolsUiState.DEFAULT_MILESTONE_TITLE,
             isDone = state.equals("closed", ignoreCase = true),
             updatedAt = System.currentTimeMillis(),
@@ -907,21 +1087,18 @@ class ToolsViewModel(
         )
     }
 
-    private fun parseFileReferenceFromIssueBody(body: String?): Pair<String?, Int?> {
-        if (body.isNullOrBlank()) return null to null
-        val match = Regex("""(?im)^File:\s*([^\s:]+)(?::(\d+))?""").find(body)
-            ?: return null to null
-        val path = match.groupValues.getOrNull(1)?.trim()?.takeIf { it.isNotEmpty() }
-        val line = match.groupValues.getOrNull(2)?.toIntOrNull()?.takeIf { it > 0 }
-        return path to line
-    }
-
     fun submitNewIssue() {
         val state = _uiState.value
+        if (state.isSubmittingIssue || issueSubmitJob?.isActive == true) return
         val projectId = state.activeProject?.id ?: return
         val title = state.newIssueTitle.trim()
         if (title.isEmpty()) {
-            _uiState.update { it.copy(statusMessage = "Enter an issue title first.") }
+            _uiState.update {
+                it.copy(
+                    addIssueError = "Enter an issue title first.",
+                    statusMessage = "Enter an issue title first."
+                )
+            }
             return
         }
         val filePath = state.newIssueFilePath.trim().ifEmpty { null }
@@ -948,120 +1125,217 @@ class ToolsViewModel(
                 }
             }.trim()
 
-            viewModelScope.launch {
-                _uiState.update { it.copy(isSyncingIssues = true, issuesSyncError = null) }
-                gitHubApiClient.createIssue(
-                    owner = owner,
-                    repo = repo,
-                    title = title,
-                    body = issueBody
-                ).onSuccess { created ->
-                    val mapped = created.toProjectIssueItem(projectId)
-                    _uiState.update { current ->
-                        current.copy(
-                            issues = listOf(mapped) + current.issues.filterNot { it.id == mapped.id },
-                            isSyncingIssues = false,
-                            isShowingGitHubIssues = true,
-                            isAddIssueSheetVisible = false,
-                            newIssueTitle = "",
-                            statusMessage = "Created GitHub issue #${created.number} on $owner/$repo."
+            issueSubmitJob = viewModelScope.launch {
+                _uiState.update { current ->
+                    if (current.activeProject?.id != projectId) return@update current
+                    current.copy(
+                        isSubmittingIssue = true,
+                        isSyncingIssues = true,
+                        issuesSyncError = null,
+                        addIssueError = null
+                    )
+                }
+                try {
+                    gitHubApiClient.createIssue(
+                        owner = owner,
+                        repo = repo,
+                        title = title,
+                        body = issueBody
+                    ).onSuccess { created ->
+                        val mapped = created.toProjectIssueItem(
+                            projectId = projectId,
+                            fallbackMilestone = milestone
                         )
+                        _uiState.update { current ->
+                            if (current.activeProject?.id != projectId) return@update current
+                            current.copy(
+                                issues = listOf(mapped) + current.issues.filterNot { it.id == mapped.id },
+                                isSubmittingIssue = false,
+                                isSyncingIssues = false,
+                                isShowingGitHubIssues = true,
+                                isAddIssueSheetVisible = false,
+                                addIssueError = null,
+                                newIssueTitle = "",
+                                statusMessage = "Created GitHub issue #${created.number} on $owner/$repo."
+                            )
+                        }
+                    }.onFailure { err ->
+                        val msg = (err as? GitHubApiException)?.userMessage
+                            ?: err.message
+                            ?: "Could not create GitHub issue."
+                        _uiState.update { current ->
+                            if (current.activeProject?.id != projectId) return@update current
+                            current.copy(
+                                isSubmittingIssue = false,
+                                isSyncingIssues = false,
+                                issuesSyncError = msg,
+                                addIssueError = msg,
+                                statusMessage = msg
+                            )
+                        }
                     }
-                }.onFailure { err ->
-                    val msg = (err as? GitHubApiException)?.userMessage
-                        ?: err.message
-                        ?: "Could not create GitHub issue."
+                } finally {
                     _uiState.update { current ->
-                        current.copy(
-                            isSyncingIssues = false,
-                            issuesSyncError = msg,
-                            statusMessage = msg
-                        )
+                        if (current.activeProject?.id != projectId) return@update current
+                        current.copy(isSubmittingIssue = false)
                     }
                 }
             }
             return
         }
 
-        viewModelScope.launch {
-            issueDao.insert(
-                IssueEntity(
-                    id = "issue_${UUID.randomUUID()}",
-                    projectId = projectId,
-                    title = title,
-                    filePath = filePath,
-                    lineNumber = lineNumber,
-                    milestone = milestone,
-                    isDone = false,
-                    createdAt = now,
-                    updatedAt = now
-                )
-            )
-            _uiState.update {
-                it.copy(
-                    isAddIssueSheetVisible = false,
-                    newIssueTitle = "",
-                    statusMessage = "Saved issue to local Room checklist."
-                )
+        issueSubmitJob = viewModelScope.launch {
+            _uiState.update { current ->
+                if (current.activeProject?.id != projectId) return@update current
+                current.copy(isSubmittingIssue = true, addIssueError = null)
+            }
+            try {
+                suspendRunCatching {
+                    issueDao.insert(
+                        IssueEntity(
+                            id = "issue_${UUID.randomUUID()}",
+                            projectId = projectId,
+                            title = title,
+                            filePath = filePath,
+                            lineNumber = lineNumber,
+                            milestone = milestone,
+                            isDone = false,
+                            createdAt = now,
+                            updatedAt = now
+                        )
+                    )
+                }.onSuccess {
+                    _uiState.update { current ->
+                        if (current.activeProject?.id != projectId) return@update current
+                        current.copy(
+                            isSubmittingIssue = false,
+                            isAddIssueSheetVisible = false,
+                            addIssueError = null,
+                            newIssueTitle = "",
+                            statusMessage = "Saved issue to local Room checklist."
+                        )
+                    }
+                }.onFailure { err ->
+                    val msg = err.message ?: "Could not save issue."
+                    _uiState.update { current ->
+                        if (current.activeProject?.id != projectId) return@update current
+                        current.copy(
+                            isSubmittingIssue = false,
+                            addIssueError = msg,
+                            statusMessage = msg
+                        )
+                    }
+                }
+            } finally {
+                _uiState.update { current ->
+                    if (current.activeProject?.id != projectId) return@update current
+                    current.copy(isSubmittingIssue = false)
+                }
             }
         }
     }
 
     fun toggleIssueDone(issue: ProjectIssueItem) {
+        if (issue.id in _uiState.value.inFlightIssueIds || issueActionJobs[issue.id]?.isActive == true) {
+            return
+        }
+        val expectedProjectId = _uiState.value.activeProject?.id ?: return
         val slugParts = parseActiveOwnerRepo()
         if (issue.isRemoteGitHubIssue && issue.remoteNumber != null && slugParts != null && secretVault.hasGitHubToken()) {
             val (owner, repo) = slugParts
             val nextState = if (issue.isDone) "open" else "closed"
-            viewModelScope.launch {
-                _uiState.update { it.copy(isSyncingIssues = true) }
-                gitHubApiClient.updateIssueState(
-                    owner = owner,
-                    repo = repo,
-                    issueNumber = issue.remoteNumber,
-                    state = nextState
-                ).onSuccess { updated ->
-                    _uiState.update { current ->
-                        current.copy(
-                            isSyncingIssues = false,
-                            issues = current.issues.map { item ->
-                                if (item.id == issue.id) {
-                                    item.copy(isDone = updated.state.equals("closed", ignoreCase = true))
+            val job = viewModelScope.launch {
+                _uiState.update { current ->
+                    if (current.activeProject?.id != expectedProjectId) return@update current
+                    current.copy(
+                        isSyncingIssues = true,
+                        inFlightIssueIds = current.inFlightIssueIds + issue.id
+                    )
+                }
+                try {
+                    gitHubApiClient.updateIssueState(
+                        owner = owner,
+                        repo = repo,
+                        issueNumber = issue.remoteNumber,
+                        state = nextState
+                    ).onSuccess { updated ->
+                        _uiState.update { current ->
+                            if (current.activeProject?.id != expectedProjectId) return@update current
+                            val nextInFlight = current.inFlightIssueIds - issue.id
+                            current.copy(
+                                isSyncingIssues = nextInFlight.isNotEmpty(),
+                                inFlightIssueIds = nextInFlight,
+                                issues = current.issues.map { item ->
+                                    if (item.id == issue.id) {
+                                        item.copy(isDone = updated.state.equals("closed", ignoreCase = true))
+                                    } else {
+                                        item
+                                    }
+                                },
+                                statusMessage = if (nextState == "closed") {
+                                    "Closed GitHub issue #${issue.remoteNumber}."
                                 } else {
-                                    item
+                                    "Reopened GitHub issue #${issue.remoteNumber}."
                                 }
-                            },
-                            statusMessage = if (nextState == "closed") {
-                                "Closed GitHub issue #${issue.remoteNumber}."
-                            } else {
-                                "Reopened GitHub issue #${issue.remoteNumber}."
-                            }
-                        )
+                            )
+                        }
+                    }.onFailure { err ->
+                        val msg = (err as? GitHubApiException)?.userMessage
+                            ?: err.message
+                            ?: "Could not update GitHub issue #${issue.remoteNumber}."
+                        _uiState.update { current ->
+                            if (current.activeProject?.id != expectedProjectId) return@update current
+                            val nextInFlight = current.inFlightIssueIds - issue.id
+                            current.copy(
+                                isSyncingIssues = nextInFlight.isNotEmpty(),
+                                inFlightIssueIds = nextInFlight,
+                                issuesSyncError = msg,
+                                statusMessage = msg
+                            )
+                        }
                     }
-                }.onFailure { err ->
-                    val msg = (err as? GitHubApiException)?.userMessage
-                        ?: err.message
-                        ?: "Could not update GitHub issue #${issue.remoteNumber}."
+                } finally {
+                    issueActionJobs.remove(issue.id)
                     _uiState.update { current ->
+                        if (current.activeProject?.id != expectedProjectId) return@update current
+                        val nextInFlight = current.inFlightIssueIds - issue.id
                         current.copy(
-                            isSyncingIssues = false,
-                            issuesSyncError = msg,
-                            statusMessage = msg
+                            inFlightIssueIds = nextInFlight,
+                            isSyncingIssues = if (nextInFlight.isEmpty()) false else current.isSyncingIssues
                         )
                     }
                 }
             }
+            issueActionJobs[issue.id] = job
             return
         }
-        viewModelScope.launch {
-            issueDao.setDone(
-                issueId = issue.id,
-                isDone = !issue.isDone,
-                updatedAt = System.currentTimeMillis()
-            )
+        val job = viewModelScope.launch {
+            _uiState.update { current ->
+                if (current.activeProject?.id != expectedProjectId) return@update current
+                current.copy(inFlightIssueIds = current.inFlightIssueIds + issue.id)
+            }
+            try {
+                issueDao.setDone(
+                    issueId = issue.id,
+                    isDone = !issue.isDone,
+                    updatedAt = System.currentTimeMillis()
+                )
+            } finally {
+                issueActionJobs.remove(issue.id)
+                _uiState.update { current ->
+                    if (current.activeProject?.id != expectedProjectId) return@update current
+                    current.copy(inFlightIssueIds = current.inFlightIssueIds - issue.id)
+                }
+            }
         }
+        issueActionJobs[issue.id] = job
     }
 
     fun deleteIssue(issueId: String) {
+        if (issueId in _uiState.value.inFlightIssueIds || issueActionJobs[issueId]?.isActive == true) {
+            return
+        }
+        val expectedProjectId = _uiState.value.activeProject?.id ?: return
         val target = _uiState.value.issues.firstOrNull { it.id == issueId }
         if (target?.isRemoteGitHubIssue == true) {
             if (!target.isDone) {
@@ -1073,10 +1347,26 @@ class ToolsViewModel(
             }
             return
         }
-        viewModelScope.launch {
-            issueDao.deleteById(issueId)
-            _uiState.update { it.copy(statusMessage = "Removed issue.") }
+        val job = viewModelScope.launch {
+            _uiState.update { current ->
+                if (current.activeProject?.id != expectedProjectId) return@update current
+                current.copy(inFlightIssueIds = current.inFlightIssueIds + issueId)
+            }
+            try {
+                issueDao.deleteById(issueId)
+                _uiState.update { current ->
+                    if (current.activeProject?.id != expectedProjectId) return@update current
+                    current.copy(statusMessage = "Removed issue.")
+                }
+            } finally {
+                issueActionJobs.remove(issueId)
+                _uiState.update { current ->
+                    if (current.activeProject?.id != expectedProjectId) return@update current
+                    current.copy(inFlightIssueIds = current.inFlightIssueIds - issueId)
+                }
+            }
         }
+        issueActionJobs[issueId] = job
     }
 
     // -------------------------------------------------------------------------
@@ -1289,8 +1579,9 @@ class ToolsViewModel(
     fun linkWorkspaceToRepo(repoDto: GitHubRepoDto) {
         val project = _uiState.value.activeProject ?: return
         val shouldLaunchCloudShell = _uiState.value.github.launchCloudShellAfterRepoLink
-        viewModelScope.launch {
-            runCatching {
+        linkRepoJob?.cancel()
+        linkRepoJob = viewModelScope.launch {
+            suspendRunCatching {
                 projectsRepository.linkProjectToGitHub(
                     projectId = project.id,
                     remoteSlug = repoDto.fullName,
@@ -1298,6 +1589,7 @@ class ToolsViewModel(
                 )
             }.onSuccess {
                 _uiState.update { state ->
+                    if (state.activeProject?.id != project.id) return@update state
                     state.copy(
                         github = state.github.copy(
                             repoSlug = repoDto.fullName,
@@ -1315,12 +1607,15 @@ class ToolsViewModel(
                         }
                     )
                 }
-                refreshGitHubData()
-                if (shouldLaunchCloudShell) {
-                    openCloudShellForRepo(repoDto.fullName, repoDto.defaultBranch)
+                if (_uiState.value.activeProject?.id == project.id) {
+                    refreshGitHubData()
+                    if (shouldLaunchCloudShell) {
+                        openCloudShellForRepo(repoDto.fullName, repoDto.defaultBranch)
+                    }
                 }
             }.onFailure { err ->
                 _uiState.update { state ->
+                    if (state.activeProject?.id != project.id) return@update state
                     state.copy(
                         github = state.github.copy(
                             isRepoPickerVisible = false,
@@ -1334,6 +1629,7 @@ class ToolsViewModel(
     }
 
     fun refreshGitHubData() {
+        val expectedProjectId = _uiState.value.activeProject?.id
         gitHubRefreshJob?.cancel()
         gitHubRefreshJob = viewModelScope.launch {
             refreshGitHubTokenState()
@@ -1454,6 +1750,7 @@ class ToolsViewModel(
             }
 
             _uiState.update { state ->
+                if (state.activeProject?.id != expectedProjectId) return@update state
                 val cachedReport = latestRun?.id?.let { state.github.failureReportsByRunId[it] }
                 val syncedLiveStatus = when {
                     workflowPollingJob?.isActive == true && state.github.liveWorkflowStatus != null ->
@@ -1493,6 +1790,7 @@ class ToolsViewModel(
                     )
                 )
             }
+            if (_uiState.value.activeProject?.id != expectedProjectId) return@launch
             if (latestRun != null) {
                 if (!latestRun.status.equals("completed", ignoreCase = true) &&
                     workflowPollingJob?.isActive != true
@@ -1531,13 +1829,14 @@ class ToolsViewModel(
         if (slugParts == null || !secretVault.hasGitHubToken()) {
             viewModelScope.launch {
                 projectsRepository.updateProjectBranch(project.id, targetBranch)
-                _uiState.update {
-                    it.copy(
-                        github = it.github.copy(
+                _uiState.update { current ->
+                    if (current.activeProject?.id != project.id) return@update current
+                    current.copy(
+                        github = current.github.copy(
                             currentBranch = targetBranch,
                             isBranchSheetVisible = false,
                             syncStatusLabel = "Active branch · $targetBranch",
-                            latestBuild = it.github.latestBuild.copy(branch = targetBranch)
+                            latestBuild = current.github.latestBuild.copy(branch = targetBranch)
                         ),
                         statusMessage = "Switched active branch to $targetBranch"
                     )
@@ -1669,7 +1968,7 @@ class ToolsViewModel(
                         )
                         Pair(incomingPaths.size, (incomingPaths + stalePaths).toList())
                     } finally {
-                        runCatching { tempDir.deleteRecursively() }
+                        suspendRunCatching { tempDir.deleteRecursively() }
                     }
                 }
             }
@@ -1684,6 +1983,7 @@ class ToolsViewModel(
                     )
                 }
                 _uiState.update { state ->
+                    if (state.activeProject?.id != project.id) return@update state
                     state.copy(
                         github = state.github.copy(
                             currentBranch = targetBranch,
@@ -1696,15 +1996,18 @@ class ToolsViewModel(
                         statusMessage = "Checked out $targetBranch · $fileCount file(s) synced"
                     )
                 }
-                loadWorkspaceFilesForTools(
-                    project = project.copy(branch = targetBranch),
-                    triggerRemoteRefresh = true
-                )
+                if (_uiState.value.activeProject?.id == project.id) {
+                    loadWorkspaceFilesForTools(
+                        project = project.copy(branch = targetBranch),
+                        triggerRemoteRefresh = true
+                    )
+                }
             }.onFailure { err ->
                 val msg = (err as? GitHubApiException)?.userMessage
                     ?: err.message
                     ?: "Failed to check out branch $targetBranch."
                 _uiState.update { state ->
+                    if (state.activeProject?.id != project.id) return@update state
                     state.copy(
                         github = state.github.copy(
                             isSwitchingBranch = false,
@@ -1781,8 +2084,10 @@ class ToolsViewModel(
 
         val (owner, repo) = slugParts
         val sourceBranch = state.github.currentBranch.ifBlank { "main" }
-        viewModelScope.launch {
+        createBranchJob?.cancel()
+        createBranchJob = viewModelScope.launch {
             _uiState.update {
+                if (it.activeProject?.id != project.id) return@update it
                 it.copy(
                     github = it.github.copy(
                         isCreatingBranch = true,
@@ -1798,6 +2103,7 @@ class ToolsViewModel(
             ).onSuccess { created ->
                 projectsRepository.updateProjectBranch(project.id, created.name)
                 _uiState.update { current ->
+                    if (current.activeProject?.id != project.id) return@update current
                     val nextBranches = (current.github.availableBranches + created.name).distinct()
                     current.copy(
                         github = current.github.copy(
@@ -1818,6 +2124,7 @@ class ToolsViewModel(
                     ?: err.message
                     ?: "Could not create branch."
                 _uiState.update { current ->
+                    if (current.activeProject?.id != project.id) return@update current
                     current.copy(
                         github = current.github.copy(
                             isCreatingBranch = false,
@@ -1928,9 +2235,12 @@ class ToolsViewModel(
             return
         }
 
+        val expectedProjectId = state.activeProject?.id
         val (owner, repo) = slugParts
-        viewModelScope.launch {
+        createPrJob?.cancel()
+        createPrJob = viewModelScope.launch {
             _uiState.update {
+                if (it.activeProject?.id != expectedProjectId) return@update it
                 it.copy(
                     github = it.github.copy(
                         isCreatingPr = true,
@@ -1947,6 +2257,7 @@ class ToolsViewModel(
                 body = state.github.createPrBodyInput.trim()
             ).onSuccess { pr ->
                 _uiState.update { current ->
+                    if (current.activeProject?.id != expectedProjectId) return@update current
                     current.copy(
                         github = current.github.copy(
                             isCreatingPr = false,
@@ -1965,6 +2276,7 @@ class ToolsViewModel(
                     ?: err.message
                     ?: "Could not create pull request."
                 _uiState.update { current ->
+                    if (current.activeProject?.id != expectedProjectId) return@update current
                     current.copy(
                         github = current.github.copy(
                             isCreatingPr = false,
@@ -1993,11 +2305,14 @@ class ToolsViewModel(
             }
             return
         }
+        val expectedProjectId = _uiState.value.activeProject?.id
         val (owner, repo) = slugParts
         val branch = _uiState.value.github.currentBranch
 
-        viewModelScope.launch {
+        triggerBuildJob?.cancel()
+        triggerBuildJob = viewModelScope.launch {
             _uiState.update {
+                if (it.activeProject?.id != expectedProjectId) return@update it
                 it.copy(
                     github = it.github.copy(
                         isTriggeringBuild = true,
@@ -2009,6 +2324,7 @@ class ToolsViewModel(
             val workflows = gitHubApiClient.listWorkflows(owner, repo).getOrElse { err ->
                 val msg = (err as? GitHubApiException)?.userMessage ?: err.message ?: "Unable to read Actions workflows."
                 _uiState.update {
+                    if (it.activeProject?.id != expectedProjectId) return@update it
                     it.copy(github = it.github.copy(isTriggeringBuild = false, errorBanner = msg))
                 }
                 return@launch
@@ -2024,6 +2340,7 @@ class ToolsViewModel(
             } ?: activeWorkflows.firstOrNull()
             if (target == null) {
                 _uiState.update {
+                    if (it.activeProject?.id != expectedProjectId) return@update it
                     it.copy(
                         github = it.github.copy(
                             isTriggeringBuild = false,
@@ -2040,7 +2357,9 @@ class ToolsViewModel(
 
             gitHubApiClient.triggerWorkflowDispatch(owner, repo, target.id.toString(), branch)
                 .onSuccess {
+                    if (_uiState.value.activeProject?.id != expectedProjectId) return@onSuccess
                     _uiState.update {
+                        if (it.activeProject?.id != expectedProjectId) return@update it
                         it.copy(
                             github = it.github.copy(isTriggeringBuild = false),
                             statusMessage = "Dispatched '${target.name}' on $branch · tracking live status…"
@@ -2059,6 +2378,7 @@ class ToolsViewModel(
                 .onFailure { err ->
                     val msg = (err as? GitHubApiException)?.userMessage ?: err.message ?: "Workflow dispatch failed."
                     _uiState.update {
+                        if (it.activeProject?.id != expectedProjectId) return@update it
                         it.copy(github = it.github.copy(isTriggeringBuild = false, errorBanner = msg))
                     }
                 }
@@ -2105,6 +2425,7 @@ class ToolsViewModel(
         previousMaxRunId: Long,
         explicitRunId: Long?
     ) {
+        val expectedProjectId = _uiState.value.activeProject?.id
         workflowPollingJob?.cancel()
         workflowPollingJob = viewModelScope.launch {
             val startedMs = System.currentTimeMillis()
@@ -2113,6 +2434,7 @@ class ToolsViewModel(
 
             if (explicitRunId == null) {
                 _uiState.update { state ->
+                    if (state.activeProject?.id != expectedProjectId) return@update state
                     state.copy(
                         github = state.github.copy(
                             liveWorkflowStatus = WorkflowLiveStatus(
@@ -2134,7 +2456,7 @@ class ToolsViewModel(
             val pollIntervalMs = 6_000L
 
             for (attempt in 0 until maxPollAttempts) {
-                if (parseActiveOwnerRepo() != (owner to repo)) break
+                if (_uiState.value.activeProject?.id != expectedProjectId || parseActiveOwnerRepo() != (owner to repo)) break
                 val elapsedSec = ((System.currentTimeMillis() - startedMs) / 1000L).toInt().coerceAtLeast(0)
 
                 val runDto: GitHubWorkflowRunDto? = if (latchedRunId != null && latchedRunId > 0L) {
@@ -2164,10 +2486,11 @@ class ToolsViewModel(
                     }
                 }
 
-                if (parseActiveOwnerRepo() != (owner to repo)) break
+                if (_uiState.value.activeProject?.id != expectedProjectId || parseActiveOwnerRepo() != (owner to repo)) break
 
                 if (runDto == null) {
                     _uiState.update { state ->
+                        if (state.activeProject?.id != expectedProjectId) return@update state
                         val currentLive = state.github.liveWorkflowStatus
                         if (currentLive == null) state else state.copy(
                             github = state.github.copy(
@@ -2187,6 +2510,7 @@ class ToolsViewModel(
                 )
 
                 _uiState.update { state ->
+                    if (state.activeProject?.id != expectedProjectId) return@update state
                     val updatedRuns = buildList {
                         add(runDto)
                         state.github.workflowRuns.forEach { existing ->
@@ -2222,6 +2546,7 @@ class ToolsViewModel(
                 if (isCompleted) {
                     if (isFailure) {
                         _uiState.update { state ->
+                            if (state.activeProject?.id != expectedProjectId) return@update state
                             val live = state.github.liveWorkflowStatus
                             state.copy(
                                 github = state.github.copy(
@@ -2236,9 +2561,10 @@ class ToolsViewModel(
                             runHint = runDto
                         ).getOrNull()
 
-                        if (parseActiveOwnerRepo() != (owner to repo)) break
+                        if (_uiState.value.activeProject?.id != expectedProjectId || parseActiveOwnerRepo() != (owner to repo)) break
 
                         _uiState.update { state ->
+                            if (state.activeProject?.id != expectedProjectId) return@update state
                             val updatedCache = if (report != null) {
                                 state.github.failureReportsByRunId + (runDto.id to report)
                             } else {
@@ -2283,7 +2609,9 @@ class ToolsViewModel(
         runDto: GitHubWorkflowRunDto
     ) {
         if (_uiState.value.github.failureReportsByRunId.containsKey(runDto.id)) return
-        viewModelScope.launch {
+        val expectedProjectId = _uiState.value.activeProject?.id
+        prefetchFailureJob?.cancel()
+        prefetchFailureJob = viewModelScope.launch {
             val report = gitHubApiClient.fetchFailedWorkflowLogs(
                 owner = owner,
                 repo = repo,
@@ -2291,9 +2619,10 @@ class ToolsViewModel(
                 runHint = runDto
             ).getOrNull() ?: return@launch
 
-            if (parseActiveOwnerRepo() != (owner to repo)) return@launch
+            if (_uiState.value.activeProject?.id != expectedProjectId || parseActiveOwnerRepo() != (owner to repo)) return@launch
 
             _uiState.update { state ->
+                if (state.activeProject?.id != expectedProjectId) return@update state
                 val currentLive = state.github.liveWorkflowStatus
                 val updatedLive = if (currentLive?.runId == runDto.id) {
                     runDto.toLiveStatus(
@@ -2333,6 +2662,7 @@ class ToolsViewModel(
             return
         }
 
+        val expectedProjectId = _uiState.value.activeProject?.id
         val slugParts = parseActiveOwnerRepo() ?: return
         val (owner, repo) = slugParts
         val runHint = _uiState.value.github.workflowRuns.firstOrNull { it.id == targetRunId }
@@ -2340,6 +2670,7 @@ class ToolsViewModel(
         workflowFailureFetchJob?.cancel()
         workflowFailureFetchJob = viewModelScope.launch {
             _uiState.update { state ->
+                if (state.activeProject?.id != expectedProjectId) return@update state
                 state.copy(
                     github = state.github.copy(
                         isLoadingFailureLogsRunId = targetRunId,
@@ -2357,6 +2688,7 @@ class ToolsViewModel(
                 runHint = runHint
             ).onSuccess { report ->
                 _uiState.update { state ->
+                    if (state.activeProject?.id != expectedProjectId) return@update state
                     val updatedLive = state.github.liveWorkflowStatus?.let { live ->
                         if (live.runId == targetRunId) {
                             live.copy(
@@ -2384,6 +2716,7 @@ class ToolsViewModel(
                     ?: err.message
                     ?: "Could not fetch failed workflow logs."
                 _uiState.update { state ->
+                    if (state.activeProject?.id != expectedProjectId) return@update state
                     state.copy(
                         github = state.github.copy(
                             isLoadingFailureLogsRunId = null,
@@ -2429,6 +2762,7 @@ class ToolsViewModel(
             return
         }
 
+        val expectedProjectId = _uiState.value.activeProject?.id
         val slugParts = parseActiveOwnerRepo()
         if (slugParts == null) {
             _uiState.update {
@@ -2442,6 +2776,7 @@ class ToolsViewModel(
         workflowFailureFetchJob?.cancel()
         workflowFailureFetchJob = viewModelScope.launch {
             _uiState.update { state ->
+                if (state.activeProject?.id != expectedProjectId) return@update state
                 state.copy(
                     github = state.github.copy(
                         isLoadingFailureLogsRunId = targetRunId,
@@ -2460,7 +2795,9 @@ class ToolsViewModel(
                 runId = targetRunId,
                 runHint = runHint
             ).onSuccess { report ->
+                if (_uiState.value.activeProject?.id != expectedProjectId) return@onSuccess
                 _uiState.update { state ->
+                    if (state.activeProject?.id != expectedProjectId) return@update state
                     val updatedLive = state.github.liveWorkflowStatus?.let { live ->
                         if (live.runId == targetRunId) {
                             live.copy(
@@ -2482,12 +2819,15 @@ class ToolsViewModel(
                         )
                     )
                 }
-                onReportReady(report)
+                if (_uiState.value.activeProject?.id == expectedProjectId) {
+                    onReportReady(report)
+                }
             }.onFailure { err ->
                 val msg = (err as? GitHubApiException)?.userMessage
                     ?: err.message
                     ?: "Could not fetch workflow logs for Core."
                 _uiState.update { state ->
+                    if (state.activeProject?.id != expectedProjectId) return@update state
                     state.copy(
                         github = state.github.copy(
                             isLoadingFailureLogsRunId = null,
@@ -2556,9 +2896,12 @@ class ToolsViewModel(
             return
         }
 
+        val expectedProjectId = _uiState.value.activeProject?.id
         val (owner, repo) = slugParts
-        viewModelScope.launch {
+        downloadApkJob?.cancel()
+        downloadApkJob = viewModelScope.launch {
             _uiState.update {
+                if (it.activeProject?.id != expectedProjectId) return@update it
                 it.copy(
                     github = it.github.copy(
                         isDownloadingApk = true,
@@ -2568,7 +2911,7 @@ class ToolsViewModel(
                     )
                 )
             }
-            val outcome = runCatching {
+            val outcome = suspendRunCatching {
                 executionRuntimeManager.downloadArtifactForRun(owner, repo, runId, runNumber)
             }.getOrElse { err ->
                 AndroidBuildOutcome.BuildFailed(err.message ?: "Failed to download APK artifact.")
@@ -2576,6 +2919,7 @@ class ToolsViewModel(
             when (outcome) {
                 is AndroidBuildOutcome.ApkReady -> {
                     _uiState.update { state ->
+                        if (state.activeProject?.id != expectedProjectId) return@update state
                         state.copy(
                             github = state.github.copy(
                                 isDownloadingApk = false,
@@ -2586,11 +2930,28 @@ class ToolsViewModel(
                             statusMessage = "Downloaded ${outcome.apkFile.name} from Run #$runNumber (${outcome.metadata?.fileSizeLabel ?: "ready"})."
                         )
                     }
-                    onApkReady(outcome.apkFile)
+                    if (_uiState.value.activeProject?.id == expectedProjectId) {
+                        onApkReady(outcome.apkFile)
+                    }
+                }
+
+                is AndroidBuildOutcome.StillRunning -> {
+                    _uiState.update { state ->
+                        if (state.activeProject?.id != expectedProjectId) return@update state
+                        state.copy(
+                            github = state.github.copy(
+                                isDownloadingApk = false,
+                                downloadingApkRunId = null,
+                                errorBanner = null
+                            ),
+                            statusMessage = outcome.message
+                        )
+                    }
                 }
 
                 is AndroidBuildOutcome.BuildFailed -> {
                     _uiState.update { state ->
+                        if (state.activeProject?.id != expectedProjectId) return@update state
                         state.copy(
                             github = state.github.copy(
                                 isDownloadingApk = false,
@@ -2603,6 +2964,7 @@ class ToolsViewModel(
 
                 is AndroidBuildOutcome.NeedsSetup -> {
                     _uiState.update { state ->
+                        if (state.activeProject?.id != expectedProjectId) return@update state
                         state.copy(
                             github = state.github.copy(
                                 isDownloadingApk = false,
@@ -2650,8 +3012,10 @@ class ToolsViewModel(
         val (owner, repo) = slugParts
         val branch = state.github.currentBranch
 
-        viewModelScope.launch {
+        commitPushJob?.cancel()
+        commitPushJob = viewModelScope.launch {
             _uiState.update {
+                if (it.activeProject?.id != project.id) return@update it
                 it.copy(
                     github = it.github.copy(
                         isPushing = true,
@@ -2692,6 +3056,7 @@ class ToolsViewModel(
 
             if (payloadMap.isEmpty() && deletedPaths.isEmpty()) {
                 _uiState.update {
+                    if (it.activeProject?.id != project.id) return@update it
                     it.copy(
                         github = it.github.copy(
                             isPushing = false,
@@ -2702,7 +3067,7 @@ class ToolsViewModel(
                 return@launch
             }
 
-            val savedSettings = runCatching { settingsRepository.settingsFlow.first() }.getOrNull()
+            val savedSettings = suspendRunCatching { settingsRepository.settingsFlow.first() }.getOrNull()
             val currentAuth = authRepository.authState.value
             val signedIn = currentAuth.mode as? AuthMode.SignedIn
             val resolvedAuthorName = savedSettings?.gitAuthorName?.takeIf { it.isNotBlank() }
@@ -2741,6 +3106,7 @@ class ToolsViewModel(
                 }
                 val shortSha = result.commitSha.take(7)
                 _uiState.update { current ->
+                    if (current.activeProject?.id != project.id) return@update current
                     current.copy(
                         github = current.github.copy(
                             isPushing = false,
@@ -2752,7 +3118,9 @@ class ToolsViewModel(
                         statusMessage = "Pushed ${result.filesCommitted} change(s) · commit $shortSha"
                     )
                 }
-                loadWorkspaceFilesForTools(project, triggerRemoteRefresh = false)
+                if (_uiState.value.activeProject?.id == project.id) {
+                    loadWorkspaceFilesForTools(project, triggerRemoteRefresh = false)
+                }
             }.onFailure { err ->
                 val apiErr = err as? GitHubApiException
                 val isEmptyRepo = apiErr is GitHubApiException.EmptyRepository
@@ -2762,6 +3130,7 @@ class ToolsViewModel(
                     authRepository.reportGitHubAuthExpired()
                 }
                 _uiState.update { current ->
+                    if (current.activeProject?.id != project.id) return@update current
                     current.copy(
                         github = current.github.copy(
                             isPushing = false,
@@ -2871,8 +3240,10 @@ class ToolsViewModel(
             return
         }
 
-        viewModelScope.launch {
+        createRepoJob?.cancel()
+        createRepoJob = viewModelScope.launch {
             _uiState.update {
+                if (it.activeProject?.id != project.id) return@update it
                 it.copy(
                     github = it.github.copy(
                         isCreatingRepo = true,
@@ -2890,6 +3261,7 @@ class ToolsViewModel(
                     ?: err.message
                     ?: "Could not create GitHub repository."
                 _uiState.update {
+                    if (it.activeProject?.id != project.id) return@update it
                     it.copy(
                         github = it.github.copy(
                             isCreatingRepo = false,
@@ -2901,7 +3273,7 @@ class ToolsViewModel(
             }
 
             val branch = createdRepo.defaultBranch.ifBlank { "main" }
-            val linkResult = runCatching {
+            val linkResult = suspendRunCatching {
                 projectsRepository.linkProjectToGitHub(
                     projectId = project.id,
                     remoteSlug = createdRepo.fullName,
@@ -2910,6 +3282,7 @@ class ToolsViewModel(
             }
             if (linkResult.isFailure) {
                 _uiState.update {
+                    if (it.activeProject?.id != project.id) return@update it
                     it.copy(
                         github = it.github.copy(
                             isCreatingRepo = false,
@@ -2958,7 +3331,7 @@ class ToolsViewModel(
                 ".next"
             )
             val payloadMap = withContext(Dispatchers.IO) {
-                val allPaths = runCatching {
+                val allPaths = suspendRunCatching {
                     workspaceFileManager.listWorkspaceTree(project.workspacePath)
                         .filterNot { it.isDirectory }
                         .map { it.relativePath.replace('\\', '/').trimStart('/') }
@@ -3024,6 +3397,7 @@ class ToolsViewModel(
             }
 
             _uiState.update { current ->
+                if (current.activeProject?.id != project.id) return@update current
                 current.copy(
                     github = current.github.copy(
                         repoSlug = createdRepo.fullName,
@@ -3048,10 +3422,12 @@ class ToolsViewModel(
                     }
                 )
             }
-            loadWorkspaceFilesForTools(
-                project = project.copy(remoteSlug = createdRepo.fullName, branch = branch),
-                triggerRemoteRefresh = true
-            )
+            if (_uiState.value.activeProject?.id == project.id) {
+                loadWorkspaceFilesForTools(
+                    project = project.copy(remoteSlug = createdRepo.fullName, branch = branch),
+                    triggerRemoteRefresh = true
+                )
+            }
         }
     }
 
@@ -3071,8 +3447,10 @@ class ToolsViewModel(
         val (owner, repo) = slugParts
         val branch = _uiState.value.github.currentBranch.ifBlank { "main" }
 
-        viewModelScope.launch {
+        pullPreviewJob?.cancel()
+        pullPreviewJob = viewModelScope.launch {
             _uiState.update {
+                if (it.activeProject?.id != project.id) return@update it
                 it.copy(
                     github = it.github.copy(
                         isPullPreviewSheetVisible = true,
@@ -3127,11 +3505,11 @@ class ToolsViewModel(
                             remoteRelativePaths += relPath
 
                             if (remoteFile.length() > 1_024 * 1_024L) return@forEach
-                            val remoteBytes = runCatching { remoteFile.readBytes() }.getOrNull() ?: return@forEach
+                            val remoteBytes = suspendRunCatching { remoteFile.readBytes() }.getOrNull() ?: return@forEach
                             if (remoteBytes.take(4096).any { it == 0.toByte() }) return@forEach
                             val remoteText = remoteBytes.toString(Charsets.UTF_8)
 
-                            val localText = runCatching {
+                            val localText = suspendRunCatching {
                                 workspaceFileManager.readFileText(project.workspacePath, relPath)
                             }.getOrNull()
 
@@ -3168,11 +3546,11 @@ class ToolsViewModel(
                         val basePath = rawBasePath.replace('\\', '/').trimStart('/')
                         if (basePath.isBlank() || basePath.startsWith(".git/") || basePath == ".git") return@forEach
                         if (basePath !in remoteRelativePaths) {
-                            val localFile = runCatching {
+                            val localFile = suspendRunCatching {
                                 workspaceFileManager.resolveConfinedFile(project.workspacePath, basePath)
                             }.getOrNull()
                             if (localFile != null && localFile.exists() && localFile.isFile) {
-                                val localText = runCatching {
+                                val localText = suspendRunCatching {
                                     workspaceFileManager.readFileText(project.workspacePath, basePath)
                                 }.getOrNull()
                                 val removedLines = (localText ?: baseText).let { text ->
@@ -3197,12 +3575,13 @@ class ToolsViewModel(
                         )
                     )
                 } finally {
-                    runCatching { tempDir.deleteRecursively() }
+                    suspendRunCatching { tempDir.deleteRecursively() }
                 }
             }
 
             previewResult.onSuccess { (fetchedHeadSha, items) ->
                 _uiState.update {
+                    if (it.activeProject?.id != project.id) return@update it
                     it.copy(
                         github = it.github.copy(
                             isLoadingPullPreview = false,
@@ -3215,6 +3594,7 @@ class ToolsViewModel(
             }.onFailure { err ->
                 if (err is GitHubApiException.EmptyRepository) {
                     _uiState.update {
+                        if (it.activeProject?.id != project.id) return@update it
                         it.copy(
                             github = it.github.copy(
                                 isPullPreviewSheetVisible = false,
@@ -3235,6 +3615,7 @@ class ToolsViewModel(
                     ?: err.message
                     ?: "Could not compare remote branch."
                 _uiState.update {
+                    if (it.activeProject?.id != project.id) return@update it
                     it.copy(
                         github = it.github.copy(
                             isLoadingPullPreview = false,
@@ -3274,8 +3655,10 @@ class ToolsViewModel(
         }
         val fetchedHeadSha = state.github.pullPreviewHeadSha
 
-        viewModelScope.launch {
+        applyPullJob?.cancel()
+        applyPullJob = viewModelScope.launch {
             _uiState.update {
+                if (it.activeProject?.id != project.id) return@update it
                 it.copy(
                     github = it.github.copy(
                         isApplyingPull = true,
@@ -3284,7 +3667,7 @@ class ToolsViewModel(
                 )
             }
 
-            runCatching {
+            suspendRunCatching {
                 workspaceCheckpointManager.captureBeforeMutation(
                     projectId = project.id,
                     workspacePath = project.workspacePath,
@@ -3304,7 +3687,7 @@ class ToolsViewModel(
                                 projectPath = project.workspacePath,
                                 relativePath = item.relativePath
                             )
-                            val stillExists = runCatching {
+                            val stillExists = suspendRunCatching {
                                 workspaceFileManager.resolveConfinedFile(
                                     projectPath = project.workspacePath,
                                     relativePath = item.relativePath
@@ -3359,9 +3742,12 @@ class ToolsViewModel(
                 )
             }
 
-            loadWorkspaceFilesForTools(project, triggerRemoteRefresh = false)
+            if (_uiState.value.activeProject?.id == project.id) {
+                loadWorkspaceFilesForTools(project, triggerRemoteRefresh = false)
+            }
             if (failedItems.isEmpty()) {
                 _uiState.update { current ->
+                    if (current.activeProject?.id != project.id) return@update current
                     current.copy(
                         github = current.github.copy(
                             isApplyingPull = false,
@@ -3381,6 +3767,7 @@ class ToolsViewModel(
                 val moreSuffix = if (failedItems.size > 3) " (+${failedItems.size - 3} more)" else ""
                 val errorMsg = "Failed to apply ${failedItems.size} file(s): $failedSummary$moreSuffix. Failed files were not marked as synced."
                 _uiState.update { current ->
+                    if (current.activeProject?.id != project.id) return@update current
                     current.copy(
                         github = current.github.copy(
                             isApplyingPull = false,
@@ -3435,9 +3822,11 @@ class ToolsViewModel(
         val normalizedSlug = "$owner/$repo"
         lastCodespaceRequest = normalizedSlug to branch
 
+        val expectedProjectId = _uiState.value.activeProject?.id
         codespaceStartupJob?.cancel()
         codespaceStartupJob = viewModelScope.launch {
             _uiState.update { state ->
+                if (state.activeProject?.id != expectedProjectId) return@update state
                 val existingSessionForRepo = state.github.codespaceSession
                     ?.takeIf { it.repoSlug.equals(normalizedSlug, ignoreCase = true) }
                 state.copy(
@@ -3449,7 +3838,6 @@ class ToolsViewModel(
                         codespacePhaseLabel = ExecutionRuntimeManager.PHASE_CHECKING_CONTAINERS,
                         codespaceTimedOut = false,
                         codespaceError = null,
-                        isCloudShellSheetVisible = false,
                         externalCodespaceUrlToOpen = null,
                         errorBanner = null,
                         isConflictBanner = false
@@ -3464,6 +3852,7 @@ class ToolsViewModel(
                 branch = branch,
                 onPhaseUpdate = { update ->
                     _uiState.update { state ->
+                        if (state.activeProject?.id != expectedProjectId) return@update state
                         state.copy(
                             github = state.github.copy(
                                 codespacePhaseLabel = update.phaseLabel,
@@ -3479,6 +3868,7 @@ class ToolsViewModel(
                     val targetUrl = outcome.session.webUrl
                         .takeIf { GitHubApiClient.isTrustedCodespaceUrl(it) }
                     _uiState.update { state ->
+                        if (state.activeProject?.id != expectedProjectId) return@update state
                         state.copy(
                             github = state.github.copy(
                                 isStartingCodespace = false,
@@ -3486,7 +3876,6 @@ class ToolsViewModel(
                                 codespacePhaseLabel = ExecutionRuntimeManager.PHASE_CONTAINER_READY,
                                 codespaceTimedOut = false,
                                 codespaceError = if (targetUrl == null) "Blocked untrusted Codespace URL." else null,
-                                isCloudShellSheetVisible = false,
                                 externalCodespaceUrlToOpen = targetUrl
                             ),
                             statusMessage = if (targetUrl != null) {
@@ -3502,6 +3891,7 @@ class ToolsViewModel(
                         ?.webUrl
                         ?.takeIf { GitHubApiClient.isTrustedCodespaceUrl(it) }
                     _uiState.update { state ->
+                        if (state.activeProject?.id != expectedProjectId) return@update state
                         state.copy(
                             github = state.github.copy(
                                 isStartingCodespace = false,
@@ -3509,7 +3899,6 @@ class ToolsViewModel(
                                 codespacePhaseLabel = ExecutionRuntimeManager.PHASE_TIMED_OUT,
                                 codespaceTimedOut = true,
                                 codespaceError = outcome.message,
-                                isCloudShellSheetVisible = false,
                                 externalCodespaceUrlToOpen = fallbackUrl
                             ),
                             statusMessage = if (fallbackUrl != null) {
@@ -3522,6 +3911,7 @@ class ToolsViewModel(
                 }
                 is CodespaceStartOutcome.Failed -> {
                     _uiState.update { state ->
+                        if (state.activeProject?.id != expectedProjectId) return@update state
                         state.copy(
                             github = state.github.copy(
                                 isStartingCodespace = false,
@@ -3529,7 +3919,6 @@ class ToolsViewModel(
                                 codespacePhaseLabel = null,
                                 codespaceTimedOut = false,
                                 codespaceError = outcome.message,
-                                isCloudShellSheetVisible = false,
                                 errorBanner = outcome.message
                             ),
                             statusMessage = outcome.message
@@ -3561,7 +3950,6 @@ class ToolsViewModel(
         _uiState.update { state ->
             state.copy(
                 github = state.github.copy(
-                    isCloudShellSheetVisible = false,
                     isStartingCodespace = false
                 )
             )
@@ -3571,10 +3959,12 @@ class ToolsViewModel(
     fun stopCodespace(codespaceName: String) {
         val cleanName = codespaceName.trim()
         if (cleanName.isEmpty()) return
+        val expectedProjectId = _uiState.value.activeProject?.id
         codespaceStartupJob?.cancel()
         codespaceStartupJob = null
         viewModelScope.launch {
             _uiState.update { state ->
+                if (state.activeProject?.id != expectedProjectId) return@update state
                 state.copy(
                     github = state.github.copy(
                         isStartingCodespace = false,
@@ -3586,10 +3976,10 @@ class ToolsViewModel(
             executionRuntimeManager.stopCodespace(cleanName)
                 .onSuccess {
                     _uiState.update { state ->
+                        if (state.activeProject?.id != expectedProjectId) return@update state
                         state.copy(
                             github = state.github.copy(
                                 isStoppingCodespace = false,
-                                isCloudShellSheetVisible = false,
                                 codespaceSession = null,
                                 codespacePhaseLabel = null,
                                 codespaceTimedOut = false,
@@ -3602,6 +3992,7 @@ class ToolsViewModel(
                 .onFailure { err ->
                     val msg = (err as? GitHubApiException)?.userMessage ?: err.message ?: "Failed stopping Codespace."
                     _uiState.update { state ->
+                        if (state.activeProject?.id != expectedProjectId) return@update state
                         state.copy(
                             github = state.github.copy(
                                 isStoppingCodespace = false,
@@ -3750,8 +4141,12 @@ class ToolsViewModel(
         viewModelScope.launch { settingsRepository.setAutoSave(enabled) }
     }
 
-    fun setThemeMode(mode: EditorThemeMode) {
-        viewModelScope.launch { settingsRepository.setThemeMode(mode) }
+    fun setThemeFamily(family: ThemeFamily) {
+        viewModelScope.launch { settingsRepository.setThemeFamily(family) }
+    }
+
+    fun setThemeSurfaceMode(surfaceMode: ThemeSurfaceMode) {
+        viewModelScope.launch { settingsRepository.setThemeSurfaceMode(surfaceMode) }
     }
 
     fun setAccessoryPairedSymbols(enabled: Boolean) {
@@ -3789,7 +4184,7 @@ class ToolsViewModel(
         _uiState.update {
             it.copy(
                 customRunnerUrlInput = url,
-                isCustomRunnerHealthy = false,
+                isCustomRunnerDraftHealthy = false,
                 customRunnerHealthMessage = null,
                 isCustomRunnerHealthError = false
             )
@@ -3800,16 +4195,20 @@ class ToolsViewModel(
         _uiState.update {
             it.copy(
                 customRunnerTokenInput = token,
-                isCustomRunnerHealthy = false
+                isCustomRunnerDraftHealthy = false
             )
         }
     }
 
     fun resetCustomRunnerDraft() {
+        customRunnerHealthJob?.cancel()
+        customRunnerHealthJob = null
         _uiState.update {
             it.copy(
                 customRunnerUrlInput = it.settings.customRunnerUrl,
                 customRunnerTokenInput = "",
+                isTestingCustomRunner = false,
+                isCustomRunnerDraftHealthy = it.isCustomRunnerHealthy,
                 isCustomRunnerHealthError = false,
                 customRunnerHealthMessage = if (it.isCustomRunnerHealthy) it.customRunnerHealthMessage else null
             )
@@ -3817,8 +4216,10 @@ class ToolsViewModel(
     }
 
     fun saveCustomRunnerConfig() {
-        val rawUrl = _uiState.value.customRunnerUrlInput.trim()
-        val rawToken = _uiState.value.customRunnerTokenInput.trim()
+        val currentState = _uiState.value
+        val previousPersistedUrl = currentState.settings.customRunnerUrl.trim()
+        val rawUrl = currentState.customRunnerUrlInput.trim()
+        val rawToken = currentState.customRunnerTokenInput.trim()
 
         val normalizedUrl = if (rawUrl.isEmpty()) {
             ""
@@ -3828,7 +4229,7 @@ class ToolsViewModel(
                 onFailure = { err ->
                     _uiState.update {
                         it.copy(
-                            isCustomRunnerHealthy = false,
+                            isCustomRunnerDraftHealthy = false,
                             customRunnerHealthMessage = err.message ?: "Invalid Cloud Runner URL.",
                             isCustomRunnerHealthError = true
                         )
@@ -3843,18 +4244,25 @@ class ToolsViewModel(
             if (rawToken.isNotEmpty()) {
                 secretVault.saveCustomRunnerToken(rawToken)
             }
-            val hasToken = secretVault.hasCustomRunnerToken()
+            val hasToken = withContext(Dispatchers.IO) { secretVault.hasCustomRunnerToken() }
             val message = when {
                 normalizedUrl.isEmpty() -> "Cloud runner cleared. Termux fallback active."
                 rawToken.isNotEmpty() -> "Cloud runner URL and encrypted token saved."
                 else -> "Cloud runner URL saved."
             }
             _uiState.update {
+                val persistedHealthy = when {
+                    normalizedUrl.isEmpty() -> false
+                    it.isCustomRunnerDraftHealthy -> true
+                    normalizedUrl != previousPersistedUrl || rawToken.isNotEmpty() -> false
+                    else -> it.isCustomRunnerHealthy
+                }
                 it.copy(
                     customRunnerUrlInput = normalizedUrl,
                     customRunnerTokenInput = "",
                     hasCustomRunnerToken = hasToken,
-                    isCustomRunnerHealthy = if (normalizedUrl.isEmpty()) false else it.isCustomRunnerHealthy,
+                    isCustomRunnerHealthy = persistedHealthy,
+                    isCustomRunnerDraftHealthy = persistedHealthy,
                     customRunnerHealthMessage = message,
                     isCustomRunnerHealthError = false,
                     statusMessage = message
@@ -3875,6 +4283,7 @@ class ToolsViewModel(
                     hasCustomRunnerToken = false,
                     isTestingCustomRunner = false,
                     isCustomRunnerHealthy = false,
+                    isCustomRunnerDraftHealthy = false,
                     customRunnerHealthMessage = null,
                     isCustomRunnerHealthError = false,
                     statusMessage = "Custom runner cleared."
@@ -3891,6 +4300,7 @@ class ToolsViewModel(
                     customRunnerTokenInput = "",
                     hasCustomRunnerToken = false,
                     isCustomRunnerHealthy = false,
+                    isCustomRunnerDraftHealthy = false,
                     statusMessage = "Cloud runner token cleared."
                 )
             }
@@ -3898,12 +4308,14 @@ class ToolsViewModel(
     }
 
     fun testCustomRunnerHealth() {
-        val rawUrl = _uiState.value.customRunnerUrlInput.trim()
-            .ifEmpty { _uiState.value.settings.customRunnerUrl.trim() }
+        val currentState = _uiState.value
+        val persistedUrl = currentState.settings.customRunnerUrl.trim()
+        val rawUrl = currentState.customRunnerUrlInput.trim()
+            .ifEmpty { persistedUrl }
         if (rawUrl.isEmpty()) {
             _uiState.update {
                 it.copy(
-                    isCustomRunnerHealthy = false,
+                    isCustomRunnerDraftHealthy = false,
                     customRunnerHealthMessage = "Enter a Cloud Runner URL first.",
                     isCustomRunnerHealthError = true
                 )
@@ -3911,7 +4323,13 @@ class ToolsViewModel(
             return
         }
 
-        val tokenOverride = _uiState.value.customRunnerTokenInput.trim().takeIf { it.isNotEmpty() }
+        val tokenOverride = currentState.customRunnerTokenInput.trim().takeIf { it.isNotEmpty() }
+        val normalizedTestUrl = ExecutionRuntimeManager.normalizeCustomRunnerEndpoints(rawUrl)
+            .getOrNull()?.normalizedBaseString ?: rawUrl
+        val isTestingPersistedConfig = persistedUrl.isNotEmpty() &&
+            normalizedTestUrl == persistedUrl &&
+            tokenOverride == null
+
         customRunnerHealthJob?.cancel()
         customRunnerHealthJob = viewModelScope.launch {
             _uiState.update {
@@ -3930,7 +4348,8 @@ class ToolsViewModel(
                     _uiState.update {
                         it.copy(
                             isTestingCustomRunner = false,
-                            isCustomRunnerHealthy = true,
+                            isCustomRunnerDraftHealthy = true,
+                            isCustomRunnerHealthy = if (isTestingPersistedConfig) true else it.isCustomRunnerHealthy,
                             customRunnerHealthMessage = okMessage,
                             isCustomRunnerHealthError = false
                         )
@@ -3940,7 +4359,8 @@ class ToolsViewModel(
                     _uiState.update {
                         it.copy(
                             isTestingCustomRunner = false,
-                            isCustomRunnerHealthy = false,
+                            isCustomRunnerDraftHealthy = false,
+                            isCustomRunnerHealthy = if (isTestingPersistedConfig) false else it.isCustomRunnerHealthy,
                             customRunnerHealthMessage = err.message ?: "Cloud runner health check failed.",
                             isCustomRunnerHealthError = true
                         )
@@ -3996,6 +4416,63 @@ class ToolsViewModel(
                         it.copy(
                             isLoadingBackgroundJobs = false,
                             backgroundJobsError = err.message ?: "Unable to fetch background jobs."
+                        )
+                    }
+                }
+            )
+        }
+    }
+
+    fun focusBackgroundJob(jobId: String) {
+        val cleanId = jobId.trim()
+        if (cleanId.isEmpty()) {
+            refreshBackgroundJobs()
+            return
+        }
+        _uiState.update { it.copy(focusedBackgroundJobId = cleanId) }
+        val configuredUrl = _uiState.value.settings.customRunnerUrl.trim()
+        if (configuredUrl.isEmpty()) {
+            refreshBackgroundJobs()
+            return
+        }
+        backgroundJobsRefreshJob?.cancel()
+        backgroundJobsRefreshJob = viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    isLoadingBackgroundJobs = true,
+                    backgroundJobsError = null
+                )
+            }
+            val singleJob = backgroundJobClient.getJob(cleanId).getOrNull()
+            val listResult = backgroundJobClient.listJobs()
+            listResult.fold(
+                onSuccess = { jobs ->
+                    val merged = buildList {
+                        val target = jobs.firstOrNull { it.jobId == cleanId } ?: singleJob
+                        if (target != null) add(target)
+                        jobs.forEach { job ->
+                            if (job.jobId != cleanId) add(job)
+                        }
+                    }
+                    _uiState.update {
+                        it.copy(
+                            backgroundJobs = merged,
+                            isLoadingBackgroundJobs = false,
+                            backgroundJobsError = null
+                        )
+                    }
+                },
+                onFailure = { err ->
+                    _uiState.update { state ->
+                        val fallbackJobs = if (singleJob != null) {
+                            listOf(singleJob) + state.backgroundJobs.filterNot { it.jobId == singleJob.jobId }
+                        } else {
+                            state.backgroundJobs
+                        }
+                        state.copy(
+                            backgroundJobs = fallbackJobs,
+                            isLoadingBackgroundJobs = false,
+                            backgroundJobsError = if (singleJob != null) null else (err.message ?: "Unable to fetch background job $cleanId.")
                         )
                     }
                 }
@@ -4069,7 +4546,7 @@ class ToolsViewModel(
             val freedBytes = withContext(Dispatchers.IO) {
                 val before = computeDirectoryBytes(appContext.cacheDir)
                 appContext.cacheDir.listFiles()?.forEach { child ->
-                    runCatching { child.deleteRecursively() }
+                    suspendRunCatching { child.deleteRecursively() }
                 }
                 val after = computeDirectoryBytes(appContext.cacheDir)
                 (before - after).coerceAtLeast(0L)
@@ -4122,6 +4599,26 @@ class ToolsViewModel(
         if (kb < 1024.0) return String.format(Locale.US, "%.1f KB", kb)
         val mb = kb / 1024.0
         return String.format(Locale.US, "%.1f MB", mb)
+    }
+
+    companion object {
+        private const val WORKSPACE_FILE_SCAN_DEBOUNCE_MS = 160L
+
+        internal fun parseFileReferenceFromIssueBody(body: String?): Pair<String?, Int?> {
+            if (body.isNullOrBlank()) return null to null
+            val match = Regex("""(?im)^File:\s*`?([^\s:`]+)`?(?::(\d+))?`?""").find(body)
+                ?: return null to null
+            val path = match.groupValues.getOrNull(1)?.trim()?.trim('`')?.takeIf { it.isNotEmpty() }
+            val line = match.groupValues.getOrNull(2)?.toIntOrNull()?.takeIf { it > 0 }
+            return path to line
+        }
+
+        internal fun parseMilestoneFromIssueBody(body: String?): String? {
+            if (body.isNullOrBlank()) return null
+            val match = Regex("""(?im)^Milestone:\s*(.+)$""").find(body)
+                ?: return null
+            return match.groupValues.getOrNull(1)?.trim()?.takeIf { it.isNotEmpty() }
+        }
     }
 
     class Factory(

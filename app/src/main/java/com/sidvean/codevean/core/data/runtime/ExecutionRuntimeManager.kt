@@ -106,6 +106,12 @@ sealed interface AndroidBuildOutcome {
         val runId: Long? = null
     ) : AndroidBuildOutcome
 
+    data class StillRunning(
+        val message: String,
+        val runId: Long,
+        val runNumber: Int
+    ) : AndroidBuildOutcome
+
     data class NeedsSetup(
         val message: String
     ) : AndroidBuildOutcome
@@ -305,9 +311,8 @@ class ExecutionRuntimeManager(
             try {
                 val port = localWebPreviewServer.ensureStarted(workspaceDir)
                 LocalWebPreviewServer.buildUrl(port, targetFile.relativePath)
-            } catch (c: CancellationException) {
-                throw c
-            } catch (_: Throwable) {
+            } catch (t: Throwable) {
+                if (t is CancellationException) throw t
                 null
             }
         }
@@ -340,12 +345,12 @@ class ExecutionRuntimeManager(
         val parts = slug.split('/').filter { it.isNotBlank() }
         if (parts.size != 2) {
             return AndroidBuildOutcome.NeedsSetup(
-                "Link this workspace to a GitHub repository (clone from GitHub or configure in Tools -> GitHub & builds) to run GitHub Actions APK builds."
+                "Link this workspace to a GitHub repository in the GitHub tab to run GitHub Actions APK builds."
             )
         }
         if (!secretVault.hasGitHubToken()) {
             return AndroidBuildOutcome.NeedsSetup(
-                "Add a GitHub Fine-Grained PAT (Actions + Contents) in Tools -> GitHub & builds to trigger and download debug APKs."
+                "Add a GitHub Fine-Grained PAT (Actions + Contents) in the GitHub tab to trigger and download APKs."
             )
         }
 
@@ -404,16 +409,18 @@ class ExecutionRuntimeManager(
         var latestRunNumber = 0
         val seenSteps = mutableSetOf<String>()
 
-        // Poll with backoff up to ~2 minutes for the newly dispatched workflow run to appear and complete
+        // Poll with backoff up to ~6 minutes for the newly dispatched workflow run to appear and complete
         for (attempt in 0 until MAX_ACTIONS_POLL_ATTEMPTS) {
-            val runs = gitHubApiClient.listWorkflowRuns(owner, repo, perPage = 10).getOrElse { err ->
-                val msg = (err as? GitHubApiException)?.userMessage ?: err.message ?: "Failed polling workflow runs."
-                return AndroidBuildOutcome.BuildFailed(msg, latchedRunId)
-            }
-
             val run = if (latchedRunId != null) {
-                runs.firstOrNull { it.id == latchedRunId }
+                gitHubApiClient.getWorkflowRun(owner, repo, latchedRunId).getOrElse { err ->
+                    val msg = (err as? GitHubApiException)?.userMessage ?: err.message ?: "Failed polling workflow run."
+                    return AndroidBuildOutcome.BuildFailed(msg, latchedRunId)
+                }
             } else {
+                val runs = gitHubApiClient.listWorkflowRuns(owner, repo, perPage = 10).getOrElse { err ->
+                    val msg = (err as? GitHubApiException)?.userMessage ?: err.message ?: "Failed polling workflow runs."
+                    return AndroidBuildOutcome.BuildFailed(msg, latchedRunId)
+                }
                 runs.firstOrNull { candidate ->
                     val branchMatches = candidate.headBranch == branch
                     val workflowMatches = candidate.workflowId == 0L || candidate.workflowId == activeWorkflow.id
@@ -478,19 +485,21 @@ class ExecutionRuntimeManager(
             }
 
             onLog("> Run #${run.runNumber}: ${run.status} (poll ${attempt + 1}/$MAX_ACTIONS_POLL_ATTEMPTS)...", false, false)
-            onProgress((0.50f + (attempt * 0.02f)).coerceAtMost(0.82f))
+            onProgress((0.50f + (attempt * 0.004f)).coerceAtMost(0.84f))
             delay(4_000L)
         }
 
-        if (latchedRunId == null) {
+        val activeRunId = latchedRunId
+        if (activeRunId == null) {
             return AndroidBuildOutcome.BuildFailed(
                 message = "Dispatched workflow '${activeWorkflow.name}' on '$branch', but no matching workflow_dispatch run appeared within the polling window."
             )
         }
 
-        return AndroidBuildOutcome.BuildFailed(
+        return AndroidBuildOutcome.StillRunning(
             message = "Build is still running on GitHub Actions (Run #$latestRunNumber). Check Tools -> GitHub & builds to download the APK once finished.",
-            runId = latchedRunId
+            runId = activeRunId,
+            runNumber = latestRunNumber
         )
     }
 
@@ -678,11 +687,11 @@ class ExecutionRuntimeManager(
             ContextCompat.RECEIVER_NOT_EXPORTED
         )
 
+        var pendingIntent: PendingIntent? = null
         try {
             val resultIntent = Intent(callbackAction).setPackage(appContext.packageName)
-            val pendingFlags = PendingIntent.FLAG_UPDATE_CURRENT or
-                (if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) PendingIntent.FLAG_MUTABLE else 0)
-            val pendingIntent = PendingIntent.getBroadcast(
+            val pendingFlags = computeTermuxPendingIntentFlags()
+            pendingIntent = PendingIntent.getBroadcast(
                 appContext,
                 requestNonce.hashCode(),
                 resultIntent,
@@ -709,17 +718,25 @@ class ExecutionRuntimeManager(
             } catch (sec: SecurityException) {
                 return@withContext TermuxExecutionResult.PermissionMissing(TERMUX_SETUP_TIP)
             } catch (ex: Exception) {
+                if (ex is CancellationException) throw ex
                 return@withContext TermuxExecutionResult.Failure(
                     "${ex.message ?: "Failed starting Termux command service."}\n$TERMUX_SETUP_TIP"
                 )
             }
 
-            withTimeoutOrNull(TERMUX_TIMEOUT_MS) {
+            val result = withTimeoutOrNull(TERMUX_TIMEOUT_MS) {
                 deferred.await()
-            } ?: TermuxExecutionResult.Failure(
-                "Termux did not return output within 25s.\n$TERMUX_SETUP_TIP"
-            )
+            }
+            if (result == null) {
+                runCatching { pendingIntent?.cancel() }
+                TermuxExecutionResult.Failure(
+                    "Termux did not return output within 25s.\n$TERMUX_SETUP_TIP"
+                )
+            } else {
+                result
+            }
         } finally {
+            runCatching { pendingIntent?.cancel() }
             runCatching { appContext.unregisterReceiver(receiver) }
         }
     }
@@ -750,7 +767,7 @@ class ExecutionRuntimeManager(
         const val PHASE_CONTAINER_READY = "Container ready"
         const val PHASE_TIMED_OUT = "Timed out"
 
-        private const val MAX_ACTIONS_POLL_ATTEMPTS = 28
+        private const val MAX_ACTIONS_POLL_ATTEMPTS = 90
         private const val TERMUX_TIMEOUT_MS = 25_000L
         private const val MAX_TERMUX_OUTPUT_CHARS = 12_000
         private val ACTIVE_OR_STARTING_CODESPACE_STATES = setOf(
@@ -767,9 +784,16 @@ class ExecutionRuntimeManager(
             "deleted"
         )
 
-        internal fun computeTermuxPendingIntentFlags(sdkInt: Int = Build.VERSION.SDK_INT): Int =
-            PendingIntent.FLAG_UPDATE_CURRENT or
-                (if (sdkInt >= Build.VERSION_CODES.S) PendingIntent.FLAG_MUTABLE else 0)
+        internal fun computeTermuxPendingIntentFlags(sdkInt: Int = Build.VERSION.SDK_INT): Int {
+            var flags = PendingIntent.FLAG_UPDATE_CURRENT
+            if (sdkInt >= Build.VERSION_CODES.S) {
+                flags = flags or PendingIntent.FLAG_MUTABLE
+            }
+            if (sdkInt >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                flags = flags or PendingIntent.FLAG_ALLOW_UNSAFE_IMPLICIT_INTENT
+            }
+            return flags
+        }
 
         internal fun normalizePreviewRelativePath(raw: String?): String? {
             if (raw == null) return null
@@ -979,9 +1003,8 @@ class ExecutionRuntimeManager(
 
                 onPhaseUpdate(CodespaceStartupUpdate(PHASE_CONTAINER_READY, readySession))
                 return CodespaceStartOutcome.Ready(readySession)
-            } catch (ce: CancellationException) {
-                throw ce
             } catch (err: Throwable) {
+                if (err is CancellationException) throw err
                 val msg = (err as? GitHubApiException)?.userMessage
                     ?: err.message
                     ?: "Could not start GitHub Codespace."
@@ -1185,7 +1208,6 @@ class ExecutionRuntimeManager(
                         }
                     )
                     val resolvedEntry = normalizedEntry?.takeIf { it in cappedFiles }
-                        ?: normalizedEntry
                         ?: cappedFiles.keys.first()
                     put("entry", resolvedEntry)
                 }
@@ -1393,13 +1415,13 @@ class ExecutionRuntimeManager(
                                 append(detail)
                             }
                         }
-                        return@use CustomRunnerResult.Failure(msg)
+                        return@use CustomRunnerResult.Failure(redactRunnerSecret(msg, token))
                     }
                     parseCustomRunnerExecutionBody(bodyText)
                 }
             }.getOrElse { err ->
                 if (err is CancellationException) throw err
-                CustomRunnerResult.Failure(sanitizeRunnerNetworkError(err))
+                CustomRunnerResult.Failure(redactRunnerSecret(sanitizeRunnerNetworkError(err), token))
             }
         }
 
@@ -1439,7 +1461,7 @@ class ExecutionRuntimeManager(
                                 append(detail)
                             }
                         }
-                        error(msg)
+                        error(redactRunnerSecret(msg, token))
                     }
                     val statusHint = extractRunnerHealthStatus(bodyText)
                     if (!statusHint.isNullOrBlank()) {
@@ -1452,7 +1474,11 @@ class ExecutionRuntimeManager(
                 onSuccess = { Result.success(it) },
                 onFailure = { err ->
                     if (err is CancellationException) throw err
-                    Result.failure(IllegalStateException(sanitizeRunnerNetworkError(err)))
+                    Result.failure(
+                        IllegalStateException(
+                            redactRunnerSecret(sanitizeRunnerNetworkError(err), token)
+                        )
+                    )
                 }
             )
         }
@@ -1524,6 +1550,21 @@ class ExecutionRuntimeManager(
                     ?: obj["state"]?.jsonPrimitive?.contentOrNull
                     ?: obj["message"]?.jsonPrimitive?.contentOrNull
             }.getOrNull()?.trim()?.take(48)?.takeIf { it.isNotEmpty() }
+        }
+
+        private val RUNNER_BEARER_REGEX = Regex(
+            """(?i)(Authorization\s*:\s*Bearer\s+|Bearer\s+)([^\s"'`,;]+)"""
+        )
+
+        internal fun redactRunnerSecret(text: String, secret: String): String {
+            var sanitized = text
+            val trimmed = secret.trim()
+            if (trimmed.isNotEmpty()) {
+                sanitized = sanitized.replace(trimmed, "[REDACTED]")
+            }
+            return RUNNER_BEARER_REGEX.replace(sanitized) { match ->
+                "${match.groupValues[1]}[REDACTED]"
+            }
         }
 
         private fun sanitizeRunnerNetworkError(err: Throwable): String {

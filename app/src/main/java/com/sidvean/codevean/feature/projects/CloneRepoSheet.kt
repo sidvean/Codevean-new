@@ -14,19 +14,18 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.outlined.Folder
@@ -42,7 +41,9 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.ModalBottomSheetProperties
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.SheetValue
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
@@ -50,6 +51,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -108,8 +110,14 @@ fun CloneRepoSheet(
     onQuickCloneGlobalSearchRepo: (GitHubRepoDto) -> Unit = {}
 ) {
     val colors = LocalCodeveanColors.current
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    val sheetScrollState = rememberScrollState()
+    val currentIsCloning by rememberUpdatedState(state.isCloning)
+    val sheetState = rememberModalBottomSheetState(
+        skipPartiallyExpanded = true,
+        confirmValueChange = { nextValue ->
+            !currentIsCloning || nextValue != SheetValue.Hidden
+        }
+    )
+    val sheetListState = rememberLazyListState()
     val coroutineScope = rememberCoroutineScope()
     var branchMenuExpanded by remember { mutableStateOf(false) }
     var sortMenuExpanded by remember { mutableStateOf(false) }
@@ -119,140 +127,162 @@ fun CloneRepoSheet(
     }
 
     ModalBottomSheet(
-        onDismissRequest = onDismiss,
+        onDismissRequest = { if (!state.isCloning) onDismiss() },
         sheetState = sheetState,
+        properties = ModalBottomSheetProperties(shouldDismissOnBackPress = !state.isCloning),
         containerColor = colors.surface,
         contentColor = colors.textPrimary,
-        scrimColor = Color.Black.copy(alpha = 0.72f),
+        scrimColor = Color.Black.copy(alpha = if (colors.isLightSurface) 0.36f else 0.72f),
         shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp),
         dragHandle = { CodeveanSheetDragHandle() },
         modifier = Modifier.testTag("clone_repo_sheet")
     ) {
-        Column(
+        LazyColumn(
+            state = sheetListState,
+            contentPadding = PaddingValues(start = 20.dp, end = 20.dp, bottom = 20.dp),
             modifier = Modifier
                 .fillMaxWidth()
-                .verticalScroll(sheetScrollState)
                 .imePadding()
                 .navigationBarsPadding()
-                .padding(horizontal = 20.dp)
-                .padding(bottom = 20.dp)
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Text(
-                    text = stringResource(R.string.clone_sheet_title),
-                    style = MaterialTheme.typography.headlineMedium,
-                    color = colors.textPrimary,
-                    modifier = Modifier.weight(1f)
-                )
-                IconButton(
-                    onClick = onDismiss,
-                    modifier = Modifier.testTag("clone_sheet_close_button")
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Close,
-                        contentDescription = stringResource(R.string.sheet_close_cd),
-                        tint = colors.textPrimary,
-                        modifier = Modifier.size(22.dp)
+            item(key = "clone_sheet_header") {
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = stringResource(R.string.clone_sheet_title),
+                            style = MaterialTheme.typography.headlineMedium,
+                            color = colors.textPrimary,
+                            modifier = Modifier.weight(1f)
+                        )
+                        IconButton(
+                            onClick = { if (!state.isCloning) onDismiss() },
+                            enabled = !state.isCloning,
+                            modifier = Modifier.testTag("clone_sheet_close_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Close,
+                                contentDescription = stringResource(R.string.sheet_close_cd),
+                                tint = if (state.isCloning) colors.textDim else colors.textPrimary,
+                                modifier = Modifier.size(22.dp)
+                            )
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(12.dp))
+
+                    SheetTwoTabSwitcher(
+                        firstLabel = stringResource(R.string.sheet_tab_new_local),
+                        secondLabel = stringResource(R.string.sheet_tab_clone_github),
+                        selectedIndex = 1,
+                        onSelect = { index ->
+                            if (index == 0 && !state.isCloning) onSwitchToCreateLocal()
+                        }
                     )
+
+                    Spacer(modifier = Modifier.height(16.dp))
+
+                    // Honest GitHub connection status row
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = CodeveanIcons.GitBranch,
+                            contentDescription = null,
+                            tint = if (accountState.isGitHubConnected) colors.success else colors.textMuted,
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Spacer(modifier = Modifier.width(12.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = accountState.gitHubHandle,
+                                style = MaterialTheme.typography.titleMedium,
+                                color = colors.textPrimary
+                            )
+                            Spacer(modifier = Modifier.height(2.dp))
+                            Text(
+                                text = if (accountState.isGitHubConnected) {
+                                    "${accountState.authorizedRepos.size} repositories available"
+                                } else {
+                                    stringResource(R.string.clone_public_or_pat_hint)
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.textMuted
+                            )
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(14.dp))
+
+                    // Compact 2-pill switcher: My repos | All GitHub
+                    CloneSearchModeSwitcher(
+                        selectedMode = state.searchMode,
+                        onModeSelected = onSearchModeChanged
+                    )
+
+                    Spacer(modifier = Modifier.height(12.dp))
                 }
             }
-
-            Spacer(modifier = Modifier.height(12.dp))
-
-            SheetTwoTabSwitcher(
-                firstLabel = stringResource(R.string.sheet_tab_new_local),
-                secondLabel = stringResource(R.string.sheet_tab_clone_github),
-                selectedIndex = 1,
-                onSelect = { index ->
-                    if (index == 0) onSwitchToCreateLocal()
-                }
-            )
-
-            Spacer(modifier = Modifier.height(16.dp))
-
-            // Honest GitHub connection status row
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Icon(
-                    imageVector = CodeveanIcons.GitBranch,
-                    contentDescription = null,
-                    tint = if (accountState.isGitHubConnected) colors.success else colors.textMuted,
-                    modifier = Modifier.size(20.dp)
-                )
-                Spacer(modifier = Modifier.width(12.dp))
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = accountState.gitHubHandle,
-                        style = MaterialTheme.typography.titleMedium,
-                        color = colors.textPrimary
-                    )
-                    Spacer(modifier = Modifier.height(2.dp))
-                    Text(
-                        text = if (accountState.isGitHubConnected) {
-                            "${accountState.authorizedRepos.size} repositories available"
-                        } else {
-                            stringResource(R.string.clone_public_or_pat_hint)
-                        },
-                        style = MaterialTheme.typography.bodySmall,
-                        color = colors.textMuted
-                    )
-                }
-            }
-
-            Spacer(modifier = Modifier.height(14.dp))
-
-            // Compact 2-pill switcher: My repos | All GitHub
-            CloneSearchModeSwitcher(
-                selectedMode = state.searchMode,
-                onModeSelected = onSearchModeChanged
-            )
-
-            Spacer(modifier = Modifier.height(12.dp))
 
             when (state.searchMode) {
                 GitHubSearchMode.MY_REPOS -> {
                     if (accountState.authorizedRepos.isNotEmpty()) {
-                        CodeveanFieldCard(
-                            label = "Filter repositories",
-                            value = repoFilterQuery,
-                            onValueChange = { repoFilterQuery = it },
-                            placeholder = "Search ${accountState.authorizedRepos.size} repositories…",
-                            monospaceValue = true,
-                            trailingIcon = Icons.Rounded.Search,
-                            trailingContentDescription = null,
-                            testTag = "clone_repo_search_input"
-                        )
-                        Spacer(modifier = Modifier.height(10.dp))
+                        item(key = "clone_my_repos_filter") {
+                            Column(modifier = Modifier.fillMaxWidth()) {
+                                CodeveanFieldCard(
+                                    label = "Filter repositories",
+                                    value = repoFilterQuery,
+                                    onValueChange = { repoFilterQuery = it },
+                                    placeholder = "Search ${accountState.authorizedRepos.size} repositories…",
+                                    monospaceValue = true,
+                                    trailingIcon = Icons.Rounded.Search,
+                                    trailingContentDescription = null,
+                                    testTag = "clone_repo_search_input"
+                                )
+                                Spacer(modifier = Modifier.height(10.dp))
+                            }
+                        }
+
                         if (filteredRepos.isEmpty()) {
-                            Text(
-                                text = "No repositories matching \"$repoFilterQuery\".",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = colors.textMuted,
-                                modifier = Modifier.padding(vertical = 4.dp)
-                            )
+                            item(key = "clone_my_repos_no_match") {
+                                Text(
+                                    text = "No repositories matching \"$repoFilterQuery\".",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = colors.textMuted,
+                                    modifier = Modifier.padding(vertical = 4.dp)
+                                )
+                            }
                         } else {
-                            LazyColumn(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .heightIn(max = 180.dp)
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .background(colors.canvas)
-                                    .border(1.dp, colors.hairline, RoundedCornerShape(10.dp))
-                                    .testTag("clone_authorized_repos_list")
-                            ) {
-                                items(filteredRepos, key = { it.slug }) { repo ->
-                                    val selected = state.repositoryInput.equals(repo.slug, ignoreCase = true)
+                            itemsIndexed(
+                                items = filteredRepos,
+                                key = { _, repo -> "my_repo_${repo.slug}" }
+                            ) { index, repo ->
+                                val isFirst = index == 0
+                                val isLast = index == filteredRepos.lastIndex
+                                val itemShape = RoundedCornerShape(
+                                    topStart = if (isFirst) 10.dp else 0.dp,
+                                    topEnd = if (isFirst) 10.dp else 0.dp,
+                                    bottomStart = if (isLast) 10.dp else 0.dp,
+                                    bottomEnd = if (isLast) 10.dp else 0.dp
+                                )
+                                val selected = state.repositoryInput.equals(repo.slug, ignoreCase = true)
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(itemShape)
+                                        .background(if (selected) colors.surfaceElevated else colors.canvas)
+                                        .border(0.5.dp, colors.hairline, itemShape)
+                                ) {
                                     Row(
                                         modifier = Modifier
                                             .fillMaxWidth()
-                                            .background(if (selected) colors.surfaceElevated else Color.Transparent)
-                                            .clickable { onRepositoryInputChanged(repo.slug) }
+                                            .clickable(enabled = !state.isCloning) {
+                                                onRepositoryInputChanged(repo.slug)
+                                            }
                                             .padding(horizontal = 12.dp, vertical = 10.dp)
                                             .testTag("clone_quick_repo_${repo.defaultDirectoryName}"),
                                         verticalAlignment = Alignment.CenterVertically,
@@ -275,167 +305,319 @@ fun CloneRepoSheet(
                                             color = colors.textDim
                                         )
                                     }
+                                    if (!isLast) {
+                                        HorizontalDivider(color = colors.hairline, thickness = 0.5.dp)
+                                    }
                                 }
                             }
                         }
                     } else {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(colors.canvas)
-                                .border(1.dp, colors.hairline, RoundedCornerShape(10.dp))
-                                .padding(horizontal = 12.dp, vertical = 12.dp)
-                                .testTag("clone_my_repos_empty_hint")
-                        ) {
-                            Text(
-                                text = stringResource(R.string.clone_my_repos_empty_hint),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = colors.textMuted
-                            )
+                        item(key = "clone_my_repos_empty") {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(colors.canvas)
+                                    .border(1.dp, colors.hairline, RoundedCornerShape(10.dp))
+                                    .padding(horizontal = 12.dp, vertical = 12.dp)
+                                    .testTag("clone_my_repos_empty_hint")
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.clone_my_repos_empty_hint),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = colors.textMuted
+                                )
+                            }
                         }
                     }
                 }
 
                 GitHubSearchMode.ALL_GITHUB -> {
-                    GlobalGitHubSearchSection(
-                        state = state,
-                        sortMenuExpanded = sortMenuExpanded,
-                        onSortMenuExpandedChange = { sortMenuExpanded = it },
-                        onGlobalSearchQueryChanged = onGlobalSearchQueryChanged,
-                        onGlobalLanguageFilterChanged = onGlobalLanguageFilterChanged,
-                        onGlobalSortChanged = onGlobalSortChanged,
-                        onRetryGlobalSearch = onRetryGlobalSearch,
-                        onSelectRepo = { repo ->
-                            onSelectGlobalSearchRepo(repo)
-                            coroutineScope.launch {
-                                sheetScrollState.animateScrollTo(sheetScrollState.maxValue)
-                            }
-                        },
-                        onQuickCloneRepo = onQuickCloneGlobalSearchRepo
-                    )
-                }
-            }
-
-            Spacer(modifier = Modifier.height(16.dp))
-
-            // Repository URL / slug input
-            CodeveanFieldCard(
-                label = stringResource(R.string.clone_label_repository),
-                value = state.repositoryInput,
-                onValueChange = onRepositoryInputChanged,
-                placeholder = stringResource(R.string.clone_placeholder_url),
-                monospaceValue = true,
-                trailingIcon = CodeveanIcons.GitBranch,
-                trailingContentDescription = null,
-                testTag = "clone_repository_input"
-            )
-
-            Spacer(modifier = Modifier.height(12.dp))
-
-            // Branch selector
-            Box(modifier = Modifier.fillMaxWidth()) {
-                CodeveanFieldCard(
-                    label = stringResource(R.string.clone_label_branch),
-                    value = state.selectedBranch,
-                    onValueChange = {},
-                    readOnly = true,
-                    onClick = { branchMenuExpanded = true },
-                    trailingIcon = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
-                    trailingContentDescription = null,
-                    testTag = "clone_branch_selector"
-                )
-                DropdownMenu(
-                    expanded = branchMenuExpanded,
-                    onDismissRequest = { branchMenuExpanded = false },
-                    modifier = Modifier.background(colors.surfaceElevated)
-                ) {
-                    state.availableBranches.forEach { branch ->
-                        DropdownMenuItem(
-                            text = {
-                                Text(
-                                    text = branch,
-                                    style = MaterialTheme.typography.bodyMedium.copy(
-                                        fontFamily = RobotoMonoFontFamily
-                                    ),
-                                    color = if (branch == state.selectedBranch) {
-                                        colors.textPrimary
-                                    } else {
-                                        colors.textMuted
-                                    }
-                                )
-                            },
-                            onClick = {
-                                branchMenuExpanded = false
-                                onBranchSelected(branch)
-                            }
+                    item(key = "clone_global_search_controls") {
+                        GlobalGitHubSearchControls(
+                            state = state,
+                            sortMenuExpanded = sortMenuExpanded,
+                            onSortMenuExpandedChange = { sortMenuExpanded = it },
+                            onGlobalSearchQueryChanged = onGlobalSearchQueryChanged,
+                            onGlobalLanguageFilterChanged = onGlobalLanguageFilterChanged,
+                            onGlobalSortChanged = onGlobalSortChanged
                         )
+                    }
+
+                    when {
+                        state.globalSearchError != null -> {
+                            item(key = "clone_global_search_error") {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(colors.canvas)
+                                        .border(1.dp, colors.error.copy(alpha = 0.55f), RoundedCornerShape(10.dp))
+                                        .padding(12.dp)
+                                        .testTag("clone_global_search_error"),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Text(
+                                        text = state.globalSearchError,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = colors.textPrimary
+                                    )
+                                    OutlinedButton(
+                                        onClick = onRetryGlobalSearch,
+                                        shape = CircleShape,
+                                        border = BorderStroke(1.dp, colors.hairlineStrong),
+                                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                                        modifier = Modifier
+                                            .defaultMinSize(minHeight = 36.dp)
+                                            .testTag("clone_global_search_retry_button")
+                                    ) {
+                                        Text(
+                                            text = stringResource(R.string.clone_global_search_retry),
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = colors.textPrimary
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        state.globalQuery.trim().length < 2 -> {
+                            item(key = "clone_global_search_min_chars") {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(colors.canvas)
+                                        .border(1.dp, colors.hairline, RoundedCornerShape(10.dp))
+                                        .padding(horizontal = 12.dp, vertical = 14.dp)
+                                        .testTag("clone_global_search_min_chars")
+                                ) {
+                                    Text(
+                                        text = stringResource(R.string.clone_global_search_min_chars),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = colors.textMuted
+                                    )
+                                }
+                            }
+                        }
+
+                        state.isSearchingGlobal && state.globalResults.isEmpty() -> {
+                            item(key = "clone_global_search_loading") {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(colors.canvas)
+                                        .border(1.dp, colors.hairline, RoundedCornerShape(10.dp))
+                                        .padding(horizontal = 12.dp, vertical = 14.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    CircularProgressIndicator(
+                                        color = colors.textPrimary,
+                                        trackColor = colors.surfaceElevated,
+                                        strokeWidth = 2.dp,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Text(
+                                        text = stringResource(R.string.clone_global_search_loading),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = colors.textMuted
+                                    )
+                                }
+                            }
+                        }
+
+                        state.globalResults.isEmpty() -> {
+                            item(key = "clone_global_search_empty") {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(colors.canvas)
+                                        .border(1.dp, colors.hairline, RoundedCornerShape(10.dp))
+                                        .padding(horizontal = 12.dp, vertical = 14.dp)
+                                        .testTag("clone_global_search_empty")
+                                ) {
+                                    Text(
+                                        text = stringResource(R.string.clone_global_search_empty),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = colors.textMuted
+                                    )
+                                }
+                            }
+                        }
+
+                        else -> {
+                            itemsIndexed(
+                                items = state.globalResults,
+                                key = { _, repo ->
+                                    "global_${if (repo.id != 0L) repo.id else repo.fullName.hashCode().toLong()}"
+                                }
+                            ) { index, repo ->
+                                val isFirst = index == 0
+                                val isLast = index == state.globalResults.lastIndex
+                                val itemShape = RoundedCornerShape(
+                                    topStart = if (isFirst) 10.dp else 0.dp,
+                                    topEnd = if (isFirst) 10.dp else 0.dp,
+                                    bottomStart = if (isLast) 10.dp else 0.dp,
+                                    bottomEnd = if (isLast) 10.dp else 0.dp
+                                )
+                                val isSelected = state.repositoryInput.equals(repo.fullName, ignoreCase = true)
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(itemShape)
+                                        .background(colors.canvas)
+                                        .border(0.5.dp, colors.hairline, itemShape)
+                                ) {
+                                    GlobalSearchRepoRow(
+                                        repo = repo,
+                                        selected = isSelected,
+                                        isCloning = state.isCloning,
+                                        onSelect = {
+                                            onSelectGlobalSearchRepo(repo)
+                                            coroutineScope.launch {
+                                                val lastIndex = (sheetListState.layoutInfo.totalItemsCount - 1)
+                                                    .coerceAtLeast(0)
+                                                sheetListState.animateScrollToItem(lastIndex)
+                                            }
+                                        },
+                                        onQuickClone = { onQuickCloneGlobalSearchRepo(repo) }
+                                    )
+                                    if (!isLast) {
+                                        HorizontalDivider(color = colors.hairline, thickness = 0.5.dp)
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             }
 
-            Spacer(modifier = Modifier.height(12.dp))
+            item(key = "clone_form_footer") {
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    Spacer(modifier = Modifier.height(16.dp))
 
-            // Confined app-scoped destination preview
-            CodeveanFieldCard(
-                label = stringResource(R.string.clone_label_workspace_path),
-                value = state.workspacePath,
-                onValueChange = {},
-                readOnly = true,
-                monospaceValue = true,
-                trailingIcon = Icons.Outlined.Folder,
-                trailingContentDescription = null,
-                testTag = "clone_workspace_path_input"
-            )
+                    // Repository URL / slug input
+                    CodeveanFieldCard(
+                        label = stringResource(R.string.clone_label_repository),
+                        value = state.repositoryInput,
+                        onValueChange = onRepositoryInputChanged,
+                        placeholder = stringResource(R.string.clone_placeholder_url),
+                        monospaceValue = true,
+                        trailingIcon = CodeveanIcons.GitBranch,
+                        trailingContentDescription = null,
+                        testTag = "clone_repository_input"
+                    )
 
-            if (state.validationError != null) {
-                Spacer(modifier = Modifier.height(10.dp))
-                Text(
-                    text = state.validationError,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = colors.error,
-                    modifier = Modifier.testTag("clone_validation_error")
-                )
-            }
+                    Spacer(modifier = Modifier.height(12.dp))
 
-            if (state.infoMessage != null) {
-                Spacer(modifier = Modifier.height(12.dp))
-                val isLargeRepoWarning = state.infoMessage.startsWith("Large repository", ignoreCase = true)
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(colors.canvas)
-                        .border(
-                            width = 1.dp,
-                            color = if (isLargeRepoWarning) colors.warning.copy(alpha = 0.65f) else colors.surfaceElevated,
-                            shape = RoundedCornerShape(10.dp)
+                    // Branch selector
+                    Box(modifier = Modifier.fillMaxWidth()) {
+                        CodeveanFieldCard(
+                            label = stringResource(R.string.clone_label_branch),
+                            value = state.selectedBranch,
+                            onValueChange = {},
+                            readOnly = true,
+                            onClick = { if (!state.isCloning) branchMenuExpanded = true },
+                            trailingIcon = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                            trailingContentDescription = null,
+                            testTag = "clone_branch_selector"
                         )
-                        .padding(horizontal = 14.dp, vertical = 12.dp)
-                        .testTag("clone_m4_info_banner")
-                ) {
-                    Text(
-                        text = state.infoMessage,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = if (isLargeRepoWarning) colors.warning else colors.textSecondary
+                        DropdownMenu(
+                            expanded = branchMenuExpanded,
+                            onDismissRequest = { branchMenuExpanded = false },
+                            modifier = Modifier.background(colors.surfaceElevated)
+                        ) {
+                            state.availableBranches.forEach { branch ->
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(
+                                            text = branch,
+                                            style = MaterialTheme.typography.bodyMedium.copy(
+                                                fontFamily = RobotoMonoFontFamily
+                                            ),
+                                            color = if (branch == state.selectedBranch) {
+                                                colors.textPrimary
+                                            } else {
+                                                colors.textMuted
+                                            }
+                                        )
+                                    },
+                                    onClick = {
+                                        branchMenuExpanded = false
+                                        onBranchSelected(branch)
+                                    }
+                                )
+                            }
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(12.dp))
+
+                    // Confined app-scoped destination preview
+                    CodeveanFieldCard(
+                        label = stringResource(R.string.clone_label_workspace_path),
+                        value = state.workspacePath,
+                        onValueChange = {},
+                        readOnly = true,
+                        monospaceValue = true,
+                        trailingIcon = Icons.Outlined.Folder,
+                        trailingContentDescription = null,
+                        testTag = "clone_workspace_path_input"
+                    )
+
+                    if (state.validationError != null) {
+                        Spacer(modifier = Modifier.height(10.dp))
+                        Text(
+                            text = state.validationError,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.error,
+                            modifier = Modifier.testTag("clone_validation_error")
+                        )
+                    }
+
+                    if (state.infoMessage != null) {
+                        Spacer(modifier = Modifier.height(12.dp))
+                        val isLargeRepoWarning = state.infoMessage.startsWith("Large repository", ignoreCase = true)
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(colors.canvas)
+                                .border(
+                                    width = 1.dp,
+                                    color = if (isLargeRepoWarning) colors.warning.copy(alpha = 0.65f) else colors.surfaceElevated,
+                                    shape = RoundedCornerShape(10.dp)
+                                )
+                                .padding(horizontal = 14.dp, vertical = 12.dp)
+                                .testTag("clone_m4_info_banner")
+                        ) {
+                            Text(
+                                text = state.infoMessage,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = if (isLargeRepoWarning) colors.warning else colors.textSecondary
+                            )
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(18.dp))
+
+                    PrimaryPillButton(
+                        text = if (state.isCloning) {
+                            stringResource(R.string.clone_cta_cloning)
+                        } else {
+                            stringResource(R.string.clone_cta)
+                        },
+                        onClick = onSubmitClone,
+                        leadingIcon = Icons.Rounded.Download,
+                        enabled = state.repositoryInput.isNotBlank() && !state.isCloning,
+                        modifier = Modifier.fillMaxWidth(),
+                        testTag = "clone_repo_submit_button"
                     )
                 }
             }
-
-            Spacer(modifier = Modifier.height(18.dp))
-
-            PrimaryPillButton(
-                text = if (state.isCloning) {
-                    stringResource(R.string.clone_cta_cloning)
-                } else {
-                    stringResource(R.string.clone_cta)
-                },
-                onClick = onSubmitClone,
-                leadingIcon = Icons.Rounded.Download,
-                enabled = state.repositoryInput.isNotBlank() && !state.isCloning,
-                modifier = Modifier.fillMaxWidth(),
-                testTag = "clone_repo_submit_button"
-            )
         }
     }
 }
@@ -509,16 +691,13 @@ private fun CloneModePill(
 }
 
 @Composable
-private fun GlobalGitHubSearchSection(
+private fun GlobalGitHubSearchControls(
     state: ProjectsSheetState.CloneGitHubRepo,
     sortMenuExpanded: Boolean,
     onSortMenuExpandedChange: (Boolean) -> Unit,
     onGlobalSearchQueryChanged: (String) -> Unit,
     onGlobalLanguageFilterChanged: (String?) -> Unit,
-    onGlobalSortChanged: (GitHubSearchSort) -> Unit,
-    onRetryGlobalSearch: () -> Unit,
-    onSelectRepo: (GitHubRepoDto) -> Unit,
-    onQuickCloneRepo: (GitHubRepoDto) -> Unit
+    onGlobalSortChanged: (GitHubSearchSort) -> Unit
 ) {
     val colors = LocalCodeveanColors.current
 
@@ -691,131 +870,6 @@ private fun GlobalGitHubSearchSection(
         }
 
         Spacer(modifier = Modifier.height(10.dp))
-
-        // Results / Empty / Loading / Error surface
-        when {
-            state.globalSearchError != null -> {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(colors.canvas)
-                        .border(1.dp, colors.error.copy(alpha = 0.55f), RoundedCornerShape(10.dp))
-                        .padding(12.dp)
-                        .testTag("clone_global_search_error"),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Text(
-                        text = state.globalSearchError,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = colors.textPrimary
-                    )
-                    OutlinedButton(
-                        onClick = onRetryGlobalSearch,
-                        shape = CircleShape,
-                        border = BorderStroke(1.dp, colors.hairlineStrong),
-                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
-                        modifier = Modifier
-                            .defaultMinSize(minHeight = 36.dp)
-                            .testTag("clone_global_search_retry_button")
-                    ) {
-                        Text(
-                            text = stringResource(R.string.clone_global_search_retry),
-                            style = MaterialTheme.typography.labelMedium,
-                            color = colors.textPrimary
-                        )
-                    }
-                }
-            }
-
-            state.globalQuery.trim().length < 2 -> {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(colors.canvas)
-                        .border(1.dp, colors.hairline, RoundedCornerShape(10.dp))
-                        .padding(horizontal = 12.dp, vertical = 14.dp)
-                        .testTag("clone_global_search_min_chars")
-                ) {
-                    Text(
-                        text = stringResource(R.string.clone_global_search_min_chars),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = colors.textMuted
-                    )
-                }
-            }
-
-            state.isSearchingGlobal && state.globalResults.isEmpty() -> {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(colors.canvas)
-                        .border(1.dp, colors.hairline, RoundedCornerShape(10.dp))
-                        .padding(horizontal = 12.dp, vertical = 14.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    CircularProgressIndicator(
-                        color = colors.textPrimary,
-                        trackColor = colors.surfaceElevated,
-                        strokeWidth = 2.dp,
-                        modifier = Modifier.size(16.dp)
-                    )
-                    Text(
-                        text = stringResource(R.string.clone_global_search_loading),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = colors.textMuted
-                    )
-                }
-            }
-
-            state.globalResults.isEmpty() -> {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(colors.canvas)
-                        .border(1.dp, colors.hairline, RoundedCornerShape(10.dp))
-                        .padding(horizontal = 12.dp, vertical = 14.dp)
-                        .testTag("clone_global_search_empty")
-                ) {
-                    Text(
-                        text = stringResource(R.string.clone_global_search_empty),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = colors.textMuted
-                    )
-                }
-            }
-
-            else -> {
-                LazyColumn(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(max = 260.dp)
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(colors.canvas)
-                        .border(1.dp, colors.hairline, RoundedCornerShape(10.dp))
-                        .testTag("clone_global_results_list")
-                ) {
-                    items(
-                        items = state.globalResults,
-                        key = { repo -> if (repo.id != 0L) repo.id else repo.fullName.hashCode().toLong() }
-                    ) { repo ->
-                        val isSelected = state.repositoryInput.equals(repo.fullName, ignoreCase = true)
-                        GlobalSearchRepoRow(
-                            repo = repo,
-                            selected = isSelected,
-                            isCloning = state.isCloning,
-                            onSelect = { onSelectRepo(repo) },
-                            onQuickClone = { onQuickCloneRepo(repo) }
-                        )
-                        HorizontalDivider(color = colors.hairline, thickness = 0.5.dp)
-                    }
-                }
-            }
-        }
     }
 }
 
@@ -834,7 +888,7 @@ private fun GlobalSearchRepoRow(
         modifier = Modifier
             .fillMaxWidth()
             .background(if (selected) colors.surfaceElevated else Color.Transparent)
-            .clickable(role = Role.Button, onClick = onSelect)
+            .clickable(enabled = !isCloning, role = Role.Button, onClick = onSelect)
             .padding(start = 12.dp, end = 4.dp, top = 10.dp, bottom = 10.dp)
             .testTag("clone_global_result_${repo.name}"),
         verticalAlignment = Alignment.CenterVertically

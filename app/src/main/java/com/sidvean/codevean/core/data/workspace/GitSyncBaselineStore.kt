@@ -2,6 +2,7 @@ package com.sidvean.codevean.core.data.workspace
 
 import android.content.Context
 import com.sidvean.codevean.core.util.suspendRunCatching
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -47,7 +48,8 @@ data class GitLineDiffSummary(
 @Serializable
 internal data class BaselineSnapshotDto(
     val headSha: String? = null,
-    val files: Map<String, String> = emptyMap()
+    val files: Map<String, String> = emptyMap(),
+    val binaryFileHashes: Map<String, String> = emptyMap()
 )
 
 /**
@@ -62,6 +64,7 @@ object GitSyncBaselineStore {
     private const val UNSET_SENTINEL = "\u0000__UNSET_BASELINE_CURRENT__\u0000"
     private const val MAX_LCS_CELLS = 250_000L
     const val MAX_BASELINE_TEXT_CHARS = 250_000
+    const val MAX_BASELINE_BINARY_BYTES = 5 * 1024 * 1024L
 
     private val json = Json {
         ignoreUnknownKeys = true
@@ -109,6 +112,7 @@ object GitSyncBaselineStore {
             }
         } catch (t: Throwable) {
             tempFile.delete()
+            if (t is CancellationException) throw t
             throw t
         }
     }
@@ -135,23 +139,54 @@ object GitSyncBaselineStore {
         headSha: String? = null
     ) = withContext(Dispatchers.IO) {
         suspendRunCatching {
-            val tree = workspaceFileManager.listWorkspaceTree(workspacePath)
-            val map = mutableMapOf<String, String>()
-            tree.filterNot { it.isDirectory }
-                .filterNot {
-                    val norm = it.relativePath.replace('\\', '/').trimStart('/')
-                    norm.startsWith(".git/") || norm == ".git"
-                }
-                .take(1_500)
-                .forEach { node ->
-                    val normalizedKey = node.relativePath.replace('\\', '/').trimStart('/')
-                    val load = workspaceFileManager.readEditorFileSafe(workspacePath, normalizedKey)
-                    if (load is EditorFileLoadResult.Success && load.text.length <= 250_000) {
-                        map[normalizedKey] = load.text
+            val (safeId, file) = resolveConfinedBaselineFile(filesDir, projectId)
+            mutexForProject(safeId).withLock {
+                val tree = workspaceFileManager.listWorkspaceTree(workspacePath)
+                val map = mutableMapOf<String, String>()
+                val binaryHashes = mutableMapOf<String, String>()
+                tree.filterNot { it.isDirectory }
+                    .filterNot {
+                        val norm = it.relativePath.replace('\\', '/').trimStart('/')
+                        norm.startsWith(".git/") || norm == ".git"
                     }
+                    .forEach { node ->
+                        val normalizedKey = node.relativePath.replace('\\', '/').trimStart('/')
+                        val load = workspaceFileManager.readEditorFileSafe(workspacePath, normalizedKey)
+                        when {
+                            load is EditorFileLoadResult.Success && load.text.length <= MAX_BASELINE_TEXT_CHARS -> {
+                                map[normalizedKey] = load.text
+                            }
+                            load is EditorFileLoadResult.BinaryOrInvalidUtf8 -> {
+                                runCatching {
+                                    val target = workspaceFileManager.resolveConfinedFile(workspacePath, normalizedKey)
+                                    if (target.exists() && target.isFile && target.length() <= MAX_BASELINE_BINARY_BYTES) {
+                                        binaryHashes[normalizedKey] = computeBinarySha256(target.readBytes())
+                                    }
+                                }
+                            }
+                        }
+                    }
+                val existingSha = if (headSha != null) {
+                    null
+                } else if (file.exists()) {
+                    runCatching {
+                        json.decodeFromString<BaselineSnapshotDto>(file.readText(StandardCharsets.UTF_8)).headSha
+                    }.getOrNull()
+                } else {
+                    null
                 }
-            val effectiveSha = headSha ?: loadHeadSha(filesDir, projectId)
-            saveBaselineMap(filesDir, projectId, map, effectiveSha).getOrThrow()
+                val effectiveSha = headSha ?: existingSha
+                writeAtomically(
+                    targetFile = file,
+                    content = json.encodeToString(
+                        BaselineSnapshotDto(
+                            headSha = effectiveSha,
+                            files = map,
+                            binaryFileHashes = binaryHashes
+                        )
+                    )
+                )
+            }
         }
     }
 
@@ -160,13 +195,15 @@ object GitSyncBaselineStore {
         projectId: String,
         committedTextFiles: Map<String, String>,
         deletedPaths: Set<String>,
-        headSha: String? = null
+        headSha: String? = null,
+        committedBinaryHashes: Map<String, String> = emptyMap()
     ) = applyCommittedDelta(
         filesDir = context.applicationContext.filesDir,
         projectId = projectId,
         committedTextFiles = committedTextFiles,
         deletedPaths = deletedPaths,
-        headSha = headSha
+        headSha = headSha,
+        committedBinaryHashes = committedBinaryHashes
     )
 
     suspend fun applyCommittedDelta(
@@ -174,7 +211,8 @@ object GitSyncBaselineStore {
         projectId: String,
         committedTextFiles: Map<String, String>,
         deletedPaths: Set<String>,
-        headSha: String? = null
+        headSha: String? = null,
+        committedBinaryHashes: Map<String, String> = emptyMap()
     ) = withContext(Dispatchers.IO) {
         suspendRunCatching {
             val (safeId, file) = resolveConfinedBaselineFile(filesDir, projectId)
@@ -193,24 +231,53 @@ object GitSyncBaselineStore {
                     normalizedCommitted[normalizedKey] = content
                 }
             }
+            val normalizedBinary = linkedMapOf<String, String>()
+            committedBinaryHashes.forEach { (rawPath, hash) ->
+                val normalizedKey = rawPath.replace('\\', '/').trimStart('/')
+                if (normalizedKey.isNotEmpty() &&
+                    !normalizedKey.startsWith(".git/") &&
+                    normalizedKey != ".git" &&
+                    hash.isNotBlank()
+                ) {
+                    normalizedBinary[normalizedKey] = hash
+                }
+            }
             mutexForProject(safeId).withLock {
                 val existing = if (file.exists()) {
-                    runCatching {
+                    try {
                         json.decodeFromString<BaselineSnapshotDto>(file.readText(StandardCharsets.UTF_8))
-                    }.getOrDefault(BaselineSnapshotDto())
+                    } catch (e: Throwable) {
+                        if (e is CancellationException) throw e
+                        throw IllegalStateException(
+                            "Git baseline for '$safeId' is corrupted; refusing to overwrite with a partial delta.",
+                            e
+                        )
+                    }
                 } else {
                     BaselineSnapshotDto()
                 }
-                val merged = existing.files.toMutableMap()
-                normalizedDeleted.forEach { merged.remove(it) }
-                normalizedCommitted.forEach { (k, v) -> merged[k] = v }
+                val mergedText = existing.files.toMutableMap()
+                val mergedBinary = existing.binaryFileHashes.toMutableMap()
+                normalizedDeleted.forEach {
+                    mergedText.remove(it)
+                    mergedBinary.remove(it)
+                }
+                normalizedCommitted.forEach { (k, v) ->
+                    mergedText[k] = v
+                    mergedBinary.remove(k)
+                }
+                normalizedBinary.forEach { (k, hash) ->
+                    mergedBinary[k] = hash
+                    mergedText.remove(k)
+                }
                 val effectiveSha = headSha ?: existing.headSha
                 writeAtomically(
                     targetFile = file,
                     content = json.encodeToString(
                         BaselineSnapshotDto(
                             headSha = effectiveSha,
-                            files = merged
+                            files = mergedText,
+                            binaryFileHashes = mergedBinary
                         )
                     )
                 )
@@ -237,9 +304,15 @@ object GitSyncBaselineStore {
             val (safeId, file) = resolveConfinedBaselineFile(filesDir, projectId)
             mutexForProject(safeId).withLock {
                 val existing = if (file.exists()) {
-                    runCatching {
+                    try {
                         json.decodeFromString<BaselineSnapshotDto>(file.readText(StandardCharsets.UTF_8))
-                    }.getOrDefault(BaselineSnapshotDto())
+                    } catch (e: Throwable) {
+                        if (e is CancellationException) throw e
+                        throw IllegalStateException(
+                            "Git baseline for '$safeId' is corrupted; refusing to overwrite with headSha only.",
+                            e
+                        )
+                    }
                 } else {
                     BaselineSnapshotDto()
                 }
@@ -277,27 +350,34 @@ object GitSyncBaselineStore {
         filesDir: File,
         projectId: String,
         files: Map<String, String>,
-        headSha: String? = null
+        headSha: String? = null,
+        binaryFileHashes: Map<String, String>? = null
     ) = withContext(Dispatchers.IO) {
         suspendRunCatching {
             val (safeId, file) = resolveConfinedBaselineFile(filesDir, projectId)
             val normalizedFiles = files.entries.associate { (k, v) ->
                 k.replace('\\', '/').trimStart('/') to v
             }
+            val normalizedBinary = binaryFileHashes?.entries?.associate { (k, v) ->
+                k.replace('\\', '/').trimStart('/') to v
+            }
             mutexForProject(safeId).withLock {
-                val preservedSha = headSha ?: if (file.exists()) {
+                val existing = if (file.exists()) {
                     runCatching {
-                        json.decodeFromString<BaselineSnapshotDto>(file.readText(StandardCharsets.UTF_8)).headSha
+                        json.decodeFromString<BaselineSnapshotDto>(file.readText(StandardCharsets.UTF_8))
                     }.getOrNull()
                 } else {
                     null
                 }
+                val preservedSha = headSha ?: existing?.headSha
+                val resolvedBinary = normalizedBinary ?: existing?.binaryFileHashes.orEmpty()
                 writeAtomically(
                     targetFile = file,
                     content = json.encodeToString(
                         BaselineSnapshotDto(
                             headSha = preservedSha,
-                            files = normalizedFiles
+                            files = normalizedFiles,
+                            binaryFileHashes = resolvedBinary
                         )
                     )
                 )
@@ -350,6 +430,20 @@ object GitSyncBaselineStore {
                 dto.files
             }
         }.getOrNull()
+    }
+
+    suspend fun loadBinaryBaselineHashes(
+        filesDir: File,
+        projectId: String
+    ): Map<String, String> = withContext(Dispatchers.IO) {
+        suspendRunCatching {
+            val (safeId, file) = resolveConfinedBaselineFile(filesDir, projectId)
+            mutexForProject(safeId).withLock {
+                if (!file.exists()) return@withLock emptyMap()
+                val dto = json.decodeFromString<BaselineSnapshotDto>(file.readText(StandardCharsets.UTF_8))
+                dto.binaryFileHashes
+            }
+        }.getOrDefault(emptyMap())
     }
 
     suspend fun deleteBaseline(
@@ -563,5 +657,10 @@ object GitSyncBaselineStore {
         digest.update(header)
         digest.update(bytes)
         return digest.digest().joinToString("") { "%02x".format(it) }
+    }
+
+    fun computeBinarySha256(bytes: ByteArray): String {
+        val digest = MessageDigest.getInstance("SHA-256")
+        return digest.digest(bytes).joinToString("") { "%02x".format(it) }
     }
 }
