@@ -1882,51 +1882,73 @@ private fun MessageActionChip(
 }
 
 /**
- * 68dp Read allowed status card matching Screen 06.
+ * Compact single-line read pill (~32dp) inspired by Cursor / Claude Code.
  */
 @Composable
 private fun ReadStatusCard(data: ReadStatusCardData) {
     val colors = LocalCodeveanColors.current
-    val shape = colors.innerCardShape
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .defaultMinSize(minHeight = 68.dp)
-            .clip(shape)
-            .background(colors.surface)
-            .border(1.dp, colors.hairline, shape)
-            .padding(horizontal = 14.dp, vertical = 12.dp),
-        verticalArrangement = Arrangement.SpaceBetween
-    ) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            Icon(
-                imageVector = Icons.Outlined.Check,
-                contentDescription = null,
-                tint = colors.textPrimary,
-                modifier = Modifier.size(16.dp)
-            )
-            Text(
-                text = stringResource(R.string.core_read_allowed),
-                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
-                color = colors.textPrimary
-            )
-            Text(
-                text = "•  ${data.summary}",
-                style = MaterialTheme.typography.bodySmall,
-                color = colors.textMuted
-            )
+    val pillShape = RoundedCornerShape(10.dp)
+    val paths = remember(data.inspectedPaths) {
+        data.inspectedPaths
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .distinct()
+    }
+    val (verb, targetLabel) = remember(paths) {
+        when {
+            paths.isEmpty() -> "Read" to "workspace"
+            paths.size == 1 -> {
+                val single = paths.first()
+                if (single == "./" || single == "." || single.endsWith("/")) {
+                    "Read" to single
+                } else {
+                    "Inspected" to single.substringAfterLast('/')
+                }
+            }
+            else -> {
+                val first = paths.first().let { raw ->
+                    if (raw == "./" || raw == "." || raw.endsWith("/")) raw else raw.substringAfterLast('/')
+                }
+                "Inspected" to "$first +${paths.size - 1}"
+            }
         }
-        Spacer(modifier = Modifier.height(8.dp))
+    }
+
+    Row(
+        modifier = Modifier
+            .defaultMinSize(minHeight = 32.dp)
+            .clip(pillShape)
+            .background(colors.surface)
+            .border(1.dp, colors.hairline, pillShape)
+            .padding(horizontal = 10.dp, vertical = 6.dp)
+            .testTag("core_read_status_pill"),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        Icon(
+            imageVector = Icons.Outlined.Check,
+            contentDescription = null,
+            tint = colors.success,
+            modifier = Modifier.size(14.dp)
+        )
         Text(
-            text = data.inspectedPaths.joinToString("  ·  "),
+            text = verb,
+            style = TextStyle(
+                fontFamily = InterFontFamily,
+                fontSize = 12.5.sp,
+                fontWeight = FontWeight.Medium
+            ),
+            color = colors.textMuted,
+            maxLines = 1
+        )
+        Text(
+            text = targetLabel,
             style = TextStyle(
                 fontFamily = RobotoMonoFontFamily,
                 fontSize = 12.sp,
-                color = colors.textMuted
+                fontFeatureSettings = "liga 0, calt 0"
             ),
+            color = colors.textSecondary,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis
         )

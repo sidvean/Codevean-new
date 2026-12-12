@@ -734,4 +734,11 @@
     <string name="core_memory_delete_item_cd">Delete memory item</string>
     <string name="core_memory_clear_dialog_title">Clear all Core Memory?</string>
     <string name="core_memory_clear_dialog_body">This removes your saved preferred name and all remembered preferences from this device.</string>
+
+    <!-- Flagship Read Pill & Diff Card -->
+    <string name="core_gate_pending">Pending</string>
+    <string name="core_action_review_diff">Review diff</string>
+    <string name="core_action_open_file">Open file</string>
+    <string name="core_diff_expand_cd">Expand diff</string>
+    <string name="core_diff_collapse_cd">Collapse diff</string>
 </resources>
