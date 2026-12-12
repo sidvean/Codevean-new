@@ -198,6 +198,52 @@ class AppUpdateValidationTest {
         }
     }
 
+    @Test
+    fun `release OTA strictly skips Android Debug Build runs and never falls back to debug APKs`() {
+        val debugRun = GitHubActionsRunDto(
+            id = 101L,
+            name = "Android Debug Build",
+            run_number = 55,
+            status = "completed",
+            conclusion = "success"
+        )
+        val releaseRun = GitHubActionsRunDto(
+            id = 102L,
+            name = "Release APK",
+            run_number = 32,
+            status = "completed",
+            conclusion = "success"
+        )
+        assertFalse(AppUpdateManager.isWorkflowRunEligibleForVariant(debugRun, preferRelease = true))
+        assertTrue(AppUpdateManager.isWorkflowRunEligibleForVariant(releaseRun, preferRelease = true))
+        assertTrue(AppUpdateManager.isWorkflowRunEligibleForVariant(debugRun, preferRelease = false))
+        assertFalse(AppUpdateManager.isWorkflowRunEligibleForVariant(releaseRun, preferRelease = false))
+
+        val debugOnlyArtifacts = listOf(
+            GitHubActionsArtifactDto(id = 1L, name = "codevean-app-debug", archive_download_url = "https://example.com/1/zip")
+        )
+        assertEquals(
+            null,
+            AppUpdateManager.selectWorkflowApkArtifact(debugOnlyArtifacts, preferRelease = true)
+        )
+        assertEquals(
+            "codevean-app-debug",
+            AppUpdateManager.selectWorkflowApkArtifact(debugOnlyArtifacts, preferRelease = false)?.name
+        )
+
+        val debugOnlyAssets = listOf(
+            GitHubReleaseAssetDto(name = "Codevean-v1.1.55-debug.apk", browser_download_url = "https://example.com/debug.apk")
+        )
+        assertEquals(
+            null,
+            AppUpdateManager.selectApkAsset(debugOnlyAssets, preferredFileName = "Codevean-v1.1.55-debug.apk", preferRelease = true)
+        )
+        assertEquals(
+            "Codevean-v1.1.55-debug.apk",
+            AppUpdateManager.selectApkAsset(debugOnlyAssets, preferredFileName = null, preferRelease = false)?.name
+        )
+    }
+
     private fun zipEntries(vararg entries: Pair<String, ByteArray>): ByteArray =
         ByteArrayOutputStream().use { baos ->
             ZipOutputStream(baos).use { zos ->

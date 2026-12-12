@@ -428,4 +428,26 @@ class MultiProviderAiClientTest {
             )
         }
     }
+
+    @Test
+    fun transient503RetryPolicyRetriesOnlyBeforeTurnOutput() {
+        val transient503 = GeminiApiException.ServerError(503, "Service unavailable")
+        val transient502 = GeminiApiException.ServerError(502, "Bad gateway")
+        val transient504 = GeminiApiException.ServerError(504, "Gateway timeout")
+        val fatal500 = GeminiApiException.ServerError(500, "Internal error")
+        val rateLimited = GeminiApiException.RateLimited("Quota reached")
+
+        assertTrue(com.sidvean.codevean.feature.core.AgentEngine.isRetryableTransientStreamError(transient503, hasEmittedTurnOutput = false))
+        assertTrue(com.sidvean.codevean.feature.core.AgentEngine.isRetryableTransientStreamError(transient502, hasEmittedTurnOutput = false))
+        assertTrue(com.sidvean.codevean.feature.core.AgentEngine.isRetryableTransientStreamError(transient504, hasEmittedTurnOutput = false))
+
+        // Must never retry once partial output has been emitted on this turn
+        assertFalse(com.sidvean.codevean.feature.core.AgentEngine.isRetryableTransientStreamError(transient503, hasEmittedTurnOutput = true))
+        assertFalse(com.sidvean.codevean.feature.core.AgentEngine.isRetryableTransientStreamError(fatal500, hasEmittedTurnOutput = false))
+        assertFalse(com.sidvean.codevean.feature.core.AgentEngine.isRetryableTransientStreamError(rateLimited, hasEmittedTurnOutput = false))
+
+        assertEquals(1_200L, com.sidvean.codevean.feature.core.AgentEngine.transientRetryDelayMs(0))
+        assertEquals(2_400L, com.sidvean.codevean.feature.core.AgentEngine.transientRetryDelayMs(1))
+    }
 }
+

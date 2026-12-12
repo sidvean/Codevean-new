@@ -5,6 +5,7 @@ import com.sidvean.codevean.core.data.local.IssueEntity
 import com.sidvean.codevean.core.data.preferences.CloudQuotaServerSnapshot
 import com.sidvean.codevean.core.data.preferences.CorePermissionMode
 import com.sidvean.codevean.core.data.remote.AiProvider
+import com.sidvean.codevean.core.data.remote.GeminiApiException
 import com.sidvean.codevean.core.data.remote.GeminiContent
 import com.sidvean.codevean.core.data.remote.GeminiFunctionCall
 import com.sidvean.codevean.core.data.remote.GeminiFunctionDeclaration
@@ -35,6 +36,7 @@ import com.sidvean.codevean.feature.weave.DiagnosticSeverity
 import com.sidvean.codevean.feature.weave.EditorLanguage
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
@@ -596,69 +598,86 @@ class AgentEngine(
                 val turnReasoningDetails = mutableListOf<JsonElement>()
                 var turnReportedTotalTokens = 0
 
-                multiProviderAiClient.streamGenerateContent(
-                    provider = provider,
-                    modelId = modelId,
-                    requestPayload = request,
-                    customBaseUrl = customBaseUrl,
-                    enableThinking = enableThinking
-                ).collect { event ->
-                    currentCoroutineContext().ensureActive()
-                    when (event) {
-                        is GeminiStreamEvent.ThoughtChunk -> {
-                            if (event.text.isNotEmpty()) {
-                                if (!isCurrentlyThinking) {
-                                    isCurrentlyThinking = true
-                                    thinkingStartedAtMs = System.currentTimeMillis()
-                                    callbacks.onThinkingStateChanged(
-                                        isThinking = true,
-                                        durationMs = accumulatedThinkingMs
+                var attempt = 0
+                while (true) {
+                    try {
+                        multiProviderAiClient.streamGenerateContent(
+                            provider = provider,
+                            modelId = modelId,
+                            requestPayload = request,
+                            customBaseUrl = customBaseUrl,
+                            enableThinking = enableThinking
+                        ).collect { event ->
+                            currentCoroutineContext().ensureActive()
+                            when (event) {
+                                is GeminiStreamEvent.ThoughtChunk -> {
+                                    if (event.text.isNotEmpty()) {
+                                        if (!isCurrentlyThinking) {
+                                            isCurrentlyThinking = true
+                                            thinkingStartedAtMs = System.currentTimeMillis()
+                                            callbacks.onThinkingStateChanged(
+                                                isThinking = true,
+                                                durationMs = accumulatedThinkingMs
+                                            )
+                                        }
+                                        if (accumulatedThoughtText.isNotEmpty() && turnThought.isEmpty()) {
+                                            accumulatedThoughtText.append("\n\n")
+                                        }
+                                        turnThought.append(event.text)
+                                        accumulatedThoughtText.append(event.text)
+                                        callbacks.onThoughtDelta(accumulatedThoughtText.toString())
+                                    }
+                                }
+                                is GeminiStreamEvent.TextChunk -> {
+                                    if (event.text.isNotEmpty()) {
+                                        freezeThinkingIfActive()
+                                        if (accumulatedAssistantText.isNotEmpty() && turnText.isEmpty()) {
+                                            accumulatedAssistantText.append("\n\n")
+                                        }
+                                        turnText.append(event.text)
+                                        accumulatedAssistantText.append(event.text)
+                                        callbacks.onTextDelta(accumulatedAssistantText.toString())
+                                    }
+                                }
+                                is GeminiStreamEvent.FunctionCallReceived -> {
+                                    freezeThinkingIfActive()
+                                    turnCalls += event.call
+                                }
+                                is GeminiStreamEvent.ReasoningDetailsReceived -> {
+                                    if (event.details.isNotEmpty()) {
+                                        turnReasoningDetails.addAll(event.details)
+                                    }
+                                }
+                                is GeminiStreamEvent.UsageUpdated -> {
+                                    if (event.totalTokens > 0) {
+                                        latestTotalTokens = event.totalTokens
+                                        turnReportedTotalTokens = maxOf(turnReportedTotalTokens, event.totalTokens)
+                                    }
+                                    callbacks.onUsageUpdated(
+                                        promptTokens = event.promptTokens,
+                                        candidatesTokens = event.candidatesTokens,
+                                        totalTokens = latestTotalTokens
                                     )
                                 }
-                                if (accumulatedThoughtText.isNotEmpty() && turnThought.isEmpty()) {
-                                    accumulatedThoughtText.append("\n\n")
+                                is GeminiStreamEvent.CloudQuotaSynced -> {
+                                    callbacks.onCloudQuotaSynced(event.snapshot)
                                 }
-                                turnThought.append(event.text)
-                                accumulatedThoughtText.append(event.text)
-                                callbacks.onThoughtDelta(accumulatedThoughtText.toString())
-                            }
-                        }
-                        is GeminiStreamEvent.TextChunk -> {
-                            if (event.text.isNotEmpty()) {
-                                freezeThinkingIfActive()
-                                if (accumulatedAssistantText.isNotEmpty() && turnText.isEmpty()) {
-                                    accumulatedAssistantText.append("\n\n")
+                                is GeminiStreamEvent.Completed -> {
+                                    freezeThinkingIfActive()
                                 }
-                                turnText.append(event.text)
-                                accumulatedAssistantText.append(event.text)
-                                callbacks.onTextDelta(accumulatedAssistantText.toString())
                             }
                         }
-                        is GeminiStreamEvent.FunctionCallReceived -> {
-                            freezeThinkingIfActive()
-                            turnCalls += event.call
-                        }
-                        is GeminiStreamEvent.ReasoningDetailsReceived -> {
-                            if (event.details.isNotEmpty()) {
-                                turnReasoningDetails.addAll(event.details)
-                            }
-                        }
-                        is GeminiStreamEvent.UsageUpdated -> {
-                            if (event.totalTokens > 0) {
-                                latestTotalTokens = event.totalTokens
-                                turnReportedTotalTokens = maxOf(turnReportedTotalTokens, event.totalTokens)
-                            }
-                            callbacks.onUsageUpdated(
-                                promptTokens = event.promptTokens,
-                                candidatesTokens = event.candidatesTokens,
-                                totalTokens = latestTotalTokens
-                            )
-                        }
-                        is GeminiStreamEvent.CloudQuotaSynced -> {
-                            callbacks.onCloudQuotaSynced(event.snapshot)
-                        }
-                        is GeminiStreamEvent.Completed -> {
-                            freezeThinkingIfActive()
+                        break
+                    } catch (err: Throwable) {
+                        val hasTurnOutput = turnText.isNotEmpty() || turnThought.isNotEmpty() || turnCalls.isNotEmpty()
+                        if (attempt < MAX_TRANSIENT_STREAM_RETRIES &&
+                            isRetryableTransientStreamError(err, hasTurnOutput)
+                        ) {
+                            currentCoroutineContext().ensureActive()
+                            delay(transientRetryDelayMs(attempt))
+                            attempt++
+                        } else {
+                            throw err
                         }
                     }
                 }
@@ -5906,6 +5925,19 @@ class AgentEngine(
         private const val MAX_TOOL_TURNS = 12
         internal const val CODEVEAN_CLOUD_MAX_TOOL_TURNS = 4
         internal const val CODEVEAN_CLOUD_MAX_PROMPT_CHARS = 24_000
+        internal val TRANSIENT_RETRYABLE_HTTP_CODES = setOf(502, 503, 504)
+        internal const val MAX_TRANSIENT_STREAM_RETRIES = 2
+
+        internal fun isRetryableTransientStreamError(
+            error: Throwable,
+            hasEmittedTurnOutput: Boolean
+        ): Boolean =
+            !hasEmittedTurnOutput &&
+                error is GeminiApiException.ServerError &&
+                error.httpCode in TRANSIENT_RETRYABLE_HTTP_CODES
+
+        internal fun transientRetryDelayMs(attemptIndex: Int): Long =
+            1_200L * (attemptIndex + 1)
         private const val MAX_LIST_ENTRIES = 120
         private const val MAX_PROMPT_WORKSPACE_FILES = 25
         private const val SMALL_CONTEXT_MAX_SYSTEM_CHARS = 4_000
