@@ -200,6 +200,7 @@ data class ToolsUiState(
     val modelsError: String? = null,
     val hasGeminiApiKey: Boolean = false,
     val hasGitHubOAuthToken: Boolean = false,
+    val hasCopilotBridgeToken: Boolean = false,
     val maskedGeminiKeyDisplay: String? = null,
     val apiKeyEditorVisible: Boolean = false,
     val apiKeyDraftInput: String = "",

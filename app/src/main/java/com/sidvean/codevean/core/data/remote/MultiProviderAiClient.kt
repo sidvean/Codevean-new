@@ -57,7 +57,8 @@ class MultiProviderAiClient private constructor(
     private val secretLookup: suspend (String) -> String?,
     private val geminiApiClient: GeminiApiClient?,
     private val okHttpClient: OkHttpClient,
-    private val codeveanCloudBaseUrlOverride: String? = null
+    private val codeveanCloudBaseUrlOverride: String? = null,
+    private val copilotBridgeBaseUrlOverride: String? = null
 ) {
 
     constructor(
@@ -68,7 +69,8 @@ class MultiProviderAiClient private constructor(
         secretLookup = secretVault::getSecret,
         geminiApiClient = geminiApiClient,
         okHttpClient = okHttpClient,
-        codeveanCloudBaseUrlOverride = null
+        codeveanCloudBaseUrlOverride = null,
+        copilotBridgeBaseUrlOverride = null
     )
 
     private val json = Json {
@@ -99,6 +101,7 @@ class MultiProviderAiClient private constructor(
         )
         AiProvider.ANTHROPIC -> streamAnthropicMessages(modelId, requestPayload, enableThinking)
         AiProvider.CODEVEAN_CLOUD,
+        AiProvider.GITHUB_COPILOT,
         AiProvider.OPENROUTER,
         AiProvider.OPENAI,
         AiProvider.CUSTOM_OPENAI -> streamOpenAiCompatible(
@@ -128,6 +131,7 @@ class MultiProviderAiClient private constructor(
             "GeminiApiClient is required for AiProvider.GEMINI"
         }.fetchAvailableModels()
         AiProvider.ANTHROPIC -> fetchAnthropicModels()
+        AiProvider.GITHUB_COPILOT,
         AiProvider.OPENROUTER,
         AiProvider.OPENAI,
         AiProvider.CUSTOM_OPENAI -> fetchOpenAiCompatibleModels(provider, customBaseUrl)
@@ -154,6 +158,11 @@ class MultiProviderAiClient private constructor(
                     httpCode = 401,
                     providerName = provider.displayName,
                     customMessage = CODEVEAN_CLOUD_401_MESSAGE
+                )
+                AiProvider.GITHUB_COPILOT -> throw GeminiApiException.InvalidApiKey(
+                    httpCode = 401,
+                    providerName = provider.displayName,
+                    customMessage = GITHUB_COPILOT_401_MESSAGE
                 )
                 AiProvider.CUSTOM_OPENAI -> Unit
                 else -> throw GeminiApiException.MissingProviderApiKey(provider.displayName)
@@ -592,9 +601,16 @@ class MultiProviderAiClient private constructor(
     ): Result<List<GeminiModelDescriptor>> = withContext(Dispatchers.IO) {
         val apiKey = resolveBearerToken(provider)
         if (apiKey.isEmpty() && provider != AiProvider.CUSTOM_OPENAI) {
-            return@withContext Result.failure(
+            val missingErr = if (provider == AiProvider.GITHUB_COPILOT) {
+                GeminiApiException.InvalidApiKey(
+                    httpCode = 401,
+                    providerName = provider.displayName,
+                    customMessage = GITHUB_COPILOT_401_MESSAGE
+                )
+            } else {
                 GeminiApiException.MissingProviderApiKey(provider.displayName)
-            )
+            }
+            return@withContext Result.failure(missingErr)
         }
         val baseUrl = resolveBaseUrl(provider, customBaseUrl)
             ?: return@withContext Result.failure(
@@ -1654,6 +1670,8 @@ class MultiProviderAiClient private constructor(
                 customBaseUrl?.trim().orEmpty().ifEmpty { provider.defaultBaseUrl }
             provider == AiProvider.CODEVEAN_CLOUD && !codeveanCloudBaseUrlOverride.isNullOrBlank() ->
                 codeveanCloudBaseUrlOverride.trim()
+            provider == AiProvider.GITHUB_COPILOT && !copilotBridgeBaseUrlOverride.isNullOrBlank() ->
+                copilotBridgeBaseUrlOverride.trim()
             else -> provider.defaultBaseUrl
         }
         val cleaned = raw.trim().trimEnd('/')
@@ -1731,6 +1749,14 @@ class MultiProviderAiClient private constructor(
                     detail = parsedMsg ?: "Unexpected response from ${provider.displayName} (HTTP $code)."
                 )
             }
+        }
+
+        if (provider == AiProvider.GITHUB_COPILOT && (code == 401 || code == 403)) {
+            return GeminiApiException.InvalidApiKey(
+                httpCode = code,
+                providerName = provider.displayName,
+                customMessage = GITHUB_COPILOT_SESSION_EXPIRED_MESSAGE
+            )
         }
 
         return when (code) {
@@ -1855,6 +1881,7 @@ class MultiProviderAiClient private constructor(
         .replace(GEMINI_KEY_REDACTION_REGEX, "[REDACTED]")
         .replace(SK_KEY_REDACTION_REGEX, "[REDACTED]")
         .replace(GITHUB_TOKEN_REDACTION_REGEX, "[REDACTED]")
+        .replace(COPILOT_BRIDGE_TOKEN_REDACTION_REGEX, "[REDACTED]")
         .replace(BEARER_TOKEN_REDACTION_REGEX, "Bearer [REDACTED]")
         .replace(KEY_QUERY_PARAM_REDACTION_REGEX, "key=[REDACTED]")
         .take(240)
@@ -1921,6 +1948,17 @@ class MultiProviderAiClient private constructor(
                 lower.startsWith("gpt-4o") -> 80
                 else -> 40
             }
+            AiProvider.GITHUB_COPILOT -> when {
+                lower == "gpt-4o" -> 120
+                lower == "claude-sonnet-4" -> 115
+                lower == "o3-mini" -> 110
+                lower == "gemini-2.5-pro" -> 105
+                lower.startsWith("claude-sonnet") || lower.startsWith("claude-opus") -> 98
+                lower.startsWith("gpt-4.1") || lower.startsWith("gpt-4o") -> 92
+                lower.startsWith("o3") || lower.startsWith("o4") -> 88
+                lower.startsWith("gemini-") -> 85
+                else -> 50
+            }
             AiProvider.CODEVEAN_CLOUD,
             AiProvider.GEMINI,
             AiProvider.CUSTOM_OPENAI -> 50
@@ -1958,11 +1996,16 @@ class MultiProviderAiClient private constructor(
         private val GEMINI_KEY_REDACTION_REGEX = Regex("AIza[0-9A-Za-z_-]{10,}")
         private val SK_KEY_REDACTION_REGEX = Regex("sk-(or-|ant-|proj-)?[0-9A-Za-z_-]{10,}")
         private val GITHUB_TOKEN_REDACTION_REGEX = Regex("(?:github_pat_|gh[pousr]_)[0-9A-Za-z_]{10,}")
+        private val COPILOT_BRIDGE_TOKEN_REDACTION_REGEX = Regex("cvb1[0-9A-Za-z._-]{8,}")
         private val BEARER_TOKEN_REDACTION_REGEX = Regex("Bearer\\s+[0-9A-Za-z._-]{10,}", RegexOption.IGNORE_CASE)
         private val KEY_QUERY_PARAM_REDACTION_REGEX = Regex("key=[^&\\s]+")
 
         internal const val CODEVEAN_CLOUD_401_MESSAGE =
             "Sign in with GitHub in Profile to use Codevean Cloud Beta."
+        internal const val GITHUB_COPILOT_401_MESSAGE =
+            "Sign in with GitHub Copilot in AI Brain to use Copilot models."
+        internal const val GITHUB_COPILOT_SESSION_EXPIRED_MESSAGE =
+            "GitHub Copilot session expired or unauthorized. Sign in again in AI Brain."
         internal const val CODEVEAN_CLOUD_429_MESSAGE =
             "Daily beta limit reached. Add your own Gemini or OpenRouter key in AI Brain."
         internal const val CODEVEAN_CLOUD_BUSY_MESSAGE =
@@ -2040,14 +2083,16 @@ class MultiProviderAiClient private constructor(
         internal fun forTesting(
             secrets: Map<String, String>,
             okHttpClient: OkHttpClient,
-            codeveanCloudBaseUrl: String? = null
+            codeveanCloudBaseUrl: String? = null,
+            copilotBridgeBaseUrl: String? = null
         ): MultiProviderAiClient {
             val readSecret: suspend (String) -> String? = { key -> secrets[key] }
             return MultiProviderAiClient(
                 secretLookup = readSecret,
                 geminiApiClient = null,
                 okHttpClient = okHttpClient,
-                codeveanCloudBaseUrlOverride = codeveanCloudBaseUrl
+                codeveanCloudBaseUrlOverride = codeveanCloudBaseUrl,
+                copilotBridgeBaseUrlOverride = copilotBridgeBaseUrl
             )
         }
     }

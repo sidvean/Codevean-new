@@ -82,12 +82,14 @@ fun ModelPermissionsSheet(
     onToggleShowThinking: (Boolean) -> Unit = {},
     onSaveLocalApiKey: (String) -> Unit,
     onClearLocalApiKey: () -> Unit,
-    onConnectGitHub: () -> Unit = {}
+    onConnectGitHub: () -> Unit = {},
+    onSignInWithCopilot: () -> Unit = {}
 ) {
     val colors = LocalCodeveanColors.current
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val activeProvider = uiState.selectedProvider
     val isCodeveanCloud = activeProvider == AiProvider.CODEVEAN_CLOUD
+    val isGitHubCopilot = activeProvider == AiProvider.GITHUB_COPILOT
     var showKeyEditor by rememberSaveable(activeProvider.name) { mutableStateOf(false) }
     var apiKeyDraft by rememberSaveable(activeProvider.name) { mutableStateOf("") }
     var customBaseUrlDraft by rememberSaveable(activeProvider.name, uiState.customBaseUrl) {
@@ -267,6 +269,49 @@ fun ModelPermissionsSheet(
                         color = if (uiState.hasLocalApiKey) colors.success else colors.textPrimary
                     )
                 }
+            } else if (isGitHubCopilot) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .defaultMinSize(minHeight = 52.dp)
+                        .then(
+                            if (!uiState.hasLocalApiKey) {
+                                Modifier.clickable(role = Role.Button) {
+                                    onDismiss()
+                                    onSignInWithCopilot()
+                                }
+                            } else {
+                                Modifier
+                            }
+                        )
+                        .padding(vertical = 12.dp)
+                        .testTag("github_copilot_sheet_status_row"),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = if (uiState.hasLocalApiKey) {
+                            stringResource(R.string.tools_copilot_connected_badge)
+                        } else {
+                            stringResource(R.string.tools_copilot_sign_in_cta)
+                        },
+                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                        color = if (uiState.hasLocalApiKey) colors.success else colors.textPrimary,
+                        modifier = Modifier.weight(1f)
+                    )
+                    if (uiState.hasLocalApiKey) {
+                        Text(
+                            text = stringResource(R.string.tools_copilot_disconnect_cta),
+                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                            color = colors.error,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable(role = Role.Button) { onClearLocalApiKey() }
+                                .padding(horizontal = 10.dp, vertical = 8.dp)
+                                .testTag("github_copilot_sheet_disconnect_button")
+                        )
+                    }
+                }
             } else {
                 // Manage local API keys (wired to SecretVault)
                 Row(
@@ -301,7 +346,7 @@ fun ModelPermissionsSheet(
                 }
             }
 
-            if (!isCodeveanCloud && showKeyEditor) {
+            if (!isCodeveanCloud && !isGitHubCopilot && showKeyEditor) {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()

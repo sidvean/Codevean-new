@@ -13,17 +13,27 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
 import com.sidvean.codevean.core.data.preferences.CodeveanSettings
 import com.sidvean.codevean.core.data.preferences.ThemeSurfaceMode
+import com.sidvean.codevean.core.data.remote.AiProvider
 import com.sidvean.codevean.core.designsystem.CodeveanTheme
 import com.sidvean.codevean.core.navigation.CodeveanAppShell
 import com.sidvean.codevean.core.notifications.CodeveanMessagingService
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
+import java.net.URI
+import java.net.URLDecoder
+import java.nio.charset.StandardCharsets
+
+sealed interface CopilotAuthCallbackResult {
+    data class Success(val token: String) : CopilotAuthCallbackResult
+    data class Error(val message: String) : CopilotAuthCallbackResult
+}
 
 class MainActivity : ComponentActivity() {
 
     private val pendingBackgroundJobId = MutableStateFlow<String?>(null)
     private val pendingWorkflowRunId = MutableStateFlow<Long?>(null)
+    private val pendingCopilotAuthMessage = MutableStateFlow<String?>(null)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -36,6 +46,7 @@ class MainActivity : ComponentActivity() {
         }
         extractBackgroundJobId(intent)
         extractWorkflowRunId(intent)
+        handleCopilotAuthDeepLink(intent)
         val appContainer = (application as CodeveanApplication).appContainer
         setContent {
             val settings by appContainer.settingsRepository.settingsFlow
@@ -58,6 +69,7 @@ class MainActivity : ComponentActivity() {
             }
             val activeBackgroundJobId by pendingBackgroundJobId.collectAsStateWithLifecycle()
             val activeWorkflowRunId by pendingWorkflowRunId.collectAsStateWithLifecycle()
+            val activeCopilotAuthMessage by pendingCopilotAuthMessage.collectAsStateWithLifecycle()
             CodeveanTheme(
                 themeFamily = settings.themeFamily,
                 themeSurfaceMode = settings.themeSurfaceMode
@@ -67,7 +79,9 @@ class MainActivity : ComponentActivity() {
                     pendingBackgroundJobId = activeBackgroundJobId,
                     onConsumePendingBackgroundJobId = { pendingBackgroundJobId.value = null },
                     pendingWorkflowRunId = activeWorkflowRunId,
-                    onConsumePendingWorkflowRunId = { pendingWorkflowRunId.value = null }
+                    onConsumePendingWorkflowRunId = { pendingWorkflowRunId.value = null },
+                    pendingCopilotAuthMessage = activeCopilotAuthMessage,
+                    onConsumePendingCopilotAuthMessage = { pendingCopilotAuthMessage.value = null }
                 )
             }
         }
@@ -78,6 +92,7 @@ class MainActivity : ComponentActivity() {
         setIntent(intent)
         extractBackgroundJobId(intent)
         extractWorkflowRunId(intent)
+        handleCopilotAuthDeepLink(intent)
     }
 
     override fun onResume() {
@@ -85,6 +100,48 @@ class MainActivity : ComponentActivity() {
         val appContainer = (application as CodeveanApplication).appContainer
         lifecycleScope.launch(Dispatchers.IO) {
             appContainer.authRepository.consumePendingAuthResult()
+        }
+    }
+
+    private fun handleCopilotAuthDeepLink(intent: Intent?) {
+        val dataUri = intent?.data ?: return
+        if (!dataUri.scheme.equals(COPILOT_AUTH_SCHEME, ignoreCase = true) ||
+            !dataUri.host.equals(COPILOT_AUTH_HOST, ignoreCase = true)
+        ) {
+            return
+        }
+        // Clear URI immediately so configuration changes do not re-process the OAuth callback.
+        intent.data = null
+        val result = parseCopilotAuthCallbackUri(dataUri.toString()) ?: return
+        val appContainer = (application as CodeveanApplication).appContainer
+        when (result) {
+            is CopilotAuthCallbackResult.Success -> {
+                lifecycleScope.launch(Dispatchers.IO) {
+                    runCatching {
+                        appContainer.secretVault.saveCopilotBridgeToken(result.token)
+                        appContainer.settingsRepository.setSelectedAiProvider(
+                            provider = AiProvider.GITHUB_COPILOT,
+                            resetModelToDefault = true
+                        )
+                        appContainer.settingsRepository.setSelectedModelId(
+                            AiProvider.GITHUB_COPILOT.defaultModelId
+                        )
+                    }.onSuccess {
+                        pendingCopilotAuthMessage.value = getString(R.string.tools_copilot_connected_snackbar)
+                    }.onFailure {
+                        pendingCopilotAuthMessage.value = getString(
+                            R.string.tools_copilot_auth_error_snackbar,
+                            "Unable to store Copilot session securely."
+                        )
+                    }
+                }
+            }
+            is CopilotAuthCallbackResult.Error -> {
+                pendingCopilotAuthMessage.value = getString(
+                    R.string.tools_copilot_auth_error_snackbar,
+                    result.message
+                )
+            }
         }
     }
 
@@ -113,6 +170,79 @@ class MainActivity : ComponentActivity() {
         if (runId != null) {
             pendingWorkflowRunId.value = runId
             intent.removeExtra(CodeveanMessagingService.EXTRA_WORKFLOW_RUN_ID)
+        }
+    }
+
+    companion object {
+        internal const val COPILOT_AUTH_SCHEME = "codevean"
+        internal const val COPILOT_AUTH_HOST = "copilot-auth"
+        private const val MAX_COPILOT_TOKEN_LENGTH = 4096
+        private const val MAX_COPILOT_ERROR_LENGTH = 160
+        private val TOKEN_REDACTION_REGEX = Regex("(?:cvb1|gh[pousr]_|github_pat_)[0-9A-Za-z._-]{8,}")
+
+        /**
+         * Pure-JVM parser for `codevean://copilot-auth?token=...` or `?error=...` callbacks.
+         * Returns null for unrelated URIs. Never logs sensitive token values.
+         */
+        internal fun parseCopilotAuthCallbackUri(rawUri: String?): CopilotAuthCallbackResult? {
+            val cleanedUri = rawUri?.trim().orEmpty()
+            if (cleanedUri.isEmpty()) return null
+            val parsed = runCatching { URI(cleanedUri) }.getOrNull() ?: return null
+            if (!parsed.scheme.equals(COPILOT_AUTH_SCHEME, ignoreCase = true) ||
+                !parsed.host.equals(COPILOT_AUTH_HOST, ignoreCase = true)
+            ) {
+                return null
+            }
+
+            val queryParams = parseQueryParams(parsed.rawQuery)
+            val rawError = queryParams["error"]?.trim().orEmpty()
+            val rawErrorDescription = queryParams["error_description"]?.trim().orEmpty()
+            if (rawError.isNotEmpty() || rawErrorDescription.isNotEmpty()) {
+                val combined = rawErrorDescription.ifEmpty { rawError }
+                return CopilotAuthCallbackResult.Error(sanitizeAuthError(combined))
+            }
+
+            val token = queryParams["token"]?.trim().orEmpty()
+            if (token.isEmpty()) {
+                return CopilotAuthCallbackResult.Error("Missing authentication token.")
+            }
+            if (token.length > MAX_COPILOT_TOKEN_LENGTH ||
+                token.any { it.isISOControl() || it.isWhitespace() }
+            ) {
+                return CopilotAuthCallbackResult.Error("Received an invalid authentication token.")
+            }
+            return CopilotAuthCallbackResult.Success(token)
+        }
+
+        private fun parseQueryParams(rawQuery: String?): Map<String, String> {
+            if (rawQuery.isNullOrBlank()) return emptyMap()
+            val result = linkedMapOf<String, String>()
+            rawQuery.split('&').forEach { pair ->
+                if (pair.isBlank()) return@forEach
+                val idx = pair.indexOf('=')
+                val rawKey = if (idx >= 0) pair.substring(0, idx) else pair
+                val rawVal = if (idx >= 0) pair.substring(idx + 1) else ""
+                val key = decodeQueryComponent(rawKey)
+                if (key.isNotEmpty() && key !in result) {
+                    result[key] = decodeQueryComponent(rawVal)
+                }
+            }
+            return result
+        }
+
+        private fun decodeQueryComponent(component: String): String =
+            runCatching {
+                URLDecoder.decode(component, StandardCharsets.UTF_8.name())
+            }.getOrDefault(component)
+
+        private fun sanitizeAuthError(raw: String): String {
+            val cleaned = raw
+                .replace(TOKEN_REDACTION_REGEX, "[REDACTED]")
+                .filter { !it.isISOControl() }
+                .replace(Regex("\\s+"), " ")
+                .trim()
+                .take(MAX_COPILOT_ERROR_LENGTH)
+            return cleaned.ifEmpty { "Authentication was cancelled or failed." }
         }
     }
 }

@@ -443,6 +443,13 @@
     <string name="tools_codevean_cloud_connected_generic">Connected via GitHub · Free Beta (40 prompts/day)</string>
     <string name="tools_codevean_cloud_not_connected">Sign in with GitHub to use Codevean Cloud Beta (40 prompts/day).</string>
     <string name="tools_codevean_cloud_sign_in_github">Sign in with GitHub</string>
+    <string name="tools_copilot_section_label">GITHUB COPILOT</string>
+    <string name="tools_copilot_sign_in_cta">Sign in with GitHub Copilot</string>
+    <string name="tools_copilot_connected_badge">Connected via GitHub Copilot</string>
+    <string name="tools_copilot_disconnect_cta">Disconnect</string>
+    <string name="tools_copilot_not_connected">Connect your GitHub Copilot subscription to stream GPT-4o, Claude Sonnet 4, o3-mini, and Gemini models.</string>
+    <string name="tools_copilot_connected_snackbar">GitHub Copilot connected</string>
+    <string name="tools_copilot_auth_error_snackbar">GitHub Copilot sign-in failed: %1$s</string>
 
     <!-- Batch 4: Issues & milestones -->
     <string name="tools_issues_eyebrow">CONNECTED TOOLS / %1$s</string>

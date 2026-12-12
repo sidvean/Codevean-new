@@ -180,6 +180,7 @@ class CoreViewModel(
         val currentProvider = currentProviderOverride ?: _uiState.value.selectedProvider
         if (hasGitHub && !hasByok &&
             currentProvider != AiProvider.CODEVEAN_CLOUD &&
+            currentProvider != AiProvider.GITHUB_COPILOT &&
             currentProvider != AiProvider.CUSTOM_OPENAI
         ) {
             settingsRepository.setSelectedAiProvider(
@@ -504,7 +505,7 @@ class CoreViewModel(
     fun saveLocalApiKey(rawKey: String) {
         val trimmed = rawKey.trim()
         val provider = _uiState.value.selectedProvider
-        if (provider == AiProvider.CODEVEAN_CLOUD) return
+        if (provider == AiProvider.CODEVEAN_CLOUD || provider == AiProvider.GITHUB_COPILOT) return
         if (trimmed.length < 8) {
             _uiState.update { it.copy(statusMessage = "Enter a valid ${provider.displayName} API key (8+ chars).") }
             return
@@ -537,7 +538,11 @@ class CoreViewModel(
             _uiState.update {
                 it.copy(
                     availableModels = provider.fallbackModels(),
-                    statusMessage = "Removed local ${provider.shortLabel} API key."
+                    statusMessage = if (provider == AiProvider.GITHUB_COPILOT) {
+                        "Disconnected GitHub Copilot."
+                    } else {
+                        "Removed local ${provider.shortLabel} API key."
+                    }
                 )
             }
         }
@@ -1460,14 +1465,18 @@ class CoreViewModel(
         // Check active provider credential upfront without losing the user's draft prompt, attachments, or context chips
         val activeProvider = stateSnapshot.selectedProvider
         if (activeProvider != AiProvider.CUSTOM_OPENAI && !hasProviderCredential(activeProvider)) {
-            val missing = if (activeProvider == AiProvider.CODEVEAN_CLOUD) {
-                GeminiApiException.InvalidApiKey(
+            val missing = when (activeProvider) {
+                AiProvider.CODEVEAN_CLOUD -> GeminiApiException.InvalidApiKey(
                     httpCode = 401,
                     providerName = activeProvider.displayName,
                     customMessage = MultiProviderAiClient.CODEVEAN_CLOUD_401_MESSAGE
                 )
-            } else {
-                GeminiApiException.MissingProviderApiKey(activeProvider.displayName)
+                AiProvider.GITHUB_COPILOT -> GeminiApiException.InvalidApiKey(
+                    httpCode = 401,
+                    providerName = activeProvider.displayName,
+                    customMessage = MultiProviderAiClient.GITHUB_COPILOT_401_MESSAGE
+                )
+                else -> GeminiApiException.MissingProviderApiKey(activeProvider.displayName)
             }
             showRecoverableError(
                 title = missing.userTitle,

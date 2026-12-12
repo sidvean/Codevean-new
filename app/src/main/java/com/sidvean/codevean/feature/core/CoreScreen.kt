@@ -190,6 +190,7 @@ fun CoreScreen(
     onLoadGitHubRepos: () -> Unit = {},
     onSelectGitHubRepo: (GitHubRepoDto) -> Unit = {},
     onConnectGitHub: () -> Unit = {},
+    onSignInWithCopilot: () -> Unit = {},
     onRemoveAttachment: (String) -> Unit = {},
     onAttachmentStatus: (String) -> Unit = {},
     onOpenCheckpointsSheet: () -> Unit = {},
@@ -397,7 +398,8 @@ fun CoreScreen(
             onToggleShowThinking = onToggleShowThinking,
             onSaveLocalApiKey = onSaveLocalApiKey,
             onClearLocalApiKey = onClearLocalApiKey,
-            onConnectGitHub = onConnectGitHub
+            onConnectGitHub = onConnectGitHub,
+            onSignInWithCopilot = onSignInWithCopilot
         )
     }
 

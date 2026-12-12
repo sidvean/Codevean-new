@@ -97,6 +97,7 @@ import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import com.sidvean.codevean.R
 import com.sidvean.codevean.core.data.auth.findActivity
+import com.sidvean.codevean.core.data.remote.AiProvider
 import com.sidvean.codevean.core.data.runtime.ApkInstallResult
 import com.sidvean.codevean.core.data.runtime.ApkInstaller
 import com.sidvean.codevean.core.data.runtime.AppUpdateManager
@@ -173,7 +174,9 @@ fun CodeveanAppShell(
     pendingBackgroundJobId: String? = null,
     onConsumePendingBackgroundJobId: () -> Unit = {},
     pendingWorkflowRunId: Long? = null,
-    onConsumePendingWorkflowRunId: () -> Unit = {}
+    onConsumePendingWorkflowRunId: () -> Unit = {},
+    pendingCopilotAuthMessage: String? = null,
+    onConsumePendingCopilotAuthMessage: () -> Unit = {}
 ) {
     val navController = rememberNavController()
     val projectsFactory = remember(appContainer) { appContainer.provideProjectsViewModelFactory() }
@@ -242,6 +245,14 @@ fun CodeveanAppShell(
     LaunchedEffect(toolsUiState.statusMessage) {
         val message = toolsUiState.statusMessage ?: return@LaunchedEffect
         toolsViewModel.consumeStatusMessage()
+        snackbarHostState.showSnackbar(message)
+    }
+
+    LaunchedEffect(pendingCopilotAuthMessage) {
+        val message = pendingCopilotAuthMessage ?: return@LaunchedEffect
+        onConsumePendingCopilotAuthMessage()
+        toolsViewModel.refreshApiKeyState(fetchModelsIfKeyPresent = true)
+        coreViewModel.refreshLocalApiKeyStatus(fetchModelsIfKeyPresent = true)
         snackbarHostState.showSnackbar(message)
     }
 
@@ -1048,6 +1059,12 @@ private fun CodeveanNavHost(
                                     toolsViewModel.refreshGitHubTokenState()
                                     onNavigateToTab(WorkspaceTab.GITHUB)
                                 },
+                                onSignInWithCopilot = {
+                                    launchChromeCustomTabOrFallback(
+                                        context = context,
+                                        url = AiProvider.COPILOT_BRIDGE_AUTH_URL
+                                    )
+                                },
                                 onRemoveAttachment = coreViewModel::removePendingAttachment,
                                 onAttachmentStatus = coreViewModel::reportAttachmentStatus,
                                 onOpenCheckpointsSheet = coreViewModel::openCheckpointsSheet,
@@ -1215,7 +1232,14 @@ private fun CodeveanNavHost(
                     } else {
                         projectsViewModel.reportAuthError("Unable to launch GitHub sign-in from this window.")
                     }
-                }
+                },
+                onSignInWithCopilot = {
+                    launchChromeCustomTabOrFallback(
+                        context = context,
+                        url = AiProvider.COPILOT_BRIDGE_AUTH_URL
+                    )
+                },
+                onDisconnectCopilot = toolsViewModel::disconnectCopilotBridge
             )
         }
 

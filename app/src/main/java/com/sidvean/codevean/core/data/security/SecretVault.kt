@@ -175,6 +175,23 @@ class SecretVault(context: Context) {
 
     fun hasCustomRunnerToken(): Boolean = hasSecret(KEY_CUSTOM_RUNNER_TOKEN)
 
+    suspend fun saveCopilotBridgeToken(token: String) {
+        val trimmed = token.trim()
+        if (trimmed.isEmpty()) {
+            removeSecret(KEY_COPILOT_BRIDGE_TOKEN)
+        } else {
+            putSecret(KEY_COPILOT_BRIDGE_TOKEN, trimmed)
+        }
+    }
+
+    suspend fun getCopilotBridgeToken(): String? = getSecret(KEY_COPILOT_BRIDGE_TOKEN)
+
+    suspend fun clearCopilotBridgeToken() {
+        removeSecret(KEY_COPILOT_BRIDGE_TOKEN)
+    }
+
+    fun hasCopilotBridgeToken(): Boolean = hasSecret(KEY_COPILOT_BRIDGE_TOKEN)
+
     /**
      * Returns only the trailing 4 characters masked for UI display (never exposes full credentials).
      */
@@ -185,7 +202,8 @@ class SecretVault(context: Context) {
     }
 
     fun hasAnyByokApiKey(): Boolean =
-        hasSecret(KEY_GEMINI_API_KEY) ||
+        hasSecret(KEY_COPILOT_BRIDGE_TOKEN) ||
+            hasSecret(KEY_GEMINI_API_KEY) ||
             hasSecret(KEY_OPENROUTER_API_KEY) ||
             hasSecret(KEY_ANTHROPIC_API_KEY) ||
             hasSecret(KEY_OPENAI_API_KEY) ||
@@ -256,6 +274,7 @@ class SecretVault(context: Context) {
         private const val GCM_IV_LENGTH_BYTES = 12
         private const val GCM_TAG_LENGTH_BITS = 128
 
+        const val KEY_COPILOT_BRIDGE_TOKEN = "byok_copilot_bridge_token"
         const val KEY_GEMINI_API_KEY = "byok_gemini_api_key"
         const val KEY_OPENROUTER_API_KEY = "byok_openrouter_api_key"
         const val KEY_ANTHROPIC_API_KEY = "byok_anthropic_api_key"

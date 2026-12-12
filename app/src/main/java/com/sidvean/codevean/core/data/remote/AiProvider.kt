@@ -31,6 +31,17 @@ enum class AiProvider(
         keyTitle = "GitHub account",
         customModelPlaceholder = "auto, fast, or deep"
     ),
+    GITHUB_COPILOT(
+        displayName = "GitHub Copilot",
+        shortLabel = "Copilot",
+        vaultKey = SecretVault.KEY_COPILOT_BRIDGE_TOKEN,
+        defaultBaseUrl = "https://65-52-164-114.sslip.io/v1",
+        defaultModelId = "gpt-4o",
+        keyPlaceholder = "cvb1…",
+        keyTitle = "GitHub Copilot session",
+        customModelPlaceholder = "e.g. gpt-4o, claude-sonnet-4",
+        requiresCustomBaseUrl = false
+    ),
     GEMINI(
         displayName = "Google Gemini",
         shortLabel = "Gemini",
@@ -102,6 +113,32 @@ enum class AiProvider(
                 displayName = "Deep",
                 contextWindowTokens = CODEVEAN_CLOUD_CONTEXT_WINDOW_TOKENS,
                 description = "Stronger coding & refactoring chain via OpenRouter + Gemini"
+            )
+        )
+        GITHUB_COPILOT -> listOf(
+            CoreModelOption(
+                id = "gpt-4o",
+                displayName = "GPT-4o",
+                contextWindowTokens = 128_000,
+                description = "Fast, reliable coding & tool calling via GitHub Copilot"
+            ),
+            CoreModelOption(
+                id = "claude-sonnet-4",
+                displayName = "Claude Sonnet 4",
+                contextWindowTokens = 200_000,
+                description = "Top agentic coding & multi-file refactoring via Copilot"
+            ),
+            CoreModelOption(
+                id = "o3-mini",
+                displayName = "o3-mini",
+                contextWindowTokens = 200_000,
+                description = "Compact reasoning model for debugging & architecture"
+            ),
+            CoreModelOption(
+                id = "gemini-2.5-pro",
+                displayName = "Gemini 2.5 Pro",
+                contextWindowTokens = 1_048_576,
+                description = "Large-context reasoning & refactoring via Copilot"
             )
         )
         GEMINI -> CoreModelOption.FALLBACK_MODELS
@@ -212,6 +249,7 @@ enum class AiProvider(
     }
 
     fun maskedPrefixFor(rawKey: String): String = when {
+        rawKey.startsWith("cvb1") -> "cvb1"
         rawKey.startsWith("github_pat_") -> "github_pat_"
         rawKey.startsWith("ghp_") -> "ghp_"
         rawKey.startsWith("gho_") -> "gho_"
@@ -227,6 +265,7 @@ enum class AiProvider(
 
     companion object {
         const val CODEVEAN_CLOUD_CONTEXT_WINDOW_TOKENS: Int = 32_000
+        const val COPILOT_BRIDGE_AUTH_URL: String = "https://65-52-164-114.sslip.io/auth/github"
 
         fun fromNameOrDefault(raw: String?): AiProvider {
             val cleaned = raw?.trim()

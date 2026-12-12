@@ -89,12 +89,16 @@ fun AiBrainKeysScreen(
     onRemoveApiKey: () -> Unit,
     onTestConnection: () -> Unit,
     onSignInWithGitHub: () -> Unit = {},
+    onSignInWithCopilot: () -> Unit = {},
+    onDisconnectCopilot: () -> Unit = onRemoveApiKey,
     modifier: Modifier = Modifier
 ) {
     val colors = LocalCodeveanColors.current
     val activeProvider = uiState.selectedAiProvider
     val activeModelId = uiState.settings.selectedModelId
     val isCodeveanCloud = activeProvider == AiProvider.CODEVEAN_CLOUD
+    val isGitHubCopilot = activeProvider == AiProvider.GITHUB_COPILOT
+    val isCopilotConnected = uiState.hasCopilotBridgeToken || (isGitHubCopilot && uiState.hasGeminiApiKey)
 
     Box(
         modifier = modifier
@@ -477,6 +481,197 @@ fun AiBrainKeysScreen(
                                     minHeight = 48.dp,
                                     modifier = Modifier.fillMaxWidth(),
                                     testTag = "ai_brain_sign_in_github_button"
+                                )
+                            }
+                        }
+
+                        Spacer(modifier = Modifier.height(24.dp))
+                    } else if (isGitHubCopilot) {
+                        CodeveanSectionLabel(
+                            text = stringResource(R.string.tools_copilot_section_label)
+                        )
+                        Spacer(modifier = Modifier.height(10.dp))
+
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(colors.surface)
+                                .border(1.dp, colors.hairline, RoundedCornerShape(10.dp))
+                                .padding(16.dp)
+                                .testTag("ai_brain_copilot_card")
+                        ) {
+                            if (isCopilotConnected) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = CodeveanIcons.GitHubMark,
+                                        contentDescription = null,
+                                        tint = colors.textPrimary,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                    Box(
+                                        modifier = Modifier
+                                            .size(7.dp)
+                                            .clip(CircleShape)
+                                            .background(colors.success)
+                                    )
+                                    Text(
+                                        text = stringResource(R.string.tools_copilot_connected_badge),
+                                        style = MaterialTheme.typography.bodyMedium.copy(
+                                            fontWeight = FontWeight.Medium
+                                        ),
+                                        color = colors.textPrimary,
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .testTag("ai_brain_copilot_connected_badge")
+                                    )
+                                }
+
+                                if (!uiState.maskedGeminiKeyDisplay.isNullOrBlank()) {
+                                    Spacer(modifier = Modifier.height(10.dp))
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .background(colors.canvas)
+                                            .border(1.dp, colors.hairline, RoundedCornerShape(8.dp))
+                                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween
+                                    ) {
+                                        Text(
+                                            text = uiState.maskedGeminiKeyDisplay,
+                                            style = MaterialTheme.typography.bodySmall.copy(
+                                                fontFamily = JetBrainsMonoFontFamily
+                                            ),
+                                            color = colors.textMuted,
+                                            modifier = Modifier.testTag("ai_brain_copilot_masked_token")
+                                        )
+                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                            Icon(
+                                                imageVector = Icons.Outlined.Lock,
+                                                contentDescription = null,
+                                                tint = colors.textSubtle,
+                                                modifier = Modifier.size(12.dp)
+                                            )
+                                            Spacer(modifier = Modifier.width(4.dp))
+                                            Text(
+                                                text = "AES-256",
+                                                style = MaterialTheme.typography.labelSmall.copy(
+                                                    fontFamily = JetBrainsMonoFontFamily,
+                                                    fontSize = 10.sp
+                                                ),
+                                                color = colors.textSubtle
+                                            )
+                                        }
+                                    }
+                                }
+
+                                Spacer(modifier = Modifier.height(14.dp))
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    SecondaryPillButton(
+                                        text = stringResource(R.string.tools_copilot_disconnect_cta),
+                                        onClick = onDisconnectCopilot,
+                                        minHeight = 48.dp,
+                                        modifier = Modifier.weight(1f),
+                                        testTag = "ai_brain_copilot_disconnect_button"
+                                    )
+                                    SecondaryPillButton(
+                                        text = if (uiState.apiKeyTestState is ApiKeyTestState.Testing) {
+                                            stringResource(R.string.tools_byok_testing)
+                                        } else {
+                                            stringResource(R.string.tools_byok_test_connection)
+                                        },
+                                        onClick = onTestConnection,
+                                        enabled = uiState.apiKeyTestState !is ApiKeyTestState.Testing,
+                                        minHeight = 48.dp,
+                                        modifier = Modifier.weight(1f),
+                                        testTag = "ai_brain_test_connection_button"
+                                    )
+                                }
+
+                                when (val test = uiState.apiKeyTestState) {
+                                    ApiKeyTestState.Idle -> Unit
+                                    ApiKeyTestState.Testing -> {
+                                        Spacer(modifier = Modifier.height(10.dp))
+                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                            CircularProgressIndicator(
+                                                color = colors.textPrimary,
+                                                strokeWidth = 2.dp,
+                                                modifier = Modifier.size(14.dp)
+                                            )
+                                            Spacer(modifier = Modifier.width(8.dp))
+                                            Text(
+                                                text = stringResource(
+                                                    R.string.tools_byok_testing_hint,
+                                                    activeProvider.shortLabel
+                                                ),
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = colors.textMuted
+                                            )
+                                        }
+                                    }
+                                    is ApiKeyTestState.Success -> {
+                                        Spacer(modifier = Modifier.height(10.dp))
+                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.CheckCircle,
+                                                contentDescription = null,
+                                                tint = colors.success,
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                            Spacer(modifier = Modifier.width(6.dp))
+                                            Text(
+                                                text = stringResource(
+                                                    R.string.tools_byok_test_success,
+                                                    test.modelsCount,
+                                                    activeProvider.shortLabel
+                                                ),
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = colors.success
+                                            )
+                                        }
+                                    }
+                                    is ApiKeyTestState.Failure -> {
+                                        Spacer(modifier = Modifier.height(10.dp))
+                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.ErrorOutline,
+                                                contentDescription = null,
+                                                tint = colors.error,
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                            Spacer(modifier = Modifier.width(6.dp))
+                                            Text(
+                                                text = test.message,
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = colors.error
+                                            )
+                                        }
+                                    }
+                                }
+                            } else {
+                                Text(
+                                    text = stringResource(R.string.tools_copilot_not_connected),
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = colors.textMuted,
+                                    modifier = Modifier.testTag("ai_brain_copilot_not_connected_text")
+                                )
+                                Spacer(modifier = Modifier.height(14.dp))
+                                PrimaryPillButton(
+                                    text = stringResource(R.string.tools_copilot_sign_in_cta),
+                                    onClick = onSignInWithCopilot,
+                                    leadingIcon = CodeveanIcons.GitHubMark,
+                                    minHeight = 48.dp,
+                                    modifier = Modifier.fillMaxWidth(),
+                                    testTag = "ai_brain_sign_in_copilot_button"
                                 )
                             }
                         }

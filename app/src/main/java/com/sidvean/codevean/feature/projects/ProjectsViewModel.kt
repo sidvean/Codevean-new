@@ -151,15 +151,16 @@ class ProjectsViewModel(
     private fun buildByokProviderSummary(selectedProvider: AiProvider): String {
         fun hasCredential(provider: AiProvider): Boolean = secretVault.hasSecret(provider.vaultKey)
         if (hasCredential(selectedProvider)) {
-            return if (selectedProvider == AiProvider.CODEVEAN_CLOUD) {
-                "${selectedProvider.shortLabel} · Free Beta"
-            } else {
-                "${selectedProvider.shortLabel} · Key saved"
+            return when (selectedProvider) {
+                AiProvider.CODEVEAN_CLOUD -> "${selectedProvider.shortLabel} · Free Beta"
+                AiProvider.GITHUB_COPILOT -> "${selectedProvider.shortLabel} · Connected"
+                else -> "${selectedProvider.shortLabel} · Key saved"
             }
         }
         val otherConfigured = AiProvider.entries.firstOrNull { hasCredential(it) }
         return when {
             otherConfigured == AiProvider.CODEVEAN_CLOUD -> "${otherConfigured.shortLabel} · Free Beta"
+            otherConfigured == AiProvider.GITHUB_COPILOT -> "${otherConfigured.shortLabel} · Connected"
             otherConfigured != null -> "${otherConfigured.shortLabel} · Key saved"
             else -> "No API key set"
         }
