@@ -139,7 +139,7 @@ fun ModelPermissionsSheet(
                     .horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                AiProvider.entries.forEach { provider ->
+                uiState.quickSwitcherProviders.forEach { provider ->
                     val selected = provider == activeProvider
                     val configured = provider in uiState.configuredProviders
                     Row(
@@ -240,7 +240,10 @@ fun ModelPermissionsSheet(
                         title = model.displayName,
                         subtitle = when {
                             isCodeveanCloud && model.description.isNotBlank() -> model.description
-                            isGitHubCopilot && model.id.equals(AiProvider.COPILOT_AUTO_MODEL_ID, ignoreCase = true) && model.description.isNotBlank() -> model.description
+                            isGitHubCopilot && (
+                                model.id.equals(AiProvider.COPILOT_AUTO_MODEL_ID, ignoreCase = true) ||
+                                    model.id.equals(AiProvider.COPILOT_FUSION_MODEL_ID, ignoreCase = true)
+                                ) && model.description.isNotBlank() -> model.description
                             selected -> stringResource(R.string.core_model_current)
                             else -> model.id
                         },
@@ -283,6 +286,7 @@ fun ModelPermissionsSheet(
                     )
                 }
             } else if (isGitHubCopilot) {
+                val isCopilotViaPrimaryGitHub = uiState.hasLocalApiKey && !uiState.hasDedicatedCopilotToken
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -303,16 +307,33 @@ fun ModelPermissionsSheet(
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
                     Text(
-                        text = if (uiState.hasLocalApiKey) {
-                            stringResource(R.string.tools_copilot_connected_badge)
-                        } else {
-                            stringResource(R.string.tools_copilot_sign_in_cta)
+                        text = when {
+                            isCopilotViaPrimaryGitHub ->
+                                stringResource(R.string.tools_copilot_connected_via_github)
+                            uiState.hasLocalApiKey ->
+                                stringResource(R.string.tools_copilot_connected_badge)
+                            else ->
+                                stringResource(R.string.tools_copilot_sign_in_cta)
                         },
                         style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
                         color = if (uiState.hasLocalApiKey) colors.success else colors.textPrimary,
                         modifier = Modifier.weight(1f)
                     )
-                    if (uiState.hasLocalApiKey) {
+                    if (isCopilotViaPrimaryGitHub) {
+                        Text(
+                            text = stringResource(R.string.tools_copilot_reauth_short),
+                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Medium),
+                            color = colors.textMuted,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable(role = Role.Button) {
+                                    onDismiss()
+                                    onSignInWithCopilot()
+                                }
+                                .padding(horizontal = 10.dp, vertical = 8.dp)
+                                .testTag("github_copilot_sheet_reauth_button")
+                        )
+                    } else if (uiState.hasLocalApiKey) {
                         Text(
                             text = stringResource(R.string.tools_copilot_disconnect_cta),
                             style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),

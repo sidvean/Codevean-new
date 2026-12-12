@@ -13,6 +13,7 @@ import com.sidvean.codevean.core.data.preferences.CloudQuotaServerSnapshot
 import com.sidvean.codevean.core.data.preferences.CodeveanCloudQuota
 import com.sidvean.codevean.core.data.preferences.CorePermissionMode
 import com.sidvean.codevean.core.data.preferences.SettingsRepository
+import com.sidvean.codevean.core.data.remote.AiEffortLevel
 import com.sidvean.codevean.core.data.remote.AiProvider
 import com.sidvean.codevean.core.data.remote.GeminiApiException
 import com.sidvean.codevean.core.data.remote.GeminiContent
@@ -165,7 +166,8 @@ class CoreViewModel(
                         }
                     }
                     val activeProvider = _uiState.value.selectedProvider
-                    val affectsActiveProvider = changedKey == activeProvider.vaultKey
+                    val affectsActiveProvider = changedKey == activeProvider.vaultKey ||
+                        (activeProvider == AiProvider.GITHUB_COPILOT && changedKey == SecretVault.KEY_GITHUB_OAUTH_TOKEN)
                     val fetchModels = affectsActiveProvider && hasProviderCredential(activeProvider)
                     refreshLocalApiKeyStatus(fetchModelsIfKeyPresent = fetchModels)
                 }
@@ -203,7 +205,7 @@ class CoreViewModel(
     }
 
     private fun hasProviderCredential(provider: AiProvider): Boolean =
-        secretVault.hasSecret(provider.vaultKey)
+        secretVault.hasCredentialFor(provider)
 
     private fun observeWorkspaceAndSettings() {
         viewModelScope.launch {
@@ -256,6 +258,7 @@ class CoreViewModel(
                         availableModels = candidateModels,
                         permissionMode = settings.defaultPermissionMode,
                         selectedModel = syncedModel,
+                        aiEffortLevel = settings.aiEffortLevel,
                         showThinking = settings.showThinking
                     )
                 }
@@ -405,14 +408,19 @@ class CoreViewModel(
     fun refreshLocalApiKeyStatus(fetchModelsIfKeyPresent: Boolean = false) {
         viewModelScope.launch {
             val provider = _uiState.value.selectedProvider
-            val configured = withContext(Dispatchers.IO) {
+            val (configured, hasDedicatedCopilot) = withContext(Dispatchers.IO) {
                 AiProvider.entries
                     .filter { hasProviderCredential(it) }
-                    .toSet()
+                    .toSet() to secretVault.hasCopilotBridgeToken()
             }
             val hasKey = provider in configured
             val suffix = if (hasKey && provider != AiProvider.CODEVEAN_CLOUD) {
-                secretVault.getMaskedSuffix(provider.vaultKey)
+                if (provider == AiProvider.GITHUB_COPILOT) {
+                    val token = secretVault.getEffectiveCopilotToken().orEmpty()
+                    if (token.length >= 4) token.takeLast(4) else null
+                } else {
+                    secretVault.getMaskedSuffix(provider.vaultKey)
+                }
             } else {
                 null
             }
@@ -420,6 +428,7 @@ class CoreViewModel(
                 it.copy(
                     configuredProviders = configured,
                     hasLocalApiKey = hasKey,
+                    hasDedicatedCopilotToken = hasDedicatedCopilot,
                     maskedApiKeySuffix = suffix
                 )
             }
@@ -434,7 +443,7 @@ class CoreViewModel(
         refreshModelsJob = viewModelScope.launch {
             val provider = _uiState.value.selectedProvider
             if (provider == AiProvider.GITHUB_COPILOT) {
-                val hasCopilotToken = withContext(Dispatchers.IO) { secretVault.hasCopilotBridgeToken() }
+                val hasCopilotToken = withContext(Dispatchers.IO) { secretVault.hasCopilotCredential() }
                 if (!hasCopilotToken) {
                     _uiState.update { state ->
                         if (state.selectedProvider != provider) return@update state
@@ -563,14 +572,19 @@ class CoreViewModel(
         if (provider == AiProvider.CODEVEAN_CLOUD) return
         viewModelScope.launch {
             secretVault.removeSecret(provider.vaultKey)
-            refreshLocalApiKeyStatus(fetchModelsIfKeyPresent = false)
+            val stillConnectedViaGitHub = provider == AiProvider.GITHUB_COPILOT &&
+                withContext(Dispatchers.IO) { secretVault.hasCopilotCredential() }
+            refreshLocalApiKeyStatus(fetchModelsIfKeyPresent = stillConnectedViaGitHub)
             _uiState.update {
                 it.copy(
-                    availableModels = provider.fallbackModels(),
-                    statusMessage = if (provider == AiProvider.GITHUB_COPILOT) {
-                        "Disconnected GitHub Copilot."
-                    } else {
-                        "Removed local ${provider.shortLabel} API key."
+                    availableModels = if (stillConnectedViaGitHub) it.availableModels else provider.fallbackModels(),
+                    statusMessage = when {
+                        provider == AiProvider.GITHUB_COPILOT && stillConnectedViaGitHub ->
+                            "Cleared dedicated Copilot token. Still connected via your GitHub account."
+                        provider == AiProvider.GITHUB_COPILOT ->
+                            "Disconnected GitHub Copilot."
+                        else ->
+                            "Removed local ${provider.shortLabel} API key."
                     }
                 )
             }
@@ -785,6 +799,7 @@ class CoreViewModel(
                 screenState = CoreScreenState.Empty,
                 inlineError = null,
                 composerInput = "",
+                editingUserMessageId = null,
                 selectedContextChips = emptySet(),
                 pendingAttachments = emptyList(),
                 activeReviewWriteId = null,
@@ -798,12 +813,13 @@ class CoreViewModel(
 
     fun selectThread(threadId: String) {
         stopStreaming()
+        _uiState.update { it.copy(editingUserMessageId = null) }
         loadThreadFromRoom(threadId)
     }
 
     fun openModelPermissionsSheet() {
         val provider = _uiState.value.selectedProvider
-        val hasKey = secretVault.hasSecret(provider.vaultKey)
+        val hasKey = hasProviderCredential(provider)
         refreshLocalApiKeyStatus(
             fetchModelsIfKeyPresent = hasKey && _uiState.value.availableModels == provider.fallbackModels()
         )
@@ -826,6 +842,13 @@ class CoreViewModel(
             settingsRepository.setDefaultPermissionMode(mode)
         }
         _uiState.update { it.copy(permissionMode = mode) }
+    }
+
+    fun setAiEffortLevel(level: AiEffortLevel) {
+        viewModelScope.launch {
+            settingsRepository.setAiEffortLevel(level)
+        }
+        _uiState.update { it.copy(aiEffortLevel = level) }
     }
 
     fun setShowThinking(enabled: Boolean) {
@@ -1468,10 +1491,123 @@ class CoreViewModel(
         _uiState.update { it.copy(inlineError = null) }
     }
 
+    fun startEditingUserMessage(userMessageId: String) {
+        val state = _uiState.value
+        if (state.isStreaming || activeStreamToken != null) return
+        val target = state.activeMessages.firstOrNull {
+            it.id == userMessageId && it.role == CoreMessageRole.USER
+        } ?: return
+        _uiState.update {
+            it.copy(
+                composerInput = target.text,
+                editingUserMessageId = target.id,
+                inlineError = null
+            )
+        }
+    }
+
+    fun cancelEditingUserMessage() {
+        _uiState.update { state ->
+            if (state.editingUserMessageId != null) {
+                state.copy(editingUserMessageId = null, composerInput = "")
+            } else {
+                state
+            }
+        }
+    }
+
+    /**
+     * True in-place regeneration: removes the targeted assistant turn (and any subsequent turns
+     * if regenerating an earlier message) from both UI state and Room while preserving the
+     * preceding user prompt bubble, then streams a fresh assistant response in place.
+     */
+    fun regenerateAssistantMessage(assistantMessageId: String) {
+        val stateSnapshot = _uiState.value
+        if (stateSnapshot.isStreaming || activeStreamToken != null) return
+        val messages = stateSnapshot.activeMessages
+        val assistantIdx = messages.indexOfFirst {
+            it.id == assistantMessageId && it.role == CoreMessageRole.ASSISTANT
+        }
+        if (assistantIdx < 0) return
+
+        var userIdx = -1
+        for (i in assistantIdx - 1 downTo 0) {
+            if (messages[i].role == CoreMessageRole.USER) {
+                userIdx = i
+                break
+            }
+        }
+        if (userIdx < 0) return
+
+        val promptMessage = messages[userIdx]
+        val promptText = promptMessage.text.trim()
+        if (promptText.isEmpty()) return
+
+        val removedIds = messages.subList(userIdx + 1, messages.size).map { it.id }
+        val keptMessages = messages.subList(0, userIdx + 1)
+
+        executePromptTurn(
+            stateSnapshot = stateSnapshot,
+            rawInput = promptText,
+            attachments = emptyList(),
+            selectedChips = emptySet(),
+            reuseExistingUserMessage = promptMessage,
+            preTruncatedMessages = keptMessages,
+            removedMessageIds = removedIds
+        )
+    }
+
     fun sendMessage() {
         val stateSnapshot = _uiState.value
         val rawInput = stateSnapshot.composerInput.trim()
         val attachments = stateSnapshot.pendingAttachments
+        if ((rawInput.isEmpty() && attachments.isEmpty()) ||
+            stateSnapshot.isStreaming ||
+            activeStreamToken != null
+        ) {
+            return
+        }
+
+        val editingId = stateSnapshot.editingUserMessageId
+        val editIdx = if (editingId != null) {
+            stateSnapshot.activeMessages.indexOfFirst {
+                it.id == editingId && it.role == CoreMessageRole.USER
+            }
+        } else {
+            -1
+        }
+
+        val preTruncated = if (editIdx >= 0) {
+            stateSnapshot.activeMessages.subList(0, editIdx)
+        } else {
+            null
+        }
+        val removedIds = if (editIdx >= 0) {
+            stateSnapshot.activeMessages.subList(editIdx, stateSnapshot.activeMessages.size).map { it.id }
+        } else {
+            emptyList()
+        }
+
+        executePromptTurn(
+            stateSnapshot = stateSnapshot,
+            rawInput = rawInput,
+            attachments = attachments,
+            selectedChips = stateSnapshot.selectedContextChips,
+            reuseExistingUserMessage = null,
+            preTruncatedMessages = preTruncated,
+            removedMessageIds = removedIds
+        )
+    }
+
+    private fun executePromptTurn(
+        stateSnapshot: CoreUiState,
+        rawInput: String,
+        attachments: List<ComposerAttachment>,
+        selectedChips: Set<ComposerContextChip>,
+        reuseExistingUserMessage: CoreMessage?,
+        preTruncatedMessages: List<CoreMessage>?,
+        removedMessageIds: List<String>
+    ) {
         if ((rawInput.isEmpty() && attachments.isEmpty()) ||
             stateSnapshot.isStreaming ||
             activeStreamToken != null
@@ -1488,7 +1624,6 @@ class CoreViewModel(
                 else -> "Analyze the attached file(s)."
             }
         }
-        val selectedChips = stateSnapshot.selectedContextChips
         lastSubmittedPrompt = rawPrompt
 
         // Check active provider credential upfront without losing the user's draft prompt, attachments, or context chips
@@ -1511,7 +1646,7 @@ class CoreViewModel(
                 title = missing.userTitle,
                 message = missing.userMessage,
                 isKeyIssue = true,
-                restoreDraft = rawInput,
+                restoreDraft = if (reuseExistingUserMessage != null) "" else rawInput,
                 restoreAttachments = attachments,
                 restoreContextChips = selectedChips
             )
@@ -1539,7 +1674,7 @@ class CoreViewModel(
                         "(${normalizedQuota.usedRequests}/${normalizedQuota.requestLimit} requests) across your projects today ($resetLabel). " +
                         "Add your own Gemini, OpenRouter, or OpenAI key in AI Brain for unlimited BYOK.",
                     isKeyIssue = true,
-                    restoreDraft = rawInput,
+                    restoreDraft = if (reuseExistingUserMessage != null) "" else rawInput,
                     restoreAttachments = attachments,
                     restoreContextChips = selectedChips
                 )
@@ -1558,12 +1693,13 @@ class CoreViewModel(
         val streamModelId = stateSnapshot.selectedModel.id
         val streamCustomBaseUrl = stateSnapshot.customBaseUrl
         val streamShowThinking = stateSnapshot.showThinking
+        val streamEffortLevel = stateSnapshot.aiEffortLevel
         val streamPermissionMode = stateSnapshot.permissionMode
 
         // Lock stream immediately before any suspending setup so rapid double-taps cannot duplicate turns
         val streamToken = "stream_${UUID.randomUUID()}"
         activeStreamToken = streamToken
-        _uiState.update { it.copy(isStreaming = true, inlineError = null) }
+        _uiState.update { it.copy(isStreaming = true, inlineError = null, editingUserMessageId = null) }
 
         streamingJob?.cancel()
         streamingJob = viewModelScope.launch {
@@ -1573,6 +1709,13 @@ class CoreViewModel(
             try {
                 sessionId = ensureActiveSessionPersisted(rawPrompt, stateSnapshot)
                 currentCoroutineContext().ensureActive()
+
+                // Remove replaced turns from Room when regenerating or editing a previous user turn
+                if (sessionId != null && removedMessageIds.isNotEmpty()) {
+                    removedMessageIds.forEach { oldId ->
+                        suspendRunCatching { chatMessageDao.deleteById(oldId) }
+                    }
+                }
 
                 // Build bounded context injection from active workspace + device files + GitHub repos
                 val contextPayload = buildContextEnrichedPrompt(
@@ -1584,16 +1727,20 @@ class CoreViewModel(
                 )
                 currentCoroutineContext().ensureActive()
 
-                val userMsgId = "user_${UUID.randomUUID()}"
-                createdUserMsgId = userMsgId
                 val nowMs = System.currentTimeMillis()
-                val userMessage = CoreMessage(
-                    id = userMsgId,
-                    role = CoreMessageRole.USER,
-                    text = rawPrompt,
-                    timestampLabel = formatTimeShort(nowMs),
-                    attachedContexts = contextPayload.badges
-                )
+                val newUserMessage = if (reuseExistingUserMessage == null) {
+                    val userMsgId = "user_${UUID.randomUUID()}"
+                    createdUserMsgId = userMsgId
+                    CoreMessage(
+                        id = userMsgId,
+                        role = CoreMessageRole.USER,
+                        text = rawPrompt,
+                        timestampLabel = formatTimeShort(nowMs),
+                        attachedContexts = contextPayload.badges
+                    )
+                } else {
+                    null
+                }
 
                 // Build multimodal user parts (text + inline images/PDFs)
                 val currentUserParts = buildList {
@@ -1614,8 +1761,15 @@ class CoreViewModel(
                     }
                 }
 
+                val baseMessages = preTruncatedMessages ?: _uiState.value.activeMessages
+                val historySource = if (reuseExistingUserMessage != null) {
+                    baseMessages.dropLast(1)
+                } else {
+                    baseMessages
+                }
+
                 // Build Gemini conversation history prior to this turn + current user turn
-                val priorHistory = _uiState.value.activeMessages
+                val priorHistory = historySource
                     .filter { !it.isStreaming && it.text.isNotBlank() }
                     .takeLast(18)
                     .map { msg ->
@@ -1642,13 +1796,20 @@ class CoreViewModel(
                     isStreaming = true
                 )
 
+                val updatedConversation = if (newUserMessage != null) {
+                    baseMessages + newUserMessage + streamingPlaceholder
+                } else {
+                    baseMessages + streamingPlaceholder
+                }
+
                 _uiState.update { state ->
                     state.copy(
                         activeThreadId = sessionId,
-                        activeMessages = state.activeMessages + userMessage + streamingPlaceholder,
-                        composerInput = "",
-                        selectedContextChips = emptySet(),
-                        pendingAttachments = emptyList(),
+                        activeMessages = updatedConversation,
+                        composerInput = if (reuseExistingUserMessage != null) state.composerInput else "",
+                        editingUserMessageId = null,
+                        selectedContextChips = if (reuseExistingUserMessage != null) state.selectedContextChips else emptySet(),
+                        pendingAttachments = if (reuseExistingUserMessage != null) state.pendingAttachments else emptyList(),
                         showAttachmentChips = false,
                         isAttachmentSheetVisible = false,
                         inlineError = null,
@@ -1658,12 +1819,12 @@ class CoreViewModel(
                     )
                 }
 
-                // Persist user turn to Room if a project exists
-                if (sessionId != null) {
+                // Persist new user turn to Room if a project exists (skipped when reusing an existing turn)
+                if (sessionId != null && newUserMessage != null) {
                     suspendRunCatching {
                         chatMessageDao.insert(
                             ChatMessageEntity(
-                                id = userMsgId,
+                                id = newUserMessage.id,
                                 sessionId = sessionId,
                                 role = ROLE_USER,
                                 content = rawPrompt,
@@ -1911,6 +2072,7 @@ class CoreViewModel(
                     modelId = streamModelId,
                     customBaseUrl = streamCustomBaseUrl,
                     enableThinking = streamShowThinking,
+                    effortLevel = streamEffortLevel,
                     workspaceName = streamWorkspaceName,
                     workspacePath = streamWorkspacePath,
                     permissionMode = streamPermissionMode,
@@ -2035,16 +2197,40 @@ class CoreViewModel(
     }
 
     fun retryAfterError() {
-        if (_uiState.value.isStreaming || activeStreamToken != null) return
-        val draft = _uiState.value.composerInput.trim().ifEmpty { lastSubmittedPrompt.orEmpty() }
+        val snapshot = _uiState.value
+        if (snapshot.isStreaming || activeStreamToken != null) return
+        val draft = snapshot.composerInput.trim()
+        val trailingUnansweredUser = snapshot.activeMessages.lastOrNull()
+            ?.takeIf { it.role == CoreMessageRole.USER && it.text.isNotBlank() }
+
+        if (draft.isEmpty() && trailingUnansweredUser != null) {
+            _uiState.update {
+                it.copy(
+                    inlineError = null,
+                    screenState = CoreScreenState.Content
+                )
+            }
+            executePromptTurn(
+                stateSnapshot = _uiState.value,
+                rawInput = trailingUnansweredUser.text.trim(),
+                attachments = emptyList(),
+                selectedChips = emptySet(),
+                reuseExistingUserMessage = trailingUnansweredUser,
+                preTruncatedMessages = snapshot.activeMessages,
+                removedMessageIds = emptyList()
+            )
+            return
+        }
+
+        val resolvedDraft = draft.ifEmpty { lastSubmittedPrompt.orEmpty() }
         _uiState.update {
             it.copy(
                 inlineError = null,
                 screenState = if (it.activeMessages.isEmpty()) CoreScreenState.Empty else CoreScreenState.Content,
-                composerInput = draft
+                composerInput = resolvedDraft
             )
         }
-        if (draft.isNotEmpty()) {
+        if (resolvedDraft.isNotEmpty()) {
             sendMessage()
         }
     }
@@ -2322,7 +2508,7 @@ class CoreViewModel(
                 title = title,
                 message = message,
                 isKeyIssue = isKeyIssue,
-                restoreDraft = rawPrompt,
+                restoreDraft = if (userMsgId != null) rawPrompt else "",
                 restoreAttachments = attachments,
                 restoreContextChips = contextChips
             )

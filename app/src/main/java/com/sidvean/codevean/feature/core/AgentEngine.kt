@@ -4,6 +4,7 @@ import com.sidvean.codevean.core.data.local.IssueDao
 import com.sidvean.codevean.core.data.local.IssueEntity
 import com.sidvean.codevean.core.data.preferences.CloudQuotaServerSnapshot
 import com.sidvean.codevean.core.data.preferences.CorePermissionMode
+import com.sidvean.codevean.core.data.remote.AiEffortLevel
 import com.sidvean.codevean.core.data.remote.AiProvider
 import com.sidvean.codevean.core.data.remote.GeminiApiException
 import com.sidvean.codevean.core.data.remote.GeminiContent
@@ -470,6 +471,7 @@ class AgentEngine(
         modelId: String,
         customBaseUrl: String? = null,
         enableThinking: Boolean = true,
+        effortLevel: AiEffortLevel = AiEffortLevel.STANDARD,
         workspaceName: String,
         workspacePath: String?,
         permissionMode: CorePermissionMode,
@@ -606,7 +608,8 @@ class AgentEngine(
                             modelId = modelId,
                             requestPayload = request,
                             customBaseUrl = customBaseUrl,
-                            enableThinking = enableThinking
+                            enableThinking = enableThinking,
+                            effortLevel = effortLevel
                         ).collect { event ->
                             currentCoroutineContext().ensureActive()
                             when (event) {

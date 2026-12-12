@@ -431,4 +431,333 @@ class CopilotBridgeTest {
         assertNull(MainActivity.parseCopilotAuthCallbackUri("codevean://other-host?token=cvb1_abc"))
         assertNull(MainActivity.parseCopilotAuthCallbackUri(null))
     }
+
+    @Test
+    fun githubCopilotAutoBindsToPrimaryGitHubTokenAndPrefersDedicatedBridgeToken() = runBlocking {
+        var capturedAuthHeader: String? = null
+        val fallbackClient = clientWithResponder(
+            secrets = mapOf(SecretVault.KEY_GITHUB_OAUTH_TOKEN to "gho_primary_github_login_token")
+        ) { request ->
+            capturedAuthHeader = request.header("Authorization")
+            val body = """{"object":"list","data":[{"id":"gpt-4.1","name":"GPT-4.1"}]}"""
+            Response.Builder()
+                .request(request)
+                .protocol(Protocol.HTTP_1_1)
+                .code(200)
+                .message("OK")
+                .header("Content-Type", "application/json")
+                .body(body.toResponseBody("application/json".toMediaType()))
+                .build()
+        }
+
+        assertEquals(
+            "gho_primary_github_login_token",
+            fallbackClient.resolveBearerToken(AiProvider.GITHUB_COPILOT)
+        )
+        val modelsResult = fallbackClient.fetchAvailableModels(AiProvider.GITHUB_COPILOT)
+        assertTrue(modelsResult.isSuccess)
+        assertEquals("Bearer gho_primary_github_login_token", capturedAuthHeader)
+
+        val dedicatedClient = clientWithResponder(
+            secrets = mapOf(
+                SecretVault.KEY_GITHUB_OAUTH_TOKEN to "gho_primary_github_login_token",
+                SecretVault.KEY_COPILOT_BRIDGE_TOKEN to "cvb1_dedicated_override_token"
+            )
+        ) { request ->
+            capturedAuthHeader = request.header("Authorization")
+            val body = """{"plan":"individual","resetDate":"2027-02-01","snapshots":{}}"""
+            Response.Builder()
+                .request(request)
+                .protocol(Protocol.HTTP_1_1)
+                .code(200)
+                .message("OK")
+                .header("Content-Type", "application/json")
+                .body(body.toResponseBody("application/json".toMediaType()))
+                .build()
+        }
+
+        assertEquals(
+            "cvb1_dedicated_override_token",
+            dedicatedClient.resolveBearerToken(AiProvider.GITHUB_COPILOT)
+        )
+        val usageResult = dedicatedClient.fetchCopilotUsage()
+        assertTrue(usageResult.isSuccess)
+        assertEquals("Bearer cvb1_dedicated_override_token", capturedAuthHeader)
+    }
+
+    @Test
+    fun githubCopilotCollapsesFusionVariantsIntoSingleCopilotFusionModel() = runBlocking {
+        val client = clientWithResponder(
+            secrets = mapOf(SecretVault.KEY_GITHUB_OAUTH_TOKEN to "gho_fusion_test_token")
+        ) { request ->
+            val body = """
+                {
+                  "object": "list",
+                  "data": [
+                    {"id": "fusion:standard", "name": "Fusion Standard"},
+                    {"id": "fusion:high", "name": "Fusion High"},
+                    {"id": "fusion:max", "name": "Fusion Max"},
+                    {"id": "claude-sonnet-4", "name": "Claude Sonnet 4"},
+                    {"id": "gpt-4.1", "name": "GPT-4.1"}
+                  ]
+                }
+            """.trimIndent()
+            Response.Builder()
+                .request(request)
+                .protocol(Protocol.HTTP_1_1)
+                .code(200)
+                .message("OK")
+                .header("Content-Type", "application/json")
+                .body(body.toResponseBody("application/json".toMediaType()))
+                .build()
+        }
+
+        val models = client.fetchAvailableModels(AiProvider.GITHUB_COPILOT).getOrThrow()
+        assertEquals(
+            listOf("auto", "fusion", "claude-sonnet-4", "gpt-4.1"),
+            models.map { it.id }
+        )
+        assertEquals(AiProvider.COPILOT_FUSION_DISPLAY_NAME, models[1].displayName)
+        assertEquals(AiProvider.COPILOT_FUSION_DESCRIPTION, models[1].description)
+
+        // Saved legacy fusion:<tier> ids normalize cleanly to "fusion"
+        val coreModelOptions = models.map { CoreModelOption(id = it.id, displayName = it.displayName) }
+        assertEquals(
+            AiProvider.COPILOT_FUSION_MODEL_ID,
+            AiProvider.resolveCopilotModelAfterLiveSync("fusion:high", coreModelOptions)
+        )
+        assertEquals(
+            AiProvider.COPILOT_FUSION_MODEL_ID,
+            AiProvider.resolveCopilotModelAfterLiveSync("fusion", coreModelOptions)
+        )
+    }
+
+    @Test
+    fun effortLevelMapsCorrectlyAcrossAllProviders() {
+        val client = clientWithResponder(
+            secrets = mapOf(
+                SecretVault.KEY_GITHUB_OAUTH_TOKEN to "gho_effort_test",
+                SecretVault.KEY_OPENAI_API_KEY to "sk-test",
+                SecretVault.KEY_OPENROUTER_API_KEY to "sk-or-test",
+                SecretVault.KEY_ANTHROPIC_API_KEY to "sk-ant-test"
+            )
+        ) { error("No network calls expected for payload builder tests") }
+
+        val req = sampleRequest()
+
+        // 1. GITHUB_COPILOT with Copilot Fusion sends fusion:<effort> and omits reasoning_effort
+        val copilotFusionStd = client.buildOpenAiChatPayload(
+            provider = AiProvider.GITHUB_COPILOT,
+            modelId = "fusion",
+            requestPayload = req,
+            effortLevel = AiEffortLevel.STANDARD
+        )
+        assertEquals("fusion:standard", (copilotFusionStd["model"] as? JsonPrimitive)?.contentOrNull)
+        assertNull(copilotFusionStd["reasoning_effort"])
+
+        val copilotFusionHigh = client.buildOpenAiChatPayload(
+            provider = AiProvider.GITHUB_COPILOT,
+            modelId = "fusion",
+            requestPayload = req,
+            effortLevel = AiEffortLevel.HIGH
+        )
+        assertEquals("fusion:high", (copilotFusionHigh["model"] as? JsonPrimitive)?.contentOrNull)
+        assertNull(copilotFusionHigh["reasoning_effort"])
+
+        val copilotFusionMax = client.buildOpenAiChatPayload(
+            provider = AiProvider.GITHUB_COPILOT,
+            modelId = "fusion",
+            requestPayload = req,
+            effortLevel = AiEffortLevel.MAX
+        )
+        assertEquals("fusion:max", (copilotFusionMax["model"] as? JsonPrimitive)?.contentOrNull)
+        assertNull(copilotFusionMax["reasoning_effort"])
+
+        // 2. GITHUB_COPILOT non-fusion sends reasoning_effort low / high / max
+        val copilotAutoStd = client.buildOpenAiChatPayload(
+            provider = AiProvider.GITHUB_COPILOT,
+            modelId = "auto",
+            requestPayload = req,
+            effortLevel = AiEffortLevel.STANDARD
+        )
+        assertEquals("auto", (copilotAutoStd["model"] as? JsonPrimitive)?.contentOrNull)
+        assertEquals("low", (copilotAutoStd["reasoning_effort"] as? JsonPrimitive)?.contentOrNull)
+
+        val copilotAutoHigh = client.buildOpenAiChatPayload(
+            provider = AiProvider.GITHUB_COPILOT,
+            modelId = "auto",
+            requestPayload = req,
+            effortLevel = AiEffortLevel.HIGH
+        )
+        assertEquals("high", (copilotAutoHigh["reasoning_effort"] as? JsonPrimitive)?.contentOrNull)
+
+        val copilotAutoMax = client.buildOpenAiChatPayload(
+            provider = AiProvider.GITHUB_COPILOT,
+            modelId = "auto",
+            requestPayload = req,
+            effortLevel = AiEffortLevel.MAX
+        )
+        assertEquals("max", (copilotAutoMax["reasoning_effort"] as? JsonPrimitive)?.contentOrNull)
+
+        // 3. OPENAI reasoning model maps STANDARD->medium, HIGH/MAX->high; non-reasoning omits it
+        val openAiReasoningStd = client.buildOpenAiChatPayload(
+            provider = AiProvider.OPENAI,
+            modelId = "o4-mini",
+            requestPayload = req,
+            effortLevel = AiEffortLevel.STANDARD
+        )
+        assertEquals("medium", (openAiReasoningStd["reasoning_effort"] as? JsonPrimitive)?.contentOrNull)
+
+        val openAiReasoningMax = client.buildOpenAiChatPayload(
+            provider = AiProvider.OPENAI,
+            modelId = "o4-mini",
+            requestPayload = req,
+            effortLevel = AiEffortLevel.MAX
+        )
+        assertEquals("high", (openAiReasoningMax["reasoning_effort"] as? JsonPrimitive)?.contentOrNull)
+
+        val openAiStandardModel = client.buildOpenAiChatPayload(
+            provider = AiProvider.OPENAI,
+            modelId = "gpt-4.1",
+            requestPayload = req,
+            effortLevel = AiEffortLevel.HIGH
+        )
+        assertNull(openAiStandardModel["reasoning_effort"])
+
+        // 4. OPENROUTER / CUSTOM_OPENAI / CODEVEAN_CLOUD send reasoning_effort high on HIGH/MAX
+        val openRouterHigh = client.buildOpenAiChatPayload(
+            provider = AiProvider.OPENROUTER,
+            modelId = "anthropic/claude-sonnet-4",
+            requestPayload = req,
+            effortLevel = AiEffortLevel.HIGH
+        )
+        assertEquals("high", (openRouterHigh["reasoning_effort"] as? JsonPrimitive)?.contentOrNull)
+
+        val cloudDeepStd = client.buildOpenAiChatPayload(
+            provider = AiProvider.CODEVEAN_CLOUD,
+            modelId = "deep",
+            requestPayload = req,
+            effortLevel = AiEffortLevel.STANDARD
+        )
+        assertEquals("medium", (cloudDeepStd["reasoning_effort"] as? JsonPrimitive)?.contentOrNull)
+
+        // 5. GEMINI maps STANDARD/HIGH/MAX to thinkingBudget 1024/8192/24576 on Gemini 2.5+
+        val geminiStd = GeminiApiClient.buildEffectiveRequest(
+            requestPayload = req,
+            enableThinking = true,
+            modelId = "gemini-2.5-pro",
+            effortLevel = AiEffortLevel.STANDARD
+        )
+        assertEquals(1024, geminiStd.generationConfig?.thinkingConfig?.thinkingBudget)
+
+        val geminiHigh = GeminiApiClient.buildEffectiveRequest(
+            requestPayload = req,
+            enableThinking = true,
+            modelId = "gemini-2.5-pro",
+            effortLevel = AiEffortLevel.HIGH
+        )
+        assertEquals(8192, geminiHigh.generationConfig?.thinkingConfig?.thinkingBudget)
+
+        val geminiMax = GeminiApiClient.buildEffectiveRequest(
+            requestPayload = req,
+            enableThinking = true,
+            modelId = "gemini-2.5-pro",
+            effortLevel = AiEffortLevel.MAX
+        )
+        assertEquals(24576, geminiMax.generationConfig?.thinkingConfig?.thinkingBudget)
+
+        // 6. ANTHROPIC omits thinking on STANDARD, enables 8192/16384 budget on HIGH/MAX for Claude 4+
+        val anthropicStd = client.buildAnthropicPayload(
+            modelId = "claude-sonnet-4-20250514",
+            requestPayload = req,
+            enableThinking = true,
+            effortLevel = AiEffortLevel.STANDARD
+        )
+        assertNull(anthropicStd["thinking"])
+
+        val anthropicHigh = client.buildAnthropicPayload(
+            modelId = "claude-sonnet-4-20250514",
+            requestPayload = req,
+            enableThinking = true,
+            effortLevel = AiEffortLevel.HIGH
+        )
+        assertEquals(
+            "8192",
+            (anthropicHigh["thinking"]?.jsonObject?.get("budget_tokens") as? JsonPrimitive)?.contentOrNull
+        )
+
+        val anthropicMax = client.buildAnthropicPayload(
+            modelId = "claude-sonnet-4-20250514",
+            requestPayload = req,
+            enableThinking = true,
+            effortLevel = AiEffortLevel.MAX
+        )
+        assertEquals(
+            "16384",
+            (anthropicMax["thinking"]?.jsonObject?.get("budget_tokens") as? JsonPrimitive)?.contentOrNull
+        )
+    }
+
+    @Test
+    fun quickSwitcherHidesUnconfiguredByokProvidersAndShowsConfiguredOnes() {
+        val defaultState = com.sidvean.codevean.feature.core.CoreUiState(
+            selectedProvider = AiProvider.CODEVEAN_CLOUD,
+            configuredProviders = setOf(AiProvider.GITHUB_COPILOT)
+        )
+        assertEquals(
+            listOf(AiProvider.CODEVEAN_CLOUD, AiProvider.GITHUB_COPILOT),
+            defaultState.quickSwitcherProviders
+        )
+
+        val withGeminiAndOpenRouter = com.sidvean.codevean.feature.core.CoreUiState(
+            selectedProvider = AiProvider.GEMINI,
+            configuredProviders = setOf(
+                AiProvider.GITHUB_COPILOT,
+                AiProvider.GEMINI,
+                AiProvider.OPENROUTER
+            )
+        )
+        assertEquals(
+            listOf(
+                AiProvider.CODEVEAN_CLOUD,
+                AiProvider.GITHUB_COPILOT,
+                AiProvider.GEMINI,
+                AiProvider.OPENROUTER
+            ),
+            withGeminiAndOpenRouter.quickSwitcherProviders
+        )
+    }
+
+    @Test
+    fun copilotQuotaSnapshotComputesUsedCountPercentAndFractionAccurately() {
+        val snapshot = CopilotQuotaSnapshot(
+            entitlement = 300,
+            remaining = 245,
+            percentRemaining = 81.67,
+            unlimited = false
+        )
+        assertEquals(55, snapshot.used)
+        assertEquals(18.33, snapshot.usedPercent, 0.05)
+        assertEquals(55f / 300f, snapshot.usedFraction, 0.005f)
+
+        val fullSnapshot = CopilotQuotaSnapshot(
+            entitlement = 50,
+            remaining = 0,
+            percentRemaining = 0.0,
+            unlimited = false
+        )
+        assertEquals(50, fullSnapshot.used)
+        assertEquals(100.0, fullSnapshot.usedPercent, 0.01)
+        assertEquals(1.0f, fullSnapshot.usedFraction, 0.001f)
+
+        val unlimitedSnapshot = CopilotQuotaSnapshot(
+            entitlement = 0,
+            remaining = 0,
+            percentRemaining = 100.0,
+            unlimited = true
+        )
+        assertEquals(0, unlimitedSnapshot.used)
+        assertEquals(0.0, unlimitedSnapshot.usedPercent, 0.01)
+        assertEquals(0.0f, unlimitedSnapshot.usedFraction, 0.001f)
+    }
 }

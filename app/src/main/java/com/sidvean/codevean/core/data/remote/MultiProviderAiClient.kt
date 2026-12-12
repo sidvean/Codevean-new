@@ -92,16 +92,23 @@ class MultiProviderAiClient private constructor(
         modelId: String,
         requestPayload: GeminiGenerateRequest,
         customBaseUrl: String? = null,
-        enableThinking: Boolean = true
+        enableThinking: Boolean = true,
+        effortLevel: AiEffortLevel = AiEffortLevel.STANDARD
     ): Flow<GeminiStreamEvent> = when (provider) {
         AiProvider.GEMINI -> requireNotNull(geminiApiClient) {
             "GeminiApiClient is required for AiProvider.GEMINI"
         }.streamGenerateContent(
             modelId = modelId,
             requestPayload = requestPayload,
-            enableThinking = enableThinking
+            enableThinking = enableThinking,
+            effortLevel = effortLevel
         )
-        AiProvider.ANTHROPIC -> streamAnthropicMessages(modelId, requestPayload, enableThinking)
+        AiProvider.ANTHROPIC -> streamAnthropicMessages(
+            modelId = modelId,
+            requestPayload = requestPayload,
+            enableThinking = enableThinking,
+            effortLevel = effortLevel
+        )
         AiProvider.CODEVEAN_CLOUD,
         AiProvider.GITHUB_COPILOT,
         AiProvider.OPENROUTER,
@@ -111,7 +118,8 @@ class MultiProviderAiClient private constructor(
             modelId = modelId,
             requestPayload = requestPayload,
             customBaseUrl = customBaseUrl,
-            enableThinking = enableThinking
+            enableThinking = enableThinking,
+            effortLevel = effortLevel
         )
     }
 
@@ -139,8 +147,12 @@ class MultiProviderAiClient private constructor(
         AiProvider.CUSTOM_OPENAI -> fetchOpenAiCompatibleModels(provider, customBaseUrl)
     }
 
-    private suspend fun resolveBearerToken(provider: AiProvider): String =
-        secretLookup(provider.vaultKey)?.trim().orEmpty()
+    internal suspend fun resolveBearerToken(provider: AiProvider): String = when (provider) {
+        AiProvider.GITHUB_COPILOT ->
+            secretLookup(SecretVault.KEY_COPILOT_BRIDGE_TOKEN)?.trim()?.takeIf { it.isNotEmpty() }
+                ?: secretLookup(SecretVault.KEY_GITHUB_OAUTH_TOKEN)?.trim().orEmpty()
+        else -> secretLookup(provider.vaultKey)?.trim().orEmpty()
+    }
 
     // -------------------------------------------------------------------------
     // Codevean Cloud / OpenRouter / OpenAI / Custom OpenAI-compatible SSE Streaming
@@ -151,7 +163,8 @@ class MultiProviderAiClient private constructor(
         modelId: String,
         requestPayload: GeminiGenerateRequest,
         customBaseUrl: String?,
-        enableThinking: Boolean
+        enableThinking: Boolean,
+        effortLevel: AiEffortLevel = AiEffortLevel.STANDARD
     ): Flow<GeminiStreamEvent> = flow {
         val apiKey = resolveBearerToken(provider)
         if (apiKey.isEmpty()) {
@@ -182,7 +195,8 @@ class MultiProviderAiClient private constructor(
             provider = provider,
             modelId = normalizedModel,
             requestPayload = requestPayload,
-            enableThinking = enableThinking
+            enableThinking = enableThinking,
+            effortLevel = effortLevel
         )
 
         val requestBuilder = Request.Builder()
@@ -713,10 +727,29 @@ class MultiProviderAiClient private constructor(
                         contextWindowTokens = 128_000,
                         description = AiProvider.COPILOT_AUTO_MODEL_DESCRIPTION
                     )
+                    val fusionVariants = distinctLive.filter { AiProvider.isCopilotFusionModelId(it.id) }
+                    val collapsedFusion = if (fusionVariants.isNotEmpty()) {
+                        GeminiModelDescriptor(
+                            id = AiProvider.COPILOT_FUSION_MODEL_ID,
+                            displayName = AiProvider.COPILOT_FUSION_DISPLAY_NAME,
+                            contextWindowTokens = fusionVariants
+                                .maxOfOrNull { it.contextWindowTokens }
+                                ?.coerceAtLeast(128_000)
+                                ?: 200_000,
+                            description = AiProvider.COPILOT_FUSION_DESCRIPTION
+                        )
+                    } else {
+                        null
+                    }
                     buildList {
                         add(autoEntry)
+                        if (collapsedFusion != null) {
+                            add(collapsedFusion)
+                        }
                         distinctLive.forEach { descriptor ->
-                            if (!descriptor.id.equals(AiProvider.COPILOT_AUTO_MODEL_ID, ignoreCase = true)) {
+                            if (!descriptor.id.equals(AiProvider.COPILOT_AUTO_MODEL_ID, ignoreCase = true) &&
+                                !AiProvider.isCopilotFusionModelId(descriptor.id)
+                            ) {
                                 add(descriptor)
                             }
                         }
@@ -861,7 +894,8 @@ class MultiProviderAiClient private constructor(
     private fun streamAnthropicMessages(
         modelId: String,
         requestPayload: GeminiGenerateRequest,
-        enableThinking: Boolean
+        enableThinking: Boolean,
+        effortLevel: AiEffortLevel = AiEffortLevel.STANDARD
     ): Flow<GeminiStreamEvent> = callbackFlow {
         val apiKey = secretLookup(AiProvider.ANTHROPIC.vaultKey)?.trim().orEmpty()
         if (apiKey.isEmpty()) {
@@ -873,7 +907,8 @@ class MultiProviderAiClient private constructor(
         val payloadJson = buildAnthropicPayload(
             modelId = normalizedModel,
             requestPayload = requestPayload,
-            enableThinking = enableThinking
+            enableThinking = enableThinking,
+            effortLevel = effortLevel
         )
 
         val request = Request.Builder()
@@ -1248,7 +1283,8 @@ class MultiProviderAiClient private constructor(
         provider: AiProvider,
         modelId: String,
         requestPayload: GeminiGenerateRequest,
-        enableThinking: Boolean = true
+        enableThinking: Boolean = true,
+        effortLevel: AiEffortLevel = AiEffortLevel.STANDARD
     ): JsonObject {
         val callIdQueue = ArrayDeque<String>()
         val openCallIds = linkedSetOf<String>()
@@ -1430,8 +1466,30 @@ class MultiProviderAiClient private constructor(
             ?.flatMap { it.functionDeclarations }
             .orEmpty()
 
+        val isCopilotFusion = provider == AiProvider.GITHUB_COPILOT &&
+            AiProvider.isCopilotFusionModelId(modelId)
+        val wireModelId = if (isCopilotFusion) {
+            AiProvider.resolveCopilotFusionWireModel(modelId, effortLevel)
+        } else {
+            modelId
+        }
+        val lowerModel = wireModelId.lowercase()
+        val isOpenAiReasoningModel = lowerModel.startsWith("o1") ||
+            lowerModel.startsWith("o3") ||
+            lowerModel.startsWith("o4") ||
+            lowerModel.startsWith("gpt-5") ||
+            lowerModel.contains("/o1") ||
+            lowerModel.contains("/o3") ||
+            lowerModel.contains("/o4") ||
+            lowerModel.contains("/gpt-5")
+        val isReasoningModel = isOpenAiReasoningModel ||
+            lowerModel.contains("deepseek-reasoner") ||
+            lowerModel.contains("deepseek-r1") ||
+            lowerModel.contains("qwq") ||
+            (provider == AiProvider.CODEVEAN_CLOUD && lowerModel == "deep")
+
         return buildJsonObject {
-            put("model", modelId)
+            put("model", wireModelId)
             put("messages", messages)
             put("stream", true)
             if (provider == AiProvider.OPENAI ||
@@ -1446,21 +1504,45 @@ class MultiProviderAiClient private constructor(
                     }
                 )
             }
-            val isReasoningModel = modelId.startsWith("o1") ||
-                modelId.startsWith("o3") ||
-                modelId.startsWith("o4") ||
-                modelId.contains("/o1") ||
-                modelId.contains("/o3") ||
-                modelId.contains("/o4")
-            if (isReasoningModel && enableThinking && (provider == AiProvider.OPENAI || provider == AiProvider.OPENROUTER)) {
-                put("reasoning_effort", "medium")
+            when (provider) {
+                AiProvider.GITHUB_COPILOT -> {
+                    if (!isCopilotFusion) {
+                        val copilotEffort = when (effortLevel) {
+                            AiEffortLevel.STANDARD -> "low"
+                            AiEffortLevel.HIGH -> "high"
+                            AiEffortLevel.MAX -> "max"
+                        }
+                        put("reasoning_effort", copilotEffort)
+                    }
+                }
+                AiProvider.OPENAI -> {
+                    if (isOpenAiReasoningModel && enableThinking) {
+                        val effortValue = when (effortLevel) {
+                            AiEffortLevel.STANDARD -> "medium"
+                            AiEffortLevel.HIGH, AiEffortLevel.MAX -> "high"
+                        }
+                        put("reasoning_effort", effortValue)
+                    }
+                }
+                AiProvider.OPENROUTER,
+                AiProvider.CUSTOM_OPENAI,
+                AiProvider.CODEVEAN_CLOUD -> {
+                    if (enableThinking && (isReasoningModel || effortLevel != AiEffortLevel.STANDARD)) {
+                        val effortValue = when (effortLevel) {
+                            AiEffortLevel.STANDARD -> "medium"
+                            AiEffortLevel.HIGH, AiEffortLevel.MAX -> "high"
+                        }
+                        put("reasoning_effort", effortValue)
+                    }
+                }
+                else -> Unit
             }
-            if (!isReasoningModel) {
+            if (!isOpenAiReasoningModel) {
                 requestPayload.generationConfig?.temperature?.let { put("temperature", it) }
             }
             val requestedMaxTokens = requestPayload.generationConfig?.maxOutputTokens
             val effectiveMaxTokens = if (provider == AiProvider.CODEVEAN_CLOUD) {
-                val cloudCap = resolveCodeveanCloudMaxOutputTokens(modelId)
+                val cloudCap = resolveCodeveanCloudMaxOutputTokens(wireModelId)
                 requestedMaxTokens?.coerceIn(256, cloudCap) ?: cloudCap
             } else {
                 requestedMaxTokens
@@ -1503,7 +1585,8 @@ class MultiProviderAiClient private constructor(
     internal fun buildAnthropicPayload(
         modelId: String,
         requestPayload: GeminiGenerateRequest,
-        enableThinking: Boolean = true
+        enableThinking: Boolean = true,
+        effortLevel: AiEffortLevel = AiEffortLevel.STANDARD
     ): JsonObject {
         val toolUseIdQueue = ArrayDeque<String>()
         var syntheticCounter = 0
@@ -1739,14 +1822,23 @@ class MultiProviderAiClient private constructor(
             .orEmpty()
 
         val lowerModel = modelId.lowercase()
-        val supportsAnthropicThinking = enableThinking && (
-            lowerModel.contains("claude-3-7") ||
-                lowerModel.contains("claude-sonnet-4") ||
-                lowerModel.contains("claude-opus-4")
-            )
+        val isClaudeThinkingCapable = lowerModel.contains("claude-3-7") ||
+            lowerModel.contains("claude-sonnet-4") ||
+            lowerModel.contains("claude-opus-4") ||
+            lowerModel.contains("claude-haiku-4") ||
+            lowerModel.contains("claude-4")
+        val anthropicThinkingBudget = if (enableThinking && isClaudeThinkingCapable) {
+            when (effortLevel) {
+                AiEffortLevel.STANDARD -> null
+                AiEffortLevel.HIGH -> 8_192
+                AiEffortLevel.MAX -> 16_384
+            }
+        } else {
+            null
+        }
         val requestedMaxTokens = requestPayload.generationConfig?.maxOutputTokens ?: 8192
-        val effectiveMaxTokens = if (supportsAnthropicThinking) {
-            requestedMaxTokens.coerceAtLeast(4096)
+        val effectiveMaxTokens = if (anthropicThinkingBudget != null) {
+            maxOf(requestedMaxTokens, anthropicThinkingBudget + 4_096)
         } else {
             requestedMaxTokens
         }
@@ -1754,12 +1846,12 @@ class MultiProviderAiClient private constructor(
         return buildJsonObject {
             put("model", modelId)
             put("max_tokens", effectiveMaxTokens)
-            if (supportsAnthropicThinking) {
+            if (anthropicThinkingBudget != null) {
                 put(
                     "thinking",
                     buildJsonObject {
                         put("type", "enabled")
-                        put("budget_tokens", (effectiveMaxTokens / 2).coerceIn(1024, 8192))
+                        put("budget_tokens", anthropicThinkingBudget)
                     }
                 )
             } else {

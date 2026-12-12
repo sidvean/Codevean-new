@@ -109,7 +109,7 @@ class WeaveViewModel(
             true
         } else {
             withContext(Dispatchers.IO) {
-                suspendRunCatching { vault.hasSecret(provider.vaultKey) }.getOrDefault(false)
+                suspendRunCatching { vault.hasCredentialFor(provider) }.getOrDefault(false)
             }
         }
         _uiState.update { state ->

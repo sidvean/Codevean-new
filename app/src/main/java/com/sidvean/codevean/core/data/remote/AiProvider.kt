@@ -4,6 +4,25 @@ import com.sidvean.codevean.core.data.security.SecretVault
 import com.sidvean.codevean.feature.core.CoreModelOption
 
 /**
+ * Universal reasoning / thinking effort level shared across all AI providers.
+ */
+enum class AiEffortLevel(
+    val label: String,
+    val compactLabel: String
+) {
+    STANDARD(label = "Standard", compactLabel = "Std"),
+    HIGH(label = "High", compactLabel = "High"),
+    MAX(label = "Max", compactLabel = "Max");
+
+    companion object {
+        fun fromNameOrDefault(raw: String?): AiEffortLevel {
+            val cleaned = raw?.trim()
+            return entries.firstOrNull { it.name.equals(cleaned, ignoreCase = true) } ?: STANDARD
+        }
+    }
+}
+
+/**
  * Supported BYOK AI providers in Codevean.
  * Each provider stores its own independently encrypted API key in [SecretVault]
  * so users can configure Gemini, OpenRouter, Anthropic Claude, OpenAI, and any
@@ -250,16 +269,33 @@ enum class AiProvider(
         const val COPILOT_BRIDGE_AUTH_URL: String = "https://65-52-164-114.sslip.io/auth/github"
         const val COPILOT_AUTO_MODEL_ID: String = "auto"
         const val COPILOT_AUTO_MODEL_DESCRIPTION: String = "Auto — Let Copilot choose the best available model"
+        const val COPILOT_FUSION_MODEL_ID: String = "fusion"
+        const val COPILOT_FUSION_DISPLAY_NAME: String = "Copilot Fusion"
+        const val COPILOT_FUSION_DESCRIPTION: String = "Multi-model Copilot routing · scales with Effort"
 
         fun fromNameOrDefault(raw: String?): AiProvider {
             val cleaned = raw?.trim()
             return entries.firstOrNull { it.name.equals(cleaned, ignoreCase = true) } ?: GEMINI
         }
 
+        fun isCopilotFusionModelId(modelId: String): Boolean {
+            val normalized = modelId.trim().lowercase()
+            return normalized == COPILOT_FUSION_MODEL_ID || normalized.startsWith("fusion:")
+        }
+
+        fun resolveCopilotFusionWireModel(modelId: String, effort: AiEffortLevel): String {
+            return if (isCopilotFusionModelId(modelId)) {
+                "fusion:${effort.name.lowercase()}"
+            } else {
+                modelId
+            }
+        }
+
         /**
          * Reconciles a persisted Copilot model ID against the live `/v1/models` list.
-         * Falls back to `"auto"` (or the first live model) if the saved model is `"gpt-4o"`
-         * or is no longer present in the live bridge response.
+         * Normalizes any legacy `fusion:*` variant to `"fusion"` when collapsed, and falls back
+         * to `"auto"` (or the first live model) if the saved model is `"gpt-4o"` or is no longer
+         * present in the live bridge response.
          */
         fun resolveCopilotModelAfterLiveSync(
             savedModelId: String,
@@ -271,6 +307,9 @@ enum class AiProvider(
             val trimmed = savedModelId.trim()
             if (trimmed.isEmpty()) return fallback
             if (trimmed.equals("gpt-4o", ignoreCase = true)) return fallback
+            if (isCopilotFusionModelId(trimmed) && liveModels.any { it.id == COPILOT_FUSION_MODEL_ID }) {
+                return COPILOT_FUSION_MODEL_ID
+            }
             return if (liveModels.any { it.id == trimmed }) trimmed else fallback
         }
     }

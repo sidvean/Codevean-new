@@ -149,7 +149,7 @@ class ProjectsViewModel(
     }
 
     private fun buildByokProviderSummary(selectedProvider: AiProvider): String {
-        fun hasCredential(provider: AiProvider): Boolean = secretVault.hasSecret(provider.vaultKey)
+        fun hasCredential(provider: AiProvider): Boolean = secretVault.hasCredentialFor(provider)
         if (hasCredential(selectedProvider)) {
             return when (selectedProvider) {
                 AiProvider.CODEVEAN_CLOUD -> "${selectedProvider.shortLabel} · Free Beta"

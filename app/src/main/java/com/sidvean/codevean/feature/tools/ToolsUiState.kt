@@ -257,6 +257,12 @@ data class ToolsUiState(
 
     val statusMessage: String? = null
 ) {
+    val hasEffectiveCopilotCredential: Boolean
+        get() = hasCopilotBridgeToken || hasGitHubOAuthToken
+
+    val isCopilotUsingPrimaryGitHubToken: Boolean
+        get() = !hasCopilotBridgeToken && hasGitHubOAuthToken
+
     val openIssuesCount: Int
         get() = issues.count { !it.isDone }
 

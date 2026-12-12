@@ -193,6 +193,29 @@ class SecretVault(context: Context) {
     fun hasCopilotBridgeToken(): Boolean = hasSecret(KEY_COPILOT_BRIDGE_TOKEN)
 
     /**
+     * Returns true when GitHub Copilot can authenticate via either a dedicated Copilot bridge
+     * token or the user's primary GitHub OAuth sign-in token.
+     */
+    fun hasCopilotCredential(): Boolean = hasCopilotBridgeToken() || hasGitHubToken()
+
+    /**
+     * Resolves the active bearer token for GitHub Copilot, preferring a dedicated bridge token
+     * when present and falling back to the primary GitHub OAuth token.
+     */
+    suspend fun getEffectiveCopilotToken(): String? =
+        getCopilotBridgeToken()?.trim()?.takeIf { it.isNotEmpty() }
+            ?: getGitHubToken()?.trim()?.takeIf { it.isNotEmpty() }
+
+    /**
+     * Single source of truth for whether an [AiProvider] currently has a usable stored credential.
+     */
+    fun hasCredentialFor(provider: com.sidvean.codevean.core.data.remote.AiProvider): Boolean =
+        when (provider) {
+            com.sidvean.codevean.core.data.remote.AiProvider.GITHUB_COPILOT -> hasCopilotCredential()
+            else -> hasSecret(provider.vaultKey)
+        }
+
+    /**
      * Returns only the trailing 4 characters masked for UI display (never exposes full credentials).
      */
     suspend fun getMaskedSuffix(key: String): String? {

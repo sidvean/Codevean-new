@@ -252,16 +252,19 @@ fun CopilotLiveQuotaSection(
 @Composable
 private fun CopilotPremiumQuotaRow(snapshot: CopilotQuotaSnapshot) {
     val colors = LocalCodeveanColors.current
+    val used = snapshot.used
+    val usedPct = snapshot.usedPercent.toInt().coerceIn(0, 100)
+    val targetFraction = if (snapshot.unlimited) 1f else snapshot.usedFraction
     val animatedFraction by animateFloatAsState(
-        targetValue = snapshot.remainingFraction,
+        targetValue = targetFraction,
         animationSpec = spring(dampingRatio = 0.85f, stiffness = 420f),
-        label = "copilot_premium_fraction"
+        label = "copilot_premium_used_fraction"
     )
     val barColor = when {
         snapshot.unlimited -> colors.success
-        snapshot.remainingFraction >= 0.35f -> colors.success
-        snapshot.remainingFraction >= 0.15f -> colors.warning
-        else -> colors.error
+        usedPct >= 85 -> colors.redDot
+        usedPct >= 65 -> colors.warning
+        else -> colors.textPrimary
     }
 
     Column(modifier = Modifier.fillMaxWidth()) {
@@ -286,18 +289,22 @@ private fun CopilotPremiumQuotaRow(snapshot: CopilotQuotaSnapshot) {
                     modifier = Modifier.testTag("ai_brain_copilot_premium_summary")
                 )
             } else {
-                val pct = snapshot.percentRemaining.roundToInt().coerceIn(0, 100)
                 val summary = if (snapshot.entitlement > 0) {
-                    "${snapshot.remaining} / ${snapshot.entitlement} ($pct%)"
+                    stringResource(
+                        R.string.tools_copilot_usage_used_summary,
+                        used,
+                        snapshot.entitlement,
+                        usedPct
+                    )
                 } else {
-                    "${snapshot.remaining} ($pct%)"
+                    "$used used ($usedPct%)"
                 }
                 Text(
                     text = summary,
                     style = MaterialTheme.typography.labelMedium.copy(
                         fontFamily = JetBrainsMonoFontFamily
                     ),
-                    color = colors.textSecondary,
+                    color = if (usedPct >= 85) colors.redDot else colors.textSecondary,
                     modifier = Modifier.testTag("ai_brain_copilot_premium_summary")
                 )
             }
@@ -308,19 +315,38 @@ private fun CopilotPremiumQuotaRow(snapshot: CopilotQuotaSnapshot) {
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(6.dp)
+                .height(5.dp)
                 .clip(CircleShape)
-                .background(colors.canvas)
-                .border(0.5.dp, colors.hairline, CircleShape)
+                .background(colors.hairline)
                 .testTag("ai_brain_copilot_premium_bar")
         ) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth(animatedFraction.coerceIn(0f, 1f))
-                    .fillMaxHeight()
-                    .clip(CircleShape)
-                    .background(barColor)
-            )
+            if (animatedFraction > 0f) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth(animatedFraction.coerceIn(0.03f, 1f))
+                        .fillMaxHeight()
+                        .clip(CircleShape)
+                        .background(barColor)
+                )
+            }
+        }
+
+        if (!snapshot.unlimited) {
+            Spacer(modifier = Modifier.height(5.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.End
+            ) {
+                Text(
+                    text = stringResource(R.string.tools_copilot_usage_left_secondary, snapshot.remaining),
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontFamily = JetBrainsMonoFontFamily,
+                        fontSize = 10.5.sp
+                    ),
+                    color = colors.textMuted,
+                    modifier = Modifier.testTag("ai_brain_copilot_premium_left")
+                )
+            }
         }
     }
 }

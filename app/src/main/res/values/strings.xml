@@ -446,6 +446,9 @@
     <string name="tools_copilot_section_label">GITHUB COPILOT</string>
     <string name="tools_copilot_sign_in_cta">Sign in with GitHub Copilot</string>
     <string name="tools_copilot_connected_badge">Connected via GitHub Copilot</string>
+    <string name="tools_copilot_connected_via_github">Connected via your GitHub account</string>
+    <string name="tools_copilot_reauth_cta">Refresh / Re-authorize Copilot</string>
+    <string name="tools_copilot_reauth_short">Re-authorize</string>
     <string name="tools_copilot_disconnect_cta">Disconnect</string>
     <string name="tools_copilot_not_connected">Connect your GitHub Copilot subscription to load your live Copilot models and quota.</string>
     <string name="tools_copilot_models_sign_in_prompt">Sign in with GitHub Copilot below to load the live models available on your plan.</string>
@@ -455,11 +458,18 @@
     <string name="tools_copilot_usage_plan_fallback">COPILOT</string>
     <string name="tools_copilot_usage_resets_format">Resets %1$s</string>
     <string name="tools_copilot_usage_premium_label">Premium requests</string>
+    <string name="tools_copilot_usage_used_summary">%1$d / %2$d used (%3$d%%)</string>
+    <string name="tools_copilot_usage_left_secondary">%1$d left</string>
     <string name="tools_copilot_usage_chat_label">Chat</string>
     <string name="tools_copilot_usage_completions_label">Completions</string>
     <string name="tools_copilot_usage_unlimited">Unlimited</string>
     <string name="tools_copilot_connected_snackbar">GitHub Copilot connected</string>
     <string name="tools_copilot_auth_error_snackbar">GitHub Copilot sign-in failed: %1$s</string>
+    <string name="ai_effort_section_label">EFFORT &amp; THINKING</string>
+    <string name="ai_effort_selector_cd">Reasoning effort level</string>
+    <string name="ai_effort_standard_desc">Balanced speed &amp; cost</string>
+    <string name="ai_effort_high_desc">Deeper reasoning &amp; planning</string>
+    <string name="ai_effort_max_desc">Maximum thinking budget</string>
 
     <!-- Batch 4: Issues & milestones -->
     <string name="tools_issues_eyebrow">CONNECTED TOOLS / %1$s</string>
@@ -692,4 +702,16 @@
     <string name="update_sheet_permission_hint">Enable \u2018Install unknown apps\u2019 for Codevean in Settings, then tap Install Now.</string>
     <string name="update_sheet_ready_hint">Update downloaded and verified. Tap Install Now to upgrade.</string>
     <string name="weave_filter_symbols">Symbols</string>
+
+    <!-- Core Chat Flagship UI Polish -->
+    <string name="core_overflow_menu_cd">More chat options</string>
+    <string name="core_menu_checkpoints">Checkpoints</string>
+    <string name="core_menu_split_view">Split View</string>
+    <string name="core_menu_hide_dock">Fullscreen / Hide Dock</string>
+    <string name="core_menu_show_dock">Exit Fullscreen / Show Dock</string>
+    <string name="core_jump_to_bottom_cd">Scroll to latest message</string>
+    <string name="core_user_msg_copy">Copy</string>
+    <string name="core_user_msg_edit_resend">Edit &amp; resend</string>
+    <string name="core_editing_message_banner">Editing message</string>
+    <string name="core_editing_message_cancel">Cancel</string>
 </resources>

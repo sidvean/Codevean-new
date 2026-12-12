@@ -54,7 +54,9 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -678,14 +680,14 @@ private fun MarkdownBlockView(
                 is MarkdownElement.Heading -> {
                     when (element.level) {
                         1 -> {
-                            if (!isVeryFirst) Spacer(modifier = Modifier.height(20.dp))
+                            if (!isVeryFirst) Spacer(modifier = Modifier.height(22.dp))
                             Text(
                                 text = rememberInlineRichText(element.text, colors, defaultColor = colors.textPrimary, defaultBold = true),
                                 style = TextStyle(
                                     fontFamily = InterFontFamily,
                                     fontWeight = FontWeight.Bold,
-                                    fontSize = 19.sp,
-                                    lineHeight = 25.sp,
+                                    fontSize = 21.sp,
+                                    lineHeight = 28.sp,
                                     letterSpacing = (-0.3).sp
                                 ),
                                 color = colors.textPrimary
@@ -694,7 +696,7 @@ private fun MarkdownBlockView(
                         }
                         2 -> {
                             if (!isVeryFirst) {
-                                Spacer(modifier = Modifier.height(20.dp))
+                                Spacer(modifier = Modifier.height(22.dp))
                                 HairlineDivider()
                                 Spacer(modifier = Modifier.height(14.dp))
                             }
@@ -703,8 +705,8 @@ private fun MarkdownBlockView(
                                 style = TextStyle(
                                     fontFamily = InterFontFamily,
                                     fontWeight = FontWeight.Bold,
-                                    fontSize = 17.sp,
-                                    lineHeight = 23.sp,
+                                    fontSize = 18.5.sp,
+                                    lineHeight = 25.sp,
                                     letterSpacing = (-0.2).sp
                                 ),
                                 color = colors.textPrimary
@@ -712,14 +714,14 @@ private fun MarkdownBlockView(
                             Spacer(modifier = Modifier.height(8.dp))
                         }
                         else -> {
-                            if (!isVeryFirst) Spacer(modifier = Modifier.height(14.dp))
+                            if (!isVeryFirst) Spacer(modifier = Modifier.height(16.dp))
                             Text(
                                 text = rememberInlineRichText(element.text, colors, defaultColor = colors.textPrimary, defaultBold = true),
                                 style = TextStyle(
                                     fontFamily = InterFontFamily,
                                     fontWeight = FontWeight.SemiBold,
-                                    fontSize = 15.5.sp,
-                                    lineHeight = 21.sp
+                                    fontSize = 16.5.sp,
+                                    lineHeight = 23.sp
                                 ),
                                 color = colors.textPrimary
                             )
@@ -730,7 +732,7 @@ private fun MarkdownBlockView(
 
                 is MarkdownElement.Paragraph -> {
                     if (prev != null && prev !is MarkdownElement.Heading) {
-                        Spacer(modifier = Modifier.height(10.dp))
+                        Spacer(modifier = Modifier.height(11.dp))
                     }
                     val paraColor = bodyParagraphColor(colors)
                     Text(
@@ -738,8 +740,8 @@ private fun MarkdownBlockView(
                         style = TextStyle(
                             fontFamily = InterFontFamily,
                             fontWeight = FontWeight.Normal,
-                            fontSize = 15.sp,
-                            lineHeight = 23.sp
+                            fontSize = 16.sp,
+                            lineHeight = 25.sp
                         ),
                         color = paraColor
                     )
@@ -747,7 +749,7 @@ private fun MarkdownBlockView(
 
                 is MarkdownElement.BulletItem -> {
                     if (prev != null && prev !is MarkdownElement.Heading) {
-                        Spacer(modifier = Modifier.height(if (prev is MarkdownElement.BulletItem) 6.dp else 10.dp))
+                        Spacer(modifier = Modifier.height(if (prev is MarkdownElement.BulletItem) 7.dp else 11.dp))
                     }
                     val bulletColor = bulletDescriptionColor(colors)
                     Row(
@@ -759,19 +761,19 @@ private fun MarkdownBlockView(
                             style = TextStyle(
                                 fontFamily = InterFontFamily,
                                 fontWeight = FontWeight.Medium,
-                                fontSize = 15.sp,
-                                lineHeight = 23.sp
+                                fontSize = 16.sp,
+                                lineHeight = 25.sp
                             ),
                             color = colors.textMuted,
-                            modifier = Modifier.width(22.dp)
+                            modifier = Modifier.width(24.dp)
                         )
                         Text(
                             text = rememberInlineRichText(element.text, colors, defaultColor = bulletColor),
                             style = TextStyle(
                                 fontFamily = InterFontFamily,
                                 fontWeight = FontWeight.Normal,
-                                fontSize = 15.sp,
-                                lineHeight = 23.sp
+                                fontSize = 16.sp,
+                                lineHeight = 25.sp
                             ),
                             color = bulletColor,
                             modifier = Modifier.weight(1f)
@@ -1027,7 +1029,7 @@ private fun AnnotatedString.Builder.appendInlineRichText(
                         color = colors.codeBlue,
                         background = inlineCodeBgColor(colors),
                         fontFamily = RobotoMonoFontFamily,
-                        fontSize = 13.sp,
+                        fontSize = 14.sp,
                         fontWeight = FontWeight.Normal
                     )
                 ) {
@@ -1698,6 +1700,7 @@ private fun FencedCodeCard(
 ) {
     val colors = LocalCodeveanColors.current
     val clipboard = LocalClipboardManager.current
+    val haptics = LocalHapticFeedback.current
     var copied by remember(code) { mutableStateOf(false) }
     val shape = RoundedCornerShape(12.dp)
 
@@ -1735,6 +1738,7 @@ private fun FencedCodeCard(
                 modifier = Modifier
                     .clip(CircleShape)
                     .clickable(role = Role.Button) {
+                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         clipboard.setText(AnnotatedString(code))
                         copied = true
                     }
@@ -1770,8 +1774,8 @@ private fun FencedCodeCard(
                 text = highlightedCode,
                 style = TextStyle(
                     fontFamily = RobotoMonoFontFamily,
-                    fontSize = 12.5.sp,
-                    lineHeight = 19.sp
+                    fontSize = 13.5.sp,
+                    lineHeight = 20.sp
                 )
             )
         }

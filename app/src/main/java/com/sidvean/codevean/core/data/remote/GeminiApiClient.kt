@@ -39,7 +39,8 @@ data class GeminiGenerateRequest(
 
 @Serializable
 data class GeminiThinkingConfig(
-    val includeThoughts: Boolean = true
+    val includeThoughts: Boolean = true,
+    val thinkingBudget: Int? = null
 )
 
 @Serializable
@@ -264,7 +265,8 @@ class GeminiApiClient(
     fun streamGenerateContent(
         modelId: String,
         requestPayload: GeminiGenerateRequest,
-        enableThinking: Boolean = true
+        enableThinking: Boolean = true,
+        effortLevel: AiEffortLevel = AiEffortLevel.STANDARD
     ): Flow<GeminiStreamEvent> = callbackFlow {
         val apiKey = secretVault.getSecret(SecretVault.KEY_GEMINI_API_KEY)?.trim().orEmpty()
         if (apiKey.isEmpty()) {
@@ -284,7 +286,9 @@ class GeminiApiClient(
         fun launchAttempt(includeThinkingConfig: Boolean) {
             val effectivePayload = buildEffectiveRequest(
                 requestPayload = requestPayload,
-                enableThinking = includeThinkingConfig
+                enableThinking = includeThinkingConfig,
+                modelId = normalizedModel,
+                effortLevel = effortLevel
             )
             val bodyString = json.encodeToString(effectivePayload)
             val request = Request.Builder()
@@ -408,8 +412,15 @@ class GeminiApiClient(
 
     internal fun buildEffectiveRequest(
         requestPayload: GeminiGenerateRequest,
-        enableThinking: Boolean
-    ): GeminiGenerateRequest = Companion.buildEffectiveRequest(requestPayload, enableThinking)
+        enableThinking: Boolean,
+        modelId: String = "",
+        effortLevel: AiEffortLevel = AiEffortLevel.STANDARD
+    ): GeminiGenerateRequest = Companion.buildEffectiveRequest(
+        requestPayload = requestPayload,
+        enableThinking = enableThinking,
+        modelId = modelId,
+        effortLevel = effortLevel
+    )
 
     internal fun parseSsePayload(data: String): List<GeminiStreamEvent> =
         Companion.parseSsePayload(data)
@@ -569,13 +580,40 @@ class GeminiApiClient(
             explicitNulls = false
         }
 
+        internal fun isGeminiThinkingModel(modelId: String): Boolean {
+            val lower = modelId.trim().removePrefix("models/").lowercase()
+            return lower.startsWith("gemini-2.5") ||
+                lower.startsWith("gemini-3") ||
+                lower.contains("thinking")
+        }
+
+        internal fun thinkingBudgetForEffort(effortLevel: AiEffortLevel): Int = when (effortLevel) {
+            AiEffortLevel.STANDARD -> 1_024
+            AiEffortLevel.HIGH -> 8_192
+            AiEffortLevel.MAX -> 24_576
+        }
+
         internal fun buildEffectiveRequest(
             requestPayload: GeminiGenerateRequest,
-            enableThinking: Boolean
+            enableThinking: Boolean,
+            modelId: String = "",
+            effortLevel: AiEffortLevel = AiEffortLevel.STANDARD
         ): GeminiGenerateRequest {
             val baseConfig = requestPayload.generationConfig ?: GeminiGenerationConfig()
             val updatedConfig = if (enableThinking) {
-                baseConfig.copy(thinkingConfig = GeminiThinkingConfig(includeThoughts = true))
+                val budget = if (modelId.isNotBlank() && isGeminiThinkingModel(modelId)) {
+                    thinkingBudgetForEffort(effortLevel)
+                } else if (modelId.isBlank() && effortLevel != AiEffortLevel.STANDARD) {
+                    thinkingBudgetForEffort(effortLevel)
+                } else {
+                    null
+                }
+                baseConfig.copy(
+                    thinkingConfig = GeminiThinkingConfig(
+                        includeThoughts = true,
+                        thinkingBudget = budget
+                    )
+                )
             } else {
                 baseConfig.copy(thinkingConfig = null)
             }
@@ -584,8 +622,17 @@ class GeminiApiClient(
 
         internal fun encodeEffectiveRequestJson(
             requestPayload: GeminiGenerateRequest,
-            enableThinking: Boolean
-        ): String = sharedJson.encodeToString(buildEffectiveRequest(requestPayload, enableThinking))
+            enableThinking: Boolean,
+            modelId: String = "",
+            effortLevel: AiEffortLevel = AiEffortLevel.STANDARD
+        ): String = sharedJson.encodeToString(
+            buildEffectiveRequest(
+                requestPayload = requestPayload,
+                enableThinking = enableThinking,
+                modelId = modelId,
+                effortLevel = effortLevel
+            )
+        )
 
         internal fun parseSsePayload(data: String): List<GeminiStreamEvent> {
             val payload = data.trim()

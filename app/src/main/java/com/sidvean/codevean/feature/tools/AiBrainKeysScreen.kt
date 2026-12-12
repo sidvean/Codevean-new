@@ -52,6 +52,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.sidvean.codevean.R
+import com.sidvean.codevean.core.data.remote.AiEffortLevel
 import com.sidvean.codevean.core.data.remote.AiProvider
 import com.sidvean.codevean.core.designsystem.CodeveanFieldCard
 import com.sidvean.codevean.core.designsystem.CodeveanIcons
@@ -76,6 +77,7 @@ fun AiBrainKeysScreen(
     uiState: ToolsUiState,
     onNavigateBack: () -> Unit,
     onSelectProvider: (AiProvider) -> Unit,
+    onSelectEffortLevel: (AiEffortLevel) -> Unit = {},
     onCustomBaseUrlChanged: (String) -> Unit,
     onSaveCustomBaseUrl: () -> Unit = {},
     onModelSearchQueryChanged: (String) -> Unit,
@@ -98,9 +100,11 @@ fun AiBrainKeysScreen(
     val colors = LocalCodeveanColors.current
     val activeProvider = uiState.selectedAiProvider
     val activeModelId = uiState.settings.selectedModelId
+    val activeEffortLevel = uiState.settings.aiEffortLevel
     val isCodeveanCloud = activeProvider == AiProvider.CODEVEAN_CLOUD
     val isGitHubCopilot = activeProvider == AiProvider.GITHUB_COPILOT
-    val isCopilotConnected = uiState.hasCopilotBridgeToken || (isGitHubCopilot && uiState.hasGeminiApiKey)
+    val isCopilotConnected = uiState.hasEffectiveCopilotCredential
+    val isCopilotViaPrimaryGitHub = uiState.isCopilotUsingPrimaryGitHubToken
     val isCopilotDisconnected = isGitHubCopilot && !isCopilotConnected
 
     LaunchedEffect(isGitHubCopilot, isCopilotConnected) {
@@ -302,6 +306,67 @@ fun AiBrainKeysScreen(
                     Spacer(modifier = Modifier.height(22.dp))
                 }
 
+                // Universal EFFORT & THINKING selector (Standard / High / Max)
+                item(key = "effort_selector") {
+                    CodeveanSectionLabel(text = stringResource(R.string.ai_effort_section_label))
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(CircleShape)
+                            .background(colors.surface)
+                            .border(1.dp, colors.hairline, CircleShape)
+                            .padding(4.dp)
+                            .testTag("ai_brain_effort_selector"),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        AiEffortLevel.entries.forEach { level ->
+                            val isSelected = level == activeEffortLevel
+                            val showCrimsonAccent = isSelected && level != AiEffortLevel.STANDARD
+                            Row(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .defaultMinSize(minHeight = 40.dp)
+                                    .clip(CircleShape)
+                                    .background(
+                                        when {
+                                            isSelected -> colors.canvas
+                                            else -> colors.surface
+                                        }
+                                    )
+                                    .border(
+                                        width = 1.dp,
+                                        color = when {
+                                            showCrimsonAccent -> colors.redDot
+                                            isSelected -> colors.textPrimary
+                                            else -> colors.surface
+                                        },
+                                        shape = CircleShape
+                                    )
+                                    .clickable(role = Role.RadioButton) { onSelectEffortLevel(level) }
+                                    .padding(horizontal = 10.dp, vertical = 8.dp)
+                                    .testTag("ai_brain_effort_${level.name.lowercase()}"),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.Center
+                            ) {
+                                if (isSelected) {
+                                    RedDotIndicator(size = 6.dp)
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                }
+                                Text(
+                                    text = level.label,
+                                    style = MaterialTheme.typography.labelLarge.copy(
+                                        fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium
+                                    ),
+                                    color = if (isSelected) colors.textPrimary else colors.textMuted,
+                                    maxLines = 1
+                                )
+                            }
+                        }
+                    }
+                    Spacer(modifier = Modifier.height(22.dp))
+                }
+
                 // MODEL section header + live refresh button
                 item(key = "model_header") {
                     Row(
@@ -419,7 +484,10 @@ fun AiBrainKeysScreen(
                             model = model,
                             selected = isSelected,
                             showDescriptionSubtitle = isCodeveanCloud ||
-                                (isGitHubCopilot && model.id.equals(AiProvider.COPILOT_AUTO_MODEL_ID, ignoreCase = true)),
+                                (isGitHubCopilot && (
+                                    model.id.equals(AiProvider.COPILOT_AUTO_MODEL_ID, ignoreCase = true) ||
+                                        model.id.equals(AiProvider.COPILOT_FUSION_MODEL_ID, ignoreCase = true)
+                                    )),
                             onClick = { onSelectModelId(model.id) }
                         )
                         HairlineDivider()
@@ -552,7 +620,11 @@ fun AiBrainKeysScreen(
                                             .background(colors.success)
                                     )
                                     Text(
-                                        text = stringResource(R.string.tools_copilot_connected_badge),
+                                        text = if (isCopilotViaPrimaryGitHub) {
+                                            stringResource(R.string.tools_copilot_connected_via_github)
+                                        } else {
+                                            stringResource(R.string.tools_copilot_connected_badge)
+                                        },
                                         style = MaterialTheme.typography.bodyMedium.copy(
                                             fontWeight = FontWeight.Medium
                                         ),
@@ -604,17 +676,7 @@ fun AiBrainKeysScreen(
                                 }
 
                                 Spacer(modifier = Modifier.height(14.dp))
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                                ) {
-                                    SecondaryPillButton(
-                                        text = stringResource(R.string.tools_copilot_disconnect_cta),
-                                        onClick = onDisconnectCopilot,
-                                        minHeight = 48.dp,
-                                        modifier = Modifier.weight(1f),
-                                        testTag = "ai_brain_copilot_disconnect_button"
-                                    )
+                                if (isCopilotViaPrimaryGitHub) {
                                     SecondaryPillButton(
                                         text = if (uiState.apiKeyTestState is ApiKeyTestState.Testing) {
                                             stringResource(R.string.tools_byok_testing)
@@ -624,9 +686,72 @@ fun AiBrainKeysScreen(
                                         onClick = onTestConnection,
                                         enabled = uiState.apiKeyTestState !is ApiKeyTestState.Testing,
                                         minHeight = 48.dp,
-                                        modifier = Modifier.weight(1f),
+                                        modifier = Modifier.fillMaxWidth(),
                                         testTag = "ai_brain_test_connection_button"
                                     )
+                                    Spacer(modifier = Modifier.height(8.dp))
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .defaultMinSize(minHeight = 44.dp)
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .clickable(role = Role.Button, onClick = onSignInWithCopilot)
+                                            .padding(horizontal = 8.dp, vertical = 10.dp)
+                                            .testTag("ai_brain_copilot_reauth_button"),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Text(
+                                            text = stringResource(R.string.tools_copilot_reauth_cta),
+                                            style = MaterialTheme.typography.labelMedium.copy(
+                                                fontWeight = FontWeight.Medium
+                                            ),
+                                            color = colors.textMuted
+                                        )
+                                    }
+                                } else {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                    ) {
+                                        SecondaryPillButton(
+                                            text = stringResource(R.string.tools_copilot_disconnect_cta),
+                                            onClick = onDisconnectCopilot,
+                                            minHeight = 48.dp,
+                                            modifier = Modifier.weight(1f),
+                                            testTag = "ai_brain_copilot_disconnect_button"
+                                        )
+                                        SecondaryPillButton(
+                                            text = if (uiState.apiKeyTestState is ApiKeyTestState.Testing) {
+                                                stringResource(R.string.tools_byok_testing)
+                                            } else {
+                                                stringResource(R.string.tools_byok_test_connection)
+                                            },
+                                            onClick = onTestConnection,
+                                            enabled = uiState.apiKeyTestState !is ApiKeyTestState.Testing,
+                                            minHeight = 48.dp,
+                                            modifier = Modifier.weight(1f),
+                                            testTag = "ai_brain_test_connection_button"
+                                        )
+                                    }
+                                    Spacer(modifier = Modifier.height(6.dp))
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .defaultMinSize(minHeight = 44.dp)
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .clickable(role = Role.Button, onClick = onSignInWithCopilot)
+                                            .padding(horizontal = 8.dp, vertical = 10.dp)
+                                            .testTag("ai_brain_copilot_reauth_button"),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Text(
+                                            text = stringResource(R.string.tools_copilot_reauth_cta),
+                                            style = MaterialTheme.typography.labelMedium.copy(
+                                                fontWeight = FontWeight.Medium
+                                            ),
+                                            color = colors.textMuted
+                                        )
+                                    }
                                 }
 
                                 when (val test = uiState.apiKeyTestState) {

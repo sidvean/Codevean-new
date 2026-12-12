@@ -10,6 +10,7 @@ import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.sidvean.codevean.core.data.remote.AiEffortLevel
 import com.sidvean.codevean.core.data.remote.AiProvider
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
@@ -51,6 +52,7 @@ data class CodeveanSettings(
     val selectedAiProvider: AiProvider = AiProvider.GEMINI,
     val customProviderBaseUrl: String = AiProvider.CUSTOM_OPENAI.defaultBaseUrl,
     val selectedModelId: String = DEFAULT_MODEL_ID,
+    val aiEffortLevel: AiEffortLevel = AiEffortLevel.STANDARD,
     val showThinking: Boolean = DEFAULT_SHOW_THINKING,
     val activeWorkspaceId: String? = null,
     val accessoryPairedSymbols: Boolean = true,
@@ -163,6 +165,7 @@ class SettingsRepository(context: Context) {
         val SELECTED_AI_PROVIDER = stringPreferencesKey("selected_ai_provider")
         val CUSTOM_PROVIDER_BASE_URL = stringPreferencesKey("custom_provider_base_url")
         val SELECTED_MODEL_ID = stringPreferencesKey("selected_model_id")
+        val AI_EFFORT_LEVEL = stringPreferencesKey("ai_effort_level")
         val SHOW_THINKING = booleanPreferencesKey("show_thinking")
         val ACTIVE_WORKSPACE_ID = stringPreferencesKey("active_workspace_id")
         val ACCESSORY_PAIRED_SYMBOLS = booleanPreferencesKey("accessory_paired_symbols")
@@ -221,6 +224,7 @@ class SettingsRepository(context: Context) {
                     ?.let { sanitizeCustomProviderBaseUrl(it) }
                     ?: AiProvider.CUSTOM_OPENAI.defaultBaseUrl,
                 selectedModelId = resolvedModelId,
+                aiEffortLevel = AiEffortLevel.fromNameOrDefault(prefs[Keys.AI_EFFORT_LEVEL]),
                 showThinking = prefs[Keys.SHOW_THINKING] ?: CodeveanSettings.DEFAULT_SHOW_THINKING,
                 activeWorkspaceId = prefs[Keys.ACTIVE_WORKSPACE_ID]?.trim()?.takeIf { it.isNotEmpty() },
                 accessoryPairedSymbols = prefs[Keys.ACCESSORY_PAIRED_SYMBOLS] ?: true,
@@ -432,6 +436,10 @@ class SettingsRepository(context: Context) {
                 prefs[Keys.SELECTED_MODEL_ID] = provider.defaultModelId
             }
         }
+    }
+
+    suspend fun setAiEffortLevel(level: AiEffortLevel) {
+        dataStore.edit { it[Keys.AI_EFFORT_LEVEL] = level.name }
     }
 
     suspend fun setShowThinking(enabled: Boolean) {

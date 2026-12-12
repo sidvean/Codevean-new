@@ -16,6 +16,7 @@ import com.sidvean.codevean.core.data.local.IssueEntity
 import com.sidvean.codevean.core.data.preferences.SettingsRepository
 import com.sidvean.codevean.core.data.preferences.ThemeFamily
 import com.sidvean.codevean.core.data.preferences.ThemeSurfaceMode
+import com.sidvean.codevean.core.data.remote.AiEffortLevel
 import com.sidvean.codevean.core.data.remote.AiProvider
 import com.sidvean.codevean.core.data.remote.GeminiApiException
 import com.sidvean.codevean.core.data.remote.GitHubApiClient
@@ -189,9 +190,22 @@ class ToolsViewModel(
                         refreshGitHubTokenState()
                         val activeProvider = _uiState.value.selectedAiProvider
                         refreshApiKeyState(
-                            fetchModelsIfKeyPresent = activeProvider == AiProvider.CODEVEAN_CLOUD &&
+                            fetchModelsIfKeyPresent = (activeProvider == AiProvider.CODEVEAN_CLOUD ||
+                                activeProvider == AiProvider.GITHUB_COPILOT) &&
                                 secretVault.hasGitHubToken()
                         )
+                        if (secretVault.hasCopilotCredential()) {
+                            fetchCopilotUsage()
+                        } else {
+                            fetchCopilotUsageJob?.cancel()
+                            _uiState.update {
+                                it.copy(
+                                    copilotUsage = null,
+                                    isLoadingCopilotUsage = false,
+                                    copilotUsageError = null
+                                )
+                            }
+                        }
                     }
                     changedKey == SecretVault.KEY_CUSTOM_RUNNER_TOKEN -> {
                         refreshCustomRunnerTokenState()
@@ -202,7 +216,7 @@ class ToolsViewModel(
                             hasProviderCredential(activeProvider)
                         refreshApiKeyState(fetchModelsIfKeyPresent = fetchModels)
                         if (changedKey == SecretVault.KEY_COPILOT_BRIDGE_TOKEN) {
-                            if (secretVault.hasCopilotBridgeToken()) {
+                            if (secretVault.hasCopilotCredential()) {
                                 fetchCopilotUsage()
                             } else {
                                 fetchCopilotUsageJob?.cancel()
@@ -222,7 +236,7 @@ class ToolsViewModel(
     }
 
     private fun hasProviderCredential(provider: AiProvider): Boolean =
-        secretVault.hasSecret(provider.vaultKey)
+        secretVault.hasCredentialFor(provider)
 
     private fun observeWorkspaceFileMutations() {
         viewModelScope.launch {
@@ -651,6 +665,12 @@ class ToolsViewModel(
         _uiState.update { it.copy(modelSearchQuery = query) }
     }
 
+    fun setAiEffortLevel(level: AiEffortLevel) {
+        viewModelScope.launch {
+            settingsRepository.setAiEffortLevel(level)
+        }
+    }
+
     fun refreshApiKeyState(fetchModelsIfKeyPresent: Boolean = false) {
         apiKeyRefreshJob?.cancel()
         apiKeyRefreshJob = viewModelScope.launch {
@@ -663,9 +683,14 @@ class ToolsViewModel(
                     .toSet()
                 Triple(oauthToken, copilotToken, configuredSet)
             }
+            val hasEffectiveCopilot = hasCopilotToken || hasGitHubOAuth
             val hasKey = provider in configured
             val maskedDisplay = if (hasKey && provider != AiProvider.CODEVEAN_CLOUD) {
-                val raw = secretVault.getSecret(provider.vaultKey)?.trim().orEmpty()
+                val raw = if (provider == AiProvider.GITHUB_COPILOT) {
+                    secretVault.getEffectiveCopilotToken().orEmpty()
+                } else {
+                    secretVault.getSecret(provider.vaultKey)?.trim().orEmpty()
+                }
                 val prefix = provider.maskedPrefixFor(raw)
                 if (raw.length <= 4) {
                     "$prefix••••••••"
@@ -683,16 +708,18 @@ class ToolsViewModel(
                     hasGeminiApiKey = hasKey,
                     hasGitHubOAuthToken = hasGitHubOAuth,
                     hasCopilotBridgeToken = hasCopilotToken,
-                    copilotUsage = if (hasCopilotToken) state.copilotUsage else null,
-                    copilotUsageError = if (hasCopilotToken) state.copilotUsageError else null,
-                    isLoadingCopilotUsage = if (hasCopilotToken) state.isLoadingCopilotUsage else false,
+                    copilotUsage = if (hasEffectiveCopilot) state.copilotUsage else null,
+                    copilotUsageError = if (hasEffectiveCopilot) state.copilotUsageError else null,
+                    isLoadingCopilotUsage = if (hasEffectiveCopilot) state.isLoadingCopilotUsage else false,
                     maskedGeminiKeyDisplay = maskedDisplay
                 )
             }
             if (fetchModelsIfKeyPresent && (hasKey || provider == AiProvider.CUSTOM_OPENAI || provider == AiProvider.CODEVEAN_CLOUD)) {
                 fetchAvailableModels()
             }
-            if (fetchModelsIfKeyPresent && provider == AiProvider.GITHUB_COPILOT && hasCopilotToken) {
+            if (fetchModelsIfKeyPresent && hasEffectiveCopilot &&
+                (provider == AiProvider.GITHUB_COPILOT || _uiState.value.copilotUsage == null)
+            ) {
                 fetchCopilotUsage()
             }
         }
@@ -701,7 +728,7 @@ class ToolsViewModel(
     fun fetchCopilotUsage() {
         fetchCopilotUsageJob?.cancel()
         fetchCopilotUsageJob = viewModelScope.launch {
-            val hasToken = withContext(Dispatchers.IO) { secretVault.hasCopilotBridgeToken() }
+            val hasToken = withContext(Dispatchers.IO) { secretVault.hasCopilotCredential() }
             if (!hasToken) {
                 _uiState.update {
                     it.copy(
@@ -742,7 +769,7 @@ class ToolsViewModel(
         fetchModelsJob = viewModelScope.launch {
             val provider = _uiState.value.selectedAiProvider
             if (provider == AiProvider.GITHUB_COPILOT) {
-                val hasCopilotToken = withContext(Dispatchers.IO) { secretVault.hasCopilotBridgeToken() }
+                val hasCopilotToken = withContext(Dispatchers.IO) { secretVault.hasCopilotCredential() }
                 if (!hasCopilotToken) {
                     _uiState.update { state ->
                         if (state.selectedAiProvider != provider) return@update state
@@ -994,25 +1021,34 @@ class ToolsViewModel(
                 secretVault.hasSecret(SecretVault.KEY_GITHUB_OAUTH_TOKEN) to
                     AiProvider.entries.filter { hasProviderCredential(it) }.toSet()
             }
+            val stillConnectedViaGitHub = hasGitHubOAuth
             _uiState.update { state ->
                 val isViewingCopilot = state.selectedAiProvider == AiProvider.GITHUB_COPILOT
                 state.copy(
                     configuredAiProviders = configured,
-                    hasGeminiApiKey = if (isViewingCopilot) false else state.hasGeminiApiKey,
+                    hasGeminiApiKey = if (isViewingCopilot) stillConnectedViaGitHub else state.hasGeminiApiKey,
                     hasGitHubOAuthToken = hasGitHubOAuth,
                     hasCopilotBridgeToken = false,
-                    copilotUsage = null,
+                    copilotUsage = if (stillConnectedViaGitHub) state.copilotUsage else null,
                     isLoadingCopilotUsage = false,
                     copilotUsageError = null,
-                    maskedGeminiKeyDisplay = if (isViewingCopilot) null else state.maskedGeminiKeyDisplay,
+                    maskedGeminiKeyDisplay = if (isViewingCopilot && !stillConnectedViaGitHub) null else state.maskedGeminiKeyDisplay,
                     apiKeyEditorVisible = false,
                     apiKeyDraftInput = "",
                     apiKeyTestState = if (isViewingCopilot) ApiKeyTestState.Idle else state.apiKeyTestState,
-                    availableModels = if (isViewingCopilot) AiProvider.GITHUB_COPILOT.fallbackModels() else state.availableModels,
-                    draftSelectedModelId = if (isViewingCopilot) AiProvider.GITHUB_COPILOT.defaultModelId else state.draftSelectedModelId,
+                    availableModels = if (isViewingCopilot && !stillConnectedViaGitHub) AiProvider.GITHUB_COPILOT.fallbackModels() else state.availableModels,
+                    draftSelectedModelId = if (isViewingCopilot && !stillConnectedViaGitHub) AiProvider.GITHUB_COPILOT.defaultModelId else state.draftSelectedModelId,
                     modelsError = if (isViewingCopilot) null else state.modelsError,
-                    statusMessage = "Disconnected GitHub Copilot."
+                    statusMessage = if (stillConnectedViaGitHub) {
+                        "Cleared dedicated Copilot token. Still connected via your GitHub account."
+                    } else {
+                        "Disconnected GitHub Copilot."
+                    }
                 )
+            }
+            if (stillConnectedViaGitHub) {
+                refreshApiKeyState(fetchModelsIfKeyPresent = _uiState.value.selectedAiProvider == AiProvider.GITHUB_COPILOT)
+                fetchCopilotUsage()
             }
         }
     }

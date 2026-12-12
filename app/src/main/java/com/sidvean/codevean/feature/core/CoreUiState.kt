@@ -3,6 +3,7 @@ package com.sidvean.codevean.feature.core
 import androidx.compose.ui.graphics.ImageBitmap
 import com.sidvean.codevean.core.data.preferences.CodeveanCloudQuota
 import com.sidvean.codevean.core.data.preferences.CorePermissionMode
+import com.sidvean.codevean.core.data.remote.AiEffortLevel
 import com.sidvean.codevean.core.data.remote.AiProvider
 import com.sidvean.codevean.core.data.remote.GitHubRepoDto
 import com.sidvean.codevean.core.data.workspace.WorkspaceCheckpointItem
@@ -252,9 +253,11 @@ data class CoreUiState(
     val isFetchingModels: Boolean = false,
     val modelsLoadError: String? = null,
     val selectedModel: CoreModelOption = CoreModelOption.DEFAULT,
+    val aiEffortLevel: AiEffortLevel = AiEffortLevel.STANDARD,
     val showThinking: Boolean = true,
     val permissionMode: CorePermissionMode = CorePermissionMode.DEFAULT,
     val hasLocalApiKey: Boolean = false,
+    val hasDedicatedCopilotToken: Boolean = false,
     val maskedApiKeySuffix: String? = null,
     val threads: List<CoreThread> = emptyList(),
     val activeThreadId: String? = null,
@@ -263,6 +266,7 @@ data class CoreUiState(
     val cloudQuota: CodeveanCloudQuota = CodeveanCloudQuota(),
     val drawerSearchQuery: String = "",
     val composerInput: String = "",
+    val editingUserMessageId: String? = null,
     val selectedContextChips: Set<ComposerContextChip> = emptySet(),
     val showAttachmentChips: Boolean = false,
     val pendingAttachments: List<ComposerAttachment> = emptyList(),
@@ -288,6 +292,19 @@ data class CoreUiState(
 
     val isCodeveanCloudActive: Boolean
         get() = selectedProvider == AiProvider.CODEVEAN_CLOUD
+
+    /**
+     * Providers visible in Core Chat's quick switcher: always includes Codevean Cloud and
+     * GitHub Copilot by default, plus any BYOK provider that has a configured credential
+     * (or is currently selected).
+     */
+    val quickSwitcherProviders: List<AiProvider>
+        get() = AiProvider.entries.filter { provider ->
+            provider == AiProvider.CODEVEAN_CLOUD ||
+                provider == AiProvider.GITHUB_COPILOT ||
+                provider in configuredProviders ||
+                provider == selectedProvider
+        }
 
     val usedTokens: Int
         get() = if (isCodeveanCloudActive) cloudQuota.usedTokens else activeThreadTokenCount

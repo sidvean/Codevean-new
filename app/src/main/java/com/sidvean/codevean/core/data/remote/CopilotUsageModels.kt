@@ -17,6 +17,21 @@ data class CopilotQuotaSnapshot(
             entitlement > 0 -> (remaining.toFloat() / entitlement.toFloat()).coerceIn(0f, 1f)
             else -> 0f
         }
+
+    val used: Int
+        get() = (entitlement - remaining).coerceAtLeast(0)
+
+    val usedPercent: Double
+        get() = when {
+            unlimited -> 0.0
+            else -> (100.0 - percentRemaining).coerceIn(0.0, 100.0)
+        }
+
+    val usedFraction: Float
+        get() = when {
+            unlimited -> 0f
+            else -> (usedPercent / 100.0).toFloat().coerceIn(0f, 1f)
+        }
 }
 
 /**
