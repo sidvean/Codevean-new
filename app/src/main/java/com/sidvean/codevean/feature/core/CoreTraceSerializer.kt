@@ -75,6 +75,12 @@ object CoreTraceSerializer {
                     secondaryPath = step.actionLabel,
                     success = step.success
                 )
+                is AgentTraceStep.MemoryUpdated -> PersistedTraceStepDto(
+                    type = "memory_updated",
+                    path = step.summary,
+                    secondaryPath = step.actionLabel,
+                    success = step.success
+                )
             }
         }
         return runCatching { json.encodeToString(dtos) }.getOrNull()
@@ -105,6 +111,11 @@ object CoreTraceSerializer {
                 "file_operation" -> AgentTraceStep.FileOperation(
                     actionLabel = dto.secondaryPath.ifBlank { "Updated" },
                     path = dto.path,
+                    success = dto.success
+                )
+                "memory_updated" -> AgentTraceStep.MemoryUpdated(
+                    actionLabel = dto.secondaryPath.ifBlank { "Saved to memory" },
+                    summary = dto.path,
                     success = dto.success
                 )
                 else -> null

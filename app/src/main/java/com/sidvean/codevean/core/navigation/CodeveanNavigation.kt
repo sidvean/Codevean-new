@@ -121,6 +121,7 @@ import com.sidvean.codevean.feature.projects.ProjectsScreen
 import com.sidvean.codevean.feature.projects.ProjectsViewModel
 import com.sidvean.codevean.feature.tools.AiBrainKeysScreen
 import com.sidvean.codevean.feature.tools.AppSettingsScreen
+import com.sidvean.codevean.feature.tools.CoreMemoryScreen
 import com.sidvean.codevean.feature.tools.GitHubBuildsScreen
 import com.sidvean.codevean.feature.tools.IssuesMilestonesScreen
 import com.sidvean.codevean.feature.tools.KeyboardAccessorySettingsScreen
@@ -146,6 +147,7 @@ private const val ROUTE_TOOLS_AI_BRAIN = "tools_ai_brain"
 private const val ROUTE_TOOLS_GITHUB = "tools_github"
 private const val ROUTE_TOOLS_ISSUES = "tools_issues"
 private const val ROUTE_TOOLS_APP_SETTINGS = "tools_app_settings"
+private const val ROUTE_TOOLS_CORE_MEMORY = "tools_core_memory"
 private const val ROUTE_TOOLS_KEYBOARD_ACCESSORY = "tools_keyboard_accessory"
 
 /**
@@ -1246,7 +1248,10 @@ private fun CodeveanNavHost(
                     )
                 },
                 onDisconnectCopilot = toolsViewModel::disconnectCopilotBridge,
-                onRefreshCopilotUsage = toolsViewModel::fetchCopilotUsage
+                onRefreshCopilotUsage = toolsViewModel::fetchCopilotUsage,
+                onOpenCoreMemory = {
+                    navController.navigate(ROUTE_TOOLS_CORE_MEMORY) { launchSingleTop = true }
+                }
             )
         }
 
@@ -1301,6 +1306,9 @@ private fun CodeveanNavHost(
                 onOpenAiBrainKeys = {
                     navController.navigate(ROUTE_TOOLS_AI_BRAIN) { launchSingleTop = true }
                 },
+                onOpenCoreMemory = {
+                    navController.navigate(ROUTE_TOOLS_CORE_MEMORY) { launchSingleTop = true }
+                },
                 onClearOfflineCache = toolsViewModel::clearOfflineEngineCache,
                 onCustomRunnerUrlChanged = toolsViewModel::onCustomRunnerUrlChanged,
                 onCustomRunnerTokenChanged = toolsViewModel::onCustomRunnerTokenChanged,
@@ -1322,6 +1330,17 @@ private fun CodeveanNavHost(
                         appUpdateManager.reopenUpdatePrompt()
                     }
                 }
+            )
+        }
+
+        composable(route = ROUTE_TOOLS_CORE_MEMORY) {
+            CoreMemoryScreen(
+                memoryProfile = toolsUiState.userMemory,
+                onNavigateBack = { popRouteSafely(ROUTE_TOOLS_CORE_MEMORY) },
+                onToggleEnabled = toolsViewModel::setUserMemoryEnabled,
+                onSavePreferredName = toolsViewModel::saveUserPreferredName,
+                onDeleteMemory = toolsViewModel::deleteUserMemoryItem,
+                onClearAll = toolsViewModel::clearAllUserMemory
             )
         }
 

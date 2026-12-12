@@ -13,6 +13,7 @@ import com.sidvean.codevean.core.data.auth.GitHubConnectionHealth
 import com.sidvean.codevean.core.data.auth.GitHubTokenSource
 import com.sidvean.codevean.core.data.local.IssueDao
 import com.sidvean.codevean.core.data.local.IssueEntity
+import com.sidvean.codevean.core.data.memory.UserMemoryStore
 import com.sidvean.codevean.core.data.preferences.SettingsRepository
 import com.sidvean.codevean.core.data.preferences.ThemeFamily
 import com.sidvean.codevean.core.data.preferences.ThemeSurfaceMode
@@ -83,7 +84,8 @@ class ToolsViewModel(
     private val workspaceFileManager: WorkspaceFileManager,
     private val workspaceCheckpointManager: WorkspaceCheckpointManager,
     private val workspaceFileChanges: MutableSharedFlow<WorkspaceFileChangeEvent>,
-    private val appUpdateManager: AppUpdateManager? = null
+    private val appUpdateManager: AppUpdateManager? = null,
+    private val userMemoryStore: UserMemoryStore? = null
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(ToolsUiState(screenState = ToolsScreenState.Loading))
@@ -171,6 +173,7 @@ class ToolsViewModel(
 
     init {
         observeWorkspaceAndSettings()
+        observeUserMemory()
         observeWorkspaceFileMutations()
         observeUnifiedAuthState()
         observeSecretVaultChanges()
@@ -180,6 +183,56 @@ class ToolsViewModel(
         refreshRuntimeCapabilities()
         refreshNotificationPermissionState()
         refreshOfflineCacheSize()
+    }
+
+    private fun observeUserMemory() {
+        val store = userMemoryStore ?: return
+        viewModelScope.launch {
+            store.profileFlow.collect { profile ->
+                _uiState.update { it.copy(userMemory = profile) }
+            }
+        }
+    }
+
+    fun setUserMemoryEnabled(enabled: Boolean) {
+        val store = userMemoryStore ?: return
+        viewModelScope.launch {
+            store.setEnabled(enabled)
+        }
+    }
+
+    fun saveUserPreferredName(name: String) {
+        val store = userMemoryStore ?: return
+        viewModelScope.launch {
+            store.setPreferredName(name)
+            _uiState.update {
+                it.copy(
+                    statusMessage = if (name.trim().isEmpty()) {
+                        "Preferred name cleared."
+                    } else {
+                        "Saved preferred name."
+                    }
+                )
+            }
+        }
+    }
+
+    fun deleteUserMemoryItem(id: String) {
+        val store = userMemoryStore ?: return
+        viewModelScope.launch {
+            val removed = store.removeMemory(id)
+            if (removed != null) {
+                _uiState.update { it.copy(statusMessage = "Memory removed.") }
+            }
+        }
+    }
+
+    fun clearAllUserMemory() {
+        val store = userMemoryStore ?: return
+        viewModelScope.launch {
+            store.clearAll()
+            _uiState.update { it.copy(statusMessage = "Core Memory cleared.") }
+        }
     }
 
     private fun observeSecretVaultChanges() {
@@ -1900,6 +1953,7 @@ class ToolsViewModel(
                 health = GitHubConnectionHealth.VALID,
                 scopes = user.scopes
             )
+            userMemoryStore?.seedFromGitHub(name = user.name, login = user.login)
             val repos = gitHubApiClient.listUserRepos().getOrDefault(emptyList())
             val slugParts = parseActiveOwnerRepo()
             if (slugParts == null) {
@@ -4847,7 +4901,8 @@ class ToolsViewModel(
         private val workspaceFileManager: WorkspaceFileManager,
         private val workspaceCheckpointManager: WorkspaceCheckpointManager,
         private val workspaceFileChanges: MutableSharedFlow<WorkspaceFileChangeEvent>,
-        private val appUpdateManager: AppUpdateManager? = null
+        private val appUpdateManager: AppUpdateManager? = null,
+        private val userMemoryStore: UserMemoryStore? = null
     ) : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")
         override fun <T : ViewModel> create(modelClass: Class<T>): T {
@@ -4865,7 +4920,8 @@ class ToolsViewModel(
                 workspaceFileManager = workspaceFileManager,
                 workspaceCheckpointManager = workspaceCheckpointManager,
                 workspaceFileChanges = workspaceFileChanges,
-                appUpdateManager = appUpdateManager
+                appUpdateManager = appUpdateManager,
+                userMemoryStore = userMemoryStore
             ) as T
         }
     }

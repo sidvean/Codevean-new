@@ -114,6 +114,7 @@ fun AppSettingsScreen(
     onCheckForUpdates: () -> Unit = {},
     onOpenUpdatePrompt: () -> Unit = {},
     onOpenAiBrainKeys: () -> Unit = {},
+    onOpenCoreMemory: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val colors = LocalCodeveanColors.current
@@ -148,6 +149,7 @@ fun AppSettingsScreen(
         selectedCategory == SettingsCategoryFilter.AI_RUNTIME) &&
         matchesAny(
             "ai", "brain", "byok", "api", "key", "gemini", "openai", "anthropic", "claude", "model",
+            "memory", "profile", "name", "remember", "core",
             "execution", "runner", "custom runner", "cloud", "termux", "python", "c", "endpoint"
         )
 
@@ -629,6 +631,89 @@ fun AppSettingsScreen(
                                                     fontSize = 10.5.sp
                                                 ),
                                                 color = if (hasActiveKey) colors.success else colors.textMuted
+                                            )
+                                        }
+                                        Icon(
+                                            imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                                            contentDescription = null,
+                                            tint = colors.textSubtle,
+                                            modifier = Modifier.size(20.dp)
+                                        )
+                                    }
+                                }
+
+                                HairlineDivider(modifier = Modifier.padding(horizontal = 16.dp))
+
+                                // Core Memory row (Local user profile & chat memory)
+                                val memoryProfile = uiState.userMemory
+                                val memoryCount = memoryProfile.memories.size
+                                val memorySubtitle = when {
+                                    !memoryProfile.enabled -> "Paused"
+                                    memoryProfile.effectiveDisplayName != null && memoryCount > 0 ->
+                                        "${memoryProfile.effectiveDisplayName} · $memoryCount saved"
+                                    memoryProfile.effectiveDisplayName != null ->
+                                        memoryProfile.effectiveDisplayName!!
+                                    memoryCount > 0 ->
+                                        "$memoryCount saved"
+                                    else -> stringResource(R.string.core_memory_row_subtitle)
+                                }
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .defaultMinSize(minHeight = 60.dp)
+                                        .clickable(role = Role.Button, onClick = onOpenCoreMemory)
+                                        .padding(horizontal = 16.dp, vertical = 12.dp)
+                                        .testTag("settings_core_memory_row"),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = stringResource(R.string.core_memory_title),
+                                            style = MaterialTheme.typography.titleSmall,
+                                            color = colors.textPrimary
+                                        )
+                                        Spacer(modifier = Modifier.height(2.dp))
+                                        Text(
+                                            text = memorySubtitle,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = colors.textMuted,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                    Spacer(modifier = Modifier.width(10.dp))
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        val pillShape = colors.chipShape
+                                        Row(
+                                            modifier = Modifier
+                                                .clip(pillShape)
+                                                .background(colors.canvas)
+                                                .border(1.dp, colors.hairline, pillShape)
+                                                .padding(horizontal = 9.dp, vertical = 4.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                        ) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(5.dp)
+                                                    .clip(CircleShape)
+                                                    .background(if (memoryProfile.enabled) colors.success else colors.textDim)
+                                            )
+                                            Text(
+                                                text = if (memoryProfile.enabled) {
+                                                    if (memoryCount > 0) "On · $memoryCount" else "On"
+                                                } else {
+                                                    "Off"
+                                                },
+                                                style = MaterialTheme.typography.labelSmall.copy(
+                                                    fontFamily = JetBrainsMonoFontFamily,
+                                                    fontSize = 10.5.sp
+                                                ),
+                                                color = if (memoryProfile.enabled) colors.success else colors.textMuted
                                             )
                                         }
                                         Icon(

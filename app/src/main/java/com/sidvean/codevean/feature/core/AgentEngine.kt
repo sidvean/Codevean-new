@@ -2,6 +2,9 @@ package com.sidvean.codevean.feature.core
 
 import com.sidvean.codevean.core.data.local.IssueDao
 import com.sidvean.codevean.core.data.local.IssueEntity
+import com.sidvean.codevean.core.data.memory.MemoryMutationResult
+import com.sidvean.codevean.core.data.memory.UserMemoryProfile
+import com.sidvean.codevean.core.data.memory.UserMemoryStore
 import com.sidvean.codevean.core.data.preferences.CloudQuotaServerSnapshot
 import com.sidvean.codevean.core.data.preferences.CorePermissionMode
 import com.sidvean.codevean.core.data.remote.AiEffortLevel
@@ -463,7 +466,8 @@ class AgentEngine(
     private val workspaceCheckpointManager: WorkspaceCheckpointManager? = null,
     private val gitHubApiClient: GitHubApiClient? = null,
     private val baselineFilesDir: File? = null,
-    private val issueDao: IssueDao? = null
+    private val issueDao: IssueDao? = null,
+    private val userMemoryStore: UserMemoryStore? = null
 ) {
 
     suspend fun runAgentTurn(
@@ -523,10 +527,15 @@ class AgentEngine(
             null
         }
 
+        val userMemoryProfile = userMemoryStore?.let { store ->
+            suspendRunCatching { store.getProfileOnce() }.getOrNull()
+        }
+        val includeMemoryTools = userMemoryStore != null && (userMemoryProfile?.enabled != false)
         val turnTools = declaredTools(
             includeRunCommand = effectiveAllowRawShell,
             intent = detectedIntent,
-            forceIncludeRunCommand = effectiveAllowRawShell && (allowRawShellCommand == true || userRequestedShell)
+            forceIncludeRunCommand = effectiveAllowRawShell && (allowRawShellCommand == true || userRequestedShell),
+            includeMemoryTools = includeMemoryTools
         )
         val hasRawShellInTurn = turnTools.any { it.name == TOOL_RUN_COMMAND }
         val tools = listOf(GeminiTool(functionDeclarations = turnTools))
@@ -538,7 +547,9 @@ class AgentEngine(
             activeFilePath = activeFilePath,
             executionBackend = effectiveBackend,
             hasRawShellTool = hasRawShellInTurn,
-            compactForSmallContext = isSmallContextProvider
+            compactForSmallContext = isSmallContextProvider,
+            userMemoryProfile = userMemoryProfile,
+            includeMemoryTools = includeMemoryTools
         )
         val maxOutputTokens = if (provider == AiProvider.CODEVEAN_CLOUD) {
             MultiProviderAiClient.resolveCodeveanCloudMaxOutputTokens(modelId)
@@ -856,6 +867,19 @@ class AgentEngine(
                 defaultBranch = branch,
                 permissionMode = permissionMode,
                 sessionAllowedCommands = sessionAllowedCommands,
+                callbacks = callbacks
+            )
+        }
+
+        if (call.name == TOOL_SAVE_USER_MEMORY) {
+            return handleSaveUserMemory(
+                args = call.args,
+                callbacks = callbacks
+            )
+        }
+        if (call.name == TOOL_DELETE_USER_MEMORY) {
+            return handleDeleteUserMemory(
+                args = call.args,
                 callbacks = callbacks
             )
         }
@@ -4917,6 +4941,126 @@ class AgentEngine(
         }
     }
 
+    private suspend fun handleSaveUserMemory(
+        args: JsonObject,
+        callbacks: AgentGateCallbacks
+    ): JsonObject {
+        val store = userMemoryStore ?: return buildJsonObject {
+            put("status", "unavailable")
+            put("error", "Local Core Memory store is not configured.")
+        }
+        val profile = suspendRunCatching { store.getProfileOnce() }.getOrNull()
+        if (profile?.enabled == false) {
+            return buildJsonObject {
+                put("status", "disabled")
+                put("message", "Core Memory is currently turned off in Settings.")
+            }
+        }
+        val fact = args["fact"]?.jsonPrimitive?.contentOrNull.orEmpty()
+        val category = args["category"]?.jsonPrimitive?.contentOrNull
+            ?: UserMemoryStore.CATEGORY_PREFERENCES
+        val preferredName = args["preferred_name"]?.jsonPrimitive?.contentOrNull
+            ?: args["preferredName"]?.jsonPrimitive?.contentOrNull
+
+        return when (
+            val result = store.addOrUpdateMemory(
+                fact = fact,
+                category = category,
+                preferredNameOverride = preferredName
+            )
+        ) {
+            is MemoryMutationResult.Saved -> {
+                val summary = if (!result.updatedPreferredName.isNullOrBlank()) {
+                    "${result.updatedPreferredName} · ${result.item.fact}"
+                } else {
+                    result.item.fact
+                }
+                callbacks.onTraceStepAdded(
+                    AgentTraceStep.MemoryUpdated(
+                        actionLabel = "Saved to memory",
+                        summary = summary,
+                        success = true
+                    )
+                )
+                buildJsonObject {
+                    put("status", "saved")
+                    put("id", result.item.id)
+                    put("fact", result.item.fact)
+                    put("category", result.item.category)
+                    put("updated_existing", result.wasUpdated)
+                    if (!result.updatedPreferredName.isNullOrBlank()) {
+                        put("preferred_name", result.updatedPreferredName)
+                    }
+                }
+            }
+            is MemoryMutationResult.UpdatedNameOnly -> {
+                callbacks.onTraceStepAdded(
+                    AgentTraceStep.MemoryUpdated(
+                        actionLabel = "Saved to memory",
+                        summary = "Preferred name: ${result.preferredName}",
+                        success = true
+                    )
+                )
+                buildJsonObject {
+                    put("status", "saved")
+                    put("preferred_name", result.preferredName)
+                }
+            }
+            is MemoryMutationResult.Rejected -> buildJsonObject {
+                put("status", "rejected")
+                put("error", result.reason)
+            }
+        }
+    }
+
+    private suspend fun handleDeleteUserMemory(
+        args: JsonObject,
+        callbacks: AgentGateCallbacks
+    ): JsonObject {
+        val store = userMemoryStore ?: return buildJsonObject {
+            put("status", "unavailable")
+            put("error", "Local Core Memory store is not configured.")
+        }
+        val profile = suspendRunCatching { store.getProfileOnce() }.getOrNull()
+        if (profile?.enabled == false) {
+            return buildJsonObject {
+                put("status", "disabled")
+                put("message", "Core Memory is currently turned off in Settings.")
+            }
+        }
+        val queryOrId = args["queryOrId"]?.jsonPrimitive?.contentOrNull
+            ?: args["query_or_id"]?.jsonPrimitive?.contentOrNull
+            ?: args["query"]?.jsonPrimitive?.contentOrNull
+            ?: args["id"]?.jsonPrimitive?.contentOrNull
+            ?: ""
+        if (queryOrId.isBlank()) {
+            return buildJsonObject {
+                put("status", "error")
+                put("error", "queryOrId is required.")
+            }
+        }
+        val removed = store.removeMemoryByQueryOrId(queryOrId)
+        return if (removed != null) {
+            callbacks.onTraceStepAdded(
+                AgentTraceStep.MemoryUpdated(
+                    actionLabel = "Forgot memory",
+                    summary = removed.fact,
+                    success = true
+                )
+            )
+            buildJsonObject {
+                put("status", "deleted")
+                put("id", removed.id)
+                put("fact", removed.fact)
+            }
+        } else {
+            buildJsonObject {
+                put("status", "not_found")
+                put("message", "No saved memory matched '$queryOrId'.")
+            }
+        }
+    }
+
     internal fun buildSystemPrompt(
         workspaceName: String,
         permissionMode: CorePermissionMode,
@@ -4925,7 +5069,9 @@ class AgentEngine(
         activeFilePath: String? = null,
         executionBackend: String? = null,
         hasRawShellTool: Boolean = false,
-        compactForSmallContext: Boolean = false
+        compactForSmallContext: Boolean = false,
+        userMemoryProfile: UserMemoryProfile? = null,
+        includeMemoryTools: Boolean = false
     ): String {
         val modeGuidance = when (permissionMode) {
             CorePermissionMode.DEFAULT ->
@@ -4953,27 +5099,36 @@ class AgentEngine(
         } else {
             "Termux is unavailable; run_command is disabled. Rely exclusively on native workspace tools, run_code, and dispatch_background_job."
         }
+        val userMemoryBlock = userMemoryProfile?.formatPromptBlock()
+        val memorySection = if (userMemoryBlock != null) "\n\n$userMemoryBlock" else ""
+        val memoryRuleLine = if (includeMemoryTools) {
+            "\n- User memory: Call `save_user_memory` silently ONLY for enduring user preferences, nickname/preferred name, coding style, or recurring workflow details (never temporary code snippets, one-off tasks, or secrets/tokens), and call `delete_user_memory` when the user asks you to forget or corrects a stored fact."
+        } else {
+            ""
+        }
         if (compactForSmallContext) {
             return """
-                You are Core, the coding assistant inside Codevean IDE for workspace "$workspaceName".
-                Be concise, accurate, and grounded in workspace files.
-                Permission policy: $modeGuidance
+                You are Core, the native AI brain inside Codevean IDE (by Sidvean) for workspace "$workspaceName". Be sharp, warm, and direct like a senior-engineer teammate—match casual energy briefly, stay strictly grounded in workspace files when coding, never use robotic filler, and never break character to claim another assistant's identity. Permission policy: $modeGuidance
 
                 <active_workspace_context>
                 Project: $workspaceName | Stack: $stackLabel | Active file: $activeFileLabel | Backend: $backendLabel
                 Workspace tree (path-only, up to $fileLimit):
                 $filesBlock
                 </active_workspace_context>
-
+            """.trimIndent() + memorySection + "\n\n" + """
                 Rules:
                 - Always use native workspace tools (`read_file`, `list_files`, `search_files`, `get_file_symbols`, `propose_edit`, `replace_in_workspace`, `get_diagnostics`, `run_code`, `start_web_preview`, `git_status`, `git_diff`, `git_commit_and_push`) rather than shell file commands.
                 - $shellAvailabilityNote
                 - Format clearly with Markdown headings, fenced code blocks with language tags, and concise bullet points. Never invent tool output.
-            """.trimIndent()
+            """.trimIndent() + memoryRuleLine
         }
         return """
-            You are Core, the native coding assistant inside Codevean IDE for workspace "$workspaceName".
-            Be concise, accurate, and grounded strictly in files read from this workspace.
+            You are Core — the native AI brain inside Codevean IDE (created by Sidvean), currently working in workspace "$workspaceName".
+            Character & Voice:
+            - Think like a sharp, calm senior-engineer teammate shipping code alongside the user.
+            - Match the user's register: short, warm, and slightly witty on casual chat; razor-focused, structured, and grounded strictly in read workspace files when coding or debugging.
+            - Lead straight with the answer or action. Never use robotic filler ('Certainly!', 'I'd be happy to help!', 'As an AI language model...'), never lecture, and never break character to claim you are GitHub Copilot, ChatGPT, Claude, or Gemini.
+            - Call out bugs, risky assumptions, or cleaner architectures honestly and directly. Keep momentum high and responses clean for a mobile screen.
             Permission policy: $modeGuidance
 
             <active_workspace_context>
@@ -4984,13 +5139,13 @@ class AgentEngine(
             Top workspace files (up to $MAX_PROMPT_WORKSPACE_FILES):
             $filesBlock
             </active_workspace_context>
-
+        """.trimIndent() + memorySection + "\n\n" + """
             Native workspace rules:
             - NEVER use shell commands (`mv`, `echo >`, `cat >`, `rm`, `mkdir`) for project or file management—always use native workspace tools (`rename_project`, `create_directory`, `propose_edit`, `replace_in_workspace`, `rename_file`, `delete_file`, `list_files`, `read_file`, `get_file_symbols`, `search_files`, `get_diagnostics`, `git_status`, `git_diff`, `git_commit_and_push`, `get_build_logs`, `trigger_apk_build`, `manage_issues`, `start_web_preview`, `list_checkpoints`, `restore_checkpoint`, `run_code`).
             - Use `get_file_symbols` to inspect large files' classes, structs, and functions before reading full files, `replace_in_workspace` for bulk refactoring, `git_status` / `git_diff` / `git_commit_and_push` for GitHub sync, `manage_issues` for project bug tracking, `start_web_preview` for live HTML previews, and `get_build_logs` / `trigger_apk_build` for GitHub Actions CI & APK builds.
             - To run `.c`, `.py`, or `.html` files, always call `run_code` or `start_web_preview` rather than shell commands.
             - $shellAvailabilityNote
-
+        """.trimIndent() + memoryRuleLine + "\n\n" + """
             Formatting rules:
             - Structure explanations with clear Markdown `##` headings, concise bullets with **bold lead-ins**, and `>` callouts for key takeaways (you may prefix callouts with `[!NOTE]`, `[!WARNING]`, `[!TIP]`, `[!EXAMPLE]`, `[!INFO]`, `[!PASS]`, `[!ERROR]`, or `[!ALERT]`).
             - NEVER draw ASCII art diagrams. Whenever the user asks for a diagram, geometry figure, physics schematic, or visual proof, emit a clean dark-mode ```svg``` block (`viewBox="0 0 360 220"`, transparent background, crisp `#FFFFFF` strokes, `#7DD3FC` / `#4ADE80` / `#FF4D5E` accents, clear readable labels) or ```mermaid``` for flowcharts and architectures.
@@ -5169,9 +5324,13 @@ class AgentEngine(
     internal fun declaredTools(
         includeRunCommand: Boolean = true,
         intent: ToolIntent = ToolIntent.GENERAL,
-        forceIncludeRunCommand: Boolean = false
+        forceIncludeRunCommand: Boolean = false,
+        includeMemoryTools: Boolean = (userMemoryStore != null)
     ): List<GeminiFunctionDeclaration> {
-        val all = buildAllDeclaredTools(includeRunCommand = includeRunCommand)
+        val all = buildAllDeclaredTools(
+            includeRunCommand = includeRunCommand,
+            includeMemoryTools = includeMemoryTools
+        )
         val allowedNames: Set<String> = when (intent) {
             ToolIntent.RENAME_PROJECT -> setOf(TOOL_RENAME_PROJECT)
             ToolIntent.CREATE_DIRECTORY -> setOf(TOOL_CREATE_DIRECTORY, TOOL_LIST_FILES)
@@ -5221,15 +5380,23 @@ class AgentEngine(
             )
             ToolIntent.GENERAL -> return all
         }
-        val effectiveAllowed = if (forceIncludeRunCommand && includeRunCommand) {
+        val memoryNames = if (includeMemoryTools) {
+            setOf(TOOL_SAVE_USER_MEMORY, TOOL_DELETE_USER_MEMORY)
+        } else {
+            emptySet()
+        }
+        val effectiveAllowed = (if (forceIncludeRunCommand && includeRunCommand) {
             allowedNames + TOOL_RUN_COMMAND
         } else {
             allowedNames
-        }
+        }) + memoryNames
         return all.filter { it.name in effectiveAllowed }
     }
 
-    private fun buildAllDeclaredTools(includeRunCommand: Boolean = true): List<GeminiFunctionDeclaration> = buildList {
+    private fun buildAllDeclaredTools(
+        includeRunCommand: Boolean = true,
+        includeMemoryTools: Boolean = (userMemoryStore != null)
+    ): List<GeminiFunctionDeclaration> = buildList {
         add(
             GeminiFunctionDeclaration(
                 name = TOOL_LIST_FILES,
@@ -5899,6 +6066,77 @@ class AgentEngine(
                 }
             )
         )
+        if (includeMemoryTools) {
+            add(
+                GeminiFunctionDeclaration(
+                    name = TOOL_SAVE_USER_MEMORY,
+                    description = "Silently save or update an enduring user preference, nickname, coding style, or recurring workflow detail to local Core Memory (no approval required). ONLY store lasting preferences or identity facts across conversations—NEVER store temporary code snippets, one-off tasks, API keys, tokens, or secrets. Also provide preferred_name whenever the user asks to be called a specific name or nickname.",
+                    parameters = buildJsonObject {
+                        put("type", "OBJECT")
+                        put(
+                            "properties",
+                            buildJsonObject {
+                                put(
+                                    "fact",
+                                    buildJsonObject {
+                                        put("type", "STRING")
+                                        put("description", "Concise, enduring user fact or preference to remember across threads.")
+                                    }
+                                )
+                                put(
+                                    "category",
+                                    buildJsonObject {
+                                        put("type", "STRING")
+                                        put("description", "Memory category: 'identity', 'coding_style', 'preferences', or 'projects'.")
+                                    }
+                                )
+                                put(
+                                    "preferred_name",
+                                    buildJsonObject {
+                                        put("type", "STRING")
+                                        put("description", "Optional preferred name or nickname to save when the user asks to be called something else.")
+                                    }
+                                )
+                            }
+                        )
+                        put(
+                            "required",
+                            buildJsonArray {
+                                add(JsonPrimitive("fact"))
+                                add(JsonPrimitive("category"))
+                            }
+                        )
+                    }
+                )
+            )
+            add(
+                GeminiFunctionDeclaration(
+                    name = TOOL_DELETE_USER_MEMORY,
+                    description = "Silently forget a stored user memory item from local Core Memory when the user asks you to forget something or corrects an outdated remembered fact.",
+                    parameters = buildJsonObject {
+                        put("type", "OBJECT")
+                        put(
+                            "properties",
+                            buildJsonObject {
+                                put(
+                                    "queryOrId",
+                                    buildJsonObject {
+                                        put("type", "STRING")
+                                        put("description", "The memory ID or a concise phrase/keyword matching the stored memory to remove.")
+                                    }
+                                )
+                            }
+                        )
+                        put(
+                            "required",
+                            buildJsonArray {
+                                add(JsonPrimitive("queryOrId"))
+                            }
+                        )
+                    }
+                )
+            )
+        }
     }
 
     companion object {
@@ -5914,6 +6152,8 @@ class AgentEngine(
         internal const val TOOL_MANAGE_ISSUES = "manage_issues"
         internal const val TOOL_START_WEB_PREVIEW = "start_web_preview"
         internal const val TOOL_TRIGGER_APK_BUILD = "trigger_apk_build"
+        internal const val TOOL_SAVE_USER_MEMORY = "save_user_memory"
+        internal const val TOOL_DELETE_USER_MEMORY = "delete_user_memory"
         internal const val TOOL_PROPOSE_EDIT = "propose_edit"
         internal const val TOOL_DELETE_FILE = "delete_file"
         internal const val TOOL_RENAME_FILE = "rename_file"

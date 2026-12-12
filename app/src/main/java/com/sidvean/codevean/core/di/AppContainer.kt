@@ -4,6 +4,7 @@ import android.content.Context
 import com.sidvean.codevean.core.data.auth.AuthMode
 import com.sidvean.codevean.core.data.auth.AuthRepository
 import com.sidvean.codevean.core.data.local.CodeveanDatabase
+import com.sidvean.codevean.core.data.memory.UserMemoryStore
 import com.sidvean.codevean.core.data.preferences.SettingsRepository
 import com.sidvean.codevean.core.data.remote.GeminiApiClient
 import com.sidvean.codevean.core.data.remote.GitHubApiClient
@@ -57,13 +58,26 @@ class AppContainer(context: Context) {
         if (!cloudRunnerAutoSyncStarted.compareAndSet(false, true)) return
         appScope.launch {
             authRepository.authState
-                .map { state -> state.mode is AuthMode.SignedIn && state.isGitHubConnected }
+                .map { state ->
+                    val signedIn = state.mode as? AuthMode.SignedIn
+                    Triple(
+                        signedIn != null && state.isGitHubConnected,
+                        signedIn?.displayName,
+                        state.gitHubUsername
+                    )
+                }
                 .distinctUntilChanged()
-                .collect { isGitHubSignedIn ->
+                .collect { (isGitHubSignedIn, displayName, gitHubLogin) ->
                     settingsRepository.syncDefaultCloudRunnerForGitHubAuth(
                         isGitHubConnected = isGitHubSignedIn,
                         defaultRunnerUrl = ExecutionRuntimeManager.DEFAULT_CLOUD_RUNNER_URL
                     )
+                    if (isGitHubSignedIn || !gitHubLogin.isNullOrBlank()) {
+                        userMemoryStore.seedFromGitHub(
+                            name = displayName,
+                            login = gitHubLogin
+                        )
+                    }
                 }
         }
     }
@@ -86,6 +100,10 @@ class AppContainer(context: Context) {
 
     val settingsRepository: SettingsRepository by lazy {
         SettingsRepository(appContext)
+    }
+
+    val userMemoryStore: UserMemoryStore by lazy {
+        UserMemoryStore(appContext)
     }
 
     val secretVault: SecretVault by lazy {
@@ -157,7 +175,8 @@ class AppContainer(context: Context) {
         AuthRepository(
             context = appContext,
             secretVault = secretVault,
-            gitHubApiClient = gitHubApiClient
+            gitHubApiClient = gitHubApiClient,
+            userMemoryStore = userMemoryStore
         )
     }
 
@@ -198,7 +217,8 @@ class AppContainer(context: Context) {
             workspaceCheckpointManager = workspaceCheckpointManager,
             gitHubApiClient = gitHubApiClient,
             baselineFilesDir = appContext.filesDir,
-            issueDao = database.issueDao()
+            issueDao = database.issueDao(),
+            userMemoryStore = userMemoryStore
         )
     }
 
@@ -271,6 +291,7 @@ class AppContainer(context: Context) {
             workspaceFileManager = workspaceFileManager,
             workspaceCheckpointManager = workspaceCheckpointManager,
             workspaceFileChanges = workspaceFileChanges,
-            appUpdateManager = appUpdateManager
+            appUpdateManager = appUpdateManager,
+            userMemoryStore = userMemoryStore
         )
 }

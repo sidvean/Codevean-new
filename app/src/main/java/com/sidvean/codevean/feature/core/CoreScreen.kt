@@ -1644,6 +1644,58 @@ private fun AgentTraceCard(
 @Composable
 private fun AgentTraceStepRow(step: AgentTraceStep) {
     val colors = LocalCodeveanColors.current
+    if (step is AgentTraceStep.MemoryUpdated) {
+        val pillShape = RoundedCornerShape(999.dp)
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("agent_trace_memory_pill"),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                modifier = Modifier
+                    .clip(pillShape)
+                    .background(colors.canvas)
+                    .border(1.dp, colors.hairline, pillShape)
+                    .padding(horizontal = 8.dp, vertical = 3.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(5.dp)
+                        .clip(CircleShape)
+                        .background(if (step.success) colors.redDot else colors.textDim)
+                )
+                Text(
+                    text = step.actionLabel,
+                    style = TextStyle(
+                        fontFamily = InterFontFamily,
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.Medium
+                    ),
+                    color = colors.textSecondary,
+                    maxLines = 1
+                )
+            }
+            if (step.summary.isNotBlank()) {
+                Text(
+                    text = step.summary,
+                    style = TextStyle(
+                        fontFamily = InterFontFamily,
+                        fontSize = 12.sp
+                    ),
+                    color = colors.textMuted,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+            }
+        }
+        return
+    }
+
     val verb: String
     val detail: String
     val succeeded: Boolean
@@ -1677,6 +1729,11 @@ private fun AgentTraceStepRow(step: AgentTraceStep) {
         is AgentTraceStep.FileOperation -> {
             verb = step.actionLabel
             detail = step.path
+            succeeded = step.success
+        }
+        is AgentTraceStep.MemoryUpdated -> {
+            verb = step.actionLabel
+            detail = step.summary
             succeeded = step.success
         }
     }

@@ -1,5 +1,6 @@
 package com.sidvean.codevean.feature.tools
 
+import com.sidvean.codevean.core.data.memory.UserMemoryProfile
 import com.sidvean.codevean.core.data.preferences.CodeveanSettings
 import com.sidvean.codevean.core.data.remote.AiProvider
 import com.sidvean.codevean.core.data.remote.CopilotUsageReport
@@ -254,6 +255,9 @@ data class ToolsUiState(
     val isRuntimeInfoSheetVisible: Boolean = false,
     val isTermuxInstalled: Boolean = false,
     val hasTermuxPermission: Boolean = false,
+
+    // Local Core Memory profile & remembered facts
+    val userMemory: UserMemoryProfile = UserMemoryProfile(),
 
     val statusMessage: String? = null
 ) {

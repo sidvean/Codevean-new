@@ -16,6 +16,7 @@ import androidx.credentials.exceptions.GetCredentialInterruptedException
 import androidx.credentials.exceptions.GetCredentialProviderConfigurationException
 import androidx.credentials.exceptions.NoCredentialException
 import com.sidvean.codevean.BuildConfig
+import com.sidvean.codevean.core.data.memory.UserMemoryStore
 import com.sidvean.codevean.core.data.remote.GitHubApiClient
 import com.sidvean.codevean.core.data.remote.GitHubApiException
 import com.sidvean.codevean.core.data.remote.GitHubUserDto
@@ -147,10 +148,22 @@ class AuthRepository internal constructor(
     constructor(
         context: Context,
         secretVault: SecretVault,
-        gitHubApiClient: GitHubApiClient
+        gitHubApiClient: GitHubApiClient,
+        userMemoryStore: UserMemoryStore? = null
     ) : this(
         tokenStore = SecretVaultGitHubTokenStore(secretVault),
-        fetchGitHubUser = { gitHubApiClient.getAuthenticatedUser() },
+        fetchGitHubUser = {
+            gitHubApiClient.getAuthenticatedUser().also { result ->
+                result.onSuccess { ghUser ->
+                    runCatching {
+                        userMemoryStore?.seedFromGitHub(
+                            name = ghUser.name,
+                            login = ghUser.login
+                        )
+                    }
+                }
+            }
+        },
         firebaseAuth = resolveFirebaseAuthSafely(context.applicationContext),
         clearCredentialManagerState = {
             CredentialManager.create(context.applicationContext)

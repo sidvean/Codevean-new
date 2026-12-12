@@ -27,6 +27,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.outlined.Key
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.rounded.CheckCircle
@@ -95,6 +96,7 @@ fun AiBrainKeysScreen(
     onSignInWithCopilot: () -> Unit = {},
     onDisconnectCopilot: () -> Unit = onRemoveApiKey,
     onRefreshCopilotUsage: () -> Unit = {},
+    onOpenCoreMemory: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val colors = LocalCodeveanColors.current
@@ -1109,6 +1111,93 @@ fun AiBrainKeysScreen(
                                             color = colors.error
                                         )
                                     }
+                                }
+                            }
+                        }
+
+                        Spacer(modifier = Modifier.height(20.dp))
+
+                        // Core Memory shortcut section
+                        HairlineDivider()
+                        Spacer(modifier = Modifier.height(14.dp))
+                        CodeveanSectionLabel(text = stringResource(R.string.core_memory_title).uppercase())
+                        Spacer(modifier = Modifier.height(8.dp))
+                        val memoryProfile = uiState.userMemory
+                        val memoryCount = memoryProfile.memories.size
+                        val memorySummary = when {
+                            !memoryProfile.enabled -> "Paused · tap to manage"
+                            memoryProfile.effectiveDisplayName != null && memoryCount > 0 ->
+                                "${memoryProfile.effectiveDisplayName} · $memoryCount saved"
+                            memoryProfile.effectiveDisplayName != null ->
+                                memoryProfile.effectiveDisplayName!!
+                            memoryCount > 0 ->
+                                "$memoryCount saved"
+                            else -> stringResource(R.string.core_memory_row_subtitle)
+                        }
+                        val memoryCardShape = RoundedCornerShape(12.dp)
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(memoryCardShape)
+                                .background(colors.surface)
+                                .border(1.dp, colors.hairline, memoryCardShape)
+                                .clickable(role = Role.Button, onClick = onOpenCoreMemory)
+                                .padding(horizontal = 14.dp, vertical = 10.dp)
+                                .testTag("ai_brain_core_memory_row")
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .defaultMinSize(minHeight = 48.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = stringResource(R.string.core_memory_title),
+                                        style = MaterialTheme.typography.titleSmall,
+                                        color = colors.textPrimary
+                                    )
+                                    Spacer(modifier = Modifier.height(2.dp))
+                                    Text(
+                                        text = memorySummary,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = colors.textMuted,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                Spacer(modifier = Modifier.width(10.dp))
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(999.dp))
+                                            .background(colors.canvas)
+                                            .border(1.dp, colors.hairline, RoundedCornerShape(999.dp))
+                                            .padding(horizontal = 9.dp, vertical = 4.dp)
+                                    ) {
+                                        Text(
+                                            text = if (memoryProfile.enabled) {
+                                                if (memoryCount > 0) "On · $memoryCount" else "On"
+                                            } else {
+                                                "Off"
+                                            },
+                                            style = MaterialTheme.typography.labelSmall.copy(
+                                                fontFamily = JetBrainsMonoFontFamily,
+                                                fontSize = 10.5.sp
+                                            ),
+                                            color = if (memoryProfile.enabled) colors.success else colors.textMuted
+                                        )
+                                    }
+                                    Icon(
+                                        imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                                        contentDescription = null,
+                                        tint = colors.textSubtle,
+                                        modifier = Modifier.size(20.dp)
+                                    )
                                 }
                             }
                         }

@@ -714,4 +714,24 @@
     <string name="core_user_msg_edit_resend">Edit &amp; resend</string>
     <string name="core_editing_message_banner">Editing message</string>
     <string name="core_editing_message_cancel">Cancel</string>
+
+    <!-- Core Memory (Local User Profile & Chat Memory) -->
+    <string name="core_memory_title">Core Memory</string>
+    <string name="core_memory_row_subtitle">Name, coding style, and saved preferences</string>
+    <string name="core_memory_section_engine">Memory Engine</string>
+    <string name="core_memory_toggle_title">Remember across chats</string>
+    <string name="core_memory_toggle_subtitle">Core remembers your preferred name, coding style, and recurring preferences across workspaces and threads.</string>
+    <string name="core_memory_local_only_hint">Stored locally on this device · Never synced</string>
+    <string name="core_memory_section_profile">Profile</string>
+    <string name="core_memory_preferred_name_label">Preferred name</string>
+    <string name="core_memory_preferred_name_placeholder">How Core should address you</string>
+    <string name="core_memory_preferred_name_hint">Auto-filled from GitHub once unless customized here or in chat.</string>
+    <string name="core_memory_save_name_cta">Save</string>
+    <string name="core_memory_section_items_count">Saved memories (%1$d / %2$d)</string>
+    <string name="core_memory_clear_all_cta">Clear all</string>
+    <string name="core_memory_empty_title">Nothing saved yet</string>
+    <string name="core_memory_empty_subtitle">Core quietly saves enduring preferences as you chat—or say “Remember that I prefer…” anytime.</string>
+    <string name="core_memory_delete_item_cd">Delete memory item</string>
+    <string name="core_memory_clear_dialog_title">Clear all Core Memory?</string>
+    <string name="core_memory_clear_dialog_body">This removes your saved preferred name and all remembered preferences from this device.</string>
 </resources>

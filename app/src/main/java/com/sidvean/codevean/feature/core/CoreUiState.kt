@@ -134,6 +134,11 @@ sealed interface AgentTraceStep {
         val path: String,
         val success: Boolean = true
     ) : AgentTraceStep
+    data class MemoryUpdated(
+        val actionLabel: String,
+        val summary: String,
+        val success: Boolean = true
+    ) : AgentTraceStep
 }
 
 data class CoreMessage(
