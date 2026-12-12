@@ -38,6 +38,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -91,6 +92,7 @@ fun AiBrainKeysScreen(
     onSignInWithGitHub: () -> Unit = {},
     onSignInWithCopilot: () -> Unit = {},
     onDisconnectCopilot: () -> Unit = onRemoveApiKey,
+    onRefreshCopilotUsage: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val colors = LocalCodeveanColors.current
@@ -99,6 +101,13 @@ fun AiBrainKeysScreen(
     val isCodeveanCloud = activeProvider == AiProvider.CODEVEAN_CLOUD
     val isGitHubCopilot = activeProvider == AiProvider.GITHUB_COPILOT
     val isCopilotConnected = uiState.hasCopilotBridgeToken || (isGitHubCopilot && uiState.hasGeminiApiKey)
+    val isCopilotDisconnected = isGitHubCopilot && !isCopilotConnected
+
+    LaunchedEffect(isGitHubCopilot, isCopilotConnected) {
+        if (isGitHubCopilot && isCopilotConnected) {
+            onRefreshCopilotUsage()
+        }
+    }
 
     Box(
         modifier = modifier
@@ -303,7 +312,7 @@ fun AiBrainKeysScreen(
                         CodeveanSectionLabel(
                             text = "${stringResource(R.string.core_model_section_label)} · ${activeProvider.shortLabel.uppercase()}"
                         )
-                        if (!isCodeveanCloud) {
+                        if (!isCodeveanCloud && !isCopilotDisconnected) {
                             IconButton(
                                 onClick = onRefreshModels,
                                 enabled = !uiState.isFetchingModels,
@@ -328,7 +337,7 @@ fun AiBrainKeysScreen(
                             }
                         }
                     }
-                    if (uiState.modelsError != null) {
+                    if (!isCopilotDisconnected && uiState.modelsError != null) {
                         Text(
                             text = uiState.modelsError,
                             style = MaterialTheme.typography.bodySmall,
@@ -336,7 +345,7 @@ fun AiBrainKeysScreen(
                         )
                         Spacer(modifier = Modifier.height(6.dp))
                     }
-                    if (uiState.availableModels.size > 10) {
+                    if (!isCopilotDisconnected && uiState.availableModels.size > 10) {
                         Spacer(modifier = Modifier.height(4.dp))
                         Box(
                             modifier = Modifier
@@ -376,41 +385,64 @@ fun AiBrainKeysScreen(
                     }
                 }
 
-                // Dynamic radio list of provider models
-                items(
-                    items = uiState.filteredAvailableModels,
-                    key = { "${activeProvider.name}_${it.id}" }
-                ) { model ->
-                    val isSelected = (isCodeveanCloud ||
-                        uiState.customModelIdInput.isBlank() ||
-                        uiState.customModelIdInput.trim() == model.id) &&
-                        uiState.draftSelectedModelId == model.id
-                    ModelRadioRow(
-                        model = model,
-                        selected = isSelected,
-                        showDescriptionSubtitle = isCodeveanCloud,
-                        onClick = { onSelectModelId(model.id) }
-                    )
-                    HairlineDivider()
-                }
-
-                // Custom model ID override input (hidden for Codevean Cloud fixed modes)
-                if (!isCodeveanCloud) {
-                    item(key = "custom_model_input") {
-                        Spacer(modifier = Modifier.height(14.dp))
-                        CodeveanFieldCard(
-                            label = stringResource(R.string.tools_ai_custom_model_label),
-                            value = uiState.customModelIdInput,
-                            onValueChange = onCustomModelIdChanged,
-                            placeholder = activeProvider.customModelPlaceholder,
-                            monospaceValue = true,
-                            testTag = "ai_brain_custom_model_input"
-                        )
-                        Spacer(modifier = Modifier.height(26.dp))
+                // Dynamic radio list of provider models (or sign-in prompt when Copilot is disconnected)
+                if (isCopilotDisconnected) {
+                    item(key = "copilot_disconnected_models_prompt") {
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(colors.surface)
+                                .border(1.dp, colors.hairline, RoundedCornerShape(10.dp))
+                                .padding(14.dp)
+                                .testTag("ai_brain_copilot_models_sign_in_prompt")
+                        ) {
+                            Text(
+                                text = stringResource(R.string.tools_copilot_models_sign_in_prompt),
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = colors.textMuted
+                            )
+                        }
+                        Spacer(modifier = Modifier.height(22.dp))
                     }
                 } else {
-                    item(key = "codevean_cloud_spacer") {
-                        Spacer(modifier = Modifier.height(22.dp))
+                    items(
+                        items = uiState.filteredAvailableModels,
+                        key = { "${activeProvider.name}_${it.id}" }
+                    ) { model ->
+                        val isSelected = (isCodeveanCloud ||
+                            uiState.customModelIdInput.isBlank() ||
+                            uiState.customModelIdInput.trim() == model.id) &&
+                            uiState.draftSelectedModelId == model.id
+                        ModelRadioRow(
+                            model = model,
+                            selected = isSelected,
+                            showDescriptionSubtitle = isCodeveanCloud ||
+                                (isGitHubCopilot && model.id.equals(AiProvider.COPILOT_AUTO_MODEL_ID, ignoreCase = true)),
+                            onClick = { onSelectModelId(model.id) }
+                        )
+                        HairlineDivider()
+                    }
+
+                    // Custom model ID override input (hidden for Codevean Cloud fixed modes)
+                    if (!isCodeveanCloud) {
+                        item(key = "custom_model_input") {
+                            Spacer(modifier = Modifier.height(14.dp))
+                            CodeveanFieldCard(
+                                label = stringResource(R.string.tools_ai_custom_model_label),
+                                value = uiState.customModelIdInput,
+                                onValueChange = onCustomModelIdChanged,
+                                placeholder = activeProvider.customModelPlaceholder,
+                                monospaceValue = true,
+                                testTag = "ai_brain_custom_model_input"
+                            )
+                            Spacer(modifier = Modifier.height(26.dp))
+                        }
+                    } else {
+                        item(key = "codevean_cloud_spacer") {
+                            Spacer(modifier = Modifier.height(22.dp))
+                        }
                     }
                 }
 
@@ -674,6 +706,16 @@ fun AiBrainKeysScreen(
                                     testTag = "ai_brain_sign_in_copilot_button"
                                 )
                             }
+                        }
+
+                        if (isCopilotConnected) {
+                            Spacer(modifier = Modifier.height(18.dp))
+                            CopilotLiveQuotaSection(
+                                usage = uiState.copilotUsage,
+                                isLoading = uiState.isLoadingCopilotUsage,
+                                errorMessage = uiState.copilotUsageError,
+                                onRefresh = onRefreshCopilotUsage
+                            )
                         }
 
                         Spacer(modifier = Modifier.height(24.dp))

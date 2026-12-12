@@ -22,9 +22,11 @@ import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
@@ -262,9 +264,9 @@ class MultiProviderAiClient private constructor(
                 suspendRunCatching { usageElem.jsonObject }.getOrNull()?.let { u ->
                     val prompt = (u["prompt_tokens"] as? JsonPrimitive)?.intOrNull ?: 0
                     val completion = (u["completion_tokens"] as? JsonPrimitive)?.intOrNull ?: 0
-                    val total = (u["total_tokens"] as? JsonPrimitive)?.intOrNull
-                        ?: (prompt + completion)
-                    if (total > 0) {
+                    val rawTotal = (u["total_tokens"] as? JsonPrimitive)?.intOrNull
+                    val total = rawTotal?.takeIf { it > 0 } ?: (prompt + completion)
+                    if (total > 0 || prompt > 0 || completion > 0) {
                         receivedAnyEvent = true
                         emit(
                             GeminiStreamEvent.UsageUpdated(
@@ -351,8 +353,11 @@ class MultiProviderAiClient private constructor(
                         (fn?.get("name") as? JsonPrimitive)?.contentOrNull
                             ?.takeIf { it.isNotBlank() }
                             ?.let { acc.name += it }
-                        (fn?.get("arguments") as? JsonPrimitive)?.contentOrNull
-                            ?.let { acc.argumentsBuffer.append(it) }
+                        when (val argsElem = fn?.get("arguments")) {
+                            is JsonPrimitive -> argsElem.contentOrNull?.let { acc.argumentsBuffer.append(it) }
+                            is JsonObject -> acc.argumentsBuffer.append(argsElem.toString())
+                            else -> Unit
+                        }
                         val incomingSig = (tc["thought_signature"] as? JsonPrimitive)?.contentOrNull
                             ?.takeIf { it.isNotBlank() }
                             ?: (fn?.get("thought_signature") as? JsonPrimitive)?.contentOrNull
@@ -652,7 +657,7 @@ class MultiProviderAiClient private constructor(
                     else -> JsonArray(emptyList())
                 }
 
-                val models = dataArray.mapNotNull { elem ->
+                val rawModels = dataArray.mapNotNull { elem ->
                     val obj = suspendRunCatching { elem.jsonObject }.getOrNull() ?: return@mapNotNull null
                     val id = (obj["id"] as? JsonPrimitive)?.contentOrNull?.trim().orEmpty()
                     if (id.isEmpty()) return@mapNotNull null
@@ -696,11 +701,34 @@ class MultiProviderAiClient private constructor(
                         description = description.ifEmpty { id }
                     )
                 }
-                    .sortedWith(
-                        compareByDescending<GeminiModelDescriptor> { modelPriority(provider, it.id) }
-                            .thenBy { it.displayName.lowercase() }
+
+                val models = if (provider == AiProvider.GITHUB_COPILOT) {
+                    val distinctLive = rawModels.distinctBy { it.id }
+                    val existingAuto = distinctLive.firstOrNull {
+                        it.id.equals(AiProvider.COPILOT_AUTO_MODEL_ID, ignoreCase = true)
+                    }
+                    val autoEntry = existingAuto ?: GeminiModelDescriptor(
+                        id = AiProvider.COPILOT_AUTO_MODEL_ID,
+                        displayName = "Auto",
+                        contextWindowTokens = 128_000,
+                        description = AiProvider.COPILOT_AUTO_MODEL_DESCRIPTION
                     )
-                    .distinctBy { it.id }
+                    buildList {
+                        add(autoEntry)
+                        distinctLive.forEach { descriptor ->
+                            if (!descriptor.id.equals(AiProvider.COPILOT_AUTO_MODEL_ID, ignoreCase = true)) {
+                                add(descriptor)
+                            }
+                        }
+                    }
+                } else {
+                    rawModels
+                        .sortedWith(
+                            compareByDescending<GeminiModelDescriptor> { modelPriority(provider, it.id) }
+                                .thenBy { it.displayName.lowercase() }
+                        )
+                        .distinctBy { it.id }
+                }
 
                 Result.success(models)
             }
@@ -721,6 +749,109 @@ class MultiProviderAiClient private constructor(
                 )
             )
         }
+    }
+
+    /**
+     * Fetches live GitHub Copilot plan & quota snapshots from `GET /v1/copilot/usage`.
+     */
+    suspend fun fetchCopilotUsage(): Result<CopilotUsageReport> = withContext(Dispatchers.IO) {
+        val provider = AiProvider.GITHUB_COPILOT
+        val token = resolveBearerToken(provider)
+        if (token.isEmpty()) {
+            return@withContext Result.failure(
+                GeminiApiException.InvalidApiKey(
+                    httpCode = 401,
+                    providerName = provider.displayName,
+                    customMessage = GITHUB_COPILOT_401_MESSAGE
+                )
+            )
+        }
+        val baseUrl = resolveBaseUrl(provider, null)
+            ?: return@withContext Result.failure(
+                GeminiApiException.ServerError(
+                    httpCode = 0,
+                    detail = "Invalid GitHub Copilot bridge base URL."
+                )
+            )
+
+        val request = Request.Builder()
+            .url("$baseUrl/copilot/usage")
+            .header("Accept", "application/json")
+            .header("Authorization", "Bearer $token")
+            .get()
+            .build()
+
+        try {
+            restHttpClient.newCall(request).execute().use { response ->
+                val rawBody = response.body?.string().orEmpty()
+                if (!response.isSuccessful) {
+                    return@withContext Result.failure(
+                        mapProviderHttpError(provider, response.code, rawBody)
+                    )
+                }
+                val root = json.parseToJsonElement(rawBody).jsonObject
+                Result.success(parseCopilotUsageJson(root))
+            }
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (ioe: IOException) {
+            Result.failure(
+                GeminiApiException.NetworkUnavailable(
+                    sanitizeErrorReason(ioe.message ?: "offline or timed out")
+                )
+            )
+        } catch (e: Exception) {
+            if (e is CancellationException) throw e
+            Result.failure(
+                GeminiApiException.ServerError(
+                    httpCode = 0,
+                    detail = sanitizeErrorReason(e.message ?: "Failed to parse Copilot usage response")
+                )
+            )
+        }
+    }
+
+    internal fun parseCopilotUsageJson(root: JsonObject): CopilotUsageReport {
+        val plan = (
+            (root["plan"] as? JsonPrimitive)?.contentOrNull
+                ?: (root["copilot_plan"] as? JsonPrimitive)?.contentOrNull
+            )?.trim().orEmpty()
+        val resetDate = (
+            (root["resetDate"] as? JsonPrimitive)?.contentOrNull
+                ?: (root["reset_date"] as? JsonPrimitive)?.contentOrNull
+                ?: (root["quota_reset_date"] as? JsonPrimitive)?.contentOrNull
+            )?.trim()?.takeIf { it.isNotEmpty() }
+
+        val snapshotsObj = root["snapshots"]?.let { runCatching { it.jsonObject }.getOrNull() }
+            ?: root["quota_snapshots"]?.let { runCatching { it.jsonObject }.getOrNull() }
+
+        val parsedSnapshots = linkedMapOf<String, CopilotQuotaSnapshot>()
+        snapshotsObj?.forEach { (key, value) ->
+            val obj = runCatching { value.jsonObject }.getOrNull() ?: return@forEach
+            val unlimited = (obj["unlimited"] as? JsonPrimitive)?.booleanOrNull ?: false
+            val entitlement = (obj["entitlement"] as? JsonPrimitive)?.intOrNull?.coerceAtLeast(0) ?: 0
+            val remaining = (obj["remaining"] as? JsonPrimitive)?.intOrNull?.coerceAtLeast(0) ?: 0
+            val rawPercent = (obj["percentRemaining"] as? JsonPrimitive)?.doubleOrNull
+                ?: (obj["percent_remaining"] as? JsonPrimitive)?.doubleOrNull
+            val percentRemaining = when {
+                unlimited -> 100.0
+                rawPercent != null -> rawPercent.coerceIn(0.0, 100.0)
+                entitlement > 0 -> ((remaining.toDouble() / entitlement.toDouble()) * 100.0).coerceIn(0.0, 100.0)
+                else -> 0.0
+            }
+            parsedSnapshots[key.trim().lowercase()] = CopilotQuotaSnapshot(
+                entitlement = entitlement,
+                remaining = remaining,
+                percentRemaining = percentRemaining,
+                unlimited = unlimited
+            )
+        }
+
+        return CopilotUsageReport(
+            plan = plan,
+            resetDate = resetDate,
+            snapshots = parsedSnapshots
+        )
     }
 
     // -------------------------------------------------------------------------
@@ -1305,7 +1436,8 @@ class MultiProviderAiClient private constructor(
             put("stream", true)
             if (provider == AiProvider.OPENAI ||
                 provider == AiProvider.OPENROUTER ||
-                provider == AiProvider.CODEVEAN_CLOUD
+                provider == AiProvider.CODEVEAN_CLOUD ||
+                provider == AiProvider.GITHUB_COPILOT
             ) {
                 put(
                     "stream_options",
@@ -1948,17 +2080,7 @@ class MultiProviderAiClient private constructor(
                 lower.startsWith("gpt-4o") -> 80
                 else -> 40
             }
-            AiProvider.GITHUB_COPILOT -> when {
-                lower == "gpt-4o" -> 120
-                lower == "claude-sonnet-4" -> 115
-                lower == "o3-mini" -> 110
-                lower == "gemini-2.5-pro" -> 105
-                lower.startsWith("claude-sonnet") || lower.startsWith("claude-opus") -> 98
-                lower.startsWith("gpt-4.1") || lower.startsWith("gpt-4o") -> 92
-                lower.startsWith("o3") || lower.startsWith("o4") -> 88
-                lower.startsWith("gemini-") -> 85
-                else -> 50
-            }
+            AiProvider.GITHUB_COPILOT -> if (lower == AiProvider.COPILOT_AUTO_MODEL_ID) 120 else 50
             AiProvider.CODEVEAN_CLOUD,
             AiProvider.GEMINI,
             AiProvider.CUSTOM_OPENAI -> 50

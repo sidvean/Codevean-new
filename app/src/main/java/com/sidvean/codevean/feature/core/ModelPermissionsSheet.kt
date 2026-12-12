@@ -223,20 +223,33 @@ fun ModelPermissionsSheet(
 
             Spacer(modifier = Modifier.height(4.dp))
 
-            uiState.availableModels.forEach { model ->
-                val selected = model.id == uiState.selectedModel.id
-                CarbonRedDotRadioRow(
-                    title = model.displayName,
-                    subtitle = when {
-                        isCodeveanCloud && model.description.isNotBlank() -> model.description
-                        selected -> stringResource(R.string.core_model_current)
-                        else -> model.id
-                    },
-                    selected = selected,
-                    onClick = { onSelectModel(model) },
-                    testTag = "model_option_${model.id}"
+            if (isGitHubCopilot && !uiState.hasLocalApiKey) {
+                Text(
+                    text = stringResource(R.string.tools_copilot_models_sign_in_prompt),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.textMuted,
+                    modifier = Modifier
+                        .padding(vertical = 8.dp)
+                        .testTag("github_copilot_sheet_models_prompt")
                 )
                 HairlineDivider()
+            } else {
+                uiState.availableModels.forEach { model ->
+                    val selected = model.id == uiState.selectedModel.id
+                    CarbonRedDotRadioRow(
+                        title = model.displayName,
+                        subtitle = when {
+                            isCodeveanCloud && model.description.isNotBlank() -> model.description
+                            isGitHubCopilot && model.id.equals(AiProvider.COPILOT_AUTO_MODEL_ID, ignoreCase = true) && model.description.isNotBlank() -> model.description
+                            selected -> stringResource(R.string.core_model_current)
+                            else -> model.id
+                        },
+                        selected = selected,
+                        onClick = { onSelectModel(model) },
+                        testTag = "model_option_${model.id}"
+                    )
+                    HairlineDivider()
+                }
             }
 
             if (isCodeveanCloud) {

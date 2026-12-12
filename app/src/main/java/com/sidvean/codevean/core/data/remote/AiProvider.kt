@@ -36,10 +36,10 @@ enum class AiProvider(
         shortLabel = "Copilot",
         vaultKey = SecretVault.KEY_COPILOT_BRIDGE_TOKEN,
         defaultBaseUrl = "https://65-52-164-114.sslip.io/v1",
-        defaultModelId = "gpt-4o",
+        defaultModelId = "auto",
         keyPlaceholder = "cvb1…",
         keyTitle = "GitHub Copilot session",
-        customModelPlaceholder = "e.g. gpt-4o, claude-sonnet-4",
+        customModelPlaceholder = "e.g. auto",
         requiresCustomBaseUrl = false
     ),
     GEMINI(
@@ -117,28 +117,10 @@ enum class AiProvider(
         )
         GITHUB_COPILOT -> listOf(
             CoreModelOption(
-                id = "gpt-4o",
-                displayName = "GPT-4o",
+                id = COPILOT_AUTO_MODEL_ID,
+                displayName = "Auto",
                 contextWindowTokens = 128_000,
-                description = "Fast, reliable coding & tool calling via GitHub Copilot"
-            ),
-            CoreModelOption(
-                id = "claude-sonnet-4",
-                displayName = "Claude Sonnet 4",
-                contextWindowTokens = 200_000,
-                description = "Top agentic coding & multi-file refactoring via Copilot"
-            ),
-            CoreModelOption(
-                id = "o3-mini",
-                displayName = "o3-mini",
-                contextWindowTokens = 200_000,
-                description = "Compact reasoning model for debugging & architecture"
-            ),
-            CoreModelOption(
-                id = "gemini-2.5-pro",
-                displayName = "Gemini 2.5 Pro",
-                contextWindowTokens = 1_048_576,
-                description = "Large-context reasoning & refactoring via Copilot"
+                description = COPILOT_AUTO_MODEL_DESCRIPTION
             )
         )
         GEMINI -> CoreModelOption.FALLBACK_MODELS
@@ -266,10 +248,30 @@ enum class AiProvider(
     companion object {
         const val CODEVEAN_CLOUD_CONTEXT_WINDOW_TOKENS: Int = 32_000
         const val COPILOT_BRIDGE_AUTH_URL: String = "https://65-52-164-114.sslip.io/auth/github"
+        const val COPILOT_AUTO_MODEL_ID: String = "auto"
+        const val COPILOT_AUTO_MODEL_DESCRIPTION: String = "Auto — Let Copilot choose the best available model"
 
         fun fromNameOrDefault(raw: String?): AiProvider {
             val cleaned = raw?.trim()
             return entries.firstOrNull { it.name.equals(cleaned, ignoreCase = true) } ?: GEMINI
+        }
+
+        /**
+         * Reconciles a persisted Copilot model ID against the live `/v1/models` list.
+         * Falls back to `"auto"` (or the first live model) if the saved model is `"gpt-4o"`
+         * or is no longer present in the live bridge response.
+         */
+        fun resolveCopilotModelAfterLiveSync(
+            savedModelId: String,
+            liveModels: List<CoreModelOption>
+        ): String {
+            val fallback = liveModels.firstOrNull { it.id.equals(COPILOT_AUTO_MODEL_ID, ignoreCase = true) }?.id
+                ?: liveModels.firstOrNull()?.id
+                ?: COPILOT_AUTO_MODEL_ID
+            val trimmed = savedModelId.trim()
+            if (trimmed.isEmpty()) return fallback
+            if (trimmed.equals("gpt-4o", ignoreCase = true)) return fallback
+            return if (liveModels.any { it.id == trimmed }) trimmed else fallback
         }
     }
 }

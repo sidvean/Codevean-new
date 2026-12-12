@@ -2,6 +2,7 @@ package com.sidvean.codevean.feature.tools
 
 import com.sidvean.codevean.core.data.preferences.CodeveanSettings
 import com.sidvean.codevean.core.data.remote.AiProvider
+import com.sidvean.codevean.core.data.remote.CopilotUsageReport
 import com.sidvean.codevean.core.data.remote.GitHubRepoDto
 import com.sidvean.codevean.core.data.remote.GitHubWorkflowRunDto
 import com.sidvean.codevean.core.data.remote.WorkflowFailureLogReport
@@ -201,6 +202,9 @@ data class ToolsUiState(
     val hasGeminiApiKey: Boolean = false,
     val hasGitHubOAuthToken: Boolean = false,
     val hasCopilotBridgeToken: Boolean = false,
+    val copilotUsage: CopilotUsageReport? = null,
+    val isLoadingCopilotUsage: Boolean = false,
+    val copilotUsageError: String? = null,
     val maskedGeminiKeyDisplay: String? = null,
     val apiKeyEditorVisible: Boolean = false,
     val apiKeyDraftInput: String = "",

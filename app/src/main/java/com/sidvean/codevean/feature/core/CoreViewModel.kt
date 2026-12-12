@@ -433,6 +433,20 @@ class CoreViewModel(
         refreshModelsJob?.cancel()
         refreshModelsJob = viewModelScope.launch {
             val provider = _uiState.value.selectedProvider
+            if (provider == AiProvider.GITHUB_COPILOT) {
+                val hasCopilotToken = withContext(Dispatchers.IO) { secretVault.hasCopilotBridgeToken() }
+                if (!hasCopilotToken) {
+                    _uiState.update { state ->
+                        if (state.selectedProvider != provider) return@update state
+                        state.copy(
+                            availableModels = provider.fallbackModels(),
+                            isFetchingModels = false,
+                            modelsLoadError = null
+                        )
+                    }
+                    return@launch
+                }
+            }
             val customBaseUrl = _uiState.value.customBaseUrl
             _uiState.update { it.copy(isFetchingModels = true, modelsLoadError = null) }
             multiProviderAiClient.fetchAvailableModels(provider, customBaseUrl)
@@ -446,16 +460,31 @@ class CoreViewModel(
                         )
                     }.ifEmpty { provider.fallbackModels() }
 
+                    var reconciledPersistedModelId: String? = null
                     _uiState.update { state ->
                         if (state.selectedProvider != provider) return@update state
-                        val updatedSelected = options.firstOrNull { it.id == state.selectedModel.id }
-                            ?: options.first()
+                        val updatedSelected = if (provider == AiProvider.GITHUB_COPILOT) {
+                            val resolvedId = AiProvider.resolveCopilotModelAfterLiveSync(
+                                savedModelId = state.selectedModel.id,
+                                liveModels = options
+                            )
+                            if (resolvedId != state.selectedModel.id) {
+                                reconciledPersistedModelId = resolvedId
+                            }
+                            options.firstOrNull { it.id == resolvedId } ?: options.first()
+                        } else {
+                            options.firstOrNull { it.id == state.selectedModel.id }
+                                ?: options.first()
+                        }
                         state.copy(
                             availableModels = options,
                             selectedModel = updatedSelected,
                             isFetchingModels = false,
                             modelsLoadError = null
                         )
+                    }
+                    reconciledPersistedModelId?.let { fallbackModelId ->
+                        settingsRepository.setSelectedModelId(fallbackModelId)
                     }
                 }
                 .onFailure { err ->

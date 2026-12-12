@@ -252,6 +252,7 @@ fun CodeveanAppShell(
         val message = pendingCopilotAuthMessage ?: return@LaunchedEffect
         onConsumePendingCopilotAuthMessage()
         toolsViewModel.refreshApiKeyState(fetchModelsIfKeyPresent = true)
+        toolsViewModel.fetchCopilotUsage()
         coreViewModel.refreshLocalApiKeyStatus(fetchModelsIfKeyPresent = true)
         snackbarHostState.showSnackbar(message)
     }
@@ -1239,7 +1240,8 @@ private fun CodeveanNavHost(
                         url = AiProvider.COPILOT_BRIDGE_AUTH_URL
                     )
                 },
-                onDisconnectCopilot = toolsViewModel::disconnectCopilotBridge
+                onDisconnectCopilot = toolsViewModel::disconnectCopilotBridge,
+                onRefreshCopilotUsage = toolsViewModel::fetchCopilotUsage
             )
         }
 

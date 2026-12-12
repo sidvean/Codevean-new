@@ -97,6 +97,7 @@ class ToolsViewModel(
     private var apiKeyRefreshJob: Job? = null
     private var apiKeyTestJob: Job? = null
     private var fetchModelsJob: Job? = null
+    private var fetchCopilotUsageJob: Job? = null
     private var gitHubRefreshJob: Job? = null
     private var gitHubIssuesJob: Job? = null
     private var branchSwitchJob: Job? = null
@@ -200,6 +201,20 @@ class ToolsViewModel(
                         val fetchModels = changedKey == activeProvider.vaultKey &&
                             hasProviderCredential(activeProvider)
                         refreshApiKeyState(fetchModelsIfKeyPresent = fetchModels)
+                        if (changedKey == SecretVault.KEY_COPILOT_BRIDGE_TOKEN) {
+                            if (secretVault.hasCopilotBridgeToken()) {
+                                fetchCopilotUsage()
+                            } else {
+                                fetchCopilotUsageJob?.cancel()
+                                _uiState.update {
+                                    it.copy(
+                                        copilotUsage = null,
+                                        isLoadingCopilotUsage = false,
+                                        copilotUsageError = null
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -668,12 +683,57 @@ class ToolsViewModel(
                     hasGeminiApiKey = hasKey,
                     hasGitHubOAuthToken = hasGitHubOAuth,
                     hasCopilotBridgeToken = hasCopilotToken,
+                    copilotUsage = if (hasCopilotToken) state.copilotUsage else null,
+                    copilotUsageError = if (hasCopilotToken) state.copilotUsageError else null,
+                    isLoadingCopilotUsage = if (hasCopilotToken) state.isLoadingCopilotUsage else false,
                     maskedGeminiKeyDisplay = maskedDisplay
                 )
             }
             if (fetchModelsIfKeyPresent && (hasKey || provider == AiProvider.CUSTOM_OPENAI || provider == AiProvider.CODEVEAN_CLOUD)) {
                 fetchAvailableModels()
             }
+            if (fetchModelsIfKeyPresent && provider == AiProvider.GITHUB_COPILOT && hasCopilotToken) {
+                fetchCopilotUsage()
+            }
+        }
+    }
+
+    fun fetchCopilotUsage() {
+        fetchCopilotUsageJob?.cancel()
+        fetchCopilotUsageJob = viewModelScope.launch {
+            val hasToken = withContext(Dispatchers.IO) { secretVault.hasCopilotBridgeToken() }
+            if (!hasToken) {
+                _uiState.update {
+                    it.copy(
+                        hasCopilotBridgeToken = false,
+                        copilotUsage = null,
+                        isLoadingCopilotUsage = false,
+                        copilotUsageError = null
+                    )
+                }
+                return@launch
+            }
+            _uiState.update { it.copy(isLoadingCopilotUsage = true, copilotUsageError = null) }
+            multiProviderAiClient.fetchCopilotUsage()
+                .onSuccess { report ->
+                    _uiState.update { state ->
+                        state.copy(
+                            copilotUsage = report,
+                            isLoadingCopilotUsage = false,
+                            copilotUsageError = null
+                        )
+                    }
+                }
+                .onFailure { err ->
+                    val msg = (err as? GeminiApiException)?.userMessage
+                        ?: "Unable to load Copilot usage."
+                    _uiState.update { state ->
+                        state.copy(
+                            isLoadingCopilotUsage = false,
+                            copilotUsageError = msg
+                        )
+                    }
+                }
         }
     }
 
@@ -681,6 +741,20 @@ class ToolsViewModel(
         fetchModelsJob?.cancel()
         fetchModelsJob = viewModelScope.launch {
             val provider = _uiState.value.selectedAiProvider
+            if (provider == AiProvider.GITHUB_COPILOT) {
+                val hasCopilotToken = withContext(Dispatchers.IO) { secretVault.hasCopilotBridgeToken() }
+                if (!hasCopilotToken) {
+                    _uiState.update { state ->
+                        if (state.selectedAiProvider != provider) return@update state
+                        state.copy(
+                            availableModels = provider.fallbackModels(),
+                            isFetchingModels = false,
+                            modelsError = null
+                        )
+                    }
+                    return@launch
+                }
+            }
             val rawBaseUrl = _uiState.value.customBaseUrlInput.trim()
             val effectiveBaseUrl = if (provider.requiresCustomBaseUrl) {
                 if (rawBaseUrl.isNotEmpty()) {
@@ -713,13 +787,37 @@ class ToolsViewModel(
                             description = dto.description
                         )
                     }.ifEmpty { provider.fallbackModels() }
+
+                    var reconciledPersistedModelId: String? = null
                     _uiState.update { state ->
                         if (state.selectedAiProvider != provider) return@update state
+                        val nextDraft = if (provider == AiProvider.GITHUB_COPILOT) {
+                            val resolved = AiProvider.resolveCopilotModelAfterLiveSync(
+                                savedModelId = state.draftSelectedModelId,
+                                liveModels = options
+                            )
+                            if (state.settings.selectedAiProvider == AiProvider.GITHUB_COPILOT) {
+                                val resolvedPersisted = AiProvider.resolveCopilotModelAfterLiveSync(
+                                    savedModelId = state.settings.selectedModelId,
+                                    liveModels = options
+                                )
+                                if (resolvedPersisted != state.settings.selectedModelId) {
+                                    reconciledPersistedModelId = resolvedPersisted
+                                }
+                            }
+                            resolved
+                        } else {
+                            state.draftSelectedModelId
+                        }
                         state.copy(
                             availableModels = options,
+                            draftSelectedModelId = nextDraft,
                             isFetchingModels = false,
                             modelsError = null
                         )
+                    }
+                    reconciledPersistedModelId?.let { fallbackModelId ->
+                        settingsRepository.setSelectedModelId(fallbackModelId)
                     }
                 }
                 .onFailure { err ->
@@ -888,6 +986,8 @@ class ToolsViewModel(
     }
 
     fun disconnectCopilotBridge() {
+        fetchCopilotUsageJob?.cancel()
+        fetchCopilotUsageJob = null
         viewModelScope.launch {
             secretVault.clearCopilotBridgeToken()
             val (hasGitHubOAuth, configured) = withContext(Dispatchers.IO) {
@@ -901,11 +1001,15 @@ class ToolsViewModel(
                     hasGeminiApiKey = if (isViewingCopilot) false else state.hasGeminiApiKey,
                     hasGitHubOAuthToken = hasGitHubOAuth,
                     hasCopilotBridgeToken = false,
+                    copilotUsage = null,
+                    isLoadingCopilotUsage = false,
+                    copilotUsageError = null,
                     maskedGeminiKeyDisplay = if (isViewingCopilot) null else state.maskedGeminiKeyDisplay,
                     apiKeyEditorVisible = false,
                     apiKeyDraftInput = "",
                     apiKeyTestState = if (isViewingCopilot) ApiKeyTestState.Idle else state.apiKeyTestState,
                     availableModels = if (isViewingCopilot) AiProvider.GITHUB_COPILOT.fallbackModels() else state.availableModels,
+                    draftSelectedModelId = if (isViewingCopilot) AiProvider.GITHUB_COPILOT.defaultModelId else state.draftSelectedModelId,
                     modelsError = if (isViewingCopilot) null else state.modelsError,
                     statusMessage = "Disconnected GitHub Copilot."
                 )
@@ -992,13 +1096,39 @@ class ToolsViewModel(
                             description = dto.description
                         )
                     }.ifEmpty { provider.fallbackModels() }
+                    var reconciledPersistedModelId: String? = null
                     _uiState.update { state ->
                         if (state.selectedAiProvider != provider) return@update state
+                        val nextDraft = if (provider == AiProvider.GITHUB_COPILOT) {
+                            val resolved = AiProvider.resolveCopilotModelAfterLiveSync(
+                                savedModelId = state.draftSelectedModelId,
+                                liveModels = mapped
+                            )
+                            if (state.settings.selectedAiProvider == AiProvider.GITHUB_COPILOT) {
+                                val resolvedPersisted = AiProvider.resolveCopilotModelAfterLiveSync(
+                                    savedModelId = state.settings.selectedModelId,
+                                    liveModels = mapped
+                                )
+                                if (resolvedPersisted != state.settings.selectedModelId) {
+                                    reconciledPersistedModelId = resolvedPersisted
+                                }
+                            }
+                            resolved
+                        } else {
+                            state.draftSelectedModelId
+                        }
                         state.copy(
                             availableModels = mapped,
+                            draftSelectedModelId = nextDraft,
                             apiKeyTestState = ApiKeyTestState.Success(models.size),
                             statusMessage = "Connected · ${models.size} ${provider.shortLabel} models available."
                         )
+                    }
+                    reconciledPersistedModelId?.let { fallbackModelId ->
+                        settingsRepository.setSelectedModelId(fallbackModelId)
+                    }
+                    if (provider == AiProvider.GITHUB_COPILOT) {
+                        fetchCopilotUsage()
                     }
                 }
                 .onFailure { err ->
