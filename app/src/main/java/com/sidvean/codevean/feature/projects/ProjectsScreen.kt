@@ -32,6 +32,7 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.outlined.Archive
+import androidx.compose.material.icons.outlined.CloudUpload
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Edit
@@ -71,6 +72,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.sidvean.codevean.R
+import com.sidvean.codevean.core.data.social.StoryAuthorRing
 import com.sidvean.codevean.core.designsystem.CodeveanIcons
 import com.sidvean.codevean.core.designsystem.CodeveanIndexHeader
 import com.sidvean.codevean.core.designsystem.CodeveanStatusBadge
@@ -85,6 +87,7 @@ import com.sidvean.codevean.core.designsystem.cardShape
 import com.sidvean.codevean.core.designsystem.chipShape
 import com.sidvean.codevean.core.designsystem.innerCardShape
 import com.sidvean.codevean.core.designsystem.inputShape
+import com.sidvean.codevean.feature.social.ProjectsStoryRingRow
 
 /**
  * Projects Home Hub (stateless UDF composable).
@@ -140,6 +143,13 @@ fun ProjectsScreen(
     onImportWorkspaceZipClick: () -> Unit = {},
     onRenameWorkspace: (WorkspaceProject, String) -> Unit = { _, _ -> },
     onDuplicateWorkspace: (WorkspaceProject) -> Unit = {},
+    storyRings: List<StoryAuthorRing> = emptyList(),
+    onCreateStoryClick: () -> Unit = {},
+    onOpenStoryRing: (StoryAuthorRing) -> Unit = {},
+    onOpenFindOrScan: () -> Unit = {},
+    onRequestPublishToProfile: (WorkspaceProject) -> Unit = {},
+    onCancelPublishToProfile: () -> Unit = {},
+    onConfirmPublishToProfile: (WorkspaceProject, Boolean) -> Unit = { _, _ -> },
     modifier: Modifier = Modifier
 ) {
     val colors = LocalCodeveanColors.current
@@ -226,6 +236,17 @@ fun ProjectsScreen(
                             ),
                             verticalArrangement = Arrangement.spacedBy(14.dp)
                         ) {
+                            if (uiState.account.isGitHubConnected) {
+                                item(key = "empty_story_ring") {
+                                    ProjectsStoryRingRow(
+                                        account = uiState.account,
+                                        storyRings = storyRings,
+                                        onCreateStoryClick = onCreateStoryClick,
+                                        onOpenRingClick = onOpenStoryRing,
+                                        onOpenFindOrScanClick = onOpenFindOrScan
+                                    )
+                                }
+                            }
                             item(key = "empty_start_hero") {
                                 StartProjectHeroCard(
                                     onTemplateSelected = onOpenCreateSheetWithTemplate
@@ -289,12 +310,28 @@ fun ProjectsScreen(
                             ),
                             verticalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
+                            if (!isFiltering && uiState.account.isGitHubConnected) {
+                                item(key = "projects_story_ring") {
+                                    ProjectsStoryRingRow(
+                                        account = uiState.account,
+                                        storyRings = storyRings,
+                                        onCreateStoryClick = onCreateStoryClick,
+                                        onOpenRingClick = onOpenStoryRing,
+                                        onOpenFindOrScanClick = onOpenFindOrScan
+                                    )
+                                }
+                            }
                             if (showHero && recentProject != null) {
                                 item(key = "hero_continue_coding") {
                                     ContinueCodingHeroCard(
                                         project = recentProject,
                                         onOpenInCode = { onWorkspaceClick(recentProject) },
                                         onAskCore = { onOpenWorkspaceInCore(recentProject) },
+                                        onPublishToProfile = if (recentProject.source == ProjectSource.LOCAL) {
+                                            { onRequestPublishToProfile(recentProject) }
+                                        } else {
+                                            null
+                                        },
                                         onRename = {
                                             renameCandidateId = recentProject.id
                                             renameInput = recentProject.name
@@ -385,6 +422,11 @@ fun ProjectsScreen(
                                             WorkspaceCard(
                                                 project = project,
                                                 onClick = { onWorkspaceClick(project) },
+                                                onPublishToProfile = if (project.source == ProjectSource.LOCAL) {
+                                                    { onRequestPublishToProfile(project) }
+                                                } else {
+                                                    null
+                                                },
                                                 onRename = {
                                                     renameCandidateId = project.id
                                                     renameInput = project.name
@@ -408,6 +450,11 @@ fun ProjectsScreen(
                                     WorkspaceCard(
                                         project = project,
                                         onClick = { onWorkspaceClick(project) },
+                                        onPublishToProfile = if (project.source == ProjectSource.LOCAL) {
+                                            { onRequestPublishToProfile(project) }
+                                        } else {
+                                            null
+                                        },
                                         onRename = {
                                             renameCandidateId = project.id
                                             renameInput = project.name
@@ -551,6 +598,95 @@ fun ProjectsScreen(
                     Text(
                         text = stringResource(R.string.workspace_delete_confirm),
                         color = colors.error,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+            }
+        )
+    }
+
+    val publishCandidate = uiState.pendingPublishProject
+    if (publishCandidate != null) {
+        val fileCount = remember(publishCandidate.workspacePath) {
+            runCatching {
+                java.io.File(publishCandidate.workspacePath)
+                    .walkTopDown()
+                    .onEnter { d -> d.name != ".git" && d.name != "build" && d.name != ".gradle" }
+                    .count { it.isFile }
+            }.getOrDefault(0)
+        }
+        val canPublishGist = fileCount in 1..3
+        AlertDialog(
+            onDismissRequest = { if (!uiState.isPublishingProject) onCancelPublishToProfile() },
+            containerColor = colors.surface,
+            titleContentColor = colors.textPrimary,
+            textContentColor = colors.textMuted,
+            shape = colors.cardShape,
+            modifier = Modifier.testTag("publish_to_profile_dialog"),
+            title = {
+                Text(
+                    text = stringResource(R.string.social_publish_dialog_title),
+                    style = MaterialTheme.typography.titleLarge
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = stringResource(R.string.social_publish_dialog_body, publishCandidate.name),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = colors.textSecondary
+                    )
+                    if (uiState.isPublishingProject) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            CircularProgressIndicator(
+                                color = colors.redDot,
+                                strokeWidth = 2.dp,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Text(
+                                text = stringResource(R.string.social_publish_in_progress),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.textPrimary
+                            )
+                        }
+                    }
+                }
+            },
+            dismissButton = {
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    TextButton(
+                        enabled = !uiState.isPublishingProject,
+                        onClick = onCancelPublishToProfile
+                    ) {
+                        Text(stringResource(R.string.workspace_delete_cancel), color = colors.textMuted)
+                    }
+                    if (canPublishGist) {
+                        TextButton(
+                            enabled = !uiState.isPublishingProject,
+                            onClick = { onConfirmPublishToProfile(publishCandidate, true) },
+                            modifier = Modifier.testTag("publish_as_gist_button")
+                        ) {
+                            Text(
+                                text = stringResource(R.string.social_publish_as_gist),
+                                color = colors.textPrimary,
+                                fontWeight = FontWeight.Medium
+                            )
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = !uiState.isPublishingProject,
+                    onClick = { onConfirmPublishToProfile(publishCandidate, false) },
+                    modifier = Modifier.testTag("publish_as_repo_button")
+                ) {
+                    Text(
+                        text = stringResource(R.string.social_publish_as_repo),
+                        color = colors.redDot,
                         fontWeight = FontWeight.SemiBold
                     )
                 }
@@ -809,6 +945,7 @@ private fun ContinueCodingHeroCard(
     project: WorkspaceProject,
     onOpenInCode: () -> Unit,
     onAskCore: () -> Unit,
+    onPublishToProfile: (() -> Unit)? = null,
     onRename: () -> Unit,
     onDuplicate: () -> Unit,
     onExportZip: () -> Unit,
@@ -877,6 +1014,30 @@ private fun ContinueCodingHeroCard(
                         onDismissRequest = { menuExpanded = false },
                         modifier = Modifier.background(colors.surfaceElevated)
                     ) {
+                        if (onPublishToProfile != null) {
+                            DropdownMenuItem(
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = Icons.Outlined.CloudUpload,
+                                        contentDescription = null,
+                                        tint = colors.redDot,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                },
+                                text = {
+                                    Text(
+                                        text = stringResource(R.string.social_publish_to_profile),
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = colors.textPrimary
+                                    )
+                                },
+                                onClick = {
+                                    menuExpanded = false
+                                    onPublishToProfile()
+                                },
+                                modifier = Modifier.testTag("workspace_publish_profile_${project.id}")
+                            )
+                        }
                         DropdownMenuItem(
                             leadingIcon = {
                                 Icon(
@@ -1263,6 +1424,7 @@ private fun ImportZipCompactRow(
 private fun WorkspaceCard(
     project: WorkspaceProject,
     onClick: () -> Unit,
+    onPublishToProfile: (() -> Unit)? = null,
     onRename: () -> Unit,
     onDuplicate: () -> Unit,
     onExportZip: () -> Unit,
@@ -1332,6 +1494,30 @@ private fun WorkspaceCard(
                     onDismissRequest = { menuExpanded = false },
                     modifier = Modifier.background(colors.surfaceElevated)
                 ) {
+                    if (onPublishToProfile != null) {
+                        DropdownMenuItem(
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = Icons.Outlined.CloudUpload,
+                                    contentDescription = null,
+                                    tint = colors.redDot,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            },
+                            text = {
+                                Text(
+                                    text = stringResource(R.string.social_publish_to_profile),
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = colors.textPrimary
+                                )
+                            },
+                            onClick = {
+                                menuExpanded = false
+                                onPublishToProfile()
+                            },
+                            modifier = Modifier.testTag("workspace_publish_profile_${project.id}")
+                        )
+                    }
                     DropdownMenuItem(
                         leadingIcon = {
                             Icon(

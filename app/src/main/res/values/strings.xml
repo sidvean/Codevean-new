@@ -866,4 +866,70 @@
 
     <!-- Veanter Local Offline Runner Bridge -->
     <string name="run_sheet_veanter_local_pty_badge">Veanter Local PTY</string>
+
+    <!-- Developer Social Layer, QR Follow & 24h Code Stories -->
+    <string name="social_qr_open_cd">Open profile QR code</string>
+    <string name="social_qr_card_title">Developer QR Card</string>
+    <string name="social_qr_code_cd">Profile QR code</string>
+    <string name="social_qr_share_card">Share QR Card</string>
+    <string name="social_qr_copy_link">Copy Link</string>
+    <string name="social_qr_link_copied">Profile link copied</string>
+    <string name="social_qr_scan">Scan QR</string>
+    <string name="social_qr_scanner_title">Scan Developer QR</string>
+    <string name="social_qr_scanner_hint">Point at a Codevean QR card</string>
+    <string name="social_qr_torch_cd">Toggle flashlight</string>
+    <string name="social_qr_scan_gallery">Scan from Gallery</string>
+    <string name="social_qr_invalid_image">No valid Codevean QR found in image</string>
+    <string name="social_qr_camera_permission_needed">Camera permission is needed to scan QR codes</string>
+    <string name="social_qr_grant_camera">Allow Camera</string>
+
+    <string name="social_menu_share_qr">Share QR</string>
+    <string name="social_menu_block_user">Block User</string>
+    <string name="social_menu_unblock_user">Unblock User</string>
+    <string name="social_menu_report">Report</string>
+    <string name="social_profile_not_found">Developer profile not found.</string>
+    <string name="social_public_repos_header">Public Repositories</string>
+    <string name="social_public_repos_empty">No public repositories yet.</string>
+    <string name="social_follow_cta">Follow</string>
+    <string name="social_following_cta">Following</string>
+    <string name="social_clone_into_codevean">Clone into Codevean</string>
+    <string name="social_report_dialog_title">Report Content</string>
+    <string name="social_report_reason_label">Reason</string>
+    <string name="social_report_reason_placeholder">Spam, abuse, or impersonation</string>
+
+    <string name="social_publish_to_profile">Publish to Profile</string>
+    <string name="social_publish_dialog_title">Publish to Profile</string>
+    <string name="social_publish_dialog_body">Push %1$s to a public GitHub repository or Gist and pin it to your Codevean profile?</string>
+    <string name="social_publish_in_progress">Publishing to GitHub…</string>
+    <string name="social_publish_as_repo">Public Repo</string>
+    <string name="social_publish_as_gist">Public Gist</string>
+
+    <string name="social_story_add_cd">Create 24h code story</string>
+    <string name="social_story_add_label">+ Story</string>
+    <string name="social_story_yours">Your Story</string>
+    <string name="social_find_scan_cd">Find developers or scan QR</string>
+    <string name="social_find_scan_label">Find / Scan</string>
+    <string name="social_find_sheet_title">Find Developer</string>
+    <string name="social_find_placeholder">Search @handle…</string>
+
+    <string name="social_create_story_title">New Code Story</string>
+    <string name="social_create_story_code_label">Code snippet</string>
+    <string name="social_create_story_code_placeholder">Paste or pick a snippet…</string>
+    <string name="social_create_story_caption_label">Caption</string>
+    <string name="social_create_story_caption_placeholder">What are you building?</string>
+    <string name="social_story_view_only">View Only</string>
+    <string name="social_story_allow_clone">Allow Clone</string>
+    <string name="social_create_story_post_cta">Post 24h Story</string>
+    <string name="social_story_delete">Delete Story</string>
+    <string name="social_story_founder_delete">Founder Delete</string>
+    <string name="social_story_open_clone_repo">Open / Clone Repo</string>
+    <string name="social_qr_card_eyebrow">CODEVEAN DEVELOPER CARD</string>
+    <string name="social_qr_matrix_cd">QR code for @%1$s</string>
+    <string name="social_qr_sharing">Preparing…</string>
+    <string name="social_qr_scan_button">Scan QR</string>
+    <string name="social_qr_invalid_code">No valid Codevean QR found</string>
+    <string name="social_qr_camera_permission_title">Camera Access Needed</string>
+    <string name="social_qr_scan_title">Scan Developer QR</string>
+    <string name="social_qr_scan_from_gallery">Scan from Gallery</string>
+    <string name="social_retry_cta">Retry</string>
 </resources>

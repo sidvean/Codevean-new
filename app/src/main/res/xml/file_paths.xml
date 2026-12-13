@@ -15,6 +15,11 @@
         name="camera_captures"
         path="camera/" />
 
+    <!-- Rendered Developer QR Card PNGs shared via Android Share Sheet -->
+    <cache-path
+        name="qr_cards"
+        path="qr_cards/" />
+
     <!-- App-scoped external workspace exports and ZIP archives -->
     <external-files-path
         name="external_workspaces"

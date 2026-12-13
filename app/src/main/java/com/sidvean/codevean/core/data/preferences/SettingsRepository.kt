@@ -72,6 +72,7 @@ data class CodeveanSettings(
     val profileHandle: String = "",
     val profileBio: String = "",
     val profileLanguages: Set<String> = emptySet(),
+    val profilePinnedRepos: Set<String> = emptySet(),
     val receiveNightlyCiBuilds: Boolean = false
 ) {
     companion object {
@@ -200,6 +201,7 @@ class SettingsRepository(context: Context) {
         val PROFILE_HANDLE = stringPreferencesKey("profile_handle")
         val PROFILE_BIO = stringPreferencesKey("profile_bio")
         val PROFILE_LANGUAGES = stringSetPreferencesKey("profile_languages")
+        val PROFILE_PINNED_REPOS = stringSetPreferencesKey("profile_pinned_repos")
         val RECEIVE_NIGHTLY_CI_BUILDS = booleanPreferencesKey("receive_nightly_ci_builds")
     }
 
@@ -257,6 +259,7 @@ class SettingsRepository(context: Context) {
                 profileHandle = prefs[Keys.PROFILE_HANDLE]?.trim().orEmpty(),
                 profileBio = prefs[Keys.PROFILE_BIO]?.trim().orEmpty(),
                 profileLanguages = prefs[Keys.PROFILE_LANGUAGES].orEmpty(),
+                profilePinnedRepos = prefs[Keys.PROFILE_PINNED_REPOS].orEmpty(),
                 receiveNightlyCiBuilds = prefs[Keys.RECEIVE_NIGHTLY_CI_BUILDS] ?: false
             )
         }
@@ -864,6 +867,26 @@ class SettingsRepository(context: Context) {
                 prefs.remove(Keys.PROFILE_LANGUAGES)
             } else {
                 prefs[Keys.PROFILE_LANGUAGES] = cleaned
+            }
+        }
+    }
+
+    suspend fun addProfilePinnedRepo(repoSlug: String) {
+        val clean = repoSlug.trim()
+        if (clean.isEmpty()) return
+        dataStore.edit { prefs ->
+            val current = prefs[Keys.PROFILE_PINNED_REPOS].orEmpty()
+            prefs[Keys.PROFILE_PINNED_REPOS] = (current + clean).take(12).toSet()
+        }
+    }
+
+    suspend fun setProfilePinnedRepos(repoSlugs: Set<String>) {
+        val cleaned = repoSlugs.mapNotNull { it.trim().takeIf(String::isNotEmpty) }.take(12).toSet()
+        dataStore.edit { prefs ->
+            if (cleaned.isEmpty()) {
+                prefs.remove(Keys.PROFILE_PINNED_REPOS)
+            } else {
+                prefs[Keys.PROFILE_PINNED_REPOS] = cleaned
             }
         }
     }

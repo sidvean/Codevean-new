@@ -13,6 +13,8 @@ import com.sidvean.codevean.core.data.runtime.AppUpdateManager
 import com.sidvean.codevean.core.data.runtime.BackgroundJobClient
 import com.sidvean.codevean.core.data.runtime.ExecutionRuntimeManager
 import com.sidvean.codevean.core.data.security.SecretVault
+import com.sidvean.codevean.core.data.social.SocialApiClient
+import com.sidvean.codevean.core.data.social.SocialRepository
 import com.sidvean.codevean.core.data.workspace.WorkspaceCheckpointManager
 import com.sidvean.codevean.core.data.workspace.WorkspaceFileManager
 import com.sidvean.codevean.feature.core.AgentEngine
@@ -20,6 +22,7 @@ import com.sidvean.codevean.feature.core.CoreViewModel
 import com.sidvean.codevean.feature.projects.LocalProjectsRepository
 import com.sidvean.codevean.feature.projects.ProjectsRepository
 import com.sidvean.codevean.feature.projects.ProjectsViewModel
+import com.sidvean.codevean.feature.social.SocialViewModel
 import com.sidvean.codevean.feature.tools.ToolsViewModel
 import com.sidvean.codevean.feature.weave.WeaveViewModel
 import kotlinx.coroutines.CoroutineScope
@@ -172,6 +175,20 @@ class AppContainer(context: Context) {
         )
     }
 
+    val socialApiClient: SocialApiClient by lazy {
+        SocialApiClient(
+            secretVault = secretVault,
+            okHttpClient = baseHttpClient
+        )
+    }
+
+    val socialRepository: SocialRepository by lazy {
+        SocialRepository(
+            apiClient = socialApiClient,
+            cacheDao = database.socialCacheDao()
+        )
+    }
+
     val authRepository: AuthRepository by lazy {
         AuthRepository(
             context = appContext,
@@ -296,5 +313,11 @@ class AppContainer(context: Context) {
             workspaceFileChanges = workspaceFileChanges,
             appUpdateManager = appUpdateManager,
             userMemoryStore = userMemoryStore
+        )
+
+    fun provideSocialViewModelFactory(): SocialViewModel.Factory =
+        SocialViewModel.Factory(
+            socialRepository = socialRepository,
+            gitHubApiClient = gitHubApiClient
         )
 }

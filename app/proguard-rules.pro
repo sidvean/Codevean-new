@@ -30,6 +30,10 @@
     kotlinx.serialization.KSerializer serializer(...);
 }
 -keep class com.sidvean.codevean.core.data.remote.** { *; }
+-keep class com.sidvean.codevean.core.data.social.** { *; }
+-keep class com.sidvean.codevean.feature.social.*Dto { *; }
+-keep class com.sidvean.codevean.feature.social.*Dto$* { *; }
+-dontwarn com.google.zxing.**
 -keep class com.sidvean.codevean.core.data.runtime.*Dto { *; }
 -keep class com.sidvean.codevean.core.data.runtime.*Dto$* { *; }
 -keep class com.sidvean.codevean.core.data.runtime.BackgroundJobRecord { *; }

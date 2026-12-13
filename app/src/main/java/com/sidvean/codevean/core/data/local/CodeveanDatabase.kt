@@ -14,9 +14,11 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         ChatMessageEntity::class,
         IssueEntity::class,
         TerminalCommandEntity::class,
-        WorkspaceCheckpointEntity::class
+        WorkspaceCheckpointEntity::class,
+        SocialProfileCacheEntity::class,
+        SocialStoryCacheEntity::class
     ],
-    version = 3,
+    version = 4,
     exportSchema = true
 )
 abstract class CodeveanDatabase : RoomDatabase() {
@@ -27,6 +29,7 @@ abstract class CodeveanDatabase : RoomDatabase() {
     abstract fun issueDao(): IssueDao
     abstract fun terminalCommandDao(): TerminalCommandDao
     abstract fun workspaceCheckpointDao(): WorkspaceCheckpointDao
+    abstract fun socialCacheDao(): SocialCacheDao
 
     companion object {
         private const val DATABASE_NAME = "codevean.db"
@@ -177,13 +180,69 @@ abstract class CodeveanDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_3_4: Migration = object : Migration(3, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `social_profiles_cache` (
+                        `handle_key` TEXT NOT NULL,
+                        `github_id` INTEGER NOT NULL,
+                        `github_login` TEXT NOT NULL,
+                        `handle` TEXT NOT NULL,
+                        `display_name` TEXT NOT NULL,
+                        `bio` TEXT NOT NULL,
+                        `avatar_url` TEXT NOT NULL,
+                        `languages_json` TEXT NOT NULL,
+                        `pinned_repos_json` TEXT NOT NULL,
+                        `is_founder` INTEGER NOT NULL,
+                        `followers_count` INTEGER NOT NULL,
+                        `following_count` INTEGER NOT NULL,
+                        `is_following` INTEGER NOT NULL,
+                        `is_blocked` INTEGER NOT NULL,
+                        `cached_at_ms` INTEGER NOT NULL,
+                        PRIMARY KEY(`handle_key`)
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_social_profiles_cache_github_id` ON `social_profiles_cache` (`github_id`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_social_profiles_cache_is_following` ON `social_profiles_cache` (`is_following`)")
+
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `social_stories_cache` (
+                        `id` TEXT NOT NULL,
+                        `author_github_id` INTEGER NOT NULL,
+                        `author_handle` TEXT NOT NULL,
+                        `author_login` TEXT NOT NULL,
+                        `author_display_name` TEXT NOT NULL,
+                        `author_avatar_url` TEXT NOT NULL,
+                        `author_is_founder` INTEGER NOT NULL,
+                        `code` TEXT NOT NULL,
+                        `language` TEXT NOT NULL,
+                        `caption` TEXT NOT NULL,
+                        `repo_slug` TEXT,
+                        `allow_clone` INTEGER NOT NULL,
+                        `view_count` INTEGER NOT NULL,
+                        `has_viewed` INTEGER NOT NULL,
+                        `created_at_ms` INTEGER NOT NULL,
+                        `expires_at_ms` INTEGER NOT NULL,
+                        `cached_at_ms` INTEGER NOT NULL,
+                        PRIMARY KEY(`id`)
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_social_stories_cache_author_github_id` ON `social_stories_cache` (`author_github_id`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_social_stories_cache_expires_at_ms` ON `social_stories_cache` (`expires_at_ms`)")
+            }
+        }
+
         fun create(context: Context): CodeveanDatabase =
             Room.databaseBuilder(
                 context.applicationContext,
                 CodeveanDatabase::class.java,
                 DATABASE_NAME
             )
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
                 .build()
     }
 }

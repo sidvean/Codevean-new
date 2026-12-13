@@ -270,7 +270,8 @@ class ProjectsViewModel(
                             customDisplayName = settings.profileDisplayName,
                             customHandle = settings.profileHandle,
                             profileBio = settings.profileBio,
-                            profileLanguages = settings.profileLanguages
+                            profileLanguages = settings.profileLanguages,
+                            profilePinnedRepos = settings.profilePinnedRepos
                         )
 
                         if (allProjects.isEmpty()) {
@@ -1732,6 +1733,146 @@ class ProjectsViewModel(
         viewModelScope.launch {
             settingsRepository.setProfileLanguages(updated)
         }
+    }
+
+    fun requestPublishProjectToProfile(project: WorkspaceProject) {
+        if (!_uiState.value.account.isGitHubConnected) {
+            _uiState.update {
+                it.copy(snackbarMessage = "Connect GitHub in Profile to publish projects.")
+            }
+            return
+        }
+        _uiState.update { it.copy(pendingPublishProject = project) }
+    }
+
+    fun cancelPublishProjectToProfile() {
+        _uiState.update { it.copy(pendingPublishProject = null) }
+    }
+
+    /**
+     * Publishes a private local workspace to a public GitHub repository (or public Gist for
+     * 1-3 file scripts), links the project if pushed to a repo, pins the slug in settings,
+     * and invokes [onPublishedSlug] so the Social profile syncs `pinnedRepos`.
+     */
+    fun publishProjectToProfile(
+        project: WorkspaceProject,
+        asGist: Boolean,
+        onPublishedSlug: (String) -> Unit
+    ) {
+        if (_uiState.value.isPublishingProject) return
+        viewModelScope.launch {
+            _uiState.update { it.copy(isPublishingProject = true) }
+            suspendRunCatching {
+                val root = java.io.File(project.workspacePath)
+                require(root.isDirectory) { "Workspace folder not found on device." }
+                val collectedFiles = withContext(Dispatchers.IO) {
+                    val map = linkedMapOf<String, ByteArray>()
+                    root.walkTopDown()
+                        .onEnter { dir ->
+                            val n = dir.name
+                            n != ".git" && n != "build" && n != ".gradle" && n != "node_modules" && n != "__pycache__"
+                        }
+                        .filter { it.isFile && it.length() <= 512_000L }
+                        .take(60)
+                        .forEach { file ->
+                            val rel = file.relativeTo(root).path.replace('\\', '/')
+                            map[rel] = file.readBytes()
+                        }
+                    map
+                }
+                require(collectedFiles.isNotEmpty()) { "Workspace has no files to publish." }
+
+                if (asGist) {
+                    val gistFiles = collectedFiles.entries.take(3).associate { (relPath, bytes) ->
+                        val flatName = relPath.replace('/', '_')
+                        flatName to bytes.decodeToString()
+                    }
+                    val gist = gitHubApiClient.createPublicGist(
+                        description = "${project.name} — Published from Codevean",
+                        files = gistFiles
+                    ).getOrThrow()
+                    val slug = "gist:${gist.id}"
+                    settingsRepository.addProfilePinnedRepo(slug)
+                    slug to "Published public Gist"
+                } else {
+                    val safeRepoName = project.name
+                        .trim()
+                        .lowercase(java.util.Locale.US)
+                        .replace(Regex("[^a-z0-9._-]+"), "-")
+                        .trim('-', '.')
+                        .ifEmpty { "codevean-project" }
+                        .take(64)
+                    val createdRepo = gitHubApiClient.createRepository(
+                        name = safeRepoName,
+                        description = "Built in Codevean",
+                        isPrivate = false
+                    ).getOrThrow()
+                    val owner = createdRepo.fullName.substringBefore('/')
+                        .ifBlank { _uiState.value.account.effectiveGitHubUsername.orEmpty() }
+                    val repoName = createdRepo.name
+                    val branch = createdRepo.defaultBranch.ifBlank { "main" }
+                    gitHubApiClient.commitAndPushFiles(
+                        owner = owner,
+                        repo = repoName,
+                        branch = branch,
+                        message = "Publish ${project.name} from Codevean",
+                        changedFiles = collectedFiles,
+                        authorName = _uiState.value.account.gitAuthorName.takeIf { it.isNotBlank() },
+                        authorEmail = _uiState.value.account.gitAuthorEmail.takeIf { it.isNotBlank() }
+                    ).getOrThrow()
+                    val slug = createdRepo.fullName.ifBlank { "$owner/$repoName" }
+                    projectsRepository.linkProjectToGitHub(
+                        projectId = project.id,
+                        remoteSlug = slug,
+                        branch = branch
+                    )
+                    settingsRepository.addProfilePinnedRepo(slug)
+                    slug to "Published $slug to Profile"
+                }
+            }.onSuccess { (slug, message) ->
+                _uiState.update { state ->
+                    state.copy(
+                        pendingPublishProject = null,
+                        isPublishingProject = false,
+                        account = state.account.copy(
+                            profilePinnedRepos = state.account.profilePinnedRepos + slug
+                        ),
+                        snackbarMessage = message
+                    )
+                }
+                onPublishedSlug(slug)
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(
+                        isPublishingProject = false,
+                        snackbarMessage = err.message ?: "Failed to publish project."
+                    )
+                }
+            }
+        }
+    }
+
+    /**
+     * Clones any public GitHub repository (`owner/repo`) directly into Codevean (used from
+     * PublicProfileScreen and StoryViewerScreen 1-tap CTAs).
+     */
+    fun clonePublicRepoBySlug(repoSlug: String, defaultBranch: String = "main") {
+        val parsed = validateGitHubRepoInput(repoSlug)
+        if (parsed !is GitHubUrlValidationResult.Valid) {
+            _uiState.update { it.copy(snackbarMessage = "Invalid GitHub repository slug.") }
+            return
+        }
+        _uiState.update { state ->
+            state.copy(
+                activeSheet = ProjectsSheetState.CloneGitHubRepo(
+                    repositoryInput = parsed.slug,
+                    selectedBranch = defaultBranch.ifBlank { "main" },
+                    availableBranches = listOf(defaultBranch.ifBlank { "main" }, "main", "develop").distinct(),
+                    workspacePath = workspaceFileManager.previewWorkspacePath(parsed.repo)
+                )
+            )
+        }
+        submitCloneRepository()
     }
 
     fun reportProfileError(message: String) {

@@ -142,7 +142,8 @@ data class AccountConnectionsState(
     val customDisplayName: String = "",
     val customHandle: String = "",
     val profileBio: String = "",
-    val profileLanguages: Set<String> = emptySet()
+    val profileLanguages: Set<String> = emptySet(),
+    val profilePinnedRepos: Set<String> = emptySet()
 ) {
     /** Local custom avatar path if the file currently exists on disk, else null. */
     val resolvedCustomAvatarPath: String?
@@ -298,6 +299,8 @@ data class ProjectsUiState(
     val activeSheet: ProjectsSheetState = ProjectsSheetState.None,
     val pendingDeleteProject: WorkspaceProject? = null,
     val pendingExportProject: WorkspaceProject? = null,
+    val pendingPublishProject: WorkspaceProject? = null,
+    val isPublishingProject: Boolean = false,
     val pendingOpenWorkspaceId: String? = null,
     val isCreatingOnboardingStarter: Boolean = false,
     val snackbarMessage: String? = null

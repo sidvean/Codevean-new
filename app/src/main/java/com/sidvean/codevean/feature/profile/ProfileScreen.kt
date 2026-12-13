@@ -43,6 +43,7 @@ import androidx.compose.material.icons.outlined.Badge
 import androidx.compose.material.icons.outlined.CameraAlt
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.QrCode2
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.AlertDialog
@@ -130,6 +131,9 @@ fun ProfileScreen(
     onSaveGitAuthorIdentity: (name: String, email: String) -> Unit,
     onOpenByokKeys: () -> Unit,
     onOpenAppSettings: () -> Unit,
+    onOpenQrSheet: () -> Unit = {},
+    serverHandleError: String? = null,
+    onClearServerHandleError: () -> Unit = {},
     showSettingsShortcut: Boolean = true,
     modifier: Modifier = Modifier
 ) {
@@ -255,6 +259,20 @@ fun ProfileScreen(
                     color = colors.textPrimary,
                     modifier = Modifier.weight(1f)
                 )
+                IconButton(
+                    onClick = {
+                        haptics.navTick()
+                        onOpenQrSheet()
+                    },
+                    modifier = Modifier.testTag("profile_qr_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.QrCode2,
+                        contentDescription = stringResource(R.string.social_qr_open_cd),
+                        tint = colors.textPrimary,
+                        modifier = Modifier.size(22.dp)
+                    )
+                }
                 if (showSettingsShortcut) {
                     IconButton(
                         onClick = onOpenAppSettings,
@@ -401,24 +419,26 @@ fun ProfileScreen(
                                     testTag = "profile_display_name_input"
                                 )
 
+                                val effectiveHandleError = when {
+                                    isReservedHandleError -> stringResource(R.string.profile_handle_reserved_error)
+                                    !serverHandleError.isNullOrBlank() -> serverHandleError
+                                    else -> null
+                                }
                                 ProfileFieldInput(
                                     label = stringResource(R.string.profile_field_handle),
                                     value = draftHandle,
                                     placeholder = accountState.fallbackGitHubHandle?.removePrefix("@")
                                         ?: stringResource(R.string.profile_field_handle_placeholder),
                                     onValueChange = { raw ->
+                                        onClearServerHandleError()
                                         draftHandle = raw.removePrefix("@")
                                             .replace(Regex("[^A-Za-z0-9._-]"), "")
                                             .take(32)
                                     },
                                     leadingPrefix = "@",
                                     isMono = true,
-                                    isError = isReservedHandleError,
-                                    errorText = if (isReservedHandleError) {
-                                        stringResource(R.string.profile_handle_reserved_error)
-                                    } else {
-                                        null
-                                    },
+                                    isError = effectiveHandleError != null,
+                                    errorText = effectiveHandleError,
                                     errorTestTag = "profile_handle_reserved_error",
                                     testTag = "profile_handle_input"
                                 )

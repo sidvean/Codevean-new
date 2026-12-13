@@ -17,6 +17,7 @@ import com.sidvean.codevean.core.data.remote.AiProvider
 import com.sidvean.codevean.core.designsystem.CodeveanTheme
 import com.sidvean.codevean.core.navigation.CodeveanAppShell
 import com.sidvean.codevean.core.notifications.CodeveanMessagingService
+import com.sidvean.codevean.feature.social.SocialQrCodec
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
@@ -34,6 +35,7 @@ class MainActivity : ComponentActivity() {
     private val pendingBackgroundJobId = MutableStateFlow<String?>(null)
     private val pendingWorkflowRunId = MutableStateFlow<Long?>(null)
     private val pendingCopilotAuthMessage = MutableStateFlow<String?>(null)
+    private val pendingPublicProfileHandle = MutableStateFlow<String?>(null)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -47,6 +49,7 @@ class MainActivity : ComponentActivity() {
         extractBackgroundJobId(intent)
         extractWorkflowRunId(intent)
         handleCopilotAuthDeepLink(intent)
+        handlePublicProfileDeepLink(intent)
         val appContainer = (application as CodeveanApplication).appContainer
         setContent {
             val settings by appContainer.settingsRepository.settingsFlow
@@ -70,6 +73,7 @@ class MainActivity : ComponentActivity() {
             val activeBackgroundJobId by pendingBackgroundJobId.collectAsStateWithLifecycle()
             val activeWorkflowRunId by pendingWorkflowRunId.collectAsStateWithLifecycle()
             val activeCopilotAuthMessage by pendingCopilotAuthMessage.collectAsStateWithLifecycle()
+            val activePublicProfileHandle by pendingPublicProfileHandle.collectAsStateWithLifecycle()
             CodeveanTheme(
                 themeFamily = settings.themeFamily,
                 themeSurfaceMode = settings.themeSurfaceMode
@@ -81,7 +85,9 @@ class MainActivity : ComponentActivity() {
                     pendingWorkflowRunId = activeWorkflowRunId,
                     onConsumePendingWorkflowRunId = { pendingWorkflowRunId.value = null },
                     pendingCopilotAuthMessage = activeCopilotAuthMessage,
-                    onConsumePendingCopilotAuthMessage = { pendingCopilotAuthMessage.value = null }
+                    onConsumePendingCopilotAuthMessage = { pendingCopilotAuthMessage.value = null },
+                    pendingPublicProfileHandle = activePublicProfileHandle,
+                    onConsumePendingPublicProfileHandle = { pendingPublicProfileHandle.value = null }
                 )
             }
         }
@@ -93,6 +99,7 @@ class MainActivity : ComponentActivity() {
         extractBackgroundJobId(intent)
         extractWorkflowRunId(intent)
         handleCopilotAuthDeepLink(intent)
+        handlePublicProfileDeepLink(intent)
     }
 
     override fun onResume() {
@@ -143,6 +150,18 @@ class MainActivity : ComponentActivity() {
                 )
             }
         }
+    }
+
+    private fun handlePublicProfileDeepLink(intent: Intent?) {
+        val dataUri = intent?.data ?: return
+        if (!dataUri.scheme.equals("codevean", ignoreCase = true) ||
+            !dataUri.host.equals("u", ignoreCase = true)
+        ) {
+            return
+        }
+        val handle = SocialQrCodec.parseProfileHandle(dataUri.toString()) ?: return
+        intent.data = null
+        pendingPublicProfileHandle.value = handle
     }
 
     private fun extractBackgroundJobId(intent: Intent?) {

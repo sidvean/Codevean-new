@@ -124,6 +124,16 @@ import com.sidvean.codevean.feature.projects.LanguageTemplate
 import com.sidvean.codevean.feature.projects.ProjectsLoadState
 import com.sidvean.codevean.feature.projects.ProjectsScreen
 import com.sidvean.codevean.feature.projects.ProjectsViewModel
+import com.sidvean.codevean.core.data.social.SocialProfile
+import com.sidvean.codevean.feature.social.CreateStorySheet
+import com.sidvean.codevean.feature.social.FindDeveloperSheet
+import com.sidvean.codevean.feature.social.ProfileQrSheet
+import com.sidvean.codevean.feature.social.PublicProfileScreen
+import com.sidvean.codevean.feature.social.QrScannerOverlay
+import com.sidvean.codevean.feature.social.SocialQrCodec
+import com.sidvean.codevean.feature.social.SocialUiState
+import com.sidvean.codevean.feature.social.SocialViewModel
+import com.sidvean.codevean.feature.social.StoryViewerScreen
 import com.sidvean.codevean.feature.tools.AiBrainKeysScreen
 import com.sidvean.codevean.feature.tools.AppSettingsScreen
 import com.sidvean.codevean.feature.tools.CoreMemoryScreen
@@ -145,6 +155,7 @@ import kotlin.math.sin
 
 private const val ROUTE_ONBOARDING = "onboarding"
 private const val ROUTE_PROFILE = "profile"
+private const val ROUTE_PUBLIC_PROFILE_PATTERN = "public_profile/{handle}"
 private const val ROUTE_PROJECTS_HOME = "projects_home"
 private const val ROUTE_WORKSPACE = "workspace"
 private const val ROUTE_CORE_REVIEW = "core_review"
@@ -185,21 +196,26 @@ fun CodeveanAppShell(
     pendingWorkflowRunId: Long? = null,
     onConsumePendingWorkflowRunId: () -> Unit = {},
     pendingCopilotAuthMessage: String? = null,
-    onConsumePendingCopilotAuthMessage: () -> Unit = {}
+    onConsumePendingCopilotAuthMessage: () -> Unit = {},
+    pendingPublicProfileHandle: String? = null,
+    onConsumePendingPublicProfileHandle: () -> Unit = {}
 ) {
     val navController = rememberNavController()
     val projectsFactory = remember(appContainer) { appContainer.provideProjectsViewModelFactory() }
     val weaveFactory = remember(appContainer) { appContainer.provideWeaveViewModelFactory() }
     val coreFactory = remember(appContainer) { appContainer.provideCoreViewModelFactory() }
     val toolsFactory = remember(appContainer) { appContainer.provideToolsViewModelFactory() }
+    val socialFactory = remember(appContainer) { appContainer.provideSocialViewModelFactory() }
     val projectsViewModel: ProjectsViewModel = viewModel(factory = projectsFactory)
     val weaveViewModel: WeaveViewModel = viewModel(factory = weaveFactory)
     val coreViewModel: CoreViewModel = viewModel(factory = coreFactory)
     val toolsViewModel: ToolsViewModel = viewModel(factory = toolsFactory)
+    val socialViewModel: SocialViewModel = viewModel(factory = socialFactory)
     val projectsUiState by projectsViewModel.uiState.collectAsStateWithLifecycle()
     val weaveUiState by weaveViewModel.uiState.collectAsStateWithLifecycle()
     val coreUiState by coreViewModel.uiState.collectAsStateWithLifecycle()
     val toolsUiState by toolsViewModel.uiState.collectAsStateWithLifecycle()
+    val socialUiState by socialViewModel.uiState.collectAsStateWithLifecycle()
     val appUpdateManager = appContainer.appUpdateManager
     val updateUiState by appUpdateManager.uiState.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
@@ -256,6 +272,30 @@ fun CodeveanAppShell(
         val message = toolsUiState.statusMessage ?: return@LaunchedEffect
         toolsViewModel.consumeStatusMessage()
         snackbarHostState.showSnackbar(message)
+    }
+
+    LaunchedEffect(socialUiState.statusMessage) {
+        val message = socialUiState.statusMessage ?: return@LaunchedEffect
+        socialViewModel.consumeStatusMessage()
+        snackbarHostState.showSnackbar(message)
+    }
+
+    // Quiet offline-first Social refresh whenever GitHub is connected
+    LaunchedEffect(projectsUiState.account.isGitHubConnected) {
+        if (projectsUiState.account.isGitHubConnected) {
+            socialViewModel.refreshQuietly(isGitHubConnected = true)
+        }
+    }
+
+    // Handle codevean://u/{handle} deep links directly into PublicProfileScreen
+    LaunchedEffect(pendingPublicProfileHandle) {
+        val rawHandle = pendingPublicProfileHandle ?: return@LaunchedEffect
+        val cleanHandle = SocialQrCodec.parseProfileHandle(rawHandle)
+        onConsumePendingPublicProfileHandle()
+        if (!cleanHandle.isNullOrBlank()) {
+            socialViewModel.loadPublicProfile(cleanHandle)
+            navController.navigate("public_profile/$cleanHandle") { launchSingleTop = true }
+        }
     }
 
     LaunchedEffect(pendingCopilotAuthMessage) {
@@ -620,10 +660,12 @@ fun CodeveanAppShell(
                             weaveViewModel = weaveViewModel,
                             coreViewModel = coreViewModel,
                             toolsViewModel = toolsViewModel,
+                            socialViewModel = socialViewModel,
                             projectsUiState = projectsUiState,
                             weaveUiState = weaveUiState,
                             coreUiState = coreUiState,
                             toolsUiState = toolsUiState,
+                            socialUiState = socialUiState,
                             updateUiState = updateUiState,
                             appUpdateManager = appUpdateManager,
                             isDockHidden = isImmersiveDockHidden,
@@ -700,10 +742,12 @@ private fun CodeveanNavHost(
     weaveViewModel: WeaveViewModel,
     coreViewModel: CoreViewModel,
     toolsViewModel: ToolsViewModel,
+    socialViewModel: SocialViewModel,
     projectsUiState: com.sidvean.codevean.feature.projects.ProjectsUiState,
     weaveUiState: com.sidvean.codevean.feature.weave.WeaveUiState,
     coreUiState: com.sidvean.codevean.feature.core.CoreUiState,
     toolsUiState: ToolsUiState,
+    socialUiState: SocialUiState,
     updateUiState: UpdateUiState,
     appUpdateManager: AppUpdateManager,
     isDockHidden: Boolean,
@@ -723,6 +767,55 @@ private fun CodeveanNavHost(
     val coroutineScope = rememberCoroutineScope()
 
     var launchedExportProjectId by rememberSaveable { mutableStateOf<String?>(null) }
+
+    // Social sheets & full-screen overlays (strictly scoped outside ROUTE_WORKSPACE)
+    var qrSheetProfile by remember { mutableStateOf<SocialProfile?>(null) }
+    var isQrScannerVisible by remember { mutableStateOf(false) }
+    var isFindDeveloperSheetVisible by remember { mutableStateOf(false) }
+    var isCreateStorySheetVisible by remember { mutableStateOf(false) }
+    var activeStoryRingIndex by remember { mutableStateOf<Int?>(null) }
+
+    val ownStoryRings = remember(
+        socialUiState.stories,
+        projectsUiState.account.resolvedHandle,
+        projectsUiState.account.effectiveGitHubUsername
+    ) {
+        socialUiState.buildStoryRings(
+            ownHandle = projectsUiState.account.resolvedHandle,
+            ownGithubLogin = projectsUiState.account.effectiveGitHubUsername
+        )
+    }
+
+    val openPublicProfile: (String) -> Unit = remember(navController, socialViewModel) {
+        { rawHandle ->
+            val clean = SocialQrCodec.parseProfileHandle(rawHandle)
+                ?: rawHandle.trim().removePrefix("@").lowercase()
+            if (clean.isNotEmpty()) {
+                socialViewModel.loadPublicProfile(clean)
+                navController.navigate("public_profile/$clean") { launchSingleTop = true }
+            }
+        }
+    }
+
+    val syncOwnProfileToSocial: (
+        handle: String,
+        displayName: String,
+        bio: String,
+        languages: Set<String>,
+        pinnedRepos: Set<String>
+    ) -> Unit = remember(socialViewModel, projectsUiState.account) {
+        { handle, displayName, bio, languages, pinnedRepos ->
+            socialViewModel.syncOwnProfile(
+                isGitHubConnected = projectsUiState.account.isGitHubConnected,
+                handle = handle.ifBlank { projectsUiState.account.resolvedHandle },
+                displayName = displayName.ifBlank { projectsUiState.account.resolvedDisplayName },
+                bio = bio,
+                languages = languages,
+                pinnedRepos = pinnedRepos,
+                avatarUrl = projectsUiState.account.resolvedRemoteAvatarUrl
+            )
+        }
+    }
 
     val exportZipLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("application/zip")
@@ -1019,7 +1112,46 @@ private fun CodeveanNavHost(
                     )
                 },
                 onRenameWorkspace = projectsViewModel::renameWorkspace,
-                onDuplicateWorkspace = projectsViewModel::duplicateWorkspace
+                onDuplicateWorkspace = projectsViewModel::duplicateWorkspace,
+                storyRings = ownStoryRings,
+                onCreateStoryClick = {
+                    val workspaces = (projectsUiState.loadState as? ProjectsLoadState.Content)
+                        ?.workspaces
+                        .orEmpty()
+                    socialViewModel.loadLocalWorkspaceSnippets(workspaces)
+                    socialViewModel.clearStoryCreateError()
+                    isCreateStorySheetVisible = true
+                },
+                onOpenStoryRing = { ring ->
+                    val idx = ownStoryRings.indexOfFirst {
+                        it.authorHandle.equals(ring.authorHandle, ignoreCase = true)
+                    }
+                    if (idx >= 0) {
+                        activeStoryRingIndex = idx
+                    }
+                },
+                onOpenFindOrScan = {
+                    socialViewModel.clearFindSearch()
+                    isFindDeveloperSheetVisible = true
+                },
+                onRequestPublishToProfile = projectsViewModel::requestPublishProjectToProfile,
+                onCancelPublishToProfile = projectsViewModel::cancelPublishProjectToProfile,
+                onConfirmPublishToProfile = { project, asGist ->
+                    projectsViewModel.publishProjectToProfile(
+                        project = project,
+                        asGist = asGist,
+                        onPublishedSlug = { newSlug ->
+                            val acct = projectsUiState.account
+                            syncOwnProfileToSocial(
+                                acct.resolvedHandle,
+                                acct.resolvedDisplayName,
+                                acct.profileBio,
+                                acct.profileLanguages,
+                                acct.profilePinnedRepos + newSlug
+                            )
+                        }
+                    )
+                }
             )
         }
 
@@ -1544,8 +1676,30 @@ private fun CodeveanNavHost(
                 onNavigateBack = { popRouteSafely(ROUTE_PROFILE) },
                 onSaveCustomAvatarPath = projectsViewModel::saveCustomAvatarPath,
                 onResetCustomAvatarToGitHub = projectsViewModel::resetCustomAvatarToGitHub,
-                onSaveProfileIdentity = projectsViewModel::saveProfileIdentity,
-                onToggleProfileLanguage = projectsViewModel::toggleProfileLanguage,
+                onSaveProfileIdentity = { displayName, handle, bio ->
+                    projectsViewModel.saveProfileIdentity(displayName, handle, bio)
+                    val acct = projectsUiState.account
+                    syncOwnProfileToSocial(
+                        handle.ifBlank { acct.resolvedHandle },
+                        displayName.ifBlank { acct.resolvedDisplayName },
+                        bio,
+                        acct.profileLanguages,
+                        acct.profilePinnedRepos
+                    )
+                },
+                onToggleProfileLanguage = { lang ->
+                    val current = projectsUiState.account.profileLanguages
+                    val updated = if (lang in current) current - lang else current + lang
+                    projectsViewModel.toggleProfileLanguage(lang)
+                    val acct = projectsUiState.account
+                    syncOwnProfileToSocial(
+                        acct.resolvedHandle,
+                        acct.resolvedDisplayName,
+                        acct.profileBio,
+                        updated,
+                        acct.profilePinnedRepos
+                    )
+                },
                 onReportProfileError = projectsViewModel::reportProfileError,
                 onContinueWithGitHub = {
                     val activity = context.findActivity()
@@ -1570,7 +1724,61 @@ private fun CodeveanNavHost(
                     toolsViewModel.refreshOfflineCacheSize()
                     navController.navigate(ROUTE_TOOLS_APP_SETTINGS) { launchSingleTop = true }
                 },
+                onOpenQrSheet = {
+                    val acct = projectsUiState.account
+                    val handle = acct.resolvedHandle.removePrefix("@")
+                    qrSheetProfile = SocialProfile(
+                        githubId = 0L,
+                        githubLogin = acct.effectiveGitHubUsername.orEmpty(),
+                        handle = handle,
+                        displayName = acct.resolvedDisplayName,
+                        bio = acct.profileBio,
+                        avatarUrl = acct.resolvedRemoteAvatarUrl.orEmpty(),
+                        languages = acct.profileLanguages.toList(),
+                        pinnedRepos = acct.profilePinnedRepos.toList(),
+                        isFounder = acct.isFounderAccount,
+                        followersCount = 0,
+                        followingCount = 0,
+                        isFollowing = false
+                    )
+                },
+                serverHandleError = socialUiState.profileSyncError,
+                onClearServerHandleError = socialViewModel::clearProfileSyncError,
                 showSettingsShortcut = !cameFromSettings
+            )
+        }
+
+        composable(route = ROUTE_PUBLIC_PROFILE_PATTERN) { backStackEntry ->
+            val routeHandle = backStackEntry.arguments?.getString("handle").orEmpty()
+            LaunchedEffect(routeHandle) {
+                if (routeHandle.isNotBlank() &&
+                    !socialUiState.publicProfile.requestedHandle.equals(routeHandle, ignoreCase = true)
+                ) {
+                    socialViewModel.loadPublicProfile(routeHandle)
+                }
+            }
+            PublicProfileScreen(
+                uiState = socialUiState.publicProfile,
+                ownGitHubLogin = projectsUiState.account.effectiveGitHubUsername,
+                isGitHubConnected = projectsUiState.account.isGitHubConnected,
+                onNavigateBack = { popRouteSafely(ROUTE_PUBLIC_PROFILE_PATTERN) },
+                onRetry = { socialViewModel.loadPublicProfile(routeHandle) },
+                onToggleFollow = socialViewModel::toggleFollowActiveProfile,
+                onShareQr = { targetProfile -> qrSheetProfile = targetProfile },
+                onBlockUser = socialViewModel::blockActiveProfile,
+                onUnblockUser = socialViewModel::unblockActiveProfile,
+                onReportUser = { reason ->
+                    socialViewModel.reportProfile(
+                        handle = socialUiState.publicProfile.profile?.normalizedHandle ?: routeHandle,
+                        reason = reason
+                    )
+                },
+                onCloneRepo = { repo ->
+                    projectsViewModel.clonePublicRepoBySlug(
+                        repoSlug = repo.fullName,
+                        defaultBranch = repo.defaultBranch
+                    )
+                }
             )
         }
 
@@ -1617,6 +1825,120 @@ private fun CodeveanNavHost(
             onSelectRepo = toolsViewModel::linkWorkspaceToRepo,
             onDismiss = toolsViewModel::dismissRepoPicker
         )
+    }
+
+    // Social overlays (never shown while inside ROUTE_WORKSPACE)
+    val activeNavRoute = navController.currentBackStackEntryAsState().value?.destination?.route
+    val isInWorkspace = activeNavRoute == ROUTE_WORKSPACE
+
+    if (!isInWorkspace) {
+        val currentQrProfile = qrSheetProfile
+        if (currentQrProfile != null) {
+            val isOwnQr = currentQrProfile.handle.equals(
+                projectsUiState.account.resolvedHandle.removePrefix("@"),
+                ignoreCase = true
+            )
+            ProfileQrSheet(
+                handle = currentQrProfile.normalizedHandle,
+                displayName = currentQrProfile.displayName,
+                verifiedGitHubLogin = currentQrProfile.githubLogin.takeIf { it.isNotBlank() },
+                isFounder = currentQrProfile.isFounder,
+                avatarUrl = currentQrProfile.avatarUrl.takeIf { it.isNotBlank() },
+                localAvatarPath = if (isOwnQr) projectsUiState.account.resolvedCustomAvatarPath else null,
+                onOpenScanner = {
+                    qrSheetProfile = null
+                    isQrScannerVisible = true
+                },
+                onShowMessage = onShowSnackbar,
+                onDismiss = { qrSheetProfile = null }
+            )
+        }
+
+        if (isFindDeveloperSheetVisible) {
+            FindDeveloperSheet(
+                query = socialUiState.findQuery,
+                results = socialUiState.findResults,
+                following = socialUiState.following,
+                isSearching = socialUiState.isSearchingUsers,
+                errorMessage = socialUiState.findError,
+                onQueryChanged = socialViewModel::onFindQueryChanged,
+                onSelectHandle = { handle ->
+                    isFindDeveloperSheetVisible = false
+                    openPublicProfile(handle)
+                },
+                onScanQrClick = {
+                    isFindDeveloperSheetVisible = false
+                    isQrScannerVisible = true
+                },
+                onDismiss = { isFindDeveloperSheetVisible = false }
+            )
+        }
+
+        if (isCreateStorySheetVisible) {
+            val linkedRepoSlugs = remember(
+                projectsUiState.account.profilePinnedRepos,
+                projectsUiState.account.authorizedRepos
+            ) {
+                (projectsUiState.account.profilePinnedRepos.filterNot { it.startsWith("gist:") } +
+                    projectsUiState.account.authorizedRepos.map { it.slug }).distinct()
+            }
+            CreateStorySheet(
+                localSnippets = socialUiState.localSnippets,
+                availableRepoSlugs = linkedRepoSlugs,
+                isSubmitting = socialUiState.isCreatingStory,
+                serverError = socialUiState.storyCreateError,
+                onClearError = socialViewModel::clearStoryCreateError,
+                onSubmitStory = { code, language, caption, repoSlug, allowClone ->
+                    socialViewModel.createStory(
+                        code = code,
+                        language = language,
+                        caption = caption,
+                        repoSlug = repoSlug,
+                        allowClone = allowClone,
+                        onCreated = { isCreateStorySheetVisible = false }
+                    )
+                },
+                onDismiss = { isCreateStorySheetVisible = false }
+            )
+        }
+
+        val viewerIndex = activeStoryRingIndex
+        if (viewerIndex != null && ownStoryRings.isNotEmpty()) {
+            StoryViewerScreen(
+                rings = ownStoryRings,
+                initialRingIndex = viewerIndex,
+                ownGithubLogin = projectsUiState.account.effectiveGitHubUsername,
+                isFounderAccount = projectsUiState.account.isFounderAccount,
+                onMarkStoryViewed = socialViewModel::markStoryViewed,
+                onOpenAuthorProfile = { handle ->
+                    activeStoryRingIndex = null
+                    openPublicProfile(handle)
+                },
+                onCloneLinkedRepo = { slug ->
+                    activeStoryRingIndex = null
+                    projectsViewModel.clonePublicRepoBySlug(slug)
+                },
+                onDeleteStory = { storyId, isFounderAdminDelete ->
+                    socialViewModel.deleteStory(
+                        storyId = storyId,
+                        isFounderAdminDelete = isFounderAdminDelete,
+                        onDeleted = { activeStoryRingIndex = null }
+                    )
+                },
+                onReportStory = socialViewModel::reportStory,
+                onClose = { activeStoryRingIndex = null }
+            )
+        }
+
+        if (isQrScannerVisible) {
+            QrScannerOverlay(
+                onHandleScanned = { handle ->
+                    isQrScannerVisible = false
+                    openPublicProfile(handle)
+                },
+                onDismiss = { isQrScannerVisible = false }
+            )
+        }
     }
 }
 

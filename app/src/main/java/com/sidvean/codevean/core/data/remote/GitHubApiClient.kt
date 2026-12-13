@@ -73,6 +73,15 @@ data class GitHubRepoSearchResponseDto(
 )
 
 @Serializable
+data class GitHubGistDto(
+    val id: String = "",
+    @SerialName("html_url")
+    val htmlUrl: String = "",
+    val description: String? = null,
+    val public: Boolean = true
+)
+
+@Serializable
 data class GitHubBranchDto(
     val name: String
 )
@@ -526,6 +535,77 @@ class GitHubApiClient(
                 }
             }
             accumulated
+        }
+    }
+
+    /**
+     * Lists public repositories owned by [username] via `GET /users/{username}/repos`.
+     * Works with or without a stored GitHub token (retries unauthenticated once on HTTP 401).
+     */
+    suspend fun listPublicReposForUsername(
+        username: String,
+        perPage: Int = 30
+    ): Result<List<GitHubRepoDto>> = withContext(Dispatchers.IO) {
+        com.sidvean.codevean.core.util.suspendRunCatching {
+            val cleanUser = username.trim().removePrefix("@")
+            if (cleanUser.isEmpty()) return@suspendRunCatching emptyList()
+            val safeUser = encodeSegment(cleanUser)
+            val safePerPage = perPage.coerceIn(1, 50)
+            val optionalToken = resolveOptionalToken()
+            val path = "/users/$safeUser/repos?type=owner&sort=updated&per_page=$safePerPage"
+            val body = try {
+                executeJsonRequest(method = "GET", path = path, token = optionalToken)
+            } catch (unauthorized: GitHubApiException.Unauthorized) {
+                if (optionalToken != null) {
+                    executeJsonRequest(method = "GET", path = path, token = null)
+                } else {
+                    throw unauthorized
+                }
+            }
+            json.decodeFromString<List<GitHubRepoDto>>(body)
+        }
+    }
+
+    /**
+     * Creates a public GitHub Gist (`POST /gists`) for small 1–3 file projects published to Profile.
+     */
+    suspend fun createPublicGist(
+        description: String,
+        files: Map<String, String>
+    ): Result<GitHubGistDto> = withContext(Dispatchers.IO) {
+        com.sidvean.codevean.core.util.suspendRunCatching {
+            val nonEmptyFiles = files.entries
+                .mapNotNull { (name, content) ->
+                    val safeName = name.trim().replace('/', '_')
+                    if (safeName.isEmpty() || content.isBlank()) null else safeName to content
+                }
+                .toMap()
+            require(nonEmptyFiles.isNotEmpty()) { "At least one non-empty file is required to publish a Gist." }
+            val token = requireToken()
+            val payload = buildJsonObject {
+                put("description", description.trim())
+                put("public", true)
+                put(
+                    "files",
+                    buildJsonObject {
+                        nonEmptyFiles.forEach { (fileName, content) ->
+                            put(
+                                fileName,
+                                buildJsonObject {
+                                    put("content", content)
+                                }
+                            )
+                        }
+                    }
+                )
+            }.toString()
+            val body = executeJsonRequest(
+                method = "POST",
+                path = "/gists",
+                token = token,
+                jsonBody = payload
+            )
+            json.decodeFromString<GitHubGistDto>(body)
         }
     }
 
