@@ -997,7 +997,7 @@ fun GitHubBuildsScreen(
                                     onClick = {
                                         onFixWorkflowWithCore(liveStatus?.runId ?: build.runId)
                                     },
-                                    leadingIcon = CodeveanIcons.CoreSparkle,
+                                    leadingIcon = CodeveanIcons.CoreHex,
                                     enabled = !isLoadingLogsForLatest,
                                     minHeight = 42.dp,
                                     modifier = Modifier.weight(1f),
@@ -1185,7 +1185,7 @@ fun GitHubBuildsScreen(
                                             SecondaryPillButton(
                                                 text = "Fix with Core",
                                                 onClick = { onFixWorkflowWithCore(runItem.id) },
-                                                leadingIcon = CodeveanIcons.CoreSparkle,
+                                                leadingIcon = CodeveanIcons.CoreHex,
                                                 minHeight = 34.dp,
                                                 modifier = Modifier.weight(1f),
                                                 testTag = "github_run_fix_with_core_${runItem.id}"
@@ -1676,7 +1676,7 @@ private fun WorkflowFailureLogSheet(
                 PrimaryPillButton(
                     text = "Fix with Core",
                     onClick = onFixWithCore,
-                    leadingIcon = CodeveanIcons.CoreSparkle,
+                    leadingIcon = CodeveanIcons.CoreHex,
                     minHeight = 44.dp,
                     modifier = Modifier.weight(1f),
                     testTag = "github_failure_logs_fix_with_core_button"

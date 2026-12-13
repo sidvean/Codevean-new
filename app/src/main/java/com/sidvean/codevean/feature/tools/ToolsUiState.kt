@@ -259,6 +259,9 @@ data class ToolsUiState(
     // Local Core Memory profile & remembered facts
     val userMemory: UserMemoryProfile = UserMemoryProfile(),
 
+    // Local Admin Tools diagnostics state
+    val adminAzurePing: AdminAzurePingState = AdminAzurePingState(),
+
     val statusMessage: String? = null
 ) {
     val hasEffectiveCopilotCredential: Boolean

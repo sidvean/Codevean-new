@@ -42,7 +42,7 @@ android {
     buildConfigField(
       "String",
       "DEFAULT_CLOUD_RUNNER_URL",
-      "\"https://sidvean-codevean-runner.onrender.com\""
+      "\"https://runner.65-52-164-114.sslip.io\""
     )
   }
 

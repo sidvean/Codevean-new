@@ -131,7 +131,7 @@ fun LearnModeScreen(
             verticalAlignment = Alignment.CenterVertically
         ) {
             Icon(
-                imageVector = CodeveanIcons.CoreSparkle,
+                imageVector = CodeveanIcons.CoreHex,
                 contentDescription = null,
                 tint = colors.textMuted,
                 modifier = Modifier.size(18.dp)

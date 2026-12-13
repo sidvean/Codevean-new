@@ -61,10 +61,19 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.os.Build
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.style.TextOverflow
+import com.sidvean.codevean.BuildConfig
 import com.sidvean.codevean.R
 import com.sidvean.codevean.core.data.preferences.ThemeFamily
 import com.sidvean.codevean.core.data.preferences.ThemeSurfaceMode
 import com.sidvean.codevean.core.data.runtime.ExecutionRuntimeManager
+import com.sidvean.codevean.core.data.runtime.UpdateUiState
 import com.sidvean.codevean.core.designsystem.HairlineDivider
 import com.sidvean.codevean.core.designsystem.JetBrainsMonoFontFamily
 import com.sidvean.codevean.core.designsystem.LocalCodeveanColors
@@ -75,6 +84,8 @@ import com.sidvean.codevean.core.designsystem.cardShape
 import com.sidvean.codevean.core.designsystem.chipShape
 import com.sidvean.codevean.core.designsystem.innerCardShape
 import com.sidvean.codevean.core.designsystem.inputShape
+import com.sidvean.codevean.core.designsystem.pillShape
+import com.sidvean.codevean.core.designsystem.rememberCodeveanHaptics
 import com.sidvean.codevean.core.designsystem.resolveCodeveanColors
 import com.sidvean.codevean.core.designsystem.sheetTopShape
 import com.sidvean.codevean.feature.projects.CodeveanSheetDragHandle
@@ -355,21 +366,32 @@ internal fun ThemeMatrixPicker(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            Column {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
                 Text(
                     text = "Theme",
                     style = MaterialTheme.typography.titleSmall,
                     color = colors.textPrimary
                 )
-                Text(
-                    text = if (selectedFamily == ThemeFamily.PAPER) {
-                        "Squared lithic Ryoku geometry"
-                    } else {
-                        "Softly rounded Carbon geometry"
-                    },
-                    style = MaterialTheme.typography.bodySmall,
-                    color = colors.textMuted
-                )
+                Box(
+                    modifier = Modifier
+                        .clip(trackShape)
+                        .background(colors.canvas)
+                        .border(1.dp, colors.hairline, trackShape)
+                        .padding(horizontal = 8.dp, vertical = 3.dp)
+                ) {
+                    Text(
+                        text = if (selectedFamily == ThemeFamily.PAPER) "Paper" else "Carbon",
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontFamily = JetBrainsMonoFontFamily,
+                            fontSize = 10.sp
+                        ),
+                        color = colors.textSecondary,
+                        maxLines = 1
+                    )
+                }
             }
             Row(
                 modifier = Modifier
@@ -471,8 +493,8 @@ private fun ThemeSwatchCard(
     val colors = LocalCodeveanColors.current
     val preview = remember(family, surfaceMode) { previewTokensFor(family, surfaceMode) }
     val isPaperPreview = family == ThemeFamily.PAPER
-    val shape = if (isPaperPreview) RoundedCornerShape(4.dp) else RoundedCornerShape(12.dp)
-    val windowShape = if (isPaperPreview) RoundedCornerShape(2.dp) else RoundedCornerShape(8.dp)
+    val shape = if (isPaperPreview) RoundedCornerShape(4.dp) else RoundedCornerShape(14.dp)
+    val windowShape = if (isPaperPreview) RoundedCornerShape(2.dp) else RoundedCornerShape(9.dp)
     val innerBlockShape = if (isPaperPreview) RoundedCornerShape(2.dp) else RoundedCornerShape(4.dp)
     val borderColor = if (selected) colors.accent else colors.hairline
     val borderWidth = if (selected) 1.5.dp else 1.dp
@@ -666,7 +688,9 @@ internal fun CustomRunnerModalSheet(
 
     val trimmedDraftUrl = uiState.customRunnerUrlInput.trim()
     val persistedUrl = uiState.settings.customRunnerUrl.trim()
-    val isDirty = trimmedDraftUrl != persistedUrl || uiState.customRunnerTokenInput.isNotBlank()
+    val isBuiltInRunner = ExecutionRuntimeManager.isDefaultCloudRunnerUrl(persistedUrl)
+    val expectedDraftUrl = if (isBuiltInRunner) "" else persistedUrl
+    val isDirty = trimmedDraftUrl != expectedDraftUrl || uiState.customRunnerTokenInput.isNotBlank()
     val urlValidationError = remember(trimmedDraftUrl) {
         if (trimmedDraftUrl.isEmpty()) {
             null
@@ -753,6 +777,42 @@ internal fun CustomRunnerModalSheet(
 
             Spacer(modifier = Modifier.height(16.dp))
 
+            if (isBuiltInRunner) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(inputShape)
+                        .background(colors.canvas)
+                        .border(1.dp, colors.hairline, inputShape)
+                        .padding(horizontal = 12.dp, vertical = 10.dp)
+                        .testTag("settings_cloud_runner_builtin_banner"),
+                    verticalAlignment = Alignment.Top,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .padding(top = 5.dp)
+                            .size(7.dp)
+                            .clip(CircleShape)
+                            .background(colors.success)
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = stringResource(R.string.settings_cloud_runner_builtin_banner_title),
+                            style = MaterialTheme.typography.titleSmall,
+                            color = colors.textPrimary
+                        )
+                        Spacer(modifier = Modifier.height(2.dp))
+                        Text(
+                            text = stringResource(R.string.settings_cloud_runner_builtin_banner_subtitle),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.textMuted
+                        )
+                    }
+                }
+                Spacer(modifier = Modifier.height(14.dp))
+            }
+
             // Runner URL input
             Text(
                 text = stringResource(R.string.settings_cloud_runner_url_label).uppercase(),
@@ -790,9 +850,17 @@ internal fun CustomRunnerModalSheet(
                     decorationBox = { inner ->
                         if (uiState.customRunnerUrlInput.isEmpty()) {
                             Text(
-                                text = stringResource(R.string.settings_cloud_runner_url_placeholder),
+                                text = if (isBuiltInRunner) {
+                                    stringResource(R.string.settings_cloud_runner_override_placeholder)
+                                } else {
+                                    stringResource(R.string.settings_cloud_runner_url_placeholder)
+                                },
                                 style = MaterialTheme.typography.bodySmall.copy(
-                                    fontFamily = JetBrainsMonoFontFamily
+                                    fontFamily = if (isBuiltInRunner) {
+                                        MaterialTheme.typography.bodySmall.fontFamily
+                                    } else {
+                                        JetBrainsMonoFontFamily
+                                    }
                                 ),
                                 color = colors.textMuted
                             )
@@ -995,5 +1063,621 @@ internal fun CustomRunnerModalSheet(
                 )
             }
         }
+    }
+}
+
+/**
+ * Expandable modal bottom sheet housing Termux & Local fallback details
+ * so the main Settings screen remains free of multi-line explanatory blocks.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun TermuxRunnerModalSheet(
+    isTermuxInstalled: Boolean,
+    hasTermuxPermission: Boolean,
+    onDismiss: () -> Unit
+) {
+    val colors = LocalCodeveanColors.current
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val badgeLabel = when {
+        isTermuxInstalled && hasTermuxPermission -> "READY"
+        isTermuxInstalled -> "SETUP"
+        else -> "LOCAL"
+    }
+    val detailText = when {
+        isTermuxInstalled && hasTermuxPermission ->
+            "Termux RUN_COMMAND bridge is connected for local C, Python, and shell commands."
+        isTermuxInstalled ->
+            ExecutionRuntimeManager.TERMUX_SETUP_TIP
+        else ->
+            "Optional: install Termux from F-Droid or GitHub to run native C, Python, and shell commands on device."
+    }
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = colors.surface,
+        contentColor = colors.textPrimary,
+        scrimColor = Color.Black.copy(alpha = if (colors.isLightSurface) 0.36f else 0.72f),
+        shape = colors.sheetTopShape,
+        dragHandle = { CodeveanSheetDragHandle() },
+        modifier = Modifier.testTag("settings_termux_runner_sheet")
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .padding(horizontal = 20.dp)
+                .padding(bottom = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Text(
+                        text = stringResource(R.string.settings_termux_runner_title),
+                        style = MaterialTheme.typography.headlineMedium,
+                        color = colors.textPrimary
+                    )
+                    Box(
+                        modifier = Modifier
+                            .clip(colors.chipShape)
+                            .background(colors.canvas)
+                            .border(1.dp, colors.hairline, colors.chipShape)
+                            .padding(horizontal = 9.dp, vertical = 4.dp)
+                    ) {
+                        Text(
+                            text = badgeLabel,
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontFamily = JetBrainsMonoFontFamily,
+                                fontSize = 10.5.sp
+                            ),
+                            color = if (isTermuxInstalled && hasTermuxPermission) colors.success else colors.textSecondary
+                        )
+                    }
+                }
+                IconButton(
+                    onClick = onDismiss,
+                    modifier = Modifier.testTag("settings_termux_runner_close_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Close,
+                        contentDescription = stringResource(R.string.sheet_close_cd),
+                        tint = colors.textPrimary,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+            }
+
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(colors.cardShape)
+                    .background(colors.canvas)
+                    .border(1.dp, colors.hairline, colors.cardShape)
+                    .padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Text(
+                    text = stringResource(R.string.tools_runtime_termux_title),
+                    style = MaterialTheme.typography.titleSmall,
+                    color = colors.textPrimary
+                )
+                Text(
+                    text = detailText,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.textMuted
+                )
+            }
+
+            SecondaryPillButton(
+                text = stringResource(R.string.core_done_cta),
+                onClick = onDismiss,
+                minHeight = 46.dp,
+                modifier = Modifier.fillMaxWidth(),
+                testTag = "settings_termux_runner_done_button"
+            )
+        }
+    }
+}
+
+/**
+ * Hidden 7-tap local Admin Tools sheet (UI/diagnostics only; no hardcoded secrets or server bypasses).
+ * Houses Replay Onboarding, live Azure /health latency checks, Force OTA Update Check, and Copy Diagnostics.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun AdminToolsModalSheet(
+    uiState: ToolsUiState,
+    updateUiState: UpdateUiState,
+    projectsCount: Int,
+    activeThemeSummary: String,
+    onDismiss: () -> Unit,
+    onReplayOnboarding: () -> Unit,
+    onPingAzureServices: () -> Unit,
+    onForceOtaCheck: () -> Unit,
+    onOpenUpdatePrompt: () -> Unit
+) {
+    val colors = LocalCodeveanColors.current
+    val context = LocalContext.current
+    val haptics = rememberCodeveanHaptics()
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    var diagnosticsCopied by rememberSaveable { mutableStateOf(false) }
+
+    val pingState = uiState.adminAzurePing
+    val otaStatus: Pair<String, Color> = when (updateUiState) {
+        UpdateUiState.Idle -> "Idle" to colors.textMuted
+        UpdateUiState.Checking -> "Checking…" to colors.textMuted
+        is UpdateUiState.UpToDate -> "Up to date · v${BuildConfig.VERSION_NAME}" to colors.success
+        is UpdateUiState.UpdateAvailable -> "v${updateUiState.info.remoteVersionName}" to colors.accent
+        is UpdateUiState.Downloading -> {
+            val pct = if (updateUiState.progress >= 0f) {
+                "${(updateUiState.progress * 100f).toInt().coerceIn(0, 100)}%"
+            } else {
+                "Downloading"
+            }
+            pct to colors.textMuted
+        }
+        is UpdateUiState.ReadyToInstall -> "Ready · v${updateUiState.info.remoteVersionName}" to colors.accent
+        is UpdateUiState.Error -> "Error" to colors.error
+    }
+    val otaChangelogSnippet = when (updateUiState) {
+        is UpdateUiState.UpdateAvailable -> updateUiState.info.changelog.trim().takeIf { it.isNotEmpty() }
+        is UpdateUiState.ReadyToInstall -> updateUiState.info.changelog.trim().takeIf { it.isNotEmpty() }
+        is UpdateUiState.Error -> updateUiState.message.trim().takeIf { it.isNotEmpty() }
+        else -> null
+    }
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = colors.surface,
+        contentColor = colors.textPrimary,
+        scrimColor = Color.Black.copy(alpha = if (colors.isLightSurface) 0.36f else 0.72f),
+        shape = colors.sheetTopShape,
+        dragHandle = { CodeveanSheetDragHandle() },
+        modifier = Modifier.testTag("settings_admin_tools_sheet")
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .navigationBarsPadding()
+                .padding(horizontal = 20.dp)
+                .padding(bottom = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Text(
+                        text = stringResource(R.string.settings_admin_tools_title),
+                        style = MaterialTheme.typography.headlineMedium,
+                        color = colors.textPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    AdminPillBadge(
+                        label = stringResource(R.string.settings_admin_tools_pill),
+                        dotColor = colors.redDot,
+                        textColor = colors.textSecondary
+                    )
+                }
+                IconButton(
+                    onClick = onDismiss,
+                    modifier = Modifier.testTag("settings_admin_tools_close_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Close,
+                        contentDescription = stringResource(R.string.sheet_close_cd),
+                        tint = colors.textPrimary,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+            }
+
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(colors.cardShape)
+                    .background(colors.canvas)
+                    .border(1.dp, colors.hairline, colors.cardShape)
+            ) {
+                // 1. Replay Onboarding
+                AdminActionRow(
+                    title = stringResource(R.string.settings_admin_replay_onboarding_title),
+                    pillLabel = stringResource(R.string.settings_admin_replay_onboarding_pill),
+                    pillDotColor = colors.redDot,
+                    pillTextColor = colors.textPrimary,
+                    showArrow = true,
+                    onClick = {
+                        haptics.navTick()
+                        onReplayOnboarding()
+                    },
+                    testTag = "admin_replay_onboarding_row"
+                )
+
+                HairlineDivider(modifier = Modifier.padding(horizontal = 16.dp))
+
+                // 2. Ping Azure Services
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable(
+                            enabled = !pingState.isPinging,
+                            role = Role.Button,
+                            onClick = {
+                                haptics.navTick()
+                                onPingAzureServices()
+                            }
+                        )
+                        .padding(horizontal = 16.dp, vertical = 12.dp)
+                        .testTag("admin_ping_azure_row"),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .defaultMinSize(minHeight = 32.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = stringResource(R.string.settings_admin_ping_azure_title),
+                            style = MaterialTheme.typography.titleSmall,
+                            color = colors.textPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        if (pingState.isPinging) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                CircularProgressIndicator(
+                                    color = colors.textPrimary,
+                                    strokeWidth = 2.dp,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                                AdminPillBadge(
+                                    label = stringResource(R.string.settings_admin_pinging_cta),
+                                    dotColor = null,
+                                    textColor = colors.textMuted
+                                )
+                            }
+                        } else {
+                            AdminPillBadge(
+                                label = stringResource(R.string.settings_admin_ping_cta),
+                                dotColor = colors.redDot,
+                                textColor = colors.textPrimary
+                            )
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        AdminEndpointStatusCard(
+                            name = stringResource(R.string.settings_admin_ping_copilot_label),
+                            status = pingState.copilotStatus,
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("admin_ping_copilot_pill")
+                        )
+                        AdminEndpointStatusCard(
+                            name = stringResource(R.string.settings_admin_ping_runner_label),
+                            status = pingState.runnerStatus,
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("admin_ping_runner_pill")
+                        )
+                    }
+                }
+
+                HairlineDivider(modifier = Modifier.padding(horizontal = 16.dp))
+
+                // 3. Force OTA Update Check
+                val isOtaBusy = updateUiState is UpdateUiState.Checking ||
+                    updateUiState is UpdateUiState.Downloading
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable(
+                            enabled = !isOtaBusy,
+                            role = Role.Button,
+                            onClick = {
+                                haptics.navTick()
+                                onForceOtaCheck()
+                            }
+                        )
+                        .padding(horizontal = 16.dp, vertical = 12.dp)
+                        .testTag("admin_force_ota_row"),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .defaultMinSize(minHeight = 32.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = stringResource(R.string.settings_admin_force_ota_title),
+                            style = MaterialTheme.typography.titleSmall,
+                            color = colors.textPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            if (updateUiState is UpdateUiState.Checking) {
+                                CircularProgressIndicator(
+                                    color = colors.textPrimary,
+                                    strokeWidth = 2.dp,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                            }
+                            AdminPillBadge(
+                                label = otaStatus.first,
+                                dotColor = otaStatus.second,
+                                textColor = otaStatus.second,
+                                modifier = Modifier.testTag("admin_force_ota_pill")
+                            )
+                        }
+                    }
+
+                    if (otaChangelogSnippet != null) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(colors.innerCardShape)
+                                .background(colors.surface)
+                                .border(1.dp, colors.hairline, colors.innerCardShape)
+                                .let { base ->
+                                    if (updateUiState is UpdateUiState.UpdateAvailable ||
+                                        updateUiState is UpdateUiState.ReadyToInstall
+                                    ) {
+                                        base.clickable(role = Role.Button, onClick = onOpenUpdatePrompt)
+                                    } else {
+                                        base
+                                    }
+                                }
+                                .padding(horizontal = 10.dp, vertical = 8.dp)
+                                .testTag("admin_force_ota_changelog"),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = otaChangelogSnippet,
+                                style = MaterialTheme.typography.bodySmall.copy(
+                                    fontFamily = JetBrainsMonoFontFamily,
+                                    fontSize = 11.sp
+                                ),
+                                color = colors.textSecondary,
+                                maxLines = 3,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+                            if (updateUiState is UpdateUiState.UpdateAvailable ||
+                                updateUiState is UpdateUiState.ReadyToInstall
+                            ) {
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                                    contentDescription = null,
+                                    tint = colors.accent,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+
+                HairlineDivider(modifier = Modifier.padding(horizontal = 16.dp))
+
+                // 4. Copy Diagnostics
+                AdminActionRow(
+                    title = stringResource(R.string.settings_admin_copy_diagnostics_title),
+                    pillLabel = stringResource(
+                        if (diagnosticsCopied) R.string.settings_admin_copied_cta
+                        else R.string.settings_admin_copy_cta
+                    ),
+                    pillDotColor = if (diagnosticsCopied) colors.success else null,
+                    pillTextColor = if (diagnosticsCopied) colors.success else colors.textPrimary,
+                    showArrow = false,
+                    pillTestTag = "admin_copy_diagnostics_pill",
+                    onClick = {
+                        haptics.navTick()
+                        val summary = AdminDiagnosticsHelper.buildSanitizedDiagnosticsSummary(
+                            versionName = BuildConfig.VERSION_NAME,
+                            versionCode = BuildConfig.VERSION_CODE,
+                            androidRelease = Build.VERSION.RELEASE,
+                            sdkInt = Build.VERSION.SDK_INT,
+                            deviceModel = "${Build.MANUFACTURER} ${Build.MODEL}",
+                            activeRunnerUrl = uiState.settings.customRunnerUrl,
+                            themeLabel = activeThemeSummary,
+                            projectsCount = projectsCount
+                        )
+                        val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                        clipboard?.setPrimaryClip(ClipData.newPlainText("Codevean Diagnostics", summary))
+                        diagnosticsCopied = true
+                    },
+                    testTag = "admin_copy_diagnostics_row"
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun AdminActionRow(
+    title: String,
+    pillLabel: String,
+    pillDotColor: Color?,
+    pillTextColor: Color,
+    showArrow: Boolean,
+    onClick: () -> Unit,
+    testTag: String,
+    pillTestTag: String? = null
+) {
+    val colors = LocalCodeveanColors.current
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .defaultMinSize(minHeight = 56.dp)
+            .clickable(role = Role.Button, onClick = onClick)
+            .padding(horizontal = 16.dp, vertical = 10.dp)
+            .testTag(testTag),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        Text(
+            text = title,
+            style = MaterialTheme.typography.titleSmall,
+            color = colors.textPrimary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f)
+        )
+        Spacer(modifier = Modifier.width(8.dp))
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            AdminPillBadge(
+                label = pillLabel,
+                dotColor = pillDotColor,
+                textColor = pillTextColor,
+                modifier = if (pillTestTag != null) Modifier.testTag(pillTestTag) else Modifier
+            )
+            if (showArrow) {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                    contentDescription = null,
+                    tint = colors.textSubtle,
+                    modifier = Modifier.size(20.dp)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun AdminEndpointStatusCard(
+    name: String,
+    status: AdminEndpointPingStatus,
+    modifier: Modifier = Modifier
+) {
+    val colors = LocalCodeveanColors.current
+    val (label, dotColor, textColor) = when (status) {
+        AdminEndpointPingStatus.Idle -> Triple("Idle", colors.textDim, colors.textMuted)
+        AdminEndpointPingStatus.Pinging -> Triple("Checking…", colors.textMuted, colors.textMuted)
+        is AdminEndpointPingStatus.Reachable -> Triple(status.pillLabel, colors.success, colors.success)
+        is AdminEndpointPingStatus.HttpError -> Triple(status.pillLabel, colors.error, colors.error)
+        is AdminEndpointPingStatus.Failed -> Triple(status.pillLabel, colors.error, colors.error)
+    }
+
+    Column(
+        modifier = modifier
+            .clip(colors.innerCardShape)
+            .background(colors.surface)
+            .border(1.dp, colors.hairline, colors.innerCardShape)
+            .padding(horizontal = 10.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(5.dp)
+    ) {
+        Text(
+            text = name,
+            style = MaterialTheme.typography.labelSmall.copy(
+                fontFamily = JetBrainsMonoFontFamily,
+                fontSize = 10.sp,
+                letterSpacing = 0.2.sp
+            ),
+            color = colors.textMuted,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(5.dp)
+                    .clip(CircleShape)
+                    .background(dotColor)
+            )
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall.copy(
+                    fontFamily = JetBrainsMonoFontFamily,
+                    fontSize = 10.5.sp,
+                    fontWeight = FontWeight.Medium
+                ),
+                color = textColor,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+}
+
+@Composable
+private fun AdminPillBadge(
+    label: String,
+    dotColor: Color?,
+    textColor: Color,
+    modifier: Modifier = Modifier
+) {
+    val colors = LocalCodeveanColors.current
+    val pillShape = colors.pillShape
+    Row(
+        modifier = modifier
+            .clip(pillShape)
+            .background(colors.surface)
+            .border(1.dp, colors.hairline, pillShape)
+            .padding(horizontal = 9.dp, vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(5.dp)
+    ) {
+        if (dotColor != null) {
+            Box(
+                modifier = Modifier
+                    .size(5.dp)
+                    .clip(CircleShape)
+                    .background(dotColor)
+            )
+        }
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall.copy(
+                fontFamily = JetBrainsMonoFontFamily,
+                fontSize = 10.5.sp,
+                letterSpacing = 0.2.sp
+            ),
+            color = textColor,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
     }
 }

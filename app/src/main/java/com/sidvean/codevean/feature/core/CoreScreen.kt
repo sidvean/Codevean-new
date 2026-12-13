@@ -57,6 +57,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.rounded.Sort
@@ -64,6 +65,7 @@ import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.Quiz
@@ -225,6 +227,7 @@ fun CoreScreen(
     onEditUserMessage: (String) -> Unit = {},
     onCancelEditingMessage: () -> Unit = {},
     onNavigateToProjects: () -> Unit = {},
+    onOpenFileInWeave: (String) -> Unit = {},
     isDockHidden: Boolean = false,
     onToggleDockVisibility: () -> Unit = {},
     onSetDockHidden: (Boolean) -> Unit = {},
@@ -346,6 +349,7 @@ fun CoreScreen(
                             onAcceptWriteGate = onAcceptWriteGate,
                             onRejectWriteGate = onRejectWriteGate,
                             onExplainInLearnMode = onExplainInLearnMode,
+                            onOpenFileInWeave = onOpenFileInWeave,
                             onDenyExecuteGate = onDenyExecuteGate,
                             onAllowSessionExecuteGate = onAllowSessionExecuteGate,
                             onRunOnceExecuteGate = onRunOnceExecuteGate
@@ -874,7 +878,7 @@ private fun CoreEmptyState(
                 contentAlignment = Alignment.Center
             ) {
                 Icon(
-                    imageVector = CodeveanIcons.CoreSparkle,
+                    imageVector = CodeveanIcons.CoreHex,
                     contentDescription = null,
                     tint = colors.accent,
                     modifier = Modifier.size(22.dp)
@@ -1029,6 +1033,7 @@ private fun CoreConversationFeed(
     onAcceptWriteGate: (String) -> Unit,
     onRejectWriteGate: (String) -> Unit,
     onExplainInLearnMode: (String) -> Unit,
+    onOpenFileInWeave: (String) -> Unit = {},
     onDenyExecuteGate: (String) -> Unit,
     onAllowSessionExecuteGate: (String) -> Unit,
     onRunOnceExecuteGate: (String) -> Unit
@@ -1145,6 +1150,10 @@ private fun CoreConversationFeed(
                             onAcceptWriteGate = onAcceptWriteGate,
                             onRejectWriteGate = onRejectWriteGate,
                             onExplainInLearnMode = onExplainInLearnMode,
+                            onOpenFileInWeave = onOpenFileInWeave,
+                            onExplainPath = { path ->
+                                onQuickPromptClick("Explain the recent changes made to `$path`.")
+                            },
                             onDenyExecuteGate = onDenyExecuteGate,
                             onAllowSessionExecuteGate = onAllowSessionExecuteGate,
                             onRunOnceExecuteGate = onRunOnceExecuteGate
@@ -1356,6 +1365,8 @@ private fun AssistantMessageBlock(
     onAcceptWriteGate: (String) -> Unit,
     onRejectWriteGate: (String) -> Unit,
     onExplainInLearnMode: (String) -> Unit,
+    onOpenFileInWeave: (String) -> Unit = {},
+    onExplainPath: (String) -> Unit = {},
     onDenyExecuteGate: (String) -> Unit,
     onAllowSessionExecuteGate: (String) -> Unit,
     onRunOnceExecuteGate: (String) -> Unit
@@ -1374,20 +1385,26 @@ private fun AssistantMessageBlock(
                 thoughtText = if (hasVisibleThought) message.thoughtText else "",
                 thinkingDurationMs = message.thinkingDurationMs,
                 isThinking = hasVisibleThought && message.isThinking,
-                traceSteps = message.traceSteps
+                traceSteps = message.traceSteps,
+                attachedWriteApproval = message.writeApproval,
+                onOpenFileInWeave = onOpenFileInWeave,
+                onExplainInLearnMode = onExplainInLearnMode,
+                onExplainPath = onExplainPath
             )
         }
 
         if (message.text.isNotBlank()) {
-            CoreBlockList(rawMarkdown = message.text)
+            SelectionContainer {
+                CoreBlockList(rawMarkdown = message.text)
+            }
         }
 
-        // Read allowed status card (68dp, Screen 06)
+        // Compact single-line read pill (~32dp)
         message.readStatus?.let { readData ->
             ReadStatusCard(data = readData)
         }
 
-        // Explicit Write approval gate card (Screens 06 & 07)
+        // Explicit Write approval / applied diff card (stays attached, compact collapsed once applied)
         message.writeApproval?.let { writeData ->
             WriteApprovalCard(
                 data = writeData,
@@ -1395,7 +1412,8 @@ private fun AssistantMessageBlock(
                 onOpenFullReview = { onOpenFullReviewEdit(writeData.id) },
                 onAccept = { onAcceptWriteGate(writeData.id) },
                 onReject = { onRejectWriteGate(writeData.id) },
-                onExplainInLearnMode = { onExplainInLearnMode(writeData.id) }
+                onExplainInLearnMode = { onExplainInLearnMode(writeData.id) },
+                onOpenInWeave = { onOpenFileInWeave(writeData.filePath) }
             )
         }
 
@@ -1429,11 +1447,11 @@ internal fun formatThinkingSeconds(durationMs: Long): String {
 }
 
 /**
- * Claude Code / Codex-style live Thinking & chronological Tool Trace card.
- * - While thinking: pulsing #FF2A3C/#A8C9FF dot + "Thinking… Xs" + faded 2-line live thought preview.
- * - When finished: auto-collapses smoothly into tappable "Thought for Xs ⌄" header; tapping reveals
- *   the full reasoning text in muted #9CA3AF 13.sp with a 2.dp #27272A left vertical rail.
- * - Tool steps: compact 13.sp Roboto Mono rows (Read, Listed, Edited, Ran) with crisp green/red ticks.
+ * Claude Code / Cursor-style live Thinking & grouped Agent Activity Trace card.
+ * - Soft rounded shape (`18.dp` in OLED, `8.dp` in Paper).
+ * - Cleanly separates Read/Run activity (compact collapsible summary pill),
+ *   Edited/Created files (tappable inline syntax-highlighted diff preview + Open in Weave / Explain),
+ *   and Deleted files (crimson trash icon + red-tinted filename badge).
  */
 @Composable
 private fun AgentTraceCard(
@@ -1441,13 +1459,18 @@ private fun AgentTraceCard(
     thoughtText: String,
     thinkingDurationMs: Long,
     isThinking: Boolean,
-    traceSteps: List<AgentTraceStep>
+    traceSteps: List<AgentTraceStep>,
+    attachedWriteApproval: WriteApprovalData? = null,
+    onOpenFileInWeave: (String) -> Unit = {},
+    onExplainInLearnMode: (String) -> Unit = {},
+    onExplainPath: (String) -> Unit = {}
 ) {
     val colors = LocalCodeveanColors.current
-    val shape = colors.innerCardShape
+    val shape = corePlushCardShape(colors)
     val hasThought = thoughtText.isNotBlank()
     var isExpanded by rememberSaveable(messageId) { mutableStateOf(false) }
     var wasThinking by rememberSaveable(messageId) { mutableStateOf(isThinking) }
+    var isActivityExpanded by rememberSaveable("${messageId}_activity") { mutableStateOf(false) }
 
     // Auto-collapse smoothly only when reasoning transitions from active -> finished
     LaunchedEffect(isThinking) {
@@ -1462,6 +1485,41 @@ private fun AgentTraceCard(
         animationSpec = tween(durationMillis = 180, easing = FastOutSlowInEasing),
         label = "trace_chevron_rotation"
     )
+    val activityChevronRotation by animateFloatAsState(
+        targetValue = if (isActivityExpanded) 180f else 0f,
+        animationSpec = tween(durationMillis = 180, easing = FastOutSlowInEasing),
+        label = "trace_activity_chevron_rotation"
+    )
+
+    val memorySteps = remember(traceSteps) {
+        traceSteps.filterIsInstance<AgentTraceStep.MemoryUpdated>()
+    }
+    val deletedSteps = remember(traceSteps) {
+        traceSteps.filterIsInstance<AgentTraceStep.FileOperation>().filter { isDeletedFileOperation(it) }
+    }
+    val editedFileSteps = remember(traceSteps) {
+        traceSteps.filterIsInstance<AgentTraceStep.ProposedEdit>()
+    }
+    val createdOrRenamedOps = remember(traceSteps) {
+        traceSteps.filterIsInstance<AgentTraceStep.FileOperation>().filter { isCreatedOrRenamedFileOperation(it) }
+    }
+    val activitySteps = remember(traceSteps) {
+        traceSteps.filter { step ->
+            when (step) {
+                is AgentTraceStep.ReadFile,
+                is AgentTraceStep.ListFiles,
+                is AgentTraceStep.SearchedFiles,
+                is AgentTraceStep.ExecutedCommand -> true
+                is AgentTraceStep.FileOperation ->
+                    !isDeletedFileOperation(step) && !isCreatedOrRenamedFileOperation(step)
+                is AgentTraceStep.ProposedEdit,
+                is AgentTraceStep.MemoryUpdated -> false
+            }
+        }
+    }
+
+    val hasAnyChangesSection = editedFileSteps.isNotEmpty() || createdOrRenamedOps.isNotEmpty()
+    val hasDeletedSection = deletedSteps.isNotEmpty()
 
     Column(
         modifier = Modifier
@@ -1472,7 +1530,10 @@ private fun AgentTraceCard(
             .animateContentSize(animationSpec = codeveanQuickSpring())
             .testTag("agent_trace_card_$messageId")
     ) {
+        var needsTopDivider = false
+
         if (hasThought) {
+            needsTopDivider = true
             val formattedDuration = formatThinkingSeconds(thinkingDurationMs)
             Row(
                 modifier = Modifier
@@ -1483,7 +1544,7 @@ private fun AgentTraceCard(
                         role = Role.Button,
                         onClick = { isExpanded = !isExpanded }
                     )
-                    .padding(horizontal = 12.dp, vertical = 10.dp)
+                    .padding(horizontal = 14.dp, vertical = 10.dp)
                     .testTag("agent_trace_thought_header_$messageId"),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -1568,7 +1629,7 @@ private fun AgentTraceCard(
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(IntrinsicSize.Min)
-                            .padding(start = 14.dp, end = 12.dp, bottom = 12.dp)
+                            .padding(start = 16.dp, end = 14.dp, bottom = 12.dp)
                     ) {
                         Box(
                             modifier = Modifier
@@ -1597,7 +1658,7 @@ private fun AgentTraceCard(
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(IntrinsicSize.Min)
-                        .padding(start = 14.dp, end = 12.dp, bottom = 12.dp)
+                        .padding(start = 16.dp, end = 14.dp, bottom = 12.dp)
                         .testTag("agent_trace_thought_body_$messageId")
                 ) {
                     Box(
@@ -1622,21 +1683,475 @@ private fun AgentTraceCard(
             }
         }
 
-        if (traceSteps.isNotEmpty()) {
-            if (hasThought) {
-                HairlineDivider()
-            }
+        // Group 1: Memory update pills (subtle, low-profile)
+        if (memorySteps.isNotEmpty()) {
+            if (needsTopDivider) HairlineDivider()
+            needsTopDivider = true
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 12.dp, vertical = 10.dp)
-                    .testTag("agent_trace_steps_$messageId"),
+                    .padding(horizontal = 14.dp, vertical = 9.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                traceSteps.forEach { step ->
+                memorySteps.forEach { step ->
                     AgentTraceStepRow(step = step)
                 }
             }
+        }
+
+        // Group 2: Read / Run activity collapsible summary pill
+        if (activitySteps.isNotEmpty()) {
+            if (needsTopDivider) HairlineDivider()
+            needsTopDivider = true
+            val summaryText = remember(activitySteps) { buildActivitySummaryLabel(activitySteps) }
+            val allActivitySucceeded = remember(activitySteps) {
+                activitySteps.all { step ->
+                    when (step) {
+                        is AgentTraceStep.ExecutedCommand -> step.success
+                        is AgentTraceStep.FileOperation -> step.success
+                        else -> true
+                    }
+                }
+            }
+
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("agent_trace_steps_$messageId")
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .defaultMinSize(minHeight = 42.dp)
+                        .clickable(role = Role.Button) {
+                            isActivityExpanded = !isActivityExpanded
+                        }
+                        .padding(horizontal = 14.dp, vertical = 9.dp)
+                        .testTag("agent_trace_activity_summary_$messageId"),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(
+                        imageVector = if (allActivitySucceeded) Icons.Rounded.Check else Icons.Outlined.Close,
+                        contentDescription = null,
+                        tint = if (allActivitySucceeded) colors.success else colors.error,
+                        modifier = Modifier.size(14.dp)
+                    )
+                    Text(
+                        text = summaryText,
+                        style = TextStyle(
+                            fontFamily = InterFontFamily,
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.Medium
+                        ),
+                        color = colors.textSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Icon(
+                        imageVector = Icons.Rounded.KeyboardArrowDown,
+                        contentDescription = stringResource(R.string.core_trace_expand_cd),
+                        tint = colors.textMuted,
+                        modifier = Modifier
+                            .size(17.dp)
+                            .rotate(activityChevronRotation)
+                    )
+                }
+
+                if (isActivityExpanded) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 14.dp, end = 14.dp, bottom = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        activitySteps.forEach { step ->
+                            AgentTraceStepRow(step = step)
+                        }
+                    }
+                }
+            }
+        }
+
+        // Group 3: Edited / Created files (tappable inline diff preview + Open in Weave / Explain)
+        if (hasAnyChangesSection) {
+            if (needsTopDivider) HairlineDivider()
+            needsTopDivider = true
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("agent_trace_edits_$messageId")
+            ) {
+                editedFileSteps.forEachIndexed { idx, editStep ->
+                    if (idx > 0) {
+                        HairlineDivider(modifier = Modifier.padding(horizontal = 14.dp))
+                    }
+                    val matchingApproval = attachedWriteApproval?.takeIf { gate ->
+                        (editStep.writeGateId != null && gate.id == editStep.writeGateId) ||
+                            gate.filePath.equals(editStep.path, ignoreCase = true) ||
+                            gate.fileName.equals(editStep.path.substringAfterLast('/'), ignoreCase = true)
+                    }
+                    TraceEditedFileRow(
+                        messageId = messageId,
+                        index = idx,
+                        step = editStep,
+                        fallbackWriteApproval = matchingApproval,
+                        onOpenFileInWeave = onOpenFileInWeave,
+                        onExplainInLearnMode = onExplainInLearnMode,
+                        onExplainPath = onExplainPath
+                    )
+                }
+                createdOrRenamedOps.forEachIndexed { idx, op ->
+                    if (editedFileSteps.isNotEmpty() || idx > 0) {
+                        HairlineDivider(modifier = Modifier.padding(horizontal = 14.dp))
+                    }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .defaultMinSize(minHeight = 42.dp)
+                            .padding(horizontal = 14.dp, vertical = 9.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.Description,
+                            contentDescription = null,
+                            tint = if (op.success) colors.success else colors.error,
+                            modifier = Modifier.size(15.dp)
+                        )
+                        Text(
+                            text = op.actionLabel,
+                            style = TextStyle(
+                                fontFamily = InterFontFamily,
+                                fontSize = 12.5.sp,
+                                fontWeight = FontWeight.Medium
+                            ),
+                            color = colors.textSecondary,
+                            maxLines = 1
+                        )
+                        Text(
+                            text = op.path,
+                            style = TextStyle(
+                                fontFamily = RobotoMonoFontFamily,
+                                fontSize = 12.5.sp,
+                                fontFeatureSettings = NO_LIGATURES_FEATURE_SETTINGS
+                            ),
+                            color = colors.textPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
+            }
+        }
+
+        // Group 4: Deleted files (distinct crimson trash icon + red-tinted filename badge)
+        if (hasDeletedSection) {
+            if (needsTopDivider) HairlineDivider()
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("agent_trace_deletions_$messageId")
+            ) {
+                deletedSteps.forEachIndexed { idx, deletedOp ->
+                    if (idx > 0) {
+                        HairlineDivider(modifier = Modifier.padding(horizontal = 14.dp))
+                    }
+                    TraceDeletedFileRow(step = deletedOp)
+                }
+            }
+        }
+    }
+}
+
+private fun isDeletedFileOperation(op: AgentTraceStep.FileOperation): Boolean {
+    val label = op.actionLabel.trim()
+    return label.equals("Deleted", ignoreCase = true) ||
+        (label.startsWith("Deleted ", ignoreCase = true) && !label.contains("issue", ignoreCase = true))
+}
+
+private fun isCreatedOrRenamedFileOperation(op: AgentTraceStep.FileOperation): Boolean {
+    val label = op.actionLabel.trim()
+    return label.equals("Created folder", ignoreCase = true) ||
+        label.equals("Renamed", ignoreCase = true) ||
+        label.equals("Workspace replace", ignoreCase = true)
+}
+
+private fun buildActivitySummaryLabel(steps: List<AgentTraceStep>): String {
+    var readCount = 0
+    var listCount = 0
+    var searchCount = 0
+    var cmdCount = 0
+    var otherCount = 0
+
+    steps.forEach { step ->
+        when (step) {
+            is AgentTraceStep.ReadFile -> readCount++
+            is AgentTraceStep.ListFiles -> listCount++
+            is AgentTraceStep.SearchedFiles -> searchCount++
+            is AgentTraceStep.ExecutedCommand -> cmdCount++
+            is AgentTraceStep.FileOperation -> otherCount++
+            else -> Unit
+        }
+    }
+
+    val parts = mutableListOf<String>()
+    val inspectTotal = readCount + listCount + searchCount
+    if (inspectTotal > 0) {
+        if (readCount > 0 || listCount > 0) {
+            val fileUnit = if (inspectTotal == 1) "file" else "files"
+            parts += "Inspected $inspectTotal $fileUnit"
+        } else {
+            val searchUnit = if (searchCount == 1) "search" else "searches"
+            parts += "Ran $searchCount $searchUnit"
+        }
+    }
+    if (cmdCount > 0) {
+        val cmdUnit = if (cmdCount == 1) "command" else "commands"
+        parts += "Ran $cmdCount $cmdUnit"
+    }
+    if (otherCount > 0 && parts.isEmpty()) {
+        val stepUnit = if (otherCount == 1) "check" else "checks"
+        parts += "Ran $otherCount $stepUnit"
+    } else if (otherCount > 0) {
+        val checkUnit = if (otherCount == 1) "check" else "checks"
+        parts += "$otherCount $checkUnit"
+    }
+    return parts.joinToString(" · ").ifBlank { "Activity (${steps.size})" }
+}
+
+@Composable
+private fun TraceEditedFileRow(
+    messageId: String,
+    index: Int,
+    step: AgentTraceStep.ProposedEdit,
+    fallbackWriteApproval: WriteApprovalData?,
+    onOpenFileInWeave: (String) -> Unit,
+    onExplainInLearnMode: (String) -> Unit,
+    onExplainPath: (String) -> Unit
+) {
+    val colors = LocalCodeveanColors.current
+    val fileName = remember(step.path) { step.path.substringAfterLast('/') }
+    val resolvedDiffLines = remember(step.unifiedLines, fallbackWriteApproval) {
+        step.unifiedLines.ifEmpty { fallbackWriteApproval?.unifiedLines.orEmpty() }
+    }
+    val resolvedGateId = step.writeGateId ?: fallbackWriteApproval?.id
+    var isExpanded by rememberSaveable("${messageId}_edit_${index}_${step.path}") {
+        mutableStateOf(false)
+    }
+    val chevronRotation by animateFloatAsState(
+        targetValue = if (isExpanded) 180f else 0f,
+        animationSpec = tween(durationMillis = 180, easing = FastOutSlowInEasing),
+        label = "trace_edit_chevron_rotation"
+    )
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .animateContentSize(animationSpec = codeveanQuickSpring())
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .defaultMinSize(minHeight = 44.dp)
+                .clickable(role = Role.Button) { isExpanded = !isExpanded }
+                .padding(horizontal = 14.dp, vertical = 9.dp)
+                .testTag("agent_trace_edit_row_${messageId}_$index"),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                modifier = Modifier.weight(1f),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.Description,
+                    contentDescription = null,
+                    tint = if (step.applied) colors.textSecondary else colors.error,
+                    modifier = Modifier.size(15.dp)
+                )
+                Text(
+                    text = fileName,
+                    style = TextStyle(
+                        fontFamily = InterFontFamily,
+                        fontSize = 13.5.sp,
+                        fontWeight = FontWeight.SemiBold
+                    ),
+                    color = colors.textPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false)
+                )
+                if (step.isCreated) {
+                    val badgeShape = RoundedCornerShape(999.dp)
+                    Text(
+                        text = "Created",
+                        style = TextStyle(
+                            fontFamily = InterFontFamily,
+                            fontSize = 10.5.sp,
+                            fontWeight = FontWeight.Medium
+                        ),
+                        color = colors.success,
+                        modifier = Modifier
+                            .clip(badgeShape)
+                            .background(colors.success.copy(alpha = 0.13f))
+                            .padding(horizontal = 6.dp, vertical = 2.dp)
+                    )
+                }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                ) {
+                    if (step.added > 0) {
+                        Text(
+                            text = "+${step.added}",
+                            style = TextStyle(
+                                fontFamily = RobotoMonoFontFamily,
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                fontFeatureSettings = NO_LIGATURES_FEATURE_SETTINGS
+                            ),
+                            color = colors.success,
+                            maxLines = 1
+                        )
+                    }
+                    if (step.removed > 0) {
+                        Text(
+                            text = "-${step.removed}",
+                            style = TextStyle(
+                                fontFamily = RobotoMonoFontFamily,
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                fontFeatureSettings = NO_LIGATURES_FEATURE_SETTINGS
+                            ),
+                            color = colors.error,
+                            maxLines = 1
+                        )
+                    }
+                }
+            }
+            Icon(
+                imageVector = Icons.Rounded.KeyboardArrowDown,
+                contentDescription = stringResource(
+                    if (isExpanded) R.string.core_diff_collapse_cd else R.string.core_diff_expand_cd
+                ),
+                tint = colors.textMuted,
+                modifier = Modifier
+                    .size(17.dp)
+                    .rotate(chevronRotation)
+            )
+        }
+
+        if (isExpanded) {
+            HairlineDivider()
+            if (resolvedDiffLines.isNotEmpty()) {
+                WriteDiffLinesView(
+                    unifiedLines = resolvedDiffLines,
+                    fileName = fileName,
+                    maxHeight = 220.dp
+                )
+            } else {
+                Text(
+                    text = "Open in Weave to inspect ${step.path}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.textMuted,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(colors.canvas.copy(alpha = 0.5f))
+                        .padding(horizontal = 14.dp, vertical = 10.dp)
+                )
+            }
+            HairlineDivider()
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 10.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                WriteFooterActionChip(
+                    label = stringResource(R.string.core_action_explain_short),
+                    leadingIcon = {
+                        Icon(
+                            imageVector = CodeveanIcons.CoreHex,
+                            contentDescription = null,
+                            tint = colors.redDot,
+                            modifier = Modifier.size(13.dp)
+                        )
+                    },
+                    onClick = {
+                        if (resolvedGateId != null) {
+                            onExplainInLearnMode(resolvedGateId)
+                        } else {
+                            onExplainPath(step.path)
+                        }
+                    },
+                    testTag = "agent_trace_edit_explain_${messageId}_$index"
+                )
+                WriteFooterActionChip(
+                    label = stringResource(R.string.core_action_open_in_weave),
+                    onClick = { onOpenFileInWeave(step.path) },
+                    testTag = "agent_trace_edit_open_${messageId}_$index"
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun TraceDeletedFileRow(step: AgentTraceStep.FileOperation) {
+    val colors = LocalCodeveanColors.current
+    val badgeShape = RoundedCornerShape(8.dp)
+    val fileName = remember(step.path) { step.path.substringAfterLast('/') }
+    val mutedCrimson = colors.error.copy(alpha = 0.88f)
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .defaultMinSize(minHeight = 42.dp)
+            .padding(horizontal = 14.dp, vertical = 8.dp)
+            .testTag("agent_trace_deleted_${fileName}"),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Icon(
+            imageVector = Icons.Outlined.DeleteOutline,
+            contentDescription = null,
+            tint = mutedCrimson,
+            modifier = Modifier.size(15.dp)
+        )
+        Text(
+            text = "Deleted",
+            style = TextStyle(
+                fontFamily = InterFontFamily,
+                fontSize = 12.5.sp,
+                fontWeight = FontWeight.Medium
+            ),
+            color = mutedCrimson,
+            maxLines = 1
+        )
+        Box(
+            modifier = Modifier
+                .clip(badgeShape)
+                .background(DIFF_REMOVED_ROW_BG)
+                .border(1.dp, colors.error.copy(alpha = 0.28f), badgeShape)
+                .padding(horizontal = 8.dp, vertical = 3.dp)
+        ) {
+            Text(
+                text = fileName,
+                style = TextStyle(
+                    fontFamily = RobotoMonoFontFamily,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Medium,
+                    fontFeatureSettings = NO_LIGATURES_FEATURE_SETTINGS
+                ),
+                color = mutedCrimson,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
         }
     }
 }
@@ -1747,14 +2262,15 @@ private fun AgentTraceStepRow(step: AgentTraceStep) {
             imageVector = if (succeeded) Icons.Rounded.Check else Icons.Outlined.Close,
             contentDescription = null,
             tint = if (succeeded) colors.success else colors.error,
-            modifier = Modifier.size(14.dp)
+            modifier = Modifier.size(13.dp)
         )
         Text(
             text = verb,
             style = TextStyle(
                 fontFamily = RobotoMonoFontFamily,
-                fontSize = 13.sp,
-                fontWeight = FontWeight.Medium
+                fontSize = 12.5.sp,
+                fontWeight = FontWeight.Medium,
+                fontFeatureSettings = NO_LIGATURES_FEATURE_SETTINGS
             ),
             color = colors.textPrimary,
             maxLines = 1
@@ -1763,7 +2279,8 @@ private fun AgentTraceStepRow(step: AgentTraceStep) {
             text = detail,
             style = TextStyle(
                 fontFamily = RobotoMonoFontFamily,
-                fontSize = 13.sp
+                fontSize = 12.5.sp,
+                fontFeatureSettings = NO_LIGATURES_FEATURE_SETTINGS
             ),
             color = colors.textMuted,
             maxLines = 1,

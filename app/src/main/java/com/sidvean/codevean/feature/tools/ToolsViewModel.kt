@@ -49,6 +49,7 @@ import com.sidvean.codevean.feature.projects.ProjectsRepository
 import com.sidvean.codevean.feature.projects.WorkspaceProject
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -107,6 +108,7 @@ class ToolsViewModel(
     private var issuesObserverJob: Job? = null
     private var codespaceStartupJob: Job? = null
     private var customRunnerHealthJob: Job? = null
+    private var adminAzurePingJob: Job? = null
     private var backgroundJobsRefreshJob: Job? = null
     private var workflowPollingJob: Job? = null
     private var workflowFailureFetchJob: Job? = null
@@ -390,8 +392,10 @@ class ToolsViewModel(
                             } else {
                                 state.customBaseUrlInput
                             },
-                            customRunnerUrlInput = if (state.customRunnerUrlInput == state.settings.customRunnerUrl) {
-                                settings.customRunnerUrl
+                            customRunnerUrlInput = if (
+                                state.customRunnerUrlInput == visibleRunnerUrlForInput(state.settings.customRunnerUrl)
+                            ) {
+                                visibleRunnerUrlForInput(settings.customRunnerUrl)
                             } else {
                                 state.customRunnerUrlInput
                             },
@@ -4466,12 +4470,17 @@ class ToolsViewModel(
         }
     }
 
+    private fun visibleRunnerUrlForInput(persistedUrl: String): String {
+        val trimmed = persistedUrl.trim()
+        return if (ExecutionRuntimeManager.isDefaultCloudRunnerUrl(trimmed)) "" else trimmed
+    }
+
     fun resetCustomRunnerDraft() {
         customRunnerHealthJob?.cancel()
         customRunnerHealthJob = null
         _uiState.update {
             it.copy(
-                customRunnerUrlInput = it.settings.customRunnerUrl,
+                customRunnerUrlInput = visibleRunnerUrlForInput(it.settings.customRunnerUrl),
                 customRunnerTokenInput = "",
                 isTestingCustomRunner = false,
                 isCustomRunnerDraftHealthy = it.isCustomRunnerHealthy,
@@ -4488,7 +4497,11 @@ class ToolsViewModel(
         val rawToken = currentState.customRunnerTokenInput.trim()
 
         val normalizedUrl = if (rawUrl.isEmpty()) {
-            ""
+            if (ExecutionRuntimeManager.isDefaultCloudRunnerUrl(previousPersistedUrl) && rawToken.isNotEmpty()) {
+                previousPersistedUrl
+            } else {
+                ""
+            }
         } else {
             ExecutionRuntimeManager.normalizeCustomRunnerEndpoints(rawUrl).fold(
                 onSuccess = { it.normalizedBaseString },
@@ -4524,7 +4537,7 @@ class ToolsViewModel(
                     else -> it.isCustomRunnerHealthy
                 }
                 it.copy(
-                    customRunnerUrlInput = normalizedUrl,
+                    customRunnerUrlInput = visibleRunnerUrlForInput(normalizedUrl),
                     customRunnerTokenInput = "",
                     hasCustomRunnerToken = hasToken,
                     isCustomRunnerHealthy = persistedHealthy,
@@ -4633,6 +4646,42 @@ class ToolsViewModel(
                     }
                 }
             )
+        }
+    }
+
+    fun pingAzureServices() {
+        val copilotHealthUrl = AdminDiagnosticsHelper.resolveCopilotBridgeHealthUrl()
+        val runnerHealthUrl = AdminDiagnosticsHelper.resolveCloudRunnerHealthUrl(
+            configuredRunnerUrl = _uiState.value.settings.customRunnerUrl
+        )
+        adminAzurePingJob?.cancel()
+        adminAzurePingJob = viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    adminAzurePing = AdminAzurePingState(
+                        isPinging = true,
+                        copilotStatus = AdminEndpointPingStatus.Pinging,
+                        runnerStatus = AdminEndpointPingStatus.Pinging
+                    )
+                )
+            }
+            val copilotDeferred = async {
+                executionRuntimeManager.pingServiceHealth(copilotHealthUrl)
+            }
+            val runnerDeferred = async {
+                executionRuntimeManager.pingServiceHealth(runnerHealthUrl)
+            }
+            val copilotStatus = copilotDeferred.await()
+            val runnerStatus = runnerDeferred.await()
+            _uiState.update {
+                it.copy(
+                    adminAzurePing = AdminAzurePingState(
+                        isPinging = false,
+                        copilotStatus = copilotStatus,
+                        runnerStatus = runnerStatus
+                    )
+                )
+            }
         }
     }
 

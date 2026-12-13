@@ -5,6 +5,7 @@ import com.sidvean.codevean.core.data.auth.AuthProvider
 import com.sidvean.codevean.core.data.auth.GitHubConnectionHealth
 import com.sidvean.codevean.core.data.auth.GitHubTokenSource
 import com.sidvean.codevean.core.data.remote.GitHubRepoDto
+import java.io.File
 import java.net.URI
 import java.util.Locale
 
@@ -132,8 +133,89 @@ data class AccountConnectionsState(
     val gitAuthorEmail: String = "",
     val isAuthBusy: Boolean = false,
     val isFirebaseAvailable: Boolean = false,
-    val authErrorMessage: String? = null
-)
+    val authErrorMessage: String? = null,
+    val gitHubDisplayName: String? = null,
+    val gitHubAvatarUrl: String? = null,
+    val signedInGitHubUsername: String? = null,
+    val customAvatarPath: String = "",
+    val customAvatarUpdatedAtMs: Long = 0L,
+    val customDisplayName: String = "",
+    val customHandle: String = "",
+    val profileBio: String = "",
+    val profileLanguages: Set<String> = emptySet()
+) {
+    /** Local custom avatar path if the file currently exists on disk, else null. */
+    val resolvedCustomAvatarPath: String?
+        get() = customAvatarPath.trim()
+            .takeIf { it.isNotEmpty() && File(it).isFile }
+
+    val hasCustomAvatar: Boolean
+        get() = resolvedCustomAvatarPath != null
+
+    /** Remote GitHub avatar URL fallback (prefers live GitHub API avatar, then Firebase Auth avatar). */
+    val resolvedRemoteAvatarUrl: String?
+        get() = gitHubAvatarUrl?.trim()?.takeIf { it.isNotEmpty() }
+            ?: avatarUrl?.trim()?.takeIf { it.isNotEmpty() }
+
+    /** Best GitHub-provided display name before applying local overrides. */
+    val fallbackGitHubDisplayName: String?
+        get() = gitHubDisplayName?.trim()?.takeIf { it.isNotEmpty() }
+            ?: displayName?.trim()?.takeIf { it.isNotEmpty() }
+
+    /** Normalized GitHub @handle when connected, else null. */
+    val fallbackGitHubHandle: String?
+        get() = gitHubHandle.trim().takeIf { it.startsWith("@") && it.length > 1 }
+
+    /** Authenticated GitHub username (without @) when connected, else null. */
+    val effectiveGitHubUsername: String?
+        get() = if (isGitHubConnected || isSignedIn) {
+            signedInGitHubUsername?.trim()?.removePrefix("@")?.takeIf { it.isNotEmpty() }
+                ?: fallbackGitHubHandle?.removePrefix("@")
+        } else {
+            null
+        }
+
+    /** True only when the currently connected GitHub account belongs to @sidvean. */
+    val isFounderAccount: Boolean
+        get() = com.sidvean.codevean.feature.profile.ProfileIdentityPolicy.isFounderAccount(
+            effectiveGitHubUsername
+        )
+
+    /** Effective display name: custom local name -> GitHub name -> GitHub username -> fallback. */
+    val resolvedDisplayName: String
+        get() = customDisplayName.trim().takeIf { it.isNotEmpty() }
+            ?: fallbackGitHubDisplayName
+            ?: fallbackGitHubHandle?.removePrefix("@")
+            ?: "Local Builder"
+
+    /** Effective @handle: custom local handle -> GitHub @username -> @local. */
+    val resolvedHandle: String
+        get() = customHandle.trim()
+            .removePrefix("@")
+            .takeIf { it.isNotEmpty() }
+            ?.let { "@$it" }
+            ?: fallbackGitHubHandle
+            ?: "@local"
+
+    /** Whether top-bar avatar should render photo/monogram instead of the generic person outline icon. */
+    val shouldShowPersonalizedAvatar: Boolean
+        get() = hasCustomAvatar ||
+            resolvedRemoteAvatarUrl != null ||
+            isSignedIn ||
+            isGitHubConnected ||
+            customDisplayName.isNotBlank() ||
+            customHandle.isNotBlank()
+
+    /** Primary stack label for the Activity Snapshot pill. */
+    val primaryStackLabel: String
+        get() = PROFILE_STACK_OPTIONS.firstOrNull { it in profileLanguages }
+            ?: profileLanguages.firstOrNull()
+            ?: "Not set"
+
+    companion object {
+        val PROFILE_STACK_OPTIONS: List<String> = listOf("C", "Python", "Kotlin", "JS/Web", "Git")
+    }
+}
 
 enum class GitHubSearchMode {
     MY_REPOS,

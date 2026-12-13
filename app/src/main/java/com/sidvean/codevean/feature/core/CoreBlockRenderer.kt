@@ -28,6 +28,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.DisableSelection
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.rounded.Check
@@ -1718,46 +1719,48 @@ private fun FencedCodeCard(
             .background(codeCardBodyBgColor(colors))
             .border(1.dp, colors.hairline, shape)
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .background(colors.surface)
-                .padding(horizontal = 14.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
-        ) {
-            Text(
-                text = language.uppercase(),
-                style = MaterialTheme.typography.labelSmall.copy(
-                    fontFamily = RobotoMonoFontFamily,
-                    letterSpacing = 0.8.sp
-                ),
-                color = colors.textMuted
-            )
+        DisableSelection {
             Row(
                 modifier = Modifier
-                    .clip(CircleShape)
-                    .clickable(role = Role.Button) {
-                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        clipboard.setText(AnnotatedString(code))
-                        copied = true
-                    }
-                    .padding(horizontal = 8.dp, vertical = 4.dp)
-                    .testTag("core_code_copy_button"),
+                    .fillMaxWidth()
+                    .background(colors.surface)
+                    .padding(horizontal = 14.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(5.dp)
+                horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                Icon(
-                    imageVector = if (copied) Icons.Rounded.Check else Icons.Outlined.ContentCopy,
-                    contentDescription = stringResource(R.string.core_copy_code_cd),
-                    tint = if (copied) colors.success else colors.textMuted,
-                    modifier = Modifier.size(14.dp)
-                )
                 Text(
-                    text = if (copied) "Copied" else "Copy",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = if (copied) colors.success else colors.textMuted
+                    text = language.uppercase(),
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontFamily = RobotoMonoFontFamily,
+                        letterSpacing = 0.8.sp
+                    ),
+                    color = colors.textMuted
                 )
+                Row(
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .clickable(role = Role.Button) {
+                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            clipboard.setText(AnnotatedString(code))
+                            copied = true
+                        }
+                        .padding(horizontal = 8.dp, vertical = 4.dp)
+                        .testTag("core_code_copy_button"),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                ) {
+                    Icon(
+                        imageVector = if (copied) Icons.Rounded.Check else Icons.Outlined.ContentCopy,
+                        contentDescription = stringResource(R.string.core_copy_code_cd),
+                        tint = if (copied) colors.success else colors.textMuted,
+                        modifier = Modifier.size(14.dp)
+                    )
+                    Text(
+                        text = if (copied) "Copied" else "Copy",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (copied) colors.success else colors.textMuted
+                    )
+                }
             }
         }
         HairlineDivider()
@@ -2693,55 +2696,57 @@ fun QuizBlockCard(
             color = colors.textPrimary
         )
 
-        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            spec.options.forEachIndexed { idx, optionText ->
-                val isChosen = selectedIndex == idx
-                val isOptionCorrect = idx == spec.correctIndex
-                val borderColor = when {
-                    !answered -> colors.hairline
-                    isChosen && isOptionCorrect -> colors.success
-                    isChosen && !isOptionCorrect -> colors.error
-                    isOptionCorrect -> colors.success.copy(alpha = 0.5f)
-                    else -> colors.hairline
-                }
-                val bgColor = when {
-                    isChosen && isOptionCorrect -> colors.success.copy(alpha = 0.12f)
-                    isChosen && !isOptionCorrect -> colors.error.copy(alpha = 0.12f)
-                    else -> colors.canvas
-                }
+        DisableSelection {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                spec.options.forEachIndexed { idx, optionText ->
+                    val isChosen = selectedIndex == idx
+                    val isOptionCorrect = idx == spec.correctIndex
+                    val borderColor = when {
+                        !answered -> colors.hairline
+                        isChosen && isOptionCorrect -> colors.success
+                        isChosen && !isOptionCorrect -> colors.error
+                        isOptionCorrect -> colors.success.copy(alpha = 0.5f)
+                        else -> colors.hairline
+                    }
+                    val bgColor = when {
+                        isChosen && isOptionCorrect -> colors.success.copy(alpha = 0.12f)
+                        isChosen && !isOptionCorrect -> colors.error.copy(alpha = 0.12f)
+                        else -> colors.canvas
+                    }
 
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .defaultMinSize(minHeight = 48.dp)
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(bgColor)
-                        .border(1.dp, borderColor, RoundedCornerShape(8.dp))
-                        .clickable(role = Role.RadioButton) { selectedIndex = idx }
-                        .padding(horizontal = 12.dp, vertical = 10.dp)
-                        .testTag("core_quiz_option_$idx"),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    Text(
-                        text = ('A' + idx).toString(),
-                        style = TextStyle(
-                            fontFamily = RobotoMonoFontFamily,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = when {
-                                isChosen && isOptionCorrect -> colors.success
-                                isChosen && !isOptionCorrect -> colors.error
-                                else -> colors.textMuted
-                            }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .defaultMinSize(minHeight = 48.dp)
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(bgColor)
+                            .border(1.dp, borderColor, RoundedCornerShape(8.dp))
+                            .clickable(role = Role.RadioButton) { selectedIndex = idx }
+                            .padding(horizontal = 12.dp, vertical = 10.dp)
+                            .testTag("core_quiz_option_$idx"),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Text(
+                            text = ('A' + idx).toString(),
+                            style = TextStyle(
+                                fontFamily = RobotoMonoFontFamily,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = when {
+                                    isChosen && isOptionCorrect -> colors.success
+                                    isChosen && !isOptionCorrect -> colors.error
+                                    else -> colors.textMuted
+                                }
+                            )
                         )
-                    )
-                    Text(
-                        text = rememberInlineRichText(optionText, colors, defaultColor = colors.textPrimary),
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = colors.textPrimary,
-                        modifier = Modifier.weight(1f)
-                    )
+                        Text(
+                            text = rememberInlineRichText(optionText, colors, defaultColor = colors.textPrimary),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = colors.textPrimary,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
                 }
             }
         }

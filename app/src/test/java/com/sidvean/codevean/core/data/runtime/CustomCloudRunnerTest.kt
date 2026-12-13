@@ -439,7 +439,7 @@ class CustomCloudRunnerTest {
     @Test
     fun `default cloud runner is off when signed out and auto-enables on GitHub login`() {
         val defaultUrl = ExecutionRuntimeManager.DEFAULT_CLOUD_RUNNER_URL
-        assertEquals("https://sidvean-codevean-runner.onrender.com", defaultUrl)
+        assertEquals("https://runner.65-52-164-114.sslip.io", defaultUrl)
 
         // 1. Signed out -> stays OFF
         val signedOut = com.sidvean.codevean.core.data.preferences.SettingsRepository
@@ -495,18 +495,31 @@ class CustomCloudRunnerTest {
                 defaultRunnerUrl = defaultUrl
             )
         assertEquals(customUrl, signedOutCustom.nextUrl)
+
+        // 6. Legacy Render URL saved from earlier builds migrates to the new default URL
+        val migratedLegacy = com.sidvean.codevean.core.data.preferences.SettingsRepository
+            .resolveDefaultCloudRunnerSync(
+                isGitHubConnected = true,
+                currentUrl = "https://sidvean-codevean-runner.onrender.com",
+                explicitlyDisabled = false,
+                defaultRunnerUrl = defaultUrl
+            )
+        assertEquals(defaultUrl, migratedLegacy.nextUrl)
+        assertFalse(migratedLegacy.nextExplicitlyDisabled)
     }
 
     @Test
-    fun `resolveCustomRunnerAuthToken attaches Firebase ID token strictly to default Render host`() = runBlocking {
-        val defaultUrl = "https://sidvean-codevean-runner.onrender.com"
-        val firebaseProvider: suspend (Boolean) -> String? = { forceRefresh ->
-            if (forceRefresh) "fresh_firebase_id_token" else "cached_firebase_id_token"
+    fun `resolveCustomRunnerAuthToken sends no auth header unless a manual vault token is configured`() = runBlocking {
+        val defaultUrl = "https://runner.65-52-164-114.sslip.io"
+        var firebaseCalled = false
+        val firebaseProvider: suspend (Boolean) -> String? = {
+            firebaseCalled = true
+            "unused_firebase_id_token"
         }
 
-        // Uses Firebase ID token for default Render URL (with or without /run suffix)
+        // Default cloud runner does not require auth -> omits Authorization header and skips Firebase lookup
         assertEquals(
-            "cached_firebase_id_token",
+            "",
             ExecutionRuntimeManager.resolveCustomRunnerAuthToken(
                 rawUrl = defaultUrl,
                 vaultToken = null,
@@ -516,7 +529,7 @@ class CustomCloudRunnerTest {
             )
         )
         assertEquals(
-            "fresh_firebase_id_token",
+            "",
             ExecutionRuntimeManager.resolveCustomRunnerAuthToken(
                 rawUrl = "$defaultUrl/run",
                 vaultToken = "",
@@ -525,8 +538,9 @@ class CustomCloudRunnerTest {
                 firebaseTokenProvider = firebaseProvider
             )
         )
+        assertFalse(firebaseCalled)
 
-        // Never leaks user's Firebase ID token to third-party custom hosts
+        // Third-party custom host without manual token also sends no auth header
         assertEquals(
             "",
             ExecutionRuntimeManager.resolveCustomRunnerAuthToken(
@@ -538,16 +552,25 @@ class CustomCloudRunnerTest {
             )
         )
 
-        // Manual vault token overrides Firebase ID token
+        // Manual vault token is still honored when explicitly configured
         assertEquals(
             "manual_vault_token",
             ExecutionRuntimeManager.resolveCustomRunnerAuthToken(
                 rawUrl = defaultUrl,
-                vaultToken = "manual_vault_token",
+                vaultToken = "  manual_vault_token  ",
                 forceRefreshFirebase = false,
                 defaultUrl = defaultUrl,
                 firebaseTokenProvider = firebaseProvider
             )
         )
+    }
+
+    @Test
+    fun `redactBuiltInRunnerUrl hides built-in runner URL and host from error messages`() {
+        val leaked = "Failed to connect to https://runner.65-52-164-114.sslip.io/run (host runner.65-52-164-114.sslip.io)"
+        val sanitized = ExecutionRuntimeManager.redactBuiltInRunnerUrl(leaked)
+        assertFalse(sanitized.contains("65-52-164-114", ignoreCase = true))
+        assertFalse(sanitized.contains("sslip.io", ignoreCase = true))
+        assertTrue(sanitized.contains("Codevean Cloud Runner"))
     }
 }

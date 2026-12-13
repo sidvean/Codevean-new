@@ -51,6 +51,8 @@ import com.sidvean.codevean.core.designsystem.LocalCodeveanColors
 import com.sidvean.codevean.core.designsystem.RedDotIndicator
 import com.sidvean.codevean.core.designsystem.RobotoMonoFontFamily
 import com.sidvean.codevean.core.designsystem.SecondaryPillButton
+import com.sidvean.codevean.core.designsystem.cardShape
+import com.sidvean.codevean.core.designsystem.innerCardShape
 
 private val HOME_GITHUB_LANGUAGE_FILTERS: List<Pair<String, String?>> = listOf(
     "All" to null,
@@ -80,9 +82,9 @@ internal fun ProjectsSearchScopeStrip(
         modifier = modifier
             .fillMaxWidth()
             .padding(horizontal = 16.dp, vertical = 8.dp)
-            .clip(RoundedCornerShape(12.dp))
+            .clip(colors.innerCardShape)
             .background(colors.surface)
-            .border(1.dp, colors.hairline, RoundedCornerShape(12.dp))
+            .border(1.dp, colors.hairline, colors.innerCardShape)
             .padding(4.dp)
             .testTag("projects_search_scope_strip"),
         horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -175,9 +177,9 @@ internal fun SwitchToGitHubSearchCard(
         modifier = modifier
             .fillMaxWidth()
             .defaultMinSize(minHeight = 52.dp)
-            .clip(RoundedCornerShape(12.dp))
+            .clip(colors.cardShape)
             .background(colors.surface)
-            .border(1.dp, colors.redDot.copy(alpha = 0.42f), RoundedCornerShape(12.dp))
+            .border(1.dp, colors.redDot.copy(alpha = 0.42f), colors.cardShape)
             .clickable(role = Role.Button, onClick = onClick)
             .padding(horizontal = 14.dp, vertical = 12.dp)
             .testTag("projects_search_switch_to_github_cta"),
@@ -348,9 +350,9 @@ internal fun ProjectsHomeGitHubSearchContent(
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(14.dp))
+                            .clip(colors.cardShape)
                             .background(colors.surface)
-                            .border(1.dp, colors.hairline, RoundedCornerShape(14.dp))
+                            .border(1.dp, colors.hairline, colors.cardShape)
                             .padding(18.dp)
                             .testTag("projects_home_github_hint_card"),
                         verticalArrangement = Arrangement.spacedBy(6.dp)
@@ -380,9 +382,9 @@ internal fun ProjectsHomeGitHubSearchContent(
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(14.dp))
+                            .clip(colors.cardShape)
                             .background(colors.surface)
-                            .border(1.dp, colors.error.copy(alpha = 0.45f), RoundedCornerShape(14.dp))
+                            .border(1.dp, colors.error.copy(alpha = 0.45f), colors.cardShape)
                             .padding(16.dp)
                             .testTag("projects_home_github_error_card"),
                         verticalArrangement = Arrangement.spacedBy(10.dp)
@@ -406,9 +408,9 @@ internal fun ProjectsHomeGitHubSearchContent(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(14.dp))
+                            .clip(colors.cardShape)
                             .background(colors.surface)
-                            .border(1.dp, colors.hairline, RoundedCornerShape(14.dp))
+                            .border(1.dp, colors.hairline, colors.cardShape)
                             .padding(18.dp)
                             .testTag("projects_home_github_loading"),
                         verticalAlignment = Alignment.CenterVertically,
@@ -433,9 +435,9 @@ internal fun ProjectsHomeGitHubSearchContent(
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(14.dp))
+                            .clip(colors.cardShape)
                             .background(colors.surface)
-                            .border(1.dp, colors.hairline, RoundedCornerShape(14.dp))
+                            .border(1.dp, colors.hairline, colors.cardShape)
                             .padding(18.dp)
                             .testTag("projects_home_github_empty"),
                         verticalArrangement = Arrangement.spacedBy(4.dp)
@@ -509,9 +511,9 @@ private fun HomeAuthorizedRepoCard(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(14.dp))
+            .clip(colors.cardShape)
             .background(colors.surface)
-            .border(1.dp, colors.hairline, RoundedCornerShape(14.dp))
+            .border(1.dp, colors.hairline, colors.cardShape)
             .clickable(role = Role.Button, onClick = onOpenInCloneSheet)
             .padding(horizontal = 14.dp, vertical = 12.dp)
             .testTag("projects_home_auth_repo_${repo.slug}"),
@@ -557,9 +559,9 @@ private fun HomePublicGitHubRepoCard(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(14.dp))
+            .clip(colors.cardShape)
             .background(colors.surface)
-            .border(1.dp, colors.hairline, RoundedCornerShape(14.dp))
+            .border(1.dp, colors.hairline, colors.cardShape)
             .clickable(role = Role.Button, onClick = onOpenInCloneSheet)
             .padding(horizontal = 14.dp, vertical = 12.dp)
             .testTag("projects_home_github_repo_${repo.fullName}"),
@@ -570,30 +572,17 @@ private fun HomePublicGitHubRepoCard(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            Column(
-                modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(2.dp)
-            ) {
-                Text(
-                    text = repo.fullName,
-                    style = MaterialTheme.typography.titleSmall.copy(
-                        fontFamily = RobotoMonoFontFamily,
-                        fontWeight = FontWeight.SemiBold
-                    ),
-                    color = colors.textPrimary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                if (!repo.description.isNullOrBlank()) {
-                    Text(
-                        text = repo.description.trim(),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = colors.textMuted,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-            }
+            Text(
+                text = repo.fullName,
+                style = MaterialTheme.typography.titleSmall.copy(
+                    fontFamily = RobotoMonoFontFamily,
+                    fontWeight = FontWeight.SemiBold
+                ),
+                color = colors.textPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
+            )
             HomeRepoClonePill(
                 onClick = onQuickClone,
                 testTag = "projects_home_github_clone_${repo.fullName}"

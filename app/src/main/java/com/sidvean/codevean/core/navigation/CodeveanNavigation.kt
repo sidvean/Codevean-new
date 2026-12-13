@@ -117,6 +117,11 @@ import com.sidvean.codevean.feature.core.CoreViewModel
 import com.sidvean.codevean.feature.core.EditorCoreSplitScreen
 import com.sidvean.codevean.feature.core.LearnModeScreen
 import com.sidvean.codevean.feature.core.ReviewEditScreen
+import com.sidvean.codevean.feature.onboarding.OnboardingScreen
+import com.sidvean.codevean.feature.onboarding.OnboardingStarter
+import com.sidvean.codevean.feature.profile.ProfileScreen
+import com.sidvean.codevean.feature.projects.LanguageTemplate
+import com.sidvean.codevean.feature.projects.ProjectsLoadState
 import com.sidvean.codevean.feature.projects.ProjectsScreen
 import com.sidvean.codevean.feature.projects.ProjectsViewModel
 import com.sidvean.codevean.feature.tools.AiBrainKeysScreen
@@ -138,6 +143,8 @@ import kotlin.math.floor
 import kotlin.math.roundToInt
 import kotlin.math.sin
 
+private const val ROUTE_ONBOARDING = "onboarding"
+private const val ROUTE_PROFILE = "profile"
 private const val ROUTE_PROJECTS_HOME = "projects_home"
 private const val ROUTE_WORKSPACE = "workspace"
 private const val ROUTE_CORE_REVIEW = "core_review"
@@ -164,7 +171,7 @@ enum class WorkspaceTab(
 
     fun icon(): ImageVector = when (this) {
         CODE -> CodeveanIcons.CodeSlash
-        CORE -> CodeveanIcons.CoreSparkle
+        CORE -> CodeveanIcons.CoreHex
         GITHUB -> CodeveanIcons.GitBranch
     }
 }
@@ -213,6 +220,7 @@ fun CodeveanAppShell(
     val currentRoute = navBackStackEntry?.destination?.route
     val isWorkspaceRoute = currentRoute == ROUTE_WORKSPACE
     val isFullScreenDiffRoute = currentRoute == ROUTE_CORE_REVIEW
+    val isOnboardingRoute = currentRoute == ROUTE_ONBOARDING
 
     val activeTab = when (currentRoute) {
         ROUTE_CORE_REVIEW, ROUTE_CORE_SPLIT, ROUTE_CORE_LEARN -> WorkspaceTab.CORE
@@ -321,9 +329,26 @@ fun CodeveanAppShell(
         }
     }
 
-    val availableWorkspaces = (projectsUiState.loadState as? com.sidvean.codevean.feature.projects.ProjectsLoadState.Content)
+    val availableWorkspaces = (projectsUiState.loadState as? ProjectsLoadState.Content)
         ?.workspaces
         .orEmpty()
+
+    val hasCompletedOnboarding by appContainer.settingsRepository.hasCompletedOnboarding
+        .collectAsStateWithLifecycle(initialValue = null)
+    var hasEvaluatedOnboardingGate by rememberSaveable { mutableStateOf(false) }
+
+    LaunchedEffect(hasCompletedOnboarding, projectsUiState.loadState) {
+        if (hasEvaluatedOnboardingGate) return@LaunchedEffect
+        val completed = hasCompletedOnboarding ?: return@LaunchedEffect
+        val contentState = projectsUiState.loadState as? ProjectsLoadState.Content ?: return@LaunchedEffect
+        hasEvaluatedOnboardingGate = true
+        if (!completed &&
+            contentState.workspaces.isEmpty() &&
+            navController.currentBackStackEntry?.destination?.route == ROUTE_PROJECTS_HOME
+        ) {
+            navController.navigate(ROUTE_ONBOARDING) { launchSingleTop = true }
+        }
+    }
 
     val navigateToWorkspaceTab: (WorkspaceTab) -> Unit = remember(
         navController,
@@ -402,12 +427,21 @@ fun CodeveanAppShell(
         }
     }
 
-    // Auto-open workspace after Create / Clone / Import ZIP completes
+    // Auto-open workspace after Create / Clone / Import ZIP / Onboarding starter completes
     LaunchedEffect(projectsUiState.pendingOpenWorkspaceId) {
         val projectId = projectsUiState.pendingOpenWorkspaceId ?: return@LaunchedEffect
         projectsViewModel.consumePendingOpenWorkspace()
         isImmersiveDockHidden = false
-        if (navController.currentBackStackEntry?.destination?.route != ROUTE_WORKSPACE) {
+        val activeRoute = navController.currentBackStackEntry?.destination?.route
+        if (activeRoute == ROUTE_ONBOARDING) {
+            appContainer.settingsRepository.setOnboardingCompleted(true)
+            pendingWorkspaceTab = WorkspaceTab.CODE
+            pendingWorkspaceTabAnimate = false
+            navController.navigate(ROUTE_WORKSPACE) {
+                popUpTo(ROUTE_PROJECTS_HOME) { inclusive = false }
+                launchSingleTop = true
+            }
+        } else if (activeRoute != ROUTE_WORKSPACE) {
             pendingWorkspaceTab = WorkspaceTab.CODE
             pendingWorkspaceTabAnimate = false
             navController.navigate(ROUTE_WORKSPACE) { launchSingleTop = true }
@@ -486,7 +520,7 @@ fun CodeveanAppShell(
         val density = androidx.compose.ui.platform.LocalDensity.current
         val isImeVisible = WindowInsets.ime.getBottom(density) > 0
         val canUseFloatingDock = isWorkspaceRoute && !useNavigationRail && !isFullScreenDiffRoute
-        val showUpdateSheet = when (val state = updateUiState) {
+        val showUpdateSheet = !isOnboardingRoute && when (val state = updateUiState) {
             is UpdateUiState.UpdateAvailable -> !state.isDismissed
             is UpdateUiState.Downloading -> true
             is UpdateUiState.ReadyToInstall -> true
@@ -558,7 +592,7 @@ fun CodeveanAppShell(
                         .weight(1f)
                         .fillMaxHeight(),
                     containerColor = colors.canvas,
-                    contentWindowInsets = WindowInsets.statusBars,
+                    contentWindowInsets = if (isOnboardingRoute) WindowInsets(0, 0, 0, 0) else WindowInsets.statusBars,
                     snackbarHost = {
                         CodeveanSnackbarHost(
                             hostState = snackbarHostState,
@@ -594,6 +628,16 @@ fun CodeveanAppShell(
                             onShowSnackbar = showSnackbar,
                             onToggleDockVisibility = toggleDockVisibility,
                             onSetDockHidden = setDockHidden,
+                            onMarkOnboardingCompleted = {
+                                coroutineScope.launch {
+                                    appContainer.settingsRepository.setOnboardingCompleted(true)
+                                }
+                            },
+                            onResetOnboarding = {
+                                coroutineScope.launch {
+                                    appContainer.settingsRepository.setOnboardingCompleted(false)
+                                }
+                            },
                             modifier = Modifier.fillMaxSize()
                         )
 
@@ -652,6 +696,8 @@ private fun CodeveanNavHost(
     onShowSnackbar: (String) -> Unit,
     onToggleDockVisibility: () -> Unit = {},
     onSetDockHidden: (Boolean) -> Unit = {},
+    onMarkOnboardingCompleted: () -> Unit = {},
+    onResetOnboarding: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = androidx.compose.ui.platform.LocalContext.current
@@ -753,6 +799,110 @@ private fun CodeveanNavHost(
         startDestination = ROUTE_PROJECTS_HOME,
         modifier = modifier
     ) {
+        composable(route = ROUTE_ONBOARDING) {
+            val isReplayingFromSettings = navController.previousBackStackEntry?.destination?.route == ROUTE_TOOLS_APP_SETTINGS
+            OnboardingScreen(
+                selectedThemeFamily = toolsUiState.settings.themeFamily,
+                selectedThemeSurfaceMode = toolsUiState.settings.themeSurfaceMode,
+                projectsUiState = projectsUiState,
+                gitHubTokenDraft = toolsUiState.github.tokenDraftInput,
+                gitHubTokenError = toolsUiState.github.errorBanner,
+                isSavingGitHubToken = toolsUiState.github.isLoading,
+                onSelectTheme = { family, mode ->
+                    toolsViewModel.setThemeFamily(family)
+                    toolsViewModel.setThemeSurfaceMode(mode)
+                },
+                onContinueWithGitHub = {
+                    val activity = context.findActivity()
+                    if (activity != null) {
+                        projectsViewModel.signInWithGitHub(activity)
+                    } else {
+                        projectsViewModel.reportAuthError("Unable to launch GitHub sign-in from this window.")
+                    }
+                },
+                onGitHubTokenDraftChanged = toolsViewModel::onGitHubTokenDraftChanged,
+                onSaveGitHubPat = toolsViewModel::saveGitHubToken,
+                onStarterSelected = { starter ->
+                    when (starter) {
+                        OnboardingStarter.C -> {
+                            onMarkOnboardingCompleted()
+                            projectsViewModel.createOnboardingStarterProject(
+                                name = "Hello C",
+                                template = LanguageTemplate.C,
+                                files = mapOf(
+                                    "hello.c" to """
+                                        #include <stdio.h>
+
+                                        int main(void) {
+                                            printf("Hello, Codevean!\n");
+                                            return 0;
+                                        }
+                                    """.trimIndent() + "\n"
+                                )
+                            )
+                        }
+                        OnboardingStarter.PYTHON -> {
+                            onMarkOnboardingCompleted()
+                            projectsViewModel.createOnboardingStarterProject(
+                                name = "Hello Python",
+                                template = LanguageTemplate.PYTHON,
+                                files = mapOf(
+                                    "main.py" to """
+                                        def main() -> None:
+                                            print("Hello, Codevean!")
+
+
+                                        if __name__ == "__main__":
+                                            main()
+                                    """.trimIndent() + "\n"
+                                )
+                            )
+                        }
+                        OnboardingStarter.BLANK -> {
+                            onMarkOnboardingCompleted()
+                            projectsViewModel.createOnboardingStarterProject(
+                                name = "Untitled",
+                                template = LanguageTemplate.C,
+                                files = emptyMap()
+                            )
+                        }
+                        OnboardingStarter.CLONE_REPO -> {
+                            projectsViewModel.openCloneRepoSheet()
+                        }
+                    }
+                },
+                onCompleteToProjects = {
+                    onMarkOnboardingCompleted()
+                    val popped = navController.popBackStack(ROUTE_PROJECTS_HOME, inclusive = false)
+                    if (!popped) {
+                        navController.navigate(ROUTE_PROJECTS_HOME) { launchSingleTop = true }
+                    }
+                },
+                onSkip = {
+                    onMarkOnboardingCompleted()
+                    if (isReplayingFromSettings) {
+                        popRouteSafely(ROUTE_ONBOARDING)
+                    } else {
+                        val popped = navController.popBackStack(ROUTE_PROJECTS_HOME, inclusive = false)
+                        if (!popped) {
+                            navController.navigate(ROUTE_PROJECTS_HOME) { launchSingleTop = true }
+                        }
+                    }
+                },
+                onDismissSheet = projectsViewModel::dismissSheet,
+                onCloneRepoInputChanged = projectsViewModel::onCloneRepositoryInputChanged,
+                onCloneBranchSelected = projectsViewModel::onCloneBranchSelected,
+                onSubmitCloneRepo = projectsViewModel::submitCloneRepository,
+                onCloneSearchModeChanged = projectsViewModel::onCloneSearchModeChanged,
+                onGlobalSearchQueryChanged = projectsViewModel::onGlobalSearchQueryChanged,
+                onGlobalLanguageFilterChanged = projectsViewModel::onGlobalLanguageFilterChanged,
+                onGlobalSortChanged = projectsViewModel::onGlobalSortChanged,
+                onRetryGlobalSearch = projectsViewModel::onRetryGlobalSearch,
+                onSelectGlobalSearchRepo = projectsViewModel::onSelectGlobalSearchRepo,
+                onQuickCloneGlobalSearchRepo = projectsViewModel::onQuickCloneGlobalSearchRepo
+            )
+        }
+
         composable(route = ROUTE_PROJECTS_HOME) {
             ProjectsScreen(
                 uiState = projectsUiState,
@@ -777,7 +927,10 @@ private fun CodeveanNavHost(
                 onRequestDeleteWorkspace = projectsViewModel::requestDeleteWorkspace,
                 onCancelDeleteWorkspace = projectsViewModel::cancelDeleteWorkspace,
                 onConfirmDeleteWorkspace = projectsViewModel::confirmDeleteWorkspace,
-                onOpenAccountSheet = projectsViewModel::openAccountConnectionsSheet,
+                onOpenAccountSheet = {
+                    projectsViewModel.refreshAccountStatus()
+                    navController.navigate(ROUTE_PROFILE) { launchSingleTop = true }
+                },
                 onOpenCreateSheet = { projectsViewModel.openCreateProjectSheet() },
                 onOpenCreateSheetWithTemplate = projectsViewModel::openCreateProjectSheet,
                 onOpenCloneSheet = projectsViewModel::openCloneRepoSheet,
@@ -1079,6 +1232,10 @@ private fun CodeveanNavHost(
                                 onEditUserMessage = coreViewModel::startEditingUserMessage,
                                 onCancelEditingMessage = coreViewModel::cancelEditingUserMessage,
                                 onNavigateToProjects = onExitWorkspace,
+                                onOpenFileInWeave = { relativePath ->
+                                    weaveViewModel.openFile(relativePath)
+                                    onNavigateToTab(WorkspaceTab.CODE)
+                                },
                                 isDockHidden = isDockHidden,
                                 onToggleDockVisibility = onToggleDockVisibility,
                                 onSetDockHidden = onSetDockHidden,
@@ -1291,6 +1448,10 @@ private fun CodeveanNavHost(
         }
 
         composable(route = ROUTE_TOOLS_APP_SETTINGS) {
+            val workspacesCount = (projectsUiState.loadState as? ProjectsLoadState.Content)
+                ?.workspaces
+                ?.size
+                ?: 0
             AppSettingsScreen(
                 uiState = toolsUiState,
                 onNavigateBack = { popRouteSafely(ROUTE_TOOLS_APP_SETTINGS) },
@@ -1329,7 +1490,63 @@ private fun CodeveanNavHost(
                     } else {
                         appUpdateManager.reopenUpdatePrompt()
                     }
+                },
+                onReplayIntro = {
+                    navController.navigate(ROUTE_ONBOARDING) { launchSingleTop = true }
+                },
+                projectsCount = workspacesCount,
+                onPingAzureServices = toolsViewModel::pingAzureServices,
+                onAdminReplayOnboarding = {
+                    onResetOnboarding()
+                    navController.navigate(ROUTE_ONBOARDING) { launchSingleTop = true }
+                },
+                accountState = projectsUiState.account,
+                onOpenAccountProfile = {
+                    projectsViewModel.refreshAccountStatus()
+                    navController.navigate(ROUTE_PROFILE) { launchSingleTop = true }
                 }
+            )
+        }
+
+        composable(route = ROUTE_PROFILE) {
+            val workspacesCount = (projectsUiState.loadState as? ProjectsLoadState.Content)
+                ?.workspaces
+                ?.size
+                ?: 0
+            val cameFromSettings = navController.previousBackStackEntry?.destination?.route == ROUTE_TOOLS_APP_SETTINGS
+            ProfileScreen(
+                accountState = projectsUiState.account,
+                projectsCount = workspacesCount,
+                onNavigateBack = { popRouteSafely(ROUTE_PROFILE) },
+                onSaveCustomAvatarPath = projectsViewModel::saveCustomAvatarPath,
+                onResetCustomAvatarToGitHub = projectsViewModel::resetCustomAvatarToGitHub,
+                onSaveProfileIdentity = projectsViewModel::saveProfileIdentity,
+                onToggleProfileLanguage = projectsViewModel::toggleProfileLanguage,
+                onReportProfileError = projectsViewModel::reportProfileError,
+                onContinueWithGitHub = {
+                    val activity = context.findActivity()
+                    if (activity != null) {
+                        projectsViewModel.signInWithGitHub(activity)
+                    } else {
+                        projectsViewModel.reportAuthError("Unable to launch GitHub sign-in from this window.")
+                    }
+                },
+                onOpenGitHubPatFallback = {
+                    toolsViewModel.refreshGitHubTokenState()
+                    toolsViewModel.openGitHubTokenEditor()
+                    navController.navigate(ROUTE_TOOLS_GITHUB) { launchSingleTop = true }
+                },
+                onSignOut = projectsViewModel::signOut,
+                onSaveGitAuthorIdentity = projectsViewModel::saveGitAuthorIdentity,
+                onOpenByokKeys = {
+                    toolsViewModel.refreshApiKeyState(fetchModelsIfKeyPresent = false)
+                    navController.navigate(ROUTE_TOOLS_AI_BRAIN) { launchSingleTop = true }
+                },
+                onOpenAppSettings = {
+                    toolsViewModel.refreshOfflineCacheSize()
+                    navController.navigate(ROUTE_TOOLS_APP_SETTINGS) { launchSingleTop = true }
+                },
+                showSettingsShortcut = !cameFromSettings
             )
         }
 

@@ -3,6 +3,7 @@ package com.sidvean.codevean.core.data.runtime
 import android.app.Activity
 import android.content.Context
 import android.content.SharedPreferences
+import android.net.Uri
 import com.sidvean.codevean.BuildConfig
 import com.sidvean.codevean.core.data.security.SecretVault
 import com.sidvean.codevean.core.util.suspendRunCatching
@@ -118,6 +119,17 @@ internal data class GitHubActionsArtifactDto(
     val updated_at: String = ""
 )
 
+@Serializable
+internal data class GitHubCommitListItemDto(
+    val sha: String = "",
+    val commit: GitHubCommitDetailDto = GitHubCommitDetailDto()
+)
+
+@Serializable
+internal data class GitHubCommitDetailDto(
+    val message: String = ""
+)
+
 data class AppUpdateInfo(
     val currentVersionCode: Int,
     val currentVersionName: String,
@@ -131,7 +143,8 @@ data class AppUpdateInfo(
     val remoteRunId: Long = 0L,
     val remoteCommitSha: String = "",
     val publishedAtEpochMs: Long = 0L,
-    val expectedSha256: String? = null
+    val expectedSha256: String? = null,
+    val remoteBuildNumber: Int = 0
 )
 
 sealed interface UpdateUiState {
@@ -688,16 +701,17 @@ class AppUpdateManager(
             val updatedMs = parseIso8601EpochMs(
                 apkArtifact.updated_at.ifBlank { run.updated_at.ifBlank { run.created_at } }
             )
-            val shortSha = run.head_sha.take(7)
-            val shaLabel = if (shortSha.isNotBlank()) " · commit $shortSha" else ""
-            val workflowTitle = run.name.ifBlank { "GitHub Actions" }
-            val branchLabel = run.head_branch.ifBlank { "main" }
-            val buildKindLabel = if (apkArtifact.name.contains("debug", ignoreCase = true)) {
-                "Debug APK"
+            val commitChangelog = if (run.head_sha.isNotBlank()) {
+                fetchRecentCommitChangelog(
+                    baseUrl = baseUrl,
+                    repoSlug = repoSlug,
+                    headSha = run.head_sha,
+                    token = token
+                )
             } else {
-                "Release APK"
+                null
             }
-            val changelog = "GitHub Actions build '$workflowTitle' #$runNum on '$branchLabel'$shaLabel.\nArtifact: ${apkArtifact.name} ($buildKindLabel)."
+            val changelog = commitChangelog ?: "Latest fixes and improvements."
 
             val apiZipUrl = apkArtifact.archive_download_url.ifBlank {
                 "$baseUrl/repos/$repoSlug/actions/artifacts/${apkArtifact.id}/zip"
@@ -716,10 +730,33 @@ class AppUpdateManager(
                 apkSizeBytes = apkArtifact.size_in_bytes.coerceAtLeast(0L),
                 remoteRunId = run.id,
                 remoteCommitSha = run.head_sha,
-                publishedAtEpochMs = updatedMs
+                publishedAtEpochMs = updatedMs,
+                remoteBuildNumber = runNum
             )
         }
         return null
+    }
+
+    private suspend fun fetchRecentCommitChangelog(
+        baseUrl: String,
+        repoSlug: String,
+        headSha: String,
+        token: String?
+    ): String? {
+        val commitsUrl = "$baseUrl/repos/$repoSlug/commits?sha=${Uri.encode(headSha)}&per_page=5"
+        val commitsBody = suspendRunCatching {
+            fetchTextWithAuthFallback(
+                url = commitsUrl,
+                acceptHeader = "application/vnd.github+json",
+                token = token
+            )
+        }.getOrNull() ?: return null
+
+        val commits = suspendRunCatching {
+            json.decodeFromString(ListSerializer(GitHubCommitListItemDto.serializer()), commitsBody)
+        }.getOrNull().orEmpty()
+
+        return formatCommitChangelogBullets(commits)
     }
 
     private fun selectBestUpdateCandidate(
@@ -733,10 +770,13 @@ class AppUpdateManager(
             return releaseCandidate
         }
 
-        val releaseIsNewer = isRemoteUpdateNewer(releaseCandidate)
-        val workflowIsNewer = isRemoteUpdateNewer(workflowCandidate)
-        if (workflowIsNewer && !releaseIsNewer) return workflowCandidate
-        if (releaseIsNewer && !workflowIsNewer) return releaseCandidate
+        if (isRemoteUpdateNewer(releaseCandidate)) {
+            return releaseCandidate
+        }
+
+        if (isRemoteUpdateNewer(workflowCandidate)) {
+            return workflowCandidate
+        }
 
         if (workflowCandidate.publishedAtEpochMs > 0L && releaseCandidate.publishedAtEpochMs > 0L) {
             if (workflowCandidate.publishedAtEpochMs > releaseCandidate.publishedAtEpochMs + 60_000L) {
@@ -1006,6 +1046,25 @@ class AppUpdateManager(
         private const val PROGRESS_REPORT_STEP_BYTES = 64 * 1024L
         internal const val MAX_EXTRACTED_APK_BYTES = 150L * 1024L * 1024L
         internal const val CHECK_THROTTLE_MS = 30L * 60L * 1000L
+
+        internal fun formatCommitChangelogBullets(commits: List<GitHubCommitListItemDto>): String? {
+            val bullets = commits
+                .mapNotNull { item ->
+                    val firstLine = item.commit.message
+                        .lineSequence()
+                        .firstOrNull()
+                        ?.trim()
+                        .orEmpty()
+                    if (firstLine.isBlank() || firstLine.startsWith("Merge ", ignoreCase = true)) {
+                        null
+                    } else {
+                        "- $firstLine"
+                    }
+                }
+                .distinct()
+                .take(5)
+            return bullets.takeIf { it.isNotEmpty() }?.joinToString("\n")
+        }
 
         internal fun isSameUpdateVersion(existing: AppUpdateInfo, incoming: AppUpdateInfo): Boolean {
             if (existing.remoteRunId > 0L && incoming.remoteRunId > 0L) {

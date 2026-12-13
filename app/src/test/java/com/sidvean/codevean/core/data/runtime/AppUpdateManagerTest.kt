@@ -257,7 +257,7 @@ class AppUpdateManagerTest {
                                 path == "/repos/sidvean/Codevean-new/releases?per_page=5" -> {
                                 out.write("HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".toByteArray(StandardCharsets.UTF_8))
                             }
-                            path == "/repos/sidvean/Codevean-new/actions/runs?per_page=10" -> {
+                            path.startsWith("/repos/sidvean/Codevean-new/actions/runs?") -> {
                                 val body = """
                                     {
                                       "workflow_runs": [
@@ -294,6 +294,20 @@ class AppUpdateManagerTest {
                                         }
                                       ]
                                     }
+                                """.trimIndent().toByteArray(StandardCharsets.UTF_8)
+                                out.write(
+                                    ("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: ${body.size}\r\nConnection: close\r\n\r\n")
+                                        .toByteArray(StandardCharsets.UTF_8)
+                                )
+                                out.write(body)
+                            }
+                            path.startsWith("/repos/sidvean/Codevean-new/commits?") -> {
+                                val body = """
+                                    [
+                                      {"sha":"abcdef1234567890","commit":{"message":"Merge pull request #12 from dev"}},
+                                      {"sha":"1111111","commit":{"message":"Add live onboarding theme morph\n\nDetailed body"}},
+                                      {"sha":"2222222","commit":{"message":"Polish Core diff viewer"}}
+                                    ]
                                 """.trimIndent().toByteArray(StandardCharsets.UTF_8)
                                 out.write(
                                     ("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: ${body.size}\r\nConnection: close\r\n\r\n")
@@ -345,6 +359,11 @@ class AppUpdateManagerTest {
             val available = manager.uiState.value as UpdateUiState.UpdateAvailable
             assertEquals("1.1.80", available.info.remoteVersionName)
             assertEquals(7001L, available.info.remoteRunId)
+            assertEquals(80, available.info.remoteBuildNumber)
+            assertEquals(
+                "- Add live onboarding theme morph\n- Polish Core diff viewer",
+                available.info.changelog
+            )
             assertTrue(available.info.remoteVersionCode > 110)
 
             manager.downloadAndInstallUpdate()
@@ -617,6 +636,119 @@ class AppUpdateManagerTest {
                 "Expected ReadyToInstall state, got ${manager.uiState.value}",
                 manager.uiState.value is UpdateUiState.ReadyToInstall
             )
+        } finally {
+            runCatching { server.close() }
+            serverThread.join(1000)
+        }
+    }
+
+    @Test
+    fun checkForUpdate_prefersNewerGitHubReleaseOverNewerWorkflowArtifact() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        context.getSharedPreferences("codevean_app_updates", Context.MODE_PRIVATE).edit().clear().commit()
+        val vault = SecretVault(context)
+        val server = ServerSocket(0)
+        val baseUrl = "http://127.0.0.1:${server.localPort}"
+
+        val releaseJson = """
+            {
+              "tag_name": "v1.2.0",
+              "name": "Codevean v1.2.0",
+              "body": "- Flagship Onboarding & Profile\n- OTA Changelog polish",
+              "published_at": "2026-12-01T12:00:00Z",
+              "assets": [
+                {
+                  "id": 9101,
+                  "name": "Codevean-v1.2.0-release.apk",
+                  "url": "$baseUrl/api/assets/9101",
+                  "browser_download_url": "$baseUrl/download/Codevean-v1.2.0-release.apk",
+                  "size": 1024,
+                  "content_type": "application/vnd.android.package-archive"
+                }
+              ]
+            }
+        """.trimIndent()
+        val runsJson = """
+            {
+              "workflow_runs": [
+                {
+                  "id": 9901,
+                  "name": "Android Release Build",
+                  "run_number": 95,
+                  "status": "completed",
+                  "conclusion": "success",
+                  "head_branch": "main",
+                  "head_sha": "deadbeef1234567",
+                  "updated_at": "2026-12-10T12:00:00Z"
+                }
+              ]
+            }
+        """.trimIndent()
+        val artifactsJson = """
+            {
+              "artifacts": [
+                {
+                  "id": 9902,
+                  "name": "codevean-release-v1.1.95",
+                  "size_in_bytes": 2048,
+                  "archive_download_url": "$baseUrl/artifacts/9902/zip",
+                  "expired": false,
+                  "updated_at": "2026-12-10T12:01:00Z"
+                }
+              ]
+            }
+        """.trimIndent()
+
+        val serverThread = thread(isDaemon = true) {
+            try {
+                while (!server.isClosed) {
+                    val socket = server.accept()
+                    socket.use { s ->
+                        val reader = BufferedReader(InputStreamReader(s.getInputStream()))
+                        val requestLine = reader.readLine().orEmpty()
+                        while (true) {
+                            val header = reader.readLine()
+                            if (header.isNullOrEmpty()) break
+                        }
+                        val out = s.getOutputStream()
+                        val body = when {
+                            requestLine.contains("/releases/latest") -> releaseJson
+                            requestLine.contains("/actions/runs?") -> runsJson
+                            requestLine.contains("/actions/runs/9901/artifacts") -> artifactsJson
+                            requestLine.contains("/commits?") -> """[{"sha":"deadbeef1234567","commit":{"message":"Internal CI tweak"}}]"""
+                            else -> null
+                        }
+                        if (body != null) {
+                            val bytes = body.toByteArray(StandardCharsets.UTF_8)
+                            out.write("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: ${bytes.size}\r\nConnection: close\r\n\r\n".toByteArray(StandardCharsets.UTF_8))
+                            out.write(bytes)
+                        } else {
+                            out.write("HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".toByteArray(StandardCharsets.UTF_8))
+                        }
+                        out.flush()
+                    }
+                }
+            } catch (_: Exception) {
+                // Server closed
+            }
+        }
+
+        try {
+            val manager = AppUpdateManager(
+                context = context,
+                okHttpClient = OkHttpClient(),
+                secretVault = vault,
+                currentVersionCode = 100,
+                currentVersionName = "1.0.0",
+                updateRepo = "sidvean/Codevean-new",
+                apiBaseUrl = baseUrl,
+                preferRelease = true
+            )
+            manager.checkForUpdate(force = true)
+            val available = manager.uiState.value as UpdateUiState.UpdateAvailable
+            assertEquals("1.2.0", available.info.remoteVersionName)
+            assertEquals("- Flagship Onboarding & Profile\n- OTA Changelog polish", available.info.changelog)
+            assertEquals(0L, available.info.remoteRunId)
         } finally {
             runCatching { server.close() }
             serverThread.join(1000)

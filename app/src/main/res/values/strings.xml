@@ -630,6 +630,10 @@
     <string name="settings_cloud_runner_active_badge">ACTIVE</string>
     <string name="settings_cloud_runner_url_label">Runner URL</string>
     <string name="settings_cloud_runner_url_placeholder">https://runner.example.com</string>
+    <string name="settings_cloud_runner_builtin_active_subtitle">Codevean Cloud (GitHub)</string>
+    <string name="settings_cloud_runner_builtin_banner_title">Codevean Cloud active</string>
+    <string name="settings_cloud_runner_builtin_banner_subtitle">Managed automatically via your GitHub login. Enter a custom URL below only if you want to override it.</string>
+    <string name="settings_cloud_runner_override_placeholder">Custom HTTPS URL to override (optional)</string>
     <string name="settings_cloud_runner_token_label">Bearer Token (optional, encrypted)</string>
     <string name="settings_cloud_runner_token_placeholder">Optional bearer token</string>
     <string name="settings_cloud_runner_token_saved_placeholder">Saved in encrypted vault (enter to replace)</string>
@@ -739,6 +743,114 @@
     <string name="core_gate_pending">Pending</string>
     <string name="core_action_review_diff">Review diff</string>
     <string name="core_action_open_file">Open file</string>
+    <string name="core_action_open_in_weave">Open in Weave</string>
+    <string name="core_action_explain_short">Explain</string>
     <string name="core_diff_expand_cd">Expand diff</string>
     <string name="core_diff_collapse_cd">Collapse diff</string>
+
+    <!-- First-Time Onboarding & Replay Intro -->
+    <string name="settings_replay_intro_title">Replay Intro</string>
+    <string name="settings_replay_intro_subtitle">Preview first-time onboarding</string>
+    <string name="onboarding_skip">Skip</string>
+    <string name="onboarding_next">Next</string>
+    <string name="onboarding_go_to_projects">Go to Projects</string>
+    <string name="onboarding_step1_eyebrow">NATIVE MOBILE IDE</string>
+    <string name="onboarding_step1_title">Codevean</string>
+    <string name="onboarding_theme_carbon">Carbon OLED</string>
+    <string name="onboarding_theme_paper">Ryoku Paper</string>
+    <string name="onboarding_step2_eyebrow">REPOS · ACTIONS · COPILOT</string>
+    <string name="onboarding_step2_title">Connect GitHub</string>
+    <string name="onboarding_continue_github">Continue with GitHub</string>
+    <string name="onboarding_connecting_github">Connecting…</string>
+    <string name="onboarding_connected_handle">Connected · @%1$s</string>
+    <string name="onboarding_connected_generic">Connected</string>
+    <string name="onboarding_use_pat">Use PAT</string>
+    <string name="onboarding_continue_offline">Continue offline</string>
+    <string name="onboarding_pat_sheet_title">GitHub PAT</string>
+    <string name="onboarding_pat_placeholder">ghp_… or github_pat_…</string>
+    <string name="onboarding_pat_save">Connect Token</string>
+    <string name="onboarding_step3_eyebrow">FIRST WORKSPACE</string>
+    <string name="onboarding_step3_title">Start coding</string>
+    <string name="onboarding_starter_c_title">C</string>
+    <string name="onboarding_starter_c_file">hello.c</string>
+    <string name="onboarding_starter_python_title">Python</string>
+    <string name="onboarding_starter_python_file">main.py</string>
+    <string name="onboarding_starter_blank_title">Blank</string>
+    <string name="onboarding_starter_blank_file">empty workspace</string>
+    <string name="onboarding_starter_clone_title">Clone Repo</string>
+    <string name="onboarding_starter_clone_file">GitHub repository</string>
+
+    <!-- Profile & Account Screen -->
+    <string name="profile_screen_title">Profile</string>
+    <string name="profile_change_photo">Change Photo</string>
+    <string name="profile_saving_photo">Saving…</string>
+    <string name="profile_use_github_photo">Use GitHub photo</string>
+    <string name="profile_avatar_edit_cd">Change profile photo</string>
+    <string name="profile_snapshot_projects">Projects</string>
+    <string name="profile_snapshot_github">GitHub</string>
+    <string name="profile_snapshot_stack">Primary Stack</string>
+    <string name="profile_snapshot_offline">Offline</string>
+    <string name="profile_snapshot_connected">Connected · %1$s</string>
+    <string name="profile_snapshot_connected_short">Connected</string>
+    <string name="profile_section_identity">IDENTITY</string>
+    <string name="profile_section_github">GITHUB ACCOUNT</string>
+    <string name="profile_section_workspace">WORKSPACE &amp; KEYS</string>
+    <string name="profile_field_display_name">Display name</string>
+    <string name="profile_field_display_name_placeholder">Your name</string>
+    <string name="profile_field_handle">Handle</string>
+    <string name="profile_field_handle_placeholder">handle</string>
+    <string name="profile_field_bio">Bio / Status</string>
+    <string name="profile_field_bio_placeholder">One-line status or what you are building</string>
+    <string name="profile_field_stack">Stack</string>
+    <string name="profile_save_cta">Save</string>
+    <string name="profile_saved_badge">Saved</string>
+    <string name="profile_github_use_pat">Use Personal Access Token (PAT)</string>
+    <string name="profile_github_manage_pat">Manage PAT</string>
+    <string name="profile_github_switch_account">Switch Account</string>
+    <string name="profile_github_disconnect">Disconnect GitHub</string>
+    <string name="profile_github_disconnected_hint">Connect GitHub to sync repositories, Actions builds, and Copilot.</string>
+    <string name="settings_section_account">ACCOUNT &amp; PROFILE</string>
+    <string name="settings_account_row_title">Account</string>
+    <string name="settings_account_row_offline">Offline</string>
+
+    <!-- Support, About & Grouped Settings -->
+    <string name="settings_section_core_memory">CORE &amp; MEMORY</string>
+    <string name="settings_section_runner_termux">RUNNER &amp; TERMUX</string>
+    <string name="settings_section_support_about">SUPPORT &amp; ABOUT</string>
+    <string name="settings_termux_runner_title">Termux &amp; Local</string>
+    <string name="settings_support_email_title">Contact Us</string>
+    <string name="settings_support_email_pill">Email</string>
+    <string name="settings_support_email_no_app">No email app installed</string>
+    <string name="settings_support_instagram_title">Instagram</string>
+    <string name="settings_support_instagram_pill">\@being_ash__</string>
+    <string name="settings_support_github_issues_title">Report Bug / Feature</string>
+    <string name="settings_support_github_issues_pill">GitHub Issues</string>
+    <string name="settings_support_website_title">Website</string>
+    <string name="settings_support_website_pill">codevean.sidvean.me</string>
+    <string name="settings_support_privacy_note">Keys stay in AndroidKeyStore · Code stays on device</string>
+    <string name="settings_support_open_link_failed">Unable to open link</string>
+    <string name="settings_replay_intro_pill">Onboarding</string>
+    <string name="tools_ai_brain_set_key">Set key</string>
+    <string name="tools_copilot_offline_pill">Copilot · Offline</string>
+    <string name="tools_github_offline_pill">GitHub · Offline</string>
+
+    <!-- Profile Reserved Handles & Founder Badge -->
+    <string name="profile_handle_reserved_error">That handle is reserved.</string>
+    <string name="profile_founder_badge">Founder</string>
+
+    <!-- Version & Hidden Admin Tools Sheet -->
+    <string name="settings_version_title">Version</string>
+    <string name="settings_admin_tools_title">Admin Tools</string>
+    <string name="settings_admin_tools_pill">DIAGNOSTICS</string>
+    <string name="settings_admin_replay_onboarding_title">Replay Onboarding</string>
+    <string name="settings_admin_replay_onboarding_pill">Reset &amp; Launch</string>
+    <string name="settings_admin_ping_azure_title">Ping Azure Services</string>
+    <string name="settings_admin_ping_cta">Ping</string>
+    <string name="settings_admin_pinging_cta">Pinging…</string>
+    <string name="settings_admin_ping_copilot_label">Copilot Bridge</string>
+    <string name="settings_admin_ping_runner_label">Cloud Runner</string>
+    <string name="settings_admin_force_ota_title">Force OTA Update Check</string>
+    <string name="settings_admin_copy_diagnostics_title">Copy Diagnostics</string>
+    <string name="settings_admin_copy_cta">Copy</string>
+    <string name="settings_admin_copied_cta">Copied</string>
 </resources>

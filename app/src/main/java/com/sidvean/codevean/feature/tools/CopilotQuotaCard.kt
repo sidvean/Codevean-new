@@ -42,6 +42,8 @@ import com.sidvean.codevean.core.data.remote.CopilotUsageReport
 import com.sidvean.codevean.core.designsystem.CodeveanSectionLabel
 import com.sidvean.codevean.core.designsystem.JetBrainsMonoFontFamily
 import com.sidvean.codevean.core.designsystem.LocalCodeveanColors
+import com.sidvean.codevean.core.designsystem.cardShape
+import com.sidvean.codevean.core.designsystem.innerCardShape
 import java.time.Instant
 import java.time.LocalDate
 import java.time.OffsetDateTime
@@ -99,9 +101,9 @@ fun CopilotLiveQuotaSection(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(10.dp))
+                .clip(colors.cardShape)
                 .background(colors.surface)
-                .border(1.dp, colors.hairline, RoundedCornerShape(10.dp))
+                .border(1.dp, colors.hairline, colors.cardShape)
                 .padding(16.dp)
                 .testTag("ai_brain_copilot_usage_card")
         ) {
@@ -361,9 +363,9 @@ private fun CopilotBucketTile(
     val colors = LocalCodeveanColors.current
     Column(
         modifier = modifier
-            .clip(RoundedCornerShape(8.dp))
+            .clip(colors.innerCardShape)
             .background(colors.canvas)
-            .border(1.dp, colors.hairline, RoundedCornerShape(8.dp))
+            .border(1.dp, colors.hairline, colors.innerCardShape)
             .padding(horizontal = 12.dp, vertical = 10.dp)
             .testTag(testTag)
     ) {

@@ -762,11 +762,12 @@ private fun ProjectsTopBar(
             contentAlignment = Alignment.Center
         ) {
             Box(modifier = Modifier.size(40.dp)) {
-                if (accountState.isSignedIn) {
+                if (accountState.shouldShowPersonalizedAvatar) {
                     RemoteAvatarImage(
-                        avatarUrl = accountState.avatarUrl,
-                        fallbackLabel = accountState.displayName
-                            ?: accountState.accountEmail,
+                        avatarUrl = accountState.resolvedRemoteAvatarUrl,
+                        customAvatarPath = accountState.resolvedCustomAvatarPath,
+                        avatarCacheVersion = accountState.customAvatarUpdatedAtMs,
+                        fallbackLabel = accountState.resolvedDisplayName,
                         contentDescription = stringResource(R.string.projects_account_cd),
                         modifier = Modifier.size(40.dp)
                     )
@@ -816,13 +817,6 @@ private fun ContinueCodingHeroCard(
     val colors = LocalCodeveanColors.current
     val shape = colors.cardShape
     var menuExpanded by remember { mutableStateOf(false) }
-    val heroSubtitle = remember(project) {
-        if (!project.remoteSlug.isNullOrBlank()) {
-            "${project.remoteSlug} · ${project.branch}"
-        } else {
-            "${project.branch} · ${project.lastOpenedLabel}"
-        }
-    }
 
     Column(
         modifier = Modifier
@@ -981,16 +975,53 @@ private fun ContinueCodingHeroCard(
             maxLines = 1,
             overflow = TextOverflow.Ellipsis
         )
-        Spacer(modifier = Modifier.height(4.dp))
-        Text(
-            text = heroSubtitle,
-            style = MaterialTheme.typography.bodySmall.copy(
-                fontFamily = JetBrainsMonoFontFamily
-            ),
-            color = colors.textMuted,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis
-        )
+        Spacer(modifier = Modifier.height(8.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            val branchLabel = project.remoteSlug?.takeIf { it.isNotBlank() }?.let {
+                "${it.substringAfterLast('/')} · ${project.branch}"
+            } ?: project.branch
+            Box(
+                modifier = Modifier
+                    .weight(1f, fill = false)
+                    .clip(colors.chipShape)
+                    .background(colors.canvas)
+                    .border(1.dp, colors.hairline, colors.chipShape)
+                    .padding(horizontal = 9.dp, vertical = 3.dp)
+            ) {
+                Text(
+                    text = branchLabel,
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontFamily = JetBrainsMonoFontFamily,
+                        fontSize = 10.5.sp
+                    ),
+                    color = colors.textSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            Box(
+                modifier = Modifier
+                    .clip(colors.chipShape)
+                    .background(colors.canvas)
+                    .border(1.dp, colors.hairline, colors.chipShape)
+                    .padding(horizontal = 9.dp, vertical = 3.dp)
+            ) {
+                Text(
+                    text = project.lastOpenedLabel,
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontFamily = JetBrainsMonoFontFamily,
+                        fontSize = 10.5.sp
+                    ),
+                    color = colors.textMuted,
+                    maxLines = 1,
+                    softWrap = false
+                )
+            }
+        }
 
         Spacer(modifier = Modifier.height(16.dp))
 
@@ -1009,7 +1040,7 @@ private fun ContinueCodingHeroCard(
             SecondaryPillButton(
                 text = stringResource(R.string.projects_hero_ask_core),
                 onClick = onAskCore,
-                leadingIcon = CodeveanIcons.CoreSparkle,
+                leadingIcon = CodeveanIcons.CoreHex,
                 minHeight = 44.dp,
                 modifier = Modifier.weight(1f),
                 testTag = "hero_ask_core_button"
@@ -1549,9 +1580,9 @@ private fun ProjectsEmptyView(
         Box(
             modifier = Modifier
                 .size(48.dp)
-                .clip(RoundedCornerShape(10.dp))
+                .clip(colors.innerCardShape)
                 .background(colors.surface)
-                .border(1.dp, colors.hairlineStrong, RoundedCornerShape(10.dp)),
+                .border(1.dp, colors.hairlineStrong, colors.innerCardShape),
             contentAlignment = Alignment.Center
         ) {
             Icon(
@@ -1596,9 +1627,9 @@ private fun ProjectsErrorView(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(12.dp))
+                .clip(colors.cardShape)
                 .background(colors.surface)
-                .border(1.dp, colors.hairlineStrong, RoundedCornerShape(12.dp))
+                .border(1.dp, colors.hairlineStrong, colors.cardShape)
                 .padding(20.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {

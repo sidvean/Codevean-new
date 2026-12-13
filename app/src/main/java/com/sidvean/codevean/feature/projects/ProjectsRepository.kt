@@ -26,6 +26,11 @@ interface ProjectsRepository {
     fun observeRecentProject(): Flow<WorkspaceProject?>
     fun searchProjects(query: String): Flow<List<WorkspaceProject>>
     suspend fun createLocalProject(name: String, template: LanguageTemplate): WorkspaceProject
+    suspend fun createLocalProjectWithFiles(
+        name: String,
+        template: LanguageTemplate,
+        files: Map<String, String>
+    ): WorkspaceProject = createLocalProject(name, template)
     suspend fun registerClonedGitHubProject(
         name: String,
         owner: String,
@@ -77,6 +82,42 @@ class LocalProjectsRepository(
         val projectDir = workspaceFileManager.createProjectFiles(
             name = trimmedName,
             template = template
+        )
+        try {
+            val now = System.currentTimeMillis()
+            val entity = ProjectEntity(
+                id = UUID.randomUUID().toString(),
+                name = trimmedName,
+                templateId = template.name,
+                source = ProjectSource.LOCAL.name,
+                branch = template.defaultBranch,
+                remoteSlug = null,
+                workspacePath = projectDir.absolutePath,
+                createdAt = now,
+                lastOpenedAt = now,
+                isOfflineReady = true,
+                gitStatusSymbol = null
+            )
+            projectDao.insert(entity)
+            entity.toDomain()
+        } catch (t: Throwable) {
+            runCatching { projectDir.deleteRecursively() }
+            if (t is kotlinx.coroutines.CancellationException) throw t
+            throw t
+        }
+    }
+
+    override suspend fun createLocalProjectWithFiles(
+        name: String,
+        template: LanguageTemplate,
+        files: Map<String, String>
+    ): WorkspaceProject = withContext(Dispatchers.IO) {
+        val trimmedName = name.trim()
+        require(trimmedName.isNotEmpty()) { "Project name cannot be empty" }
+
+        val projectDir = workspaceFileManager.createCustomStarterFiles(
+            name = trimmedName,
+            files = files
         )
         try {
             val now = System.currentTimeMillis()

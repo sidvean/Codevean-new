@@ -395,6 +395,49 @@ class ExecutionRuntimeManager(
         )
     }
 
+    /**
+     * Measures HTTP GET latency in milliseconds against a service `/health` endpoint.
+     * Diagnostics-only; never attaches user API keys or OAuth tokens.
+     */
+    suspend fun pingServiceHealth(
+        healthUrl: String
+    ): com.sidvean.codevean.feature.tools.AdminEndpointPingStatus {
+        val startedNs = System.nanoTime()
+        val request = Request.Builder()
+            .url(healthUrl)
+            .header("Accept", "application/json, text/plain")
+            .get()
+            .build()
+        val pingClient = okHttpClient.newBuilder()
+            .connectTimeout(10, TimeUnit.SECONDS)
+            .readTimeout(10, TimeUnit.SECONDS)
+            .build()
+
+        return suspendRunCatching {
+            pingClient.awaitResponse(request).use { response ->
+                val elapsedMs = ((System.nanoTime() - startedNs) / 1_000_000L).coerceAtLeast(1L)
+                if (response.isSuccessful) {
+                    com.sidvean.codevean.feature.tools.AdminEndpointPingStatus.Reachable(
+                        httpCode = response.code,
+                        latencyMs = elapsedMs
+                    )
+                } else {
+                    com.sidvean.codevean.feature.tools.AdminEndpointPingStatus.HttpError(
+                        httpCode = response.code,
+                        latencyMs = elapsedMs
+                    )
+                }
+            }
+        }.getOrElse { err ->
+            if (err is CancellationException) throw err
+            val elapsedMs = ((System.nanoTime() - startedNs) / 1_000_000L).coerceAtLeast(1L)
+            com.sidvean.codevean.feature.tools.AdminEndpointPingStatus.Failed(
+                reason = sanitizeRunnerNetworkError(err).take(40),
+                latencyMs = elapsedMs
+            )
+        }
+    }
+
     // -------------------------------------------------------------------------
     // 1. Web Projects -> Local WebView Entry
     // -------------------------------------------------------------------------
@@ -1288,8 +1331,8 @@ class ExecutionRuntimeManager(
 
         /**
          * Resolves the effective Bearer token for [rawUrl].
-         * Manual tokens in [SecretVault] always take precedence; for the default Render host,
-         * attaches the signed-in user's live Firebase ID token (never sent to third-party hosts).
+         * Only attaches an explicitly saved manual token from [SecretVault]; the default
+         * cloud runner does not require Firebase or bearer authentication.
          */
         internal suspend fun resolveCustomRunnerAuthToken(
             rawUrl: String,
@@ -1298,13 +1341,7 @@ class ExecutionRuntimeManager(
             defaultUrl: String = DEFAULT_CLOUD_RUNNER_URL,
             firebaseTokenProvider: suspend (Boolean) -> String? = ::fetchFirebaseIdTokenOrNull
         ): String {
-            val manual = vaultToken?.trim().orEmpty()
-            if (manual.isNotEmpty()) return manual
-            return if (isDefaultCloudRunnerUrl(rawUrl, defaultUrl)) {
-                firebaseTokenProvider(forceRefreshFirebase)?.trim().orEmpty()
-            } else {
-                ""
-            }
+            return vaultToken?.trim().orEmpty()
         }
         private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
         private val ALLOWED_CLEARTEXT_RUNNER_HOSTS = setOf("localhost", "127.0.0.1", "10.0.2.2")
@@ -2145,8 +2182,24 @@ class ExecutionRuntimeManager(
             """(?i)(Authorization\s*:\s*Bearer\s+|Bearer\s+)([^\s"'`,;]+)"""
         )
 
+        internal fun redactBuiltInRunnerUrl(
+            text: String,
+            defaultUrl: String = DEFAULT_CLOUD_RUNNER_URL
+        ): String {
+            val cleanDefault = defaultUrl.trim().trimEnd('/')
+            if (text.isBlank() || cleanDefault.isEmpty()) return text
+            var sanitized = text.replace(cleanDefault, "Codevean Cloud Runner", ignoreCase = true)
+            val parsedHost = normalizeCustomRunnerEndpoints(cleanDefault)
+                .getOrNull()?.baseUrl?.host
+                ?: runCatching { java.net.URI(cleanDefault).host }.getOrNull()
+            if (!parsedHost.isNullOrBlank()) {
+                sanitized = sanitized.replace(parsedHost, "Codevean Cloud Runner", ignoreCase = true)
+            }
+            return sanitized
+        }
+
         internal fun redactRunnerSecret(text: String, secret: String): String {
-            var sanitized = text
+            var sanitized = redactBuiltInRunnerUrl(text)
             val trimmed = secret.trim()
             if (trimmed.isNotEmpty()) {
                 sanitized = sanitized.replace(trimmed, "[REDACTED]")
@@ -2157,7 +2210,7 @@ class ExecutionRuntimeManager(
         }
 
         private fun sanitizeRunnerNetworkError(err: Throwable): String {
-            val raw = err.message?.trim().orEmpty()
+            val raw = redactBuiltInRunnerUrl(err.message?.trim().orEmpty())
             return when {
                 err is java.net.SocketTimeoutException ->
                     "Cloud runner timed out after ${CUSTOM_RUNNER_READ_TIMEOUT_SECONDS}s while waking up."

@@ -125,7 +125,10 @@ sealed interface AgentTraceStep {
         val path: String,
         val added: Int,
         val removed: Int,
-        val applied: Boolean = true
+        val applied: Boolean = true,
+        val isCreated: Boolean = false,
+        val writeGateId: String? = null,
+        val unifiedLines: List<DiffLine> = emptyList()
     ) : AgentTraceStep
     data class ExecutedCommand(val cmd: String, val success: Boolean) : AgentTraceStep
     data class SearchedFiles(val query: String, val matchCount: Int) : AgentTraceStep

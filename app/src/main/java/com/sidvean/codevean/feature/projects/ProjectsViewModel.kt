@@ -194,6 +194,7 @@ class ProjectsViewModel(
                                 ?: "Offline local workspace",
                             isGitHubConnected = auth.isGitHubConnected,
                             gitHubHandle = handleLabel,
+                            signedInGitHubUsername = auth.gitHubUsername?.trim()?.takeIf { it.isNotEmpty() },
                             gitHubTokenSource = auth.gitHubTokenSource,
                             gitHubHealth = auth.gitHubHealth,
                             gitHubScopes = auth.gitHubScopes,
@@ -238,8 +239,16 @@ class ProjectsViewModel(
                 .collect { (allProjects, recentProject, settings) ->
                     val savedActiveId = settings.activeWorkspaceId
                     lastSelectedAiProvider = settings.selectedAiProvider
-                    val (hasAnyAiKey, byokSummary) = withContext(Dispatchers.IO) {
-                        secretVault.hasAnyAiApiKey() to buildByokProviderSummary(settings.selectedAiProvider)
+                    val (hasAnyAiKey, byokSummary, customAvatarStamp) = withContext(Dispatchers.IO) {
+                        val avatarStamp = settings.profileCustomAvatarPath
+                            .takeIf { it.isNotBlank() }
+                            ?.let { path -> java.io.File(path).takeIf { it.isFile }?.lastModified() ?: 0L }
+                            ?: 0L
+                        Triple(
+                            secretVault.hasAnyAiApiKey(),
+                            buildByokProviderSummary(settings.selectedAiProvider),
+                            avatarStamp
+                        )
                     }
                     _uiState.update { current ->
                         val resolvedActiveId = savedActiveId
@@ -251,7 +260,13 @@ class ProjectsViewModel(
                             hasStoredApiKey = hasAnyAiKey,
                             byokProviderSummary = byokSummary,
                             gitAuthorName = settings.gitAuthorName,
-                            gitAuthorEmail = settings.gitAuthorEmail
+                            gitAuthorEmail = settings.gitAuthorEmail,
+                            customAvatarPath = settings.profileCustomAvatarPath,
+                            customAvatarUpdatedAtMs = maxOf(current.account.customAvatarUpdatedAtMs, customAvatarStamp),
+                            customDisplayName = settings.profileDisplayName,
+                            customHandle = settings.profileHandle,
+                            profileBio = settings.profileBio,
+                            profileLanguages = settings.profileLanguages
                         )
 
                         if (allProjects.isEmpty()) {
@@ -591,6 +606,11 @@ class ProjectsViewModel(
         _uiState.update { state ->
             state.copy(activeSheet = ProjectsSheetState.AccountConnections)
         }
+        refreshAccountStatus()
+    }
+
+    fun refreshAccountStatus() {
+        authRepository.clearError()
         viewModelScope.launch {
             val snapshot = readVaultSnapshotIo(lastSelectedAiProvider)
             _uiState.update { state ->
@@ -655,6 +675,9 @@ class ProjectsViewModel(
                         account = state.account.copy(
                             isGitHubConnected = false,
                             gitHubHandle = "Not connected",
+                            signedInGitHubUsername = null,
+                            gitHubDisplayName = null,
+                            gitHubAvatarUrl = null,
                             gitHubTokenSource = GitHubTokenSource.NONE,
                             gitHubHealth = GitHubConnectionHealth.DISCONNECTED,
                             gitHubScopes = emptySet(),
@@ -682,6 +705,18 @@ class ProjectsViewModel(
                         health = GitHubConnectionHealth.VALID,
                         scopes = user.scopes
                     )
+                    _uiState.update { state ->
+                        state.copy(
+                            account = state.account.copy(
+                                signedInGitHubUsername = user.login.trim().takeIf { it.isNotEmpty() }
+                                    ?: state.account.signedInGitHubUsername,
+                                gitHubDisplayName = user.name?.trim()?.takeIf { it.isNotEmpty() }
+                                    ?: state.account.gitHubDisplayName,
+                                gitHubAvatarUrl = user.avatarUrl?.trim()?.takeIf { it.isNotEmpty() }
+                                    ?: state.account.gitHubAvatarUrl
+                            )
+                        )
+                    }
                 }
                 isUnauthorized401 -> {
                     authRepository.reportGitHubAuthExpired()
@@ -987,6 +1022,39 @@ class ProjectsViewModel(
                             validationError = throwable.message
                                 ?: "Failed to create workspace files."
                         ) ?: ProjectsSheetState.None
+                    )
+                }
+            }
+        }
+    }
+
+    fun createOnboardingStarterProject(
+        name: String,
+        template: LanguageTemplate,
+        files: Map<String, String>
+    ) {
+        viewModelScope.launch {
+            suspendRunCatching {
+                val created = projectsRepository.createLocalProjectWithFiles(
+                    name = name,
+                    template = template,
+                    files = files
+                )
+                settingsRepository.setActiveWorkspaceId(created.id)
+                created
+            }.onSuccess { created ->
+                _uiState.update { state ->
+                    state.copy(
+                        activeWorkspaceId = created.id,
+                        pendingOpenWorkspaceId = created.id,
+                        activeSheet = ProjectsSheetState.None,
+                        snackbarMessage = "Created ${created.name}"
+                    )
+                }
+            }.onFailure { throwable ->
+                _uiState.update { state ->
+                    state.copy(
+                        snackbarMessage = throwable.message ?: "Failed to create workspace."
                     )
                 }
             }
@@ -1584,6 +1652,73 @@ class ProjectsViewModel(
                 }
             }
         }
+    }
+
+    fun saveCustomAvatarPath(path: String) {
+        val now = System.currentTimeMillis()
+        viewModelScope.launch {
+            settingsRepository.setProfileCustomAvatarPath(path)
+            _uiState.update { state ->
+                state.copy(
+                    account = state.account.copy(
+                        customAvatarPath = path,
+                        customAvatarUpdatedAtMs = now
+                    ),
+                    snackbarMessage = "Profile photo updated"
+                )
+            }
+        }
+    }
+
+    fun resetCustomAvatarToGitHub() {
+        viewModelScope.launch {
+            settingsRepository.setProfileCustomAvatarPath(null)
+            _uiState.update { state ->
+                val hasGitHubAvatar = !state.account.resolvedRemoteAvatarUrl.isNullOrBlank()
+                state.copy(
+                    account = state.account.copy(
+                        customAvatarPath = "",
+                        customAvatarUpdatedAtMs = System.currentTimeMillis()
+                    ),
+                    snackbarMessage = if (hasGitHubAvatar) "Using GitHub photo" else "Custom photo removed"
+                )
+            }
+        }
+    }
+
+    fun saveProfileIdentity(displayName: String, handle: String, bio: String) {
+        val signedInGitHub = _uiState.value.account.effectiveGitHubUsername
+        if (com.sidvean.codevean.feature.profile.ProfileIdentityPolicy.isReservedHandleBlocked(
+                handle = handle,
+                signedInGitHubUsername = signedInGitHub
+            )
+        ) {
+            _uiState.update { it.copy(snackbarMessage = "That handle is reserved.") }
+            return
+        }
+        viewModelScope.launch {
+            settingsRepository.updateProfileIdentity(
+                displayName = displayName,
+                handle = handle,
+                bio = bio
+            )
+            _uiState.update { it.copy(snackbarMessage = "Profile updated") }
+        }
+    }
+
+    fun toggleProfileLanguage(language: String) {
+        val current = _uiState.value.account.profileLanguages
+        val updated = if (language in current) current - language else current + language
+        _uiState.update { state ->
+            state.copy(account = state.account.copy(profileLanguages = updated))
+        }
+        viewModelScope.launch {
+            settingsRepository.setProfileLanguages(updated)
+        }
+    }
+
+    fun reportProfileError(message: String) {
+        _uiState.update { it.copy(snackbarMessage = message) }
     }
 
     fun consumeSnackbar() {

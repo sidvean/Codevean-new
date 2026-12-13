@@ -17,7 +17,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -57,9 +56,11 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.sidvean.codevean.R
+import com.sidvean.codevean.core.designsystem.CodeveanColors
 import com.sidvean.codevean.core.designsystem.CodeveanIcons
 import com.sidvean.codevean.core.designsystem.HairlineDivider
 import com.sidvean.codevean.core.designsystem.JetBrainsMonoFontFamily
@@ -67,13 +68,18 @@ import com.sidvean.codevean.core.designsystem.LocalCodeveanColors
 import com.sidvean.codevean.core.designsystem.codeveanQuickSpring
 import com.sidvean.codevean.core.designsystem.rememberCodeveanHaptics
 
-private val DIFF_ADDED_ROW_BG = Color(0x1822C55E)
-private val DIFF_REMOVED_ROW_BG = Color(0x1CEF4444)
-private const val NO_LIGATURES_FEATURE_SETTINGS = "liga 0, calt 0"
+internal val DIFF_ADDED_ROW_BG = Color(0x1822C55E)
+internal val DIFF_REMOVED_ROW_BG = Color(0x1CEF4444)
+internal const val NO_LIGATURES_FEATURE_SETTINGS = "liga 0, calt 0"
+
+internal fun corePlushCardShape(colors: CodeveanColors): RoundedCornerShape =
+    if (colors.isPaperTheme) RoundedCornerShape(8.dp) else RoundedCornerShape(18.dp)
 
 /**
  * Flagship Write approval & applied diff card inspired by Cursor / Claude Code / GitHub Mobile.
- * Preserves Accept / Reject / Review / Learn Mode callbacks across Carbon OLED and Ryoku Paper themes.
+ * - Soft rounded shape (`18.dp` in OLED, `8.dp` in Paper).
+ * - Stays attached cleanly once applied, defaulting to a compact collapsed card that expands on tap.
+ * - Preserves Accept / Reject / Review / Open in Weave / Learn Mode callbacks across themes.
  */
 @Composable
 fun WriteApprovalCard(
@@ -83,11 +89,12 @@ fun WriteApprovalCard(
     onAccept: () -> Unit,
     onReject: () -> Unit,
     onExplainInLearnMode: () -> Unit,
+    onOpenInWeave: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val colors = LocalCodeveanColors.current
     val haptics = rememberCodeveanHaptics()
-    val cardShape = RoundedCornerShape(12.dp)
+    val cardShape = corePlushCardShape(colors)
 
     val addedCount = remember(data.unifiedLines) {
         data.unifiedLines.count { it.kind == DiffLineKind.ADDED }
@@ -95,12 +102,11 @@ fun WriteApprovalCard(
     val removedCount = remember(data.unifiedLines) {
         data.unifiedLines.count { it.kind == DiffLineKind.REMOVED }
     }
-    val fileLanguage = remember(data.fileName) {
-        data.fileName.substringAfterLast('.', "").lowercase()
-    }
 
+    // Applied / rejected cards default to compact collapsed pill and expand smoothly on tap;
+    // conflicts default expanded so the user immediately sees why an edit conflicted.
     var isResolvedDiffExpanded by rememberSaveable(data.id, data.status) {
-        mutableStateOf(true)
+        mutableStateOf(data.status == WriteGateStatus.CONFLICT)
     }
 
     val isPending = data.status == WriteGateStatus.PENDING
@@ -140,7 +146,7 @@ fun WriteApprovalCard(
                 .fillMaxWidth()
                 .defaultMinSize(minHeight = 48.dp)
                 .clickable(role = Role.Button, onClick = handleHeaderToggle)
-                .padding(horizontal = 12.dp, vertical = 10.dp)
+                .padding(horizontal = 14.dp, vertical = 10.dp)
                 .testTag("write_approval_header_${data.id}"),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
@@ -233,48 +239,24 @@ fun WriteApprovalCard(
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(start = 12.dp, end = 12.dp, bottom = 10.dp)
+                    .padding(start = 14.dp, end = 14.dp, bottom = 10.dp)
             )
         }
 
         // 2. Flagship Diff Body (syntax-highlighted, no ligatures, tinted +/- rows, slim gutter)
         if (isDiffVisible && data.unifiedLines.isNotEmpty()) {
             HairlineDivider()
-            BoxWithConstraints(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(colors.canvas.copy(alpha = 0.55f))
-            ) {
-                val minDiffWidth = maxWidth
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(max = 264.dp)
-                        .verticalScroll(rememberScrollState())
-                        .horizontalScroll(rememberScrollState())
-                        .padding(vertical = 6.dp)
-                ) {
-                    Column(
-                        modifier = Modifier
-                            .width(IntrinsicSize.Max)
-                            .widthIn(min = minDiffWidth)
-                    ) {
-                        data.unifiedLines.forEachIndexed { index, diffLine ->
-                            DiffCodeRow(
-                                diffLine = diffLine,
-                                fallbackLineNumber = index + 1,
-                                fileLanguage = fileLanguage
-                            )
-                        }
-                    }
-                }
-            }
+            WriteDiffLinesView(
+                unifiedLines = data.unifiedLines,
+                fileName = data.fileName,
+                maxHeight = 264.dp
+            )
         }
 
         // 3. Conflict Notice (if applicable)
         if (data.status == WriteGateStatus.CONFLICT && !data.conflictMessage.isNullOrBlank()) {
             HairlineDivider()
-            val conflictShape = RoundedCornerShape(8.dp)
+            val conflictShape = RoundedCornerShape(10.dp)
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -364,44 +346,98 @@ fun WriteApprovalCard(
             }
         }
 
-        // 5. Unified Card Footer: Explain this change + Review diff / Open file
-        HairlineDivider()
-        Row(
+        // 5. Unified Card Footer: shown when pending OR when expanded (keeps applied collapsed pill ultra-compact)
+        if (isPending || isDiffVisible) {
+            HairlineDivider()
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 10.dp, vertical = 5.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                WriteFooterActionChip(
+                    label = stringResource(R.string.core_explain_this_change),
+                    leadingIcon = {
+                        Icon(
+                            imageVector = CodeveanIcons.CoreHex,
+                            contentDescription = null,
+                            tint = colors.redDot,
+                            modifier = Modifier.size(14.dp)
+                        )
+                    },
+                    onClick = onExplainInLearnMode,
+                    testTag = "write_gate_explain_${data.id}"
+                )
+
+                val isApplied = data.status == WriteGateStatus.ACCEPTED
+                WriteFooterActionChip(
+                    label = stringResource(
+                        when {
+                            isApplied && onOpenInWeave != null -> R.string.core_action_open_in_weave
+                            isApplied -> R.string.core_action_open_file
+                            else -> R.string.core_action_review_diff
+                        }
+                    ),
+                    onClick = when {
+                        isPending && !isDiffVisible -> onToggleInlineExpand
+                        isApplied && onOpenInWeave != null -> onOpenInWeave
+                        else -> onOpenFullReview
+                    },
+                    testTag = if (isPending && !isDiffVisible) {
+                        "write_approval_review_btn_${data.id}"
+                    } else {
+                        "write_gate_edit_${data.id}"
+                    }
+                )
+            }
+        }
+    }
+}
+
+/**
+ * Shared flagship diff code renderer used by both [WriteApprovalCard] and tappable
+ * [AgentTraceStep.ProposedEdit] rows inside `AgentTraceCard`.
+ */
+@Composable
+internal fun WriteDiffLinesView(
+    unifiedLines: List<DiffLine>,
+    fileName: String,
+    maxHeight: Dp = 240.dp,
+    modifier: Modifier = Modifier
+) {
+    val colors = LocalCodeveanColors.current
+    val fileLanguage = remember(fileName) {
+        fileName.substringAfterLast('.', "").lowercase()
+    }
+
+    BoxWithConstraints(
+        modifier = modifier
+            .fillMaxWidth()
+            .background(colors.canvas.copy(alpha = 0.55f))
+    ) {
+        val minDiffWidth = maxWidth
+        Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 8.dp, vertical = 5.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
+                .heightIn(max = maxHeight)
+                .verticalScroll(rememberScrollState())
+                .horizontalScroll(rememberScrollState())
+                .padding(vertical = 6.dp)
         ) {
-            FooterActionChip(
-                label = stringResource(R.string.core_explain_this_change),
-                leadingIcon = {
-                    Icon(
-                        imageVector = CodeveanIcons.CoreSparkle,
-                        contentDescription = null,
-                        tint = colors.redDot,
-                        modifier = Modifier.size(14.dp)
+            Column(
+                modifier = Modifier
+                    .width(IntrinsicSize.Max)
+                    .widthIn(min = minDiffWidth)
+            ) {
+                unifiedLines.forEachIndexed { index, diffLine ->
+                    DiffCodeRow(
+                        diffLine = diffLine,
+                        fallbackLineNumber = index + 1,
+                        fileLanguage = fileLanguage
                     )
-                },
-                onClick = onExplainInLearnMode,
-                testTag = "write_gate_explain_${data.id}"
-            )
-
-            FooterActionChip(
-                label = stringResource(
-                    if (data.status == WriteGateStatus.ACCEPTED) {
-                        R.string.core_action_open_file
-                    } else {
-                        R.string.core_action_review_diff
-                    }
-                ),
-                onClick = if (isPending && !isDiffVisible) onToggleInlineExpand else onOpenFullReview,
-                testTag = if (isPending && !isDiffVisible) {
-                    "write_approval_review_btn_${data.id}"
-                } else {
-                    "write_gate_edit_${data.id}"
                 }
-            )
+            }
         }
     }
 }
@@ -575,7 +611,7 @@ private fun DiffCodeRow(
 }
 
 @Composable
-private fun FooterActionChip(
+internal fun WriteFooterActionChip(
     label: String,
     onClick: () -> Unit,
     testTag: String,

@@ -9,6 +9,7 @@ import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.sidvean.codevean.core.data.remote.AiEffortLevel
 import com.sidvean.codevean.core.data.remote.AiProvider
@@ -65,7 +66,12 @@ data class CodeveanSettings(
     val customRunnerUrl: String = "",
     val customRunnerExplicitlyDisabled: Boolean = false,
     val gitAuthorName: String = "",
-    val gitAuthorEmail: String = ""
+    val gitAuthorEmail: String = "",
+    val profileCustomAvatarPath: String = "",
+    val profileDisplayName: String = "",
+    val profileHandle: String = "",
+    val profileBio: String = "",
+    val profileLanguages: Set<String> = emptySet()
 ) {
     companion object {
         const val DEFAULT_FONT_SIZE_SP = 14
@@ -187,6 +193,12 @@ class SettingsRepository(context: Context) {
         val CLOUD_QUOTA_REQUEST_LIMIT = intPreferencesKey("cloud_quota_request_limit")
         val CLOUD_QUOTA_RESET_AT_MS = longPreferencesKey("cloud_quota_reset_at_ms")
         val CLOUD_QUOTA_SERVER_SYNCED = booleanPreferencesKey("cloud_quota_server_synced")
+        val HAS_COMPLETED_ONBOARDING = booleanPreferencesKey("has_completed_onboarding")
+        val PROFILE_CUSTOM_AVATAR_PATH = stringPreferencesKey("profile_custom_avatar_path")
+        val PROFILE_DISPLAY_NAME = stringPreferencesKey("profile_display_name")
+        val PROFILE_HANDLE = stringPreferencesKey("profile_handle")
+        val PROFILE_BIO = stringPreferencesKey("profile_bio")
+        val PROFILE_LANGUAGES = stringSetPreferencesKey("profile_languages")
     }
 
     val settingsFlow: Flow<CodeveanSettings> = dataStore.data
@@ -237,9 +249,24 @@ class SettingsRepository(context: Context) {
                 customRunnerUrl = prefs[Keys.CUSTOM_RUNNER_URL]?.trim()?.trimEnd('/').orEmpty(),
                 customRunnerExplicitlyDisabled = prefs[Keys.CUSTOM_RUNNER_EXPLICITLY_DISABLED] ?: false,
                 gitAuthorName = prefs[Keys.GIT_AUTHOR_NAME]?.trim().orEmpty(),
-                gitAuthorEmail = prefs[Keys.GIT_AUTHOR_EMAIL]?.trim().orEmpty()
+                gitAuthorEmail = prefs[Keys.GIT_AUTHOR_EMAIL]?.trim().orEmpty(),
+                profileCustomAvatarPath = prefs[Keys.PROFILE_CUSTOM_AVATAR_PATH]?.trim().orEmpty(),
+                profileDisplayName = prefs[Keys.PROFILE_DISPLAY_NAME]?.trim().orEmpty(),
+                profileHandle = prefs[Keys.PROFILE_HANDLE]?.trim().orEmpty(),
+                profileBio = prefs[Keys.PROFILE_BIO]?.trim().orEmpty(),
+                profileLanguages = prefs[Keys.PROFILE_LANGUAGES].orEmpty()
             )
         }
+
+    val hasCompletedOnboarding: Flow<Boolean> = dataStore.data
+        .catch { exception ->
+            if (exception is IOException) {
+                emit(emptyPreferences())
+            } else {
+                throw exception
+            }
+        }
+        .map { prefs -> prefs[Keys.HAS_COMPLETED_ONBOARDING] ?: false }
 
     val cloudQuotaFlow: Flow<CodeveanCloudQuota> = dataStore.data
         .catch { exception ->
@@ -524,6 +551,8 @@ class SettingsRepository(context: Context) {
             val nextExplicitlyDisabled: Boolean
         )
 
+        private const val LEGACY_RENDER_CLOUD_RUNNER_URL = "https://sidvean-codevean-runner.onrender.com"
+
         internal fun resolveDefaultCloudRunnerSync(
             isGitHubConnected: Boolean,
             currentUrl: String,
@@ -532,6 +561,7 @@ class SettingsRepository(context: Context) {
         ): DefaultCloudRunnerSyncDecision {
             val cleanCurrent = currentUrl.trim().trimEnd('/')
             val cleanDefault = defaultRunnerUrl.trim().trimEnd('/')
+            val isLegacyDefault = cleanCurrent.equals(LEGACY_RENDER_CLOUD_RUNNER_URL, ignoreCase = true)
             if (cleanDefault.isEmpty()) {
                 return DefaultCloudRunnerSyncDecision(
                     nextUrl = cleanCurrent,
@@ -539,7 +569,7 @@ class SettingsRepository(context: Context) {
                 )
             }
             return if (isGitHubConnected) {
-                if (cleanCurrent.isEmpty() && !explicitlyDisabled) {
+                if ((cleanCurrent.isEmpty() || isLegacyDefault) && !explicitlyDisabled) {
                     DefaultCloudRunnerSyncDecision(
                         nextUrl = cleanDefault,
                         nextExplicitlyDisabled = false
@@ -551,7 +581,7 @@ class SettingsRepository(context: Context) {
                     )
                 }
             } else {
-                val clearedAutoDefault = if (cleanCurrent.equals(cleanDefault, ignoreCase = true)) {
+                val clearedAutoDefault = if (cleanCurrent.equals(cleanDefault, ignoreCase = true) || isLegacyDefault) {
                     ""
                 } else {
                     cleanCurrent
@@ -773,6 +803,64 @@ class SettingsRepository(context: Context) {
                 prefs.remove(Keys.GIT_AUTHOR_EMAIL)
             } else {
                 prefs[Keys.GIT_AUTHOR_EMAIL] = cleanEmail
+            }
+        }
+    }
+
+    suspend fun setOnboardingCompleted(completed: Boolean) {
+        dataStore.edit { prefs ->
+            prefs[Keys.HAS_COMPLETED_ONBOARDING] = completed
+        }
+    }
+
+    suspend fun setProfileCustomAvatarPath(path: String?) {
+        val cleaned = path?.trim().orEmpty()
+        dataStore.edit { prefs ->
+            if (cleaned.isEmpty()) {
+                prefs.remove(Keys.PROFILE_CUSTOM_AVATAR_PATH)
+            } else {
+                prefs[Keys.PROFILE_CUSTOM_AVATAR_PATH] = cleaned
+            }
+        }
+    }
+
+    suspend fun updateProfileIdentity(
+        displayName: String,
+        handle: String,
+        bio: String
+    ) {
+        val cleanName = displayName.trim().replace("\n", " ").replace("\r", " ").take(48)
+        val cleanHandle = handle.trim()
+            .removePrefix("@")
+            .replace(Regex("[^A-Za-z0-9._-]"), "")
+            .take(32)
+        val cleanBio = bio.trim().replace("\n", " ").replace("\r", " ").take(120)
+        dataStore.edit { prefs ->
+            if (cleanName.isEmpty()) {
+                prefs.remove(Keys.PROFILE_DISPLAY_NAME)
+            } else {
+                prefs[Keys.PROFILE_DISPLAY_NAME] = cleanName
+            }
+            if (cleanHandle.isEmpty()) {
+                prefs.remove(Keys.PROFILE_HANDLE)
+            } else {
+                prefs[Keys.PROFILE_HANDLE] = cleanHandle
+            }
+            if (cleanBio.isEmpty()) {
+                prefs.remove(Keys.PROFILE_BIO)
+            } else {
+                prefs[Keys.PROFILE_BIO] = cleanBio
+            }
+        }
+    }
+
+    suspend fun setProfileLanguages(languages: Set<String>) {
+        val cleaned = languages.mapNotNull { it.trim().takeIf(String::isNotEmpty) }.toSet()
+        dataStore.edit { prefs ->
+            if (cleaned.isEmpty()) {
+                prefs.remove(Keys.PROFILE_LANGUAGES)
+            } else {
+                prefs[Keys.PROFILE_LANGUAGES] = cleaned
             }
         }
     }

@@ -98,6 +98,7 @@ import com.sidvean.codevean.core.designsystem.CodeveanSectionLabel
 import com.sidvean.codevean.core.designsystem.HairlineDivider
 import com.sidvean.codevean.core.designsystem.LocalCodeveanColors
 import com.sidvean.codevean.core.designsystem.PrimaryPillButton
+import com.sidvean.codevean.feature.profile.FounderBadgePill
 import com.sidvean.codevean.core.designsystem.RedDotIndicator
 import com.sidvean.codevean.core.designsystem.RobotoMonoFontFamily
 import com.sidvean.codevean.core.designsystem.cardShape
@@ -109,6 +110,7 @@ import com.sidvean.codevean.core.designsystem.popoverShape
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
+import java.io.File
 import java.net.HttpURLConnection
 import java.net.InetAddress
 import java.net.URI
@@ -137,11 +139,45 @@ internal fun calculateAvatarInSampleSize(
 private object RemoteAvatarCache {
     private val cache = LruCache<String, ImageBitmap>(24)
 
-    fun get(url: String): ImageBitmap? = synchronized(cache) { cache.get(url) }
+    fun get(key: String): ImageBitmap? = synchronized(cache) { cache.get(key) }
 
-    fun put(url: String, bitmap: ImageBitmap) {
-        synchronized(cache) { cache.put(url, bitmap) }
+    fun put(key: String, bitmap: ImageBitmap) {
+        synchronized(cache) { cache.put(key, bitmap) }
     }
+
+    fun evictLocalPrefix(path: String) {
+        synchronized(cache) {
+            cache.evictAll()
+        }
+    }
+}
+
+internal fun invalidateProfileAvatarCache(path: String = "") {
+    RemoteAvatarCache.evictLocalPrefix(path)
+}
+
+private suspend fun loadLocalAvatarBitmap(
+    filePath: String,
+    cacheKey: String
+): ImageBitmap? = withContext(Dispatchers.IO) {
+    RemoteAvatarCache.get(cacheKey)?.let { return@withContext it }
+    val file = File(filePath)
+    if (!file.isFile || file.length() <= 0L) return@withContext null
+    runCatching {
+        val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(file.absolutePath, boundsOpts)
+        val decodeOpts = BitmapFactory.Options().apply {
+            inSampleSize = calculateAvatarInSampleSize(
+                rawWidth = boundsOpts.outWidth,
+                rawHeight = boundsOpts.outHeight,
+                targetPx = 384
+            )
+        }
+        val decoded = BitmapFactory.decodeFile(file.absolutePath, decodeOpts)?.asImageBitmap()
+            ?: return@runCatching null
+        RemoteAvatarCache.put(cacheKey, decoded)
+        decoded
+    }.getOrNull()
 }
 
 private fun isSafeAvatarHttpsUrl(rawUrl: String): Boolean {
@@ -226,31 +262,50 @@ private suspend fun loadAvatarBitmap(url: String): ImageBitmap? = withContext(Di
 }
 
 /**
- * Lightweight cached HTTPS circular avatar with automatic monogram fallback.
- * Reused by both [AccountConnectionsSheet] and [ProjectsTopBar].
+ * Lightweight cached circular avatar supporting local custom photo override -> GitHub HTTPS avatar -> monogram fallback.
+ * Reused by [ProjectsTopBar], [AccountConnectionsSheet], [ProfileScreen], and [AppSettingsScreen].
  */
 @Composable
 internal fun RemoteAvatarImage(
     avatarUrl: String?,
     fallbackLabel: String,
     modifier: Modifier = Modifier,
+    customAvatarPath: String? = null,
+    avatarCacheVersion: Long = 0L,
+    forceCircular: Boolean = false,
     contentDescription: String? = null
 ) {
+    val cleanLocalPath = customAvatarPath?.trim()?.takeIf { it.isNotEmpty() }
     val cleanUrl = avatarUrl?.trim()?.takeIf { it.isNotEmpty() }
-    var loadedBitmap by remember(cleanUrl) {
-        mutableStateOf(cleanUrl?.let { RemoteAvatarCache.get(it) })
+    val localCacheKey = remember(cleanLocalPath, avatarCacheVersion) {
+        cleanLocalPath?.let { "local:$it:$avatarCacheVersion" }
     }
 
-    LaunchedEffect(cleanUrl) {
-        if (cleanUrl != null && loadedBitmap == null) {
+    var loadedBitmap by remember(localCacheKey, cleanUrl) {
+        val cachedLocal = localCacheKey?.let { RemoteAvatarCache.get(it) }
+        val cachedRemote = if (cachedLocal == null) cleanUrl?.let { RemoteAvatarCache.get(it) } else null
+        mutableStateOf(cachedLocal ?: cachedRemote)
+    }
+
+    LaunchedEffect(localCacheKey, cleanLocalPath, cleanUrl) {
+        if (cleanLocalPath != null && localCacheKey != null) {
+            val local = loadLocalAvatarBitmap(cleanLocalPath, localCacheKey)
+            if (local != null) {
+                loadedBitmap = local
+                return@LaunchedEffect
+            }
+        }
+        if (cleanUrl != null) {
             loadedBitmap = loadAvatarBitmap(cleanUrl)
+        } else {
+            loadedBitmap = null
         }
     }
 
     val bitmap = loadedBitmap
     if (bitmap != null) {
         val colors = LocalCodeveanColors.current
-        val avatarShape = if (colors.isPaperTheme) RoundedCornerShape(4.dp) else CircleShape
+        val avatarShape = if (!forceCircular && colors.isPaperTheme) RoundedCornerShape(4.dp) else CircleShape
         Image(
             bitmap = bitmap,
             contentDescription = contentDescription,
@@ -262,6 +317,7 @@ internal fun RemoteAvatarImage(
     } else {
         ProfileMonogramAvatar(
             label = fallbackLabel,
+            forceCircular = forceCircular,
             modifier = modifier
         )
     }
@@ -434,18 +490,18 @@ fun AccountConnectionsSheet(
                         }
                     }
 
-                    // Group 1: Identity Card (Signed-in profile or Offline local-first mode)
+                    // Group 1: Identity Card (Resolved profile or Offline local-first mode)
                     ProfilePopoverGroupCard {
                         if (signedInMode == null) {
                             OfflineAuthBlock(
+                                accountState = accountState,
                                 isBusy = accountState.isAuthBusy,
                                 onContinueWithGitHub = onContinueWithGitHub,
                                 modifier = Modifier.padding(12.dp)
                             )
                         } else {
                             SignedInProfileRow(
-                                signedIn = signedInMode,
-                                gitHubHandle = accountState.gitHubHandle,
+                                accountState = accountState,
                                 isBusy = accountState.isAuthBusy,
                                 onSignOutClick = {
                                     clearPatOnSignOut = false
@@ -456,42 +512,29 @@ fun AccountConnectionsSheet(
                         }
                     }
 
-                    // Inline auth error callout with one-tap Google collision recovery CTA
+                    // Inline auth error callout (GitHub-only auth)
                     if (!accountState.authErrorMessage.isNullOrBlank()) {
                         val errorShape = colors.innerCardShape
-                        Column(
+                        Row(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clip(errorShape)
                                 .background(colors.canvas)
                                 .border(1.dp, colors.error.copy(alpha = 0.65f), errorShape)
                                 .padding(12.dp)
-                                .testTag("account_auth_error_banner")
+                                .testTag("account_auth_error_banner"),
+                            verticalAlignment = Alignment.Top
                         ) {
-                            Row(verticalAlignment = Alignment.Top) {
-                                RedDotIndicator(
-                                    size = 6.dp,
-                                    modifier = Modifier.padding(top = 5.dp)
-                                )
-                                Spacer(modifier = Modifier.width(8.dp))
-                                Text(
-                                    text = accountState.authErrorMessage,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = colors.textPrimary
-                                )
-                            }
-                            if (accountState.pendingCollisionEmail != null) {
-                                Spacer(modifier = Modifier.height(10.dp))
-                                PrimaryPillButton(
-                                    text = stringResource(R.string.account_continue_google_to_link),
-                                    onClick = onContinueWithGoogle,
-                                    leadingIcon = Icons.Outlined.AccountCircle,
-                                    enabled = !accountState.isAuthBusy,
-                                    minHeight = 42.dp,
-                                    modifier = Modifier.fillMaxWidth(),
-                                    testTag = "account_collision_google_link_button"
-                                )
-                            }
+                            RedDotIndicator(
+                                size = 6.dp,
+                                modifier = Modifier.padding(top = 5.dp)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = accountState.authErrorMessage,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.textPrimary
+                            )
                         }
                     }
 
@@ -595,7 +638,7 @@ fun AccountConnectionsSheet(
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Icon(
-                                    imageVector = CodeveanIcons.CoreSparkle,
+                                    imageVector = CodeveanIcons.CoreHex,
                                     contentDescription = null,
                                     tint = colors.redDot,
                                     modifier = Modifier.size(19.dp)
@@ -647,21 +690,14 @@ fun AccountConnectionsSheet(
                                     modifier = Modifier.size(19.dp)
                                 )
                                 Spacer(modifier = Modifier.width(12.dp))
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = stringResource(R.string.account_app_settings),
-                                        style = MaterialTheme.typography.titleSmall,
-                                        color = colors.textPrimary
-                                    )
-                                    Spacer(modifier = Modifier.height(1.dp))
-                                    Text(
-                                        text = "Theme, editor, cloud runner & updates",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = colors.textMuted,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                }
+                                Text(
+                                    text = stringResource(R.string.account_app_settings),
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = colors.textPrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f)
+                                )
                                 Spacer(modifier = Modifier.width(8.dp))
                                 Icon(
                                     imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
@@ -879,6 +915,7 @@ private fun ProfilePopoverGroupCard(
 
 @Composable
 private fun OfflineAuthBlock(
+    accountState: AccountConnectionsState,
     isBusy: Boolean,
     onContinueWithGitHub: () -> Unit,
     modifier: Modifier = Modifier
@@ -892,18 +929,23 @@ private fun OfflineAuthBlock(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            ProfileMonogramAvatar(
-                label = "Local",
+            RemoteAvatarImage(
+                avatarUrl = accountState.resolvedRemoteAvatarUrl,
+                customAvatarPath = accountState.resolvedCustomAvatarPath,
+                avatarCacheVersion = accountState.customAvatarUpdatedAtMs,
+                fallbackLabel = accountState.resolvedDisplayName,
                 modifier = Modifier.size(36.dp)
             )
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = "Local-only workspace",
+                    text = accountState.resolvedDisplayName,
                     style = MaterialTheme.typography.titleSmall,
-                    color = colors.textPrimary
+                    color = colors.textPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
                 Text(
-                    text = "Sign in to sync GitHub repos & cloud builds",
+                    text = accountState.resolvedHandle,
                     style = MaterialTheme.typography.bodySmall,
                     color = colors.textMuted,
                     maxLines = 1,
@@ -929,29 +971,14 @@ private fun OfflineAuthBlock(
 
 @Composable
 private fun SignedInProfileRow(
-    signedIn: AuthMode.SignedIn,
-    gitHubHandle: String,
+    accountState: AccountConnectionsState,
     isBusy: Boolean,
     onSignOutClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val colors = LocalCodeveanColors.current
-    val primaryTitle = when (signedIn.primaryProvider) {
-        AuthProvider.GITHUB -> signedIn.displayName
-            ?: gitHubHandle.takeIf { it.startsWith("@") }
-            ?: stringResource(R.string.account_signed_in_github)
-        AuthProvider.GOOGLE -> signedIn.displayName
-            ?: signedIn.email
-            ?: stringResource(R.string.account_signed_in_google)
-    }
-    val secondarySubtitle = when (signedIn.primaryProvider) {
-        AuthProvider.GITHUB -> signedIn.email ?: stringResource(R.string.account_signed_in_github)
-        AuthProvider.GOOGLE -> signedIn.email ?: stringResource(R.string.account_signed_in_google)
-    }
-    val orderedProviders = remember(signedIn.linkedProviders, signedIn.primaryProvider) {
-        val base = signedIn.linkedProviders.ifEmpty { setOf(signedIn.primaryProvider) }
-        listOf(AuthProvider.GOOGLE, AuthProvider.GITHUB).filter { it in base }
-    }
+    val primaryTitle = accountState.resolvedDisplayName
+    val secondarySubtitle = accountState.resolvedHandle
 
     Column(
         modifier = modifier.fillMaxWidth()
@@ -961,7 +988,9 @@ private fun SignedInProfileRow(
             verticalAlignment = Alignment.CenterVertically
         ) {
             RemoteAvatarImage(
-                avatarUrl = signedIn.avatarUrl,
+                avatarUrl = accountState.resolvedRemoteAvatarUrl,
+                customAvatarPath = accountState.resolvedCustomAvatarPath,
+                avatarCacheVersion = accountState.customAvatarUpdatedAtMs,
                 fallbackLabel = primaryTitle,
                 modifier = Modifier.size(40.dp)
             )
@@ -975,13 +1004,21 @@ private fun SignedInProfileRow(
                     overflow = TextOverflow.Ellipsis
                 )
                 Spacer(modifier = Modifier.height(2.dp))
-                Text(
-                    text = secondarySubtitle,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = colors.textMuted,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        text = secondarySubtitle,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.textMuted,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    if (accountState.isFounderAccount) {
+                        FounderBadgePill(modifier = Modifier.testTag("account_founder_badge"))
+                    }
+                }
             }
             Spacer(modifier = Modifier.width(10.dp))
             SheetCompactOutlinedButton(
@@ -992,20 +1029,14 @@ private fun SignedInProfileRow(
             )
         }
 
-        if (orderedProviders.isNotEmpty()) {
+        if (accountState.isGitHubConnected) {
             Spacer(modifier = Modifier.height(10.dp))
             Row(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier.testTag("account_linked_provider_pills")
             ) {
-                orderedProviders.forEach { provider ->
-                    val label = when (provider) {
-                        AuthProvider.GOOGLE -> stringResource(R.string.account_provider_google)
-                        AuthProvider.GITHUB -> stringResource(R.string.account_provider_github)
-                    }
-                    ProviderPill(label = label)
-                }
+                ProviderPill(label = stringResource(R.string.account_provider_github))
             }
         }
     }
@@ -1367,11 +1398,12 @@ private fun GitHubHealthBadge(
 @Composable
 internal fun ProfileMonogramAvatar(
     label: String,
+    forceCircular: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     val colors = LocalCodeveanColors.current
     val initial = label.trim().firstOrNull()?.uppercaseChar()?.toString() ?: "C"
-    val avatarShape = if (colors.isPaperTheme) RoundedCornerShape(4.dp) else CircleShape
+    val avatarShape = if (!forceCircular && colors.isPaperTheme) RoundedCornerShape(4.dp) else CircleShape
     Box(
         modifier = modifier
             .clip(avatarShape)

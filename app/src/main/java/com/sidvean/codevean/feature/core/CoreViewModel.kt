@@ -2824,13 +2824,38 @@ class CoreViewModel(
                             isStreaming = false
                         )
                     }
-                    updated += msg.copy(writeApproval = writeApproval)
+                    updated += msg.copy(
+                        writeApproval = writeApproval,
+                        traceSteps = enrichTraceStepsWithWriteApproval(msg.traceSteps, writeApproval)
+                    )
                 } else {
                     updated += msg
                 }
             }
             state.copy(activeMessages = updated)
         }
+    }
+
+    private fun enrichTraceStepsWithWriteApproval(
+        steps: List<AgentTraceStep>,
+        writeApproval: WriteApprovalData
+    ): List<AgentTraceStep> {
+        if (steps.isEmpty()) return steps
+        val targetIdx = steps.indexOfLast { step ->
+            step is AgentTraceStep.ProposedEdit &&
+                (step.writeGateId == writeApproval.id ||
+                    step.path.equals(writeApproval.filePath, ignoreCase = true) ||
+                    step.path.substringAfterLast('/').equals(writeApproval.fileName, ignoreCase = true))
+        }
+        if (targetIdx < 0) return steps
+        val target = steps[targetIdx] as AgentTraceStep.ProposedEdit
+        val enriched = target.copy(
+            applied = writeApproval.status == WriteGateStatus.ACCEPTED,
+            isCreated = !writeApproval.originalFileExisted,
+            writeGateId = writeApproval.id,
+            unifiedLines = writeApproval.unifiedLines
+        )
+        return steps.toMutableList().also { it[targetIdx] = enriched }
     }
 
     private fun attachExecuteApprovalToMessage(
@@ -2874,7 +2899,11 @@ class CoreViewModel(
                 activeMessages = state.activeMessages.map { msg ->
                     val gate = msg.writeApproval
                     if (gate != null && gate.id == writeGateId) {
-                        msg.copy(writeApproval = transform(gate))
+                        val nextGate = transform(gate)
+                        msg.copy(
+                            writeApproval = nextGate,
+                            traceSteps = enrichTraceStepsWithWriteApproval(msg.traceSteps, nextGate)
+                        )
                     } else {
                         msg
                     }

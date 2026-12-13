@@ -536,7 +536,7 @@ fun ReviewEditScreen(
                                 horizontalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
                                 Icon(
-                                    imageVector = CodeveanIcons.CoreSparkle,
+                                    imageVector = CodeveanIcons.CoreHex,
                                     contentDescription = null,
                                     tint = colors.textPrimary,
                                     modifier = Modifier.size(16.dp)
@@ -563,7 +563,7 @@ fun ReviewEditScreen(
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         Icon(
-                            imageVector = CodeveanIcons.CoreSparkle,
+                            imageVector = CodeveanIcons.CoreHex,
                             contentDescription = null,
                             tint = colors.textPrimary,
                             modifier = Modifier.size(16.dp)

@@ -244,6 +244,35 @@ class AppUpdateValidationTest {
         )
     }
 
+    @Test
+    fun `formatCommitChangelogBullets skips merge commits, trims multi-line messages, deduplicates, and caps at 5`() {
+        val commits = listOf(
+            GitHubCommitListItemDto(commit = GitHubCommitDetailDto("Merge pull request #99 from sidvean/main")),
+            GitHubCommitListItemDto(commit = GitHubCommitDetailDto("Polish onboarding and settings\n\nDetails body")),
+            GitHubCommitListItemDto(commit = GitHubCommitDetailDto("Fix OTA changelog bullets")),
+            GitHubCommitListItemDto(commit = GitHubCommitDetailDto("Fix OTA changelog bullets")),
+            GitHubCommitListItemDto(commit = GitHubCommitDetailDto("   ")),
+            GitHubCommitListItemDto(commit = GitHubCommitDetailDto("Wire support email & issues")),
+            GitHubCommitListItemDto(commit = GitHubCommitDetailDto("Replace sparkle icon with CoreHex")),
+            GitHubCommitListItemDto(commit = GitHubCommitDetailDto("Standardize 18dp card geometry")),
+            GitHubCommitListItemDto(commit = GitHubCommitDetailDto("Sixth item should be capped"))
+        )
+        assertEquals(
+            "- Polish onboarding and settings\n" +
+                "- Fix OTA changelog bullets\n" +
+                "- Wire support email & issues\n" +
+                "- Replace sparkle icon with CoreHex\n" +
+                "- Standardize 18dp card geometry",
+            AppUpdateManager.formatCommitChangelogBullets(commits)
+        )
+        assertEquals(
+            null,
+            AppUpdateManager.formatCommitChangelogBullets(
+                listOf(GitHubCommitListItemDto(commit = GitHubCommitDetailDto("Merge branch 'main'")))
+            )
+        )
+    }
+
     private fun zipEntries(vararg entries: Pair<String, ByteArray>): ByteArray =
         ByteArrayOutputStream().use { baos ->
             ZipOutputStream(baos).use { zos ->

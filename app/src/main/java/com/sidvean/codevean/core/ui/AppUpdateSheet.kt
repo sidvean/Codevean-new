@@ -48,11 +48,16 @@ import com.sidvean.codevean.core.data.runtime.ApkInstaller
 import com.sidvean.codevean.core.data.runtime.AppUpdateInfo
 import com.sidvean.codevean.core.data.runtime.UpdateUiState
 import com.sidvean.codevean.core.designsystem.HairlineDivider
+import com.sidvean.codevean.core.designsystem.JetBrainsMonoFontFamily
 import com.sidvean.codevean.core.designsystem.LocalCodeveanColors
 import com.sidvean.codevean.core.designsystem.PrimaryPillButton
 import com.sidvean.codevean.core.designsystem.RedDotIndicator
 import com.sidvean.codevean.core.designsystem.RobotoMonoFontFamily
 import com.sidvean.codevean.core.designsystem.SecondaryPillButton
+import com.sidvean.codevean.core.designsystem.cardShape
+import com.sidvean.codevean.core.designsystem.chipShape
+import com.sidvean.codevean.core.designsystem.innerCardShape
+import com.sidvean.codevean.core.designsystem.sheetTopShape
 
 /**
  * Carbon + Red Dot OLED bottom sheet for in-app OTA updates.
@@ -96,6 +101,7 @@ fun AppUpdateSheet(
         containerColor = colors.surface,
         contentColor = colors.textPrimary,
         scrimColor = Color.Black.copy(alpha = if (colors.isLightSurface) 0.36f else 0.72f),
+        shape = colors.sheetTopShape,
         dragHandle = {
             Box(
                 modifier = Modifier
@@ -142,9 +148,9 @@ fun AppUpdateSheet(
                 Box(
                     modifier = Modifier
                         .size(40.dp)
-                        .clip(RoundedCornerShape(10.dp))
+                        .clip(colors.innerCardShape)
                         .background(colors.canvas)
-                        .border(1.dp, colors.hairline, RoundedCornerShape(10.dp)),
+                        .border(1.dp, colors.hairline, colors.innerCardShape),
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(
@@ -195,11 +201,11 @@ fun AppUpdateSheet(
                 modifier = Modifier
                     .fillMaxWidth()
                     .heightIn(min = 56.dp, max = 160.dp)
-                    .clip(RoundedCornerShape(8.dp))
+                    .clip(colors.cardShape)
                     .background(colors.canvas)
-                    .border(1.dp, colors.hairline, RoundedCornerShape(8.dp))
+                    .border(1.dp, colors.hairline, colors.cardShape)
                     .verticalScroll(rememberScrollState())
-                    .padding(12.dp)
+                    .padding(14.dp)
             ) {
                 Text(
                     text = info.changelog,
@@ -207,6 +213,33 @@ fun AppUpdateSheet(
                     color = colors.textSecondary,
                     modifier = Modifier.testTag("update_sheet_changelog")
                 )
+            }
+
+            val metaParts = buildList {
+                if (info.remoteBuildNumber > 0) add("Build #${info.remoteBuildNumber}")
+                val shortSha = info.remoteCommitSha.trim().take(7)
+                if (shortSha.isNotEmpty()) add(shortSha)
+            }
+            if (metaParts.isNotEmpty()) {
+                Spacer(modifier = Modifier.height(8.dp))
+                Box(
+                    modifier = Modifier
+                        .clip(colors.chipShape)
+                        .background(colors.canvas)
+                        .border(1.dp, colors.hairline, colors.chipShape)
+                        .padding(horizontal = 10.dp, vertical = 4.dp)
+                        .testTag("update_sheet_build_meta_pill")
+                ) {
+                    Text(
+                        text = metaParts.joinToString(" · "),
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontFamily = JetBrainsMonoFontFamily,
+                            fontSize = 10.5.sp
+                        ),
+                        color = colors.textMuted,
+                        maxLines = 1
+                    )
+                }
             }
 
             Spacer(modifier = Modifier.height(18.dp))
@@ -267,9 +300,9 @@ fun AppUpdateSheet(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(8.dp))
+                            .clip(colors.cardShape)
                             .background(colors.canvas)
-                            .border(1.dp, colors.hairline, RoundedCornerShape(8.dp))
+                            .border(1.dp, colors.hairline, colors.cardShape)
                             .padding(12.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
@@ -320,9 +353,9 @@ fun AppUpdateSheet(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(8.dp))
+                            .clip(colors.cardShape)
                             .background(colors.canvas)
-                            .border(1.dp, colors.hairline, RoundedCornerShape(8.dp))
+                            .border(1.dp, colors.hairline, colors.cardShape)
                             .padding(12.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {

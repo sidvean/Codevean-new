@@ -461,7 +461,7 @@ class BackgroundJobClient(
         )
 
         internal fun redactSecrets(text: String, secrets: List<String>): String {
-            var sanitized = text
+            var sanitized = ExecutionRuntimeManager.redactBuiltInRunnerUrl(text)
             secrets.forEach { secret ->
                 if (secret.isNotBlank()) {
                     sanitized = sanitized.replace(secret, "[REDACTED]")

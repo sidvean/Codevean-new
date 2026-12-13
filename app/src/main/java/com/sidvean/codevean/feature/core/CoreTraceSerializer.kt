@@ -5,6 +5,14 @@ import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 
 @Serializable
+private data class PersistedDiffLineDto(
+    val kind: String,
+    val text: String,
+    val oldLine: Int? = null,
+    val newLine: Int? = null
+)
+
+@Serializable
 private data class PersistedTraceStepDto(
     val type: String,
     val path: String = "",
@@ -15,7 +23,10 @@ private data class PersistedTraceStepDto(
     val removed: Int = 0,
     val command: String = "",
     val success: Boolean = true,
-    val query: String = ""
+    val query: String = "",
+    val isCreated: Boolean = false,
+    val writeGateId: String? = null,
+    val diffLines: List<PersistedDiffLineDto> = emptyList()
 )
 
 @Serializable
@@ -32,6 +43,8 @@ private data class PersistedAttachmentDto(
  * badges inside Room `chat_messages` without storing heavyweight binary base64 blobs in SQLite.
  */
 object CoreTraceSerializer {
+
+    private const val MAX_PERSISTED_DIFF_LINES = 140
 
     private val json = Json {
         ignoreUnknownKeys = true
@@ -57,7 +70,17 @@ object CoreTraceSerializer {
                     path = step.path,
                     added = step.added,
                     removed = step.removed,
-                    success = step.applied
+                    success = step.applied,
+                    isCreated = step.isCreated,
+                    writeGateId = step.writeGateId,
+                    diffLines = step.unifiedLines.take(MAX_PERSISTED_DIFF_LINES).map { line ->
+                        PersistedDiffLineDto(
+                            kind = line.kind.name,
+                            text = line.text,
+                            oldLine = line.oldLineNumber,
+                            newLine = line.newLineNumber
+                        )
+                    }
                 )
                 is AgentTraceStep.ExecutedCommand -> PersistedTraceStepDto(
                     type = "executed_command",
@@ -98,7 +121,19 @@ object CoreTraceSerializer {
                     path = dto.path,
                     added = dto.added,
                     removed = dto.removed,
-                    applied = dto.success
+                    applied = dto.success,
+                    isCreated = dto.isCreated,
+                    writeGateId = dto.writeGateId,
+                    unifiedLines = dto.diffLines.map { lineDto ->
+                        val kind = runCatching { DiffLineKind.valueOf(lineDto.kind) }
+                            .getOrDefault(DiffLineKind.CONTEXT)
+                        DiffLine(
+                            kind = kind,
+                            text = lineDto.text,
+                            oldLineNumber = lineDto.oldLine,
+                            newLineNumber = lineDto.newLine
+                        )
+                    }
                 )
                 "executed_command" -> AgentTraceStep.ExecutedCommand(
                     cmd = dto.command,

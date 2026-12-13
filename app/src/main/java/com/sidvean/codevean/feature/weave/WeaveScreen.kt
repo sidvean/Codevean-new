@@ -935,7 +935,7 @@ private fun WeaveEditorContent(
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             Icon(
-                                imageVector = CodeveanIcons.CoreSparkle,
+                                imageVector = CodeveanIcons.CoreHex,
                                 contentDescription = null,
                                 tint = colors.redDot,
                                 modifier = Modifier.size(14.dp)
@@ -1020,7 +1020,7 @@ private fun WeaveEditorContent(
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             Icon(
-                                imageVector = CodeveanIcons.CoreSparkle,
+                                imageVector = CodeveanIcons.CoreHex,
                                 contentDescription = null,
                                 tint = colors.redDot,
                                 modifier = Modifier.size(14.dp)

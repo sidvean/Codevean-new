@@ -297,10 +297,10 @@ val CodeveanPaperShapes = Shapes(
 val CodeveanShapes: Shapes = CodeveanDefaultShapes
 
 val CodeveanColors.cardShape: RoundedCornerShape
-    get() = if (isPaperTheme) RoundedCornerShape(4.dp) else RoundedCornerShape(14.dp)
+    get() = if (isPaperTheme) RoundedCornerShape(4.dp) else RoundedCornerShape(18.dp)
 
 val CodeveanColors.innerCardShape: RoundedCornerShape
-    get() = if (isPaperTheme) RoundedCornerShape(3.dp) else RoundedCornerShape(10.dp)
+    get() = if (isPaperTheme) RoundedCornerShape(3.dp) else RoundedCornerShape(12.dp)
 
 val CodeveanColors.pillShape: RoundedCornerShape
     get() = if (isPaperTheme) RoundedCornerShape(4.dp) else RoundedCornerShape(percent = 50)
@@ -309,7 +309,7 @@ val CodeveanColors.chipShape: RoundedCornerShape
     get() = if (isPaperTheme) RoundedCornerShape(3.dp) else RoundedCornerShape(percent = 50)
 
 val CodeveanColors.inputShape: RoundedCornerShape
-    get() = if (isPaperTheme) RoundedCornerShape(4.dp) else RoundedCornerShape(10.dp)
+    get() = if (isPaperTheme) RoundedCornerShape(4.dp) else RoundedCornerShape(12.dp)
 
 val CodeveanColors.dockShape: RoundedCornerShape
     get() = if (isPaperTheme) RoundedCornerShape(6.dp) else RoundedCornerShape(percent = 50)
@@ -321,11 +321,11 @@ val CodeveanColors.sheetTopShape: RoundedCornerShape
     get() = if (isPaperTheme) {
         RoundedCornerShape(topStart = 6.dp, topEnd = 6.dp)
     } else {
-        RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp)
+        RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp)
     }
 
 val CodeveanColors.popoverShape: RoundedCornerShape
-    get() = if (isPaperTheme) RoundedCornerShape(4.dp) else RoundedCornerShape(16.dp)
+    get() = if (isPaperTheme) RoundedCornerShape(4.dp) else RoundedCornerShape(18.dp)
 
 object CodeveanThemeDefaults {
     val colors: CodeveanColors

@@ -121,6 +121,30 @@ class WorkspaceFileManager(context: Context) {
         projectDir
     }
 
+    /**
+     * Creates a strictly confined local workspace directory populated with an explicit
+     * map of starter files (or empty when [files] is empty for a Blank workspace).
+     */
+    suspend fun createCustomStarterFiles(
+        name: String,
+        files: Map<String, String>
+    ): File = withContext(Dispatchers.IO) {
+        val projectDir = allocateWorkspaceDirectory(name)
+        try {
+            val canonicalProject = projectDir.canonicalFile
+            files.forEach { (relativePath, content) ->
+                val targetFile = File(canonicalProject, relativePath).canonicalFile
+                ensureConfined(canonicalProject, targetFile)
+                targetFile.parentFile?.mkdirs()
+                targetFile.writeText(content, Charsets.UTF_8)
+            }
+            projectDir
+        } catch (t: Throwable) {
+            runCatching { projectDir.deleteRecursively() }
+            throw t
+        }
+    }
+
     suspend fun deleteProjectFiles(path: String): Boolean = withContext(Dispatchers.IO) {
         val canonicalRoot = workspacesRoot.canonicalFile
         val target = File(path).canonicalFile

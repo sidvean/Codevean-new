@@ -73,6 +73,9 @@ import com.sidvean.codevean.core.designsystem.LocalFloatingDockBottomPadding
 import com.sidvean.codevean.core.designsystem.PrimaryPillButton
 import com.sidvean.codevean.core.designsystem.RobotoMonoFontFamily
 import com.sidvean.codevean.core.designsystem.SecondaryPillButton
+import com.sidvean.codevean.core.designsystem.cardShape
+import com.sidvean.codevean.core.designsystem.innerCardShape
+import com.sidvean.codevean.core.designsystem.sheetTopShape
 import com.sidvean.codevean.feature.projects.CodeveanSheetDragHandle
 
 /**
@@ -189,9 +192,9 @@ fun ToolsScreen(
                     Box(
                         modifier = Modifier
                             .size(56.dp)
-                            .clip(RoundedCornerShape(10.dp))
+                            .clip(colors.innerCardShape)
                             .background(colors.surface)
-                            .border(1.dp, colors.hairlineStrong, RoundedCornerShape(10.dp)),
+                            .border(1.dp, colors.hairlineStrong, colors.innerCardShape),
                         contentAlignment = Alignment.Center
                     ) {
                         Icon(
@@ -225,32 +228,20 @@ fun ToolsScreen(
             }
 
             ToolsScreenState.Content -> {
-                val projectName = uiState.activeProject?.name ?: "Workspace"
-                val aiSubtitle = if (uiState.hasGeminiApiKey) {
+                val githubLogin = uiState.github.gitHubUserLogin
+                val aiStatusLabel = if (uiState.hasGeminiApiKey) {
                     "${uiState.selectedAiProvider.shortLabel} · ${uiState.selectedModelDisplayName}"
                 } else {
-                    null
+                    stringResource(R.string.tools_ai_brain_set_key)
                 }
-                val githubLogin = uiState.github.gitHubUserLogin
-                val githubSubtitle = when {
-                    uiState.github.isLinkedToGitHub && uiState.github.hasGitHubToken ->
-                        "${uiState.github.repoSlug} · ${uiState.github.currentBranch}"
-                    uiState.github.hasGitHubToken && !githubLogin.isNullOrBlank() ->
-                        "@$githubLogin"
-                    else -> null
-                }
-                val runtimeSubtitle = if (uiState.github.hasGitHubToken && uiState.github.isLinkedToGitHub) {
-                    uiState.github.repoSlug
-                } else {
-                    null
-                }
-
-                val aiStatusLabel = if (uiState.hasGeminiApiKey) "READY" else "KEY"
                 val aiStatusGlyph = if (uiState.hasGeminiApiKey) CodeveanStatusGlyph.ACTIVE else CodeveanStatusGlyph.ATTENTION
                 val githubStatusLabel = when {
-                    uiState.github.isLinkedToGitHub && uiState.github.hasGitHubToken -> "SYNCED"
-                    uiState.github.hasGitHubToken -> "LINK"
-                    else -> "LOCAL"
+                    uiState.github.isLinkedToGitHub && uiState.github.hasGitHubToken ->
+                        uiState.github.repoSlug.substringAfterLast('/').ifBlank { "Synced" }
+                    uiState.github.hasGitHubToken && !githubLogin.isNullOrBlank() ->
+                        "@$githubLogin"
+                    uiState.github.hasGitHubToken -> "Connected"
+                    else -> "Local"
                 }
                 val githubStatusGlyph = when {
                     uiState.github.isLinkedToGitHub && uiState.github.hasGitHubToken -> CodeveanStatusGlyph.ACTIVE
@@ -258,10 +249,11 @@ fun ToolsScreen(
                     else -> CodeveanStatusGlyph.IDLE
                 }
                 val runtimeStatusLabel = when {
-                    uiState.github.hasGitHubToken && uiState.github.isLinkedToGitHub -> "CLOUD"
-                    uiState.isTermuxInstalled && uiState.hasTermuxPermission -> "TERMUX"
-                    uiState.isTermuxInstalled -> "SETUP"
-                    else -> "LOCAL"
+                    uiState.github.hasGitHubToken && uiState.github.isLinkedToGitHub ->
+                        "Cloud · ${uiState.github.repoSlug.substringAfterLast('/').ifBlank { "Ready" }}"
+                    uiState.isTermuxInstalled && uiState.hasTermuxPermission -> "Termux · Ready"
+                    uiState.isTermuxInstalled -> "Termux · Setup"
+                    else -> "Local"
                 }
                 val runtimeStatusGlyph = when {
                     (uiState.github.hasGitHubToken && uiState.github.isLinkedToGitHub) ||
@@ -269,7 +261,7 @@ fun ToolsScreen(
                     uiState.isTermuxInstalled -> CodeveanStatusGlyph.ATTENTION
                     else -> CodeveanStatusGlyph.IDLE
                 }
-                val issuesStatusLabel = if (uiState.openIssuesCount > 0) "${uiState.openIssuesCount} OPEN" else "CLEAR"
+                val issuesStatusLabel = if (uiState.openIssuesCount > 0) "${uiState.openIssuesCount} Open" else "Clear"
                 val issuesStatusGlyph = if (uiState.openIssuesCount > 0) CodeveanStatusGlyph.ATTENTION else CodeveanStatusGlyph.IDLE
 
                 LazyColumn(
@@ -316,10 +308,9 @@ fun ToolsScreen(
                         Spacer(modifier = Modifier.height(4.dp))
 
                         ToolsNavigationRow(
-                            icon = CodeveanIcons.CoreSparkle,
+                            icon = CodeveanIcons.CoreHex,
                             iconTint = colors.accent,
                             title = stringResource(R.string.tools_row_ai_brain_title),
-                            subtitle = aiSubtitle,
                             statusLabel = aiStatusLabel,
                             statusGlyph = aiStatusGlyph,
                             onClick = onOpenAiBrain,
@@ -331,7 +322,6 @@ fun ToolsScreen(
                             icon = CodeveanIcons.GitBranch,
                             iconTint = colors.textPrimary,
                             title = stringResource(R.string.tools_row_github_title),
-                            subtitle = githubSubtitle,
                             statusLabel = githubStatusLabel,
                             statusGlyph = githubStatusGlyph,
                             onClick = onOpenGitHubBuilds,
@@ -363,7 +353,6 @@ fun ToolsScreen(
                             icon = Icons.Outlined.CloudQueue,
                             iconTint = colors.textPrimary,
                             title = stringResource(R.string.tools_row_runtime_title),
-                            subtitle = runtimeSubtitle,
                             statusLabel = runtimeStatusLabel,
                             statusGlyph = runtimeStatusGlyph,
                             onClick = onOpenExecutionRuntime,
@@ -375,7 +364,6 @@ fun ToolsScreen(
                             icon = Icons.Outlined.CheckCircle,
                             iconTint = colors.textPrimary,
                             title = stringResource(R.string.tools_row_issues_title),
-                            subtitle = null,
                             statusLabel = issuesStatusLabel,
                             statusGlyph = issuesStatusGlyph,
                             onClick = onOpenIssuesMilestones,
@@ -437,7 +425,6 @@ private fun ToolsNavigationRow(
     icon: ImageVector,
     iconTint: Color,
     title: String,
-    subtitle: String? = null,
     onClick: () -> Unit,
     testTag: String,
     statusLabel: String? = null,
@@ -460,30 +447,20 @@ private fun ToolsNavigationRow(
             modifier = Modifier.size(20.dp)
         )
         Spacer(modifier = Modifier.width(14.dp))
-        Column(modifier = Modifier.weight(1f)) {
-            Text(
-                text = title,
-                style = MaterialTheme.typography.titleMedium,
-                color = colors.textPrimary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-            if (!subtitle.isNullOrBlank()) {
-                Spacer(modifier = Modifier.height(2.dp))
-                Text(
-                    text = subtitle,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = colors.textMuted,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-        }
+        Text(
+            text = title,
+            style = MaterialTheme.typography.titleMedium,
+            color = colors.textPrimary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f)
+        )
         if (statusLabel != null && statusGlyph != null) {
             Spacer(modifier = Modifier.width(8.dp))
             CodeveanStatusBadge(
                 label = statusLabel,
-                state = statusGlyph
+                state = statusGlyph,
+                modifier = Modifier.widthIn(max = 176.dp)
             )
             Spacer(modifier = Modifier.width(6.dp))
         }
@@ -592,7 +569,7 @@ internal fun ExecutionRuntimeInfoSheet(
         containerColor = colors.surface,
         contentColor = colors.textPrimary,
         scrimColor = Color.Black.copy(alpha = if (colors.isLightSurface) 0.36f else 0.72f),
-        shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp),
+        shape = colors.sheetTopShape,
         dragHandle = { CodeveanSheetDragHandle() },
         modifier = Modifier.testTag("tools_runtime_info_sheet")
     ) {
@@ -627,9 +604,9 @@ internal fun ExecutionRuntimeInfoSheet(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(10.dp))
+                        .clip(colors.innerCardShape)
                         .background(colors.canvas)
-                        .border(1.dp, colors.error.copy(alpha = 0.6f), RoundedCornerShape(10.dp))
+                        .border(1.dp, colors.error.copy(alpha = 0.6f), colors.innerCardShape)
                         .padding(12.dp)
                 ) {
                     Text(
@@ -718,9 +695,9 @@ private fun RuntimeModeInfoCard(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(8.dp))
+            .clip(colors.cardShape)
             .background(colors.canvas)
-            .border(1.dp, colors.hairlineStrong, RoundedCornerShape(8.dp))
+            .border(1.dp, colors.hairlineStrong, colors.cardShape)
             .padding(14.dp)
     ) {
         Row(
@@ -781,9 +758,9 @@ private fun BackgroundAgentJobsCard(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(10.dp))
+            .clip(colors.cardShape)
             .background(colors.surface)
-            .border(1.dp, colors.hairlineStrong, RoundedCornerShape(10.dp))
+            .border(1.dp, colors.hairlineStrong, colors.cardShape)
             .padding(14.dp)
             .testTag("tools_bg_jobs_card")
     ) {
@@ -835,9 +812,9 @@ private fun BackgroundAgentJobsCard(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(8.dp))
+                    .clip(colors.innerCardShape)
                     .background(colors.canvas)
-                    .border(1.dp, colors.hairlineStrong, RoundedCornerShape(8.dp))
+                    .border(1.dp, colors.hairlineStrong, colors.innerCardShape)
                     .padding(horizontal = 12.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -1064,11 +1041,11 @@ private fun LiveWorkflowStatusCard(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(10.dp))
+            .clip(colors.cardShape)
             .background(colors.surface)
-            .border(1.dp, colors.hairline, RoundedCornerShape(10.dp))
+            .border(1.dp, colors.hairline, colors.cardShape)
             .clickable(role = Role.Button, onClick = onOpenGitHubBuilds)
-            .padding(12.dp)
+            .padding(14.dp)
             .testTag("tools_live_workflow_card")
     ) {
         Row(
@@ -1127,7 +1104,7 @@ private fun LiveWorkflowStatusCard(
                 PrimaryPillButton(
                     text = "Fix with Core",
                     onClick = onFixWithCore,
-                    leadingIcon = CodeveanIcons.CoreSparkle,
+                    leadingIcon = CodeveanIcons.CoreHex,
                     enabled = !isLoadingLogs,
                     minHeight = 38.dp,
                     modifier = Modifier.weight(1f),

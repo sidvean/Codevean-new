@@ -315,7 +315,8 @@ fun CodeveanStatusBadge(
                     letterSpacing = 0.3.sp
                 ),
                 color = textColor,
-                maxLines = 1
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
             )
         }
         return
@@ -385,7 +386,8 @@ fun CodeveanStatusBadge(
                 letterSpacing = 0.5.sp
             ),
             color = textColor,
-            maxLines = 1
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
         )
     }
 }

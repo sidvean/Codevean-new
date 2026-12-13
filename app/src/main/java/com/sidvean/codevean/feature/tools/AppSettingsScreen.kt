@@ -1,5 +1,11 @@
 package com.sidvean.codevean.feature.tools
 
+import android.content.ActivityNotFoundException
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.os.Build
+import android.widget.Toast
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -38,6 +44,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -45,12 +52,15 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -58,6 +68,7 @@ import com.sidvean.codevean.BuildConfig
 import com.sidvean.codevean.R
 import com.sidvean.codevean.core.data.preferences.ThemeFamily
 import com.sidvean.codevean.core.data.preferences.ThemeSurfaceMode
+import com.sidvean.codevean.core.data.runtime.ExecutionRuntimeManager
 import com.sidvean.codevean.core.data.runtime.UpdateUiState
 import com.sidvean.codevean.core.designsystem.CodeveanIcons
 import com.sidvean.codevean.core.designsystem.HairlineDivider
@@ -69,6 +80,8 @@ import com.sidvean.codevean.core.designsystem.chipShape
 import com.sidvean.codevean.core.designsystem.inputShape
 import com.sidvean.codevean.core.designsystem.pillShape
 import com.sidvean.codevean.core.designsystem.rememberCodeveanHaptics
+import com.sidvean.codevean.feature.projects.AccountConnectionsState
+import com.sidvean.codevean.feature.projects.RemoteAvatarImage
 import java.net.URI
 import java.util.Locale
 
@@ -115,14 +128,35 @@ fun AppSettingsScreen(
     onOpenUpdatePrompt: () -> Unit = {},
     onOpenAiBrainKeys: () -> Unit = {},
     onOpenCoreMemory: () -> Unit = {},
+    onReplayIntro: () -> Unit = {},
+    projectsCount: Int = 0,
+    onPingAzureServices: () -> Unit = {},
+    onAdminReplayOnboarding: () -> Unit = onReplayIntro,
+    accountState: AccountConnectionsState? = null,
+    onOpenAccountProfile: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val colors = LocalCodeveanColors.current
+    val context = LocalContext.current
     val haptics = rememberCodeveanHaptics()
     val settings = uiState.settings
     var showCustomRunnerSheet by rememberSaveable { mutableStateOf(false) }
+    var showTermuxSheet by rememberSaveable { mutableStateOf(false) }
+    var showAdminToolsSheet by rememberSaveable { mutableStateOf(false) }
+    var versionTapCount by remember { mutableIntStateOf(0) }
     var searchQuery by rememberSaveable { mutableStateOf("") }
     var selectedCategory by rememberSaveable { mutableStateOf(SettingsCategoryFilter.ALL) }
+
+    val onVersionTap: () -> Unit = {
+        val next = versionTapCount + 1
+        if (next >= 7) {
+            versionTapCount = 0
+            haptics.navTick()
+            showAdminToolsSheet = true
+        } else {
+            versionTapCount = next
+        }
+    }
 
     val normalizedQuery = remember(searchQuery) { searchQuery.trim().lowercase(Locale.US) }
 
@@ -131,10 +165,15 @@ fun AppSettingsScreen(
         return keywords.any { it.lowercase(Locale.US).contains(normalizedQuery) }
     }
 
+    val showAccountSection = selectedCategory == SettingsCategoryFilter.ALL &&
+        matchesAny(
+            "account", "profile", "avatar", "photo", "github", "handle", "bio", "stack", "name", "sign in", "sign out"
+        )
+
     val showAppearanceSection = (selectedCategory == SettingsCategoryFilter.ALL ||
         selectedCategory == SettingsCategoryFilter.APPEARANCE) &&
         matchesAny(
-            "appearance", "theme", "mode", "default", "paper", "ryoku",
+            "appearance", "theme", "mode", "default", "paper", "ryoku", "carbon",
             "true dark", "dark", "white", "light", "oled", "color", "rounded", "squared"
         )
 
@@ -145,28 +184,35 @@ fun AppSettingsScreen(
             "word wrap", "wrap", "auto-save", "autosave", "save", "keyboard", "accessory", "bar"
         )
 
-    val showAiRunnerSection = (selectedCategory == SettingsCategoryFilter.ALL ||
+    val showCoreMemorySection = (selectedCategory == SettingsCategoryFilter.ALL ||
         selectedCategory == SettingsCategoryFilter.AI_RUNTIME) &&
         matchesAny(
             "ai", "brain", "byok", "api", "key", "gemini", "openai", "anthropic", "claude", "model",
-            "memory", "profile", "name", "remember", "core",
-            "execution", "runner", "custom runner", "cloud", "termux", "python", "c", "endpoint"
+            "memory", "profile", "name", "remember", "core"
+        )
+
+    val showRunnerSection = (selectedCategory == SettingsCategoryFilter.ALL ||
+        selectedCategory == SettingsCategoryFilter.AI_RUNTIME) &&
+        matchesAny(
+            "execution", "runner", "custom runner", "cloud", "termux", "python", "c", "endpoint", "local"
         )
 
     val showSystemSection = (selectedCategory == SettingsCategoryFilter.ALL ||
         selectedCategory == SettingsCategoryFilter.SYSTEM) &&
         matchesAny(
-            "storage", "cache", "offline", "clear", "update", "updates", "ota", "version", "check", "install"
+            "support", "about", "email", "contact", "instagram", "bug", "issue", "feature", "website", "privacy", "keystore",
+            "storage", "cache", "offline", "clear", "update", "updates", "ota", "version", "check", "install",
+            "intro", "replay", "onboarding", "welcome"
         )
 
     val activeThemeSummary = remember(settings.themeFamily, settings.themeSurfaceMode) {
-        val familyName = if (settings.themeFamily == ThemeFamily.PAPER) "Paper" else "Default"
+        val familyName = if (settings.themeFamily == ThemeFamily.PAPER) "Paper" else "Carbon"
         val modeName = when (settings.themeSurfaceMode) {
-            ThemeSurfaceMode.TRUE_DARK -> "True Dark"
+            ThemeSurfaceMode.TRUE_DARK -> "OLED"
             ThemeSurfaceMode.DARK -> "Dark"
             ThemeSurfaceMode.WHITE -> "White"
         }
-        "$familyName · $modeName"
+        "$familyName $modeName"
     }
 
     val activeAccessoryCount = remember(
@@ -337,6 +383,75 @@ fun AppSettingsScreen(
                                         color = if (selected) colors.accent else colors.textMuted,
                                         maxLines = 1
                                     )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // 00 / ACCOUNT & PROFILE
+                if (showAccountSection) {
+                    item(key = "section_account_profile") {
+                        val acct = accountState
+                        val isGitHubActive = acct?.isGitHubConnected == true
+                        val accountPillText = when {
+                            acct == null -> stringResource(R.string.settings_account_row_offline)
+                            isGitHubActive -> "Connected · ${acct.resolvedHandle}"
+                            acct.customDisplayName.isNotBlank() || acct.customHandle.isNotBlank() ->
+                                acct.resolvedHandle
+                            else -> stringResource(R.string.settings_account_row_offline)
+                        }
+                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            CarbonSettingsSectionHeader(
+                                index = "00",
+                                title = stringResource(R.string.settings_section_account)
+                            )
+                            CarbonSettingsCard {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .defaultMinSize(minHeight = 62.dp)
+                                        .clickable(role = Role.Button, onClick = onOpenAccountProfile)
+                                        .padding(horizontal = 16.dp, vertical = 12.dp)
+                                        .testTag("settings_account_profile_row"),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    RemoteAvatarImage(
+                                        avatarUrl = acct?.resolvedRemoteAvatarUrl,
+                                        customAvatarPath = acct?.resolvedCustomAvatarPath,
+                                        avatarCacheVersion = acct?.customAvatarUpdatedAtMs ?: 0L,
+                                        fallbackLabel = acct?.resolvedDisplayName
+                                            ?: stringResource(R.string.settings_account_row_title),
+                                        forceCircular = true,
+                                        modifier = Modifier.size(38.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(12.dp))
+                                    Text(
+                                        text = acct?.resolvedDisplayName
+                                            ?: stringResource(R.string.settings_account_row_title),
+                                        style = MaterialTheme.typography.titleSmall,
+                                        color = colors.textPrimary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    Spacer(modifier = Modifier.width(10.dp))
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        SettingsStatePill(
+                                            label = accountPillText,
+                                            dotColor = if (isGitHubActive) colors.success else colors.textDim,
+                                            textColor = if (isGitHubActive) colors.success else colors.textSecondary
+                                        )
+                                        Icon(
+                                            imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                                            contentDescription = null,
+                                            tint = colors.textSubtle,
+                                            modifier = Modifier.size(20.dp)
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -548,28 +663,36 @@ fun AppSettingsScreen(
                     }
                 }
 
-                // 03 / AI & EXECUTION
-                if (showAiRunnerSection) {
-                    item(key = "section_runner") {
-                        val runnerStatus = resolveCustomRunnerStatus(uiState)
-                        val runnerHost = settings.customRunnerUrl.trim().takeIf { it.isNotEmpty() }?.let { raw ->
-                            runCatching { URI(raw).host }.getOrNull()?.takeIf { it.isNotBlank() } ?: raw
-                        }
+                // 03 / CORE & MEMORY
+                if (showCoreMemorySection) {
+                    item(key = "section_core_memory") {
                         val activeProvider = settings.selectedAiProvider
                         val hasActiveKey = activeProvider in uiState.configuredAiProviders || uiState.hasGeminiApiKey
+                        val memoryProfile = uiState.userMemory
+                        val memoryCount = memoryProfile.memories.size
+                        val aiPillLabel = if (hasActiveKey) {
+                            "${activeProvider.shortLabel} · ${uiState.selectedModelDisplayName}"
+                        } else {
+                            stringResource(R.string.tools_ai_brain_set_key)
+                        }
+                        val memoryPillLabel = if (memoryProfile.enabled) {
+                            if (memoryCount > 0) "On · $memoryCount" else "On"
+                        } else {
+                            "Off"
+                        }
                         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                             CarbonSettingsSectionHeader(
                                 index = "03",
-                                title = stringResource(R.string.settings_section_execution_runner)
+                                title = stringResource(R.string.settings_section_core_memory)
                             )
                             CarbonSettingsCard {
                                 // AI Brain & BYOK Keys shortcut row
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .defaultMinSize(minHeight = 60.dp)
+                                        .defaultMinSize(minHeight = 58.dp)
                                         .clickable(role = Role.Button, onClick = onOpenAiBrainKeys)
-                                        .padding(horizontal = 16.dp, vertical = 12.dp)
+                                        .padding(horizontal = 16.dp, vertical = 10.dp)
                                         .testTag("settings_ai_brain_keys_row"),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.SpaceBetween
@@ -579,60 +702,30 @@ fun AppSettingsScreen(
                                         modifier = Modifier.weight(1f)
                                     ) {
                                         Icon(
-                                            imageVector = CodeveanIcons.CoreSparkle,
+                                            imageVector = CodeveanIcons.CoreHex,
                                             contentDescription = null,
                                             tint = colors.redDot,
                                             modifier = Modifier.size(18.dp)
                                         )
                                         Spacer(modifier = Modifier.width(12.dp))
-                                        Column(modifier = Modifier.weight(1f)) {
-                                            Text(
-                                                text = stringResource(R.string.account_byok_title),
-                                                style = MaterialTheme.typography.titleSmall,
-                                                color = colors.textPrimary
-                                            )
-                                            Spacer(modifier = Modifier.height(2.dp))
-                                            Text(
-                                                text = "${activeProvider.shortLabel} · ${uiState.selectedModelDisplayName}",
-                                                style = MaterialTheme.typography.bodySmall.copy(
-                                                    fontFamily = JetBrainsMonoFontFamily
-                                                ),
-                                                color = colors.textMuted,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
-                                        }
+                                        Text(
+                                            text = stringResource(R.string.account_byok_title),
+                                            style = MaterialTheme.typography.titleSmall,
+                                            color = colors.textPrimary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
                                     }
                                     Spacer(modifier = Modifier.width(10.dp))
                                     Row(
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                                     ) {
-                                        val pillShape = colors.chipShape
-                                        Row(
-                                            modifier = Modifier
-                                                .clip(pillShape)
-                                                .background(colors.canvas)
-                                                .border(1.dp, colors.hairline, pillShape)
-                                                .padding(horizontal = 9.dp, vertical = 4.dp),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(5.dp)
-                                        ) {
-                                            Box(
-                                                modifier = Modifier
-                                                    .size(5.dp)
-                                                    .clip(CircleShape)
-                                                    .background(if (hasActiveKey) colors.success else colors.textDim)
-                                            )
-                                            Text(
-                                                text = if (hasActiveKey) "Ready" else "Set key",
-                                                style = MaterialTheme.typography.labelSmall.copy(
-                                                    fontFamily = JetBrainsMonoFontFamily,
-                                                    fontSize = 10.5.sp
-                                                ),
-                                                color = if (hasActiveKey) colors.success else colors.textMuted
-                                            )
-                                        }
+                                        SettingsStatePill(
+                                            label = aiPillLabel,
+                                            dotColor = if (hasActiveKey) colors.success else colors.textDim,
+                                            textColor = if (hasActiveKey) colors.success else colors.textMuted
+                                        )
                                         Icon(
                                             imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
                                             contentDescription = null,
@@ -644,129 +737,34 @@ fun AppSettingsScreen(
 
                                 HairlineDivider(modifier = Modifier.padding(horizontal = 16.dp))
 
-                                // Core Memory row (Local user profile & chat memory)
-                                val memoryProfile = uiState.userMemory
-                                val memoryCount = memoryProfile.memories.size
-                                val memorySubtitle = when {
-                                    !memoryProfile.enabled -> "Paused"
-                                    memoryProfile.effectiveDisplayName != null && memoryCount > 0 ->
-                                        "${memoryProfile.effectiveDisplayName} · $memoryCount saved"
-                                    memoryProfile.effectiveDisplayName != null ->
-                                        memoryProfile.effectiveDisplayName!!
-                                    memoryCount > 0 ->
-                                        "$memoryCount saved"
-                                    else -> stringResource(R.string.core_memory_row_subtitle)
-                                }
+                                // Core Memory row
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .defaultMinSize(minHeight = 60.dp)
+                                        .defaultMinSize(minHeight = 58.dp)
                                         .clickable(role = Role.Button, onClick = onOpenCoreMemory)
-                                        .padding(horizontal = 16.dp, vertical = 12.dp)
+                                        .padding(horizontal = 16.dp, vertical = 10.dp)
                                         .testTag("settings_core_memory_row"),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.SpaceBetween
                                 ) {
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(
-                                            text = stringResource(R.string.core_memory_title),
-                                            style = MaterialTheme.typography.titleSmall,
-                                            color = colors.textPrimary
-                                        )
-                                        Spacer(modifier = Modifier.height(2.dp))
-                                        Text(
-                                            text = memorySubtitle,
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = colors.textMuted,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                    }
+                                    Text(
+                                        text = stringResource(R.string.core_memory_title),
+                                        style = MaterialTheme.typography.titleSmall,
+                                        color = colors.textPrimary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f)
+                                    )
                                     Spacer(modifier = Modifier.width(10.dp))
                                     Row(
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                                     ) {
-                                        val pillShape = colors.chipShape
-                                        Row(
-                                            modifier = Modifier
-                                                .clip(pillShape)
-                                                .background(colors.canvas)
-                                                .border(1.dp, colors.hairline, pillShape)
-                                                .padding(horizontal = 9.dp, vertical = 4.dp),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(5.dp)
-                                        ) {
-                                            Box(
-                                                modifier = Modifier
-                                                    .size(5.dp)
-                                                    .clip(CircleShape)
-                                                    .background(if (memoryProfile.enabled) colors.success else colors.textDim)
-                                            )
-                                            Text(
-                                                text = if (memoryProfile.enabled) {
-                                                    if (memoryCount > 0) "On · $memoryCount" else "On"
-                                                } else {
-                                                    "Off"
-                                                },
-                                                style = MaterialTheme.typography.labelSmall.copy(
-                                                    fontFamily = JetBrainsMonoFontFamily,
-                                                    fontSize = 10.5.sp
-                                                ),
-                                                color = if (memoryProfile.enabled) colors.success else colors.textMuted
-                                            )
-                                        }
-                                        Icon(
-                                            imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
-                                            contentDescription = null,
-                                            tint = colors.textSubtle,
-                                            modifier = Modifier.size(20.dp)
-                                        )
-                                    }
-                                }
-
-                                HairlineDivider(modifier = Modifier.padding(horizontal = 16.dp))
-
-                                // Custom Cloud Code Runner row
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .defaultMinSize(minHeight = 60.dp)
-                                        .clickable(role = Role.Button) { showCustomRunnerSheet = true }
-                                        .padding(horizontal = 16.dp, vertical = 12.dp)
-                                        .testTag("settings_cloud_runner_card"),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.SpaceBetween
-                                ) {
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(
-                                            text = stringResource(R.string.settings_custom_runner_title),
-                                            style = MaterialTheme.typography.titleSmall,
-                                            color = colors.textPrimary
-                                        )
-                                        Spacer(modifier = Modifier.height(2.dp))
-                                        Text(
-                                            text = runnerHost ?: "Local Termux fallback when empty",
-                                            style = MaterialTheme.typography.bodySmall.copy(
-                                                fontFamily = if (runnerHost != null) {
-                                                    JetBrainsMonoFontFamily
-                                                } else {
-                                                    MaterialTheme.typography.bodySmall.fontFamily
-                                                }
-                                            ),
-                                            color = colors.textMuted,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                    }
-                                    Spacer(modifier = Modifier.width(10.dp))
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                    ) {
-                                        RunnerStatusPill(
-                                            status = runnerStatus,
-                                            modifier = Modifier.testTag("settings_cloud_runner_status_pill")
+                                        SettingsStatePill(
+                                            label = memoryPillLabel,
+                                            dotColor = if (memoryProfile.enabled) colors.success else colors.textDim,
+                                            textColor = if (memoryProfile.enabled) colors.success else colors.textMuted
                                         )
                                         Icon(
                                             imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
@@ -781,62 +779,148 @@ fun AppSettingsScreen(
                     }
                 }
 
-                // 04 / STORAGE & UPDATES
+                // 04 / RUNNER & TERMUX
+                if (showRunnerSection) {
+                    item(key = "section_runner_termux") {
+                        val runnerStatus = resolveCustomRunnerStatus(uiState)
+                        val isBuiltInRunner = ExecutionRuntimeManager.isDefaultCloudRunnerUrl(settings.customRunnerUrl)
+                        val runnerHost = if (isBuiltInRunner) {
+                            null
+                        } else {
+                            settings.customRunnerUrl.trim().takeIf { it.isNotEmpty() }?.let { raw ->
+                                runCatching { URI(raw).host }.getOrNull()?.takeIf { it.isNotBlank() } ?: raw
+                            }
+                        }
+                        val termuxLabel = when {
+                            uiState.isTermuxInstalled && uiState.hasTermuxPermission -> "Termux · Ready"
+                            uiState.isTermuxInstalled -> "Termux · Setup"
+                            else -> "Local"
+                        }
+                        val termuxDotColor = when {
+                            uiState.isTermuxInstalled && uiState.hasTermuxPermission -> colors.success
+                            uiState.isTermuxInstalled -> colors.redDot
+                            else -> colors.textDim
+                        }
+                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            CarbonSettingsSectionHeader(
+                                index = "04",
+                                title = stringResource(R.string.settings_section_runner_termux)
+                            )
+                            CarbonSettingsCard {
+                                // Cloud Code Runner row -> opens CustomRunnerModalSheet
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .defaultMinSize(minHeight = 58.dp)
+                                        .clickable(role = Role.Button) { showCustomRunnerSheet = true }
+                                        .padding(horizontal = 16.dp, vertical = 10.dp)
+                                        .testTag("settings_cloud_runner_card"),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Text(
+                                        text = stringResource(R.string.settings_custom_runner_title),
+                                        style = MaterialTheme.typography.titleSmall,
+                                        color = colors.textPrimary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    Spacer(modifier = Modifier.width(10.dp))
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        if (isBuiltInRunner) {
+                                            SettingsStatePill(
+                                                label = "Codevean Cloud",
+                                                dotColor = if (runnerStatus == CustomRunnerStatus.HEALTHY) colors.success else colors.redDot,
+                                                textColor = if (runnerStatus == CustomRunnerStatus.HEALTHY) colors.success else colors.textPrimary,
+                                                modifier = Modifier.testTag("settings_cloud_runner_status_pill")
+                                            )
+                                        } else if (runnerHost != null) {
+                                            SettingsStatePill(
+                                                label = runnerHost,
+                                                dotColor = if (runnerStatus == CustomRunnerStatus.HEALTHY) colors.success else colors.redDot,
+                                                textColor = if (runnerStatus == CustomRunnerStatus.HEALTHY) colors.success else colors.textPrimary,
+                                                modifier = Modifier.testTag("settings_cloud_runner_status_pill")
+                                            )
+                                        } else {
+                                            RunnerStatusPill(
+                                                status = runnerStatus,
+                                                modifier = Modifier.testTag("settings_cloud_runner_status_pill")
+                                            )
+                                        }
+                                        Icon(
+                                            imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                                            contentDescription = null,
+                                            tint = colors.textSubtle,
+                                            modifier = Modifier.size(20.dp)
+                                        )
+                                    }
+                                }
+
+                                HairlineDivider(modifier = Modifier.padding(horizontal = 16.dp))
+
+                                // Termux & Local Runner row -> opens TermuxRunnerModalSheet
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .defaultMinSize(minHeight = 58.dp)
+                                        .clickable(role = Role.Button) { showTermuxSheet = true }
+                                        .padding(horizontal = 16.dp, vertical = 10.dp)
+                                        .testTag("settings_termux_runner_row"),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Text(
+                                        text = stringResource(R.string.settings_termux_runner_title),
+                                        style = MaterialTheme.typography.titleSmall,
+                                        color = colors.textPrimary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    Spacer(modifier = Modifier.width(10.dp))
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        SettingsStatePill(
+                                            label = termuxLabel,
+                                            dotColor = termuxDotColor,
+                                            textColor = if (uiState.isTermuxInstalled && uiState.hasTermuxPermission) colors.success else colors.textSecondary
+                                        )
+                                        Icon(
+                                            imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                                            contentDescription = null,
+                                            tint = colors.textSubtle,
+                                            modifier = Modifier.size(20.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // 05 / SUPPORT & ABOUT
                 if (showSystemSection) {
-                    item(key = "section_storage_updates") {
+                    item(key = "section_support_about") {
                         val isBusy = updateUiState is UpdateUiState.Checking ||
                             updateUiState is UpdateUiState.Downloading
                         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                             CarbonSettingsSectionHeader(
-                                index = "04",
-                                title = stringResource(R.string.settings_section_storage_updates),
+                                index = "05",
+                                title = stringResource(R.string.settings_section_support_about),
                                 trailingSummary = "v${BuildConfig.VERSION_NAME}"
                             )
                             CarbonSettingsCard {
-                                // Clear offline cache row with live cache size badge
+                                // Check for Updates
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .defaultMinSize(minHeight = 60.dp)
-                                        .padding(horizontal = 16.dp, vertical = 10.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.SpaceBetween
-                                ) {
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(
-                                            text = stringResource(R.string.settings_clear_offline_cache_title),
-                                            style = MaterialTheme.typography.titleSmall,
-                                            color = colors.textPrimary
-                                        )
-                                        Spacer(modifier = Modifier.height(2.dp))
-                                        Text(
-                                            text = uiState.cacheSizeLabel,
-                                            style = MaterialTheme.typography.bodySmall.copy(
-                                                fontFamily = JetBrainsMonoFontFamily
-                                            ),
-                                            color = colors.textMuted,
-                                            modifier = Modifier.testTag("settings_cache_size_value")
-                                        )
-                                    }
-                                    Spacer(modifier = Modifier.width(12.dp))
-                                    SettingsCompactActionPill(
-                                        label = if (uiState.isClearingCache) {
-                                            stringResource(R.string.settings_clearing_cache)
-                                        } else {
-                                            stringResource(R.string.settings_clear_cta_short)
-                                        },
-                                        enabled = !uiState.isClearingCache,
-                                        onClick = onClearOfflineCache,
-                                        testTag = "settings_clear_cache_button"
-                                    )
-                                }
-                                HairlineDivider(modifier = Modifier.padding(horizontal = 16.dp))
-
-                                // App updates row with live version + status + Check/Update/Install pill
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .defaultMinSize(minHeight = 64.dp)
+                                        .defaultMinSize(minHeight = 58.dp)
                                         .clickable(
                                             enabled = !isBusy,
                                             role = Role.Button,
@@ -853,141 +937,301 @@ fun AppSettingsScreen(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.SpaceBetween
                                 ) {
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Row(
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                        ) {
-                                            Text(
-                                                text = stringResource(R.string.settings_app_updates_title),
-                                                style = MaterialTheme.typography.titleSmall,
-                                                color = colors.textPrimary
-                                            )
-                                            Text(
-                                                text = "v${BuildConfig.VERSION_NAME}",
-                                                style = MaterialTheme.typography.labelSmall.copy(
-                                                    fontFamily = JetBrainsMonoFontFamily,
-                                                    fontSize = 10.5.sp,
-                                                    letterSpacing = 0.2.sp
-                                                ),
-                                                color = colors.textMuted,
-                                                modifier = Modifier.testTag("settings_installed_version_value")
-                                            )
-                                        }
-                                        val statusText = when (updateUiState) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        modifier = Modifier.weight(1f)
+                                    ) {
+                                        Text(
+                                            text = stringResource(R.string.settings_app_updates_title),
+                                            style = MaterialTheme.typography.titleSmall,
+                                            color = colors.textPrimary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        SettingsStatePill(
+                                            label = "v${BuildConfig.VERSION_NAME}",
+                                            dotColor = null,
+                                            textColor = colors.textMuted,
+                                            modifier = Modifier
+                                                .clickable(role = Role.Button, onClick = onVersionTap)
+                                                .testTag("settings_installed_version_value")
+                                        )
+                                    }
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        val updateStatusPill: Pair<String, Color>? = when (updateUiState) {
                                             UpdateUiState.Idle -> null
-                                            UpdateUiState.Checking -> stringResource(R.string.settings_updates_checking)
-                                            is UpdateUiState.UpToDate -> stringResource(R.string.settings_updates_up_to_date)
-                                            is UpdateUiState.UpdateAvailable -> stringResource(
-                                                R.string.settings_updates_available,
-                                                updateUiState.info.remoteVersionName
-                                            )
+                                            UpdateUiState.Checking -> "Checking…" to colors.textMuted
+                                            is UpdateUiState.UpToDate -> stringResource(R.string.settings_updates_up_to_date) to colors.success
+                                            is UpdateUiState.UpdateAvailable -> "v${updateUiState.info.remoteVersionName}" to colors.accent
                                             is UpdateUiState.Downloading -> {
-                                                if (updateUiState.progress >= 0f) {
-                                                    val pct = (updateUiState.progress * 100f).toInt().coerceIn(0, 100)
-                                                    stringResource(R.string.settings_updates_downloading, pct)
+                                                val pct = if (updateUiState.progress >= 0f) {
+                                                    "${(updateUiState.progress * 100f).toInt().coerceIn(0, 100)}%"
                                                 } else {
-                                                    stringResource(R.string.settings_updates_downloading_indeterminate)
+                                                    "Downloading"
                                                 }
+                                                pct to colors.textMuted
                                             }
-                                            is UpdateUiState.ReadyToInstall -> stringResource(R.string.settings_updates_ready)
-                                            is UpdateUiState.Error -> updateUiState.message
+                                            is UpdateUiState.ReadyToInstall -> "Ready" to colors.accent
+                                            is UpdateUiState.Error -> "Error" to colors.error
                                         }
-                                        if (statusText != null) {
-                                            Spacer(modifier = Modifier.height(2.dp))
-                                            val statusColor = when (updateUiState) {
-                                                is UpdateUiState.UpToDate -> colors.success
-                                                is UpdateUiState.UpdateAvailable,
-                                                is UpdateUiState.ReadyToInstall -> colors.accent
-                                                is UpdateUiState.Error -> colors.error
-                                                else -> colors.textMuted
-                                            }
-                                            Text(
-                                                text = statusText,
-                                                style = MaterialTheme.typography.bodySmall,
-                                                color = statusColor,
-                                                maxLines = 2,
-                                                overflow = TextOverflow.Ellipsis,
+                                        if (updateStatusPill != null) {
+                                            SettingsStatePill(
+                                                label = updateStatusPill.first,
+                                                dotColor = updateStatusPill.second,
+                                                textColor = updateStatusPill.second,
                                                 modifier = Modifier.testTag("settings_check_updates_status")
                                             )
                                         }
-                                    }
-                                    Spacer(modifier = Modifier.width(12.dp))
-                                    when (updateUiState) {
-                                        UpdateUiState.Checking -> {
-                                            CircularProgressIndicator(
-                                                color = colors.textPrimary,
-                                                strokeWidth = 2.dp,
-                                                modifier = Modifier.size(18.dp)
-                                            )
-                                        }
-                                        is UpdateUiState.Downloading -> {
-                                            if (updateUiState.progress >= 0f) {
-                                                CircularProgressIndicator(
-                                                    progress = { updateUiState.progress.coerceIn(0f, 1f) },
-                                                    color = colors.textPrimary,
-                                                    strokeWidth = 2.dp,
-                                                    modifier = Modifier.size(18.dp)
-                                                )
-                                            } else {
+                                        when (updateUiState) {
+                                            UpdateUiState.Checking -> {
                                                 CircularProgressIndicator(
                                                     color = colors.textPrimary,
                                                     strokeWidth = 2.dp,
                                                     modifier = Modifier.size(18.dp)
                                                 )
                                             }
-                                        }
-                                        is UpdateUiState.UpToDate -> {
-                                            Icon(
-                                                imageVector = Icons.Rounded.CheckCircle,
-                                                contentDescription = null,
-                                                tint = colors.success,
-                                                modifier = Modifier.size(20.dp)
-                                            )
-                                        }
-                                        is UpdateUiState.UpdateAvailable -> {
-                                            Row(
-                                                verticalAlignment = Alignment.CenterVertically,
-                                                horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                            ) {
-                                                RedDotIndicator(size = 6.dp)
-                                                SettingsCompactActionPill(
-                                                    label = stringResource(R.string.settings_updates_update_cta),
-                                                    enabled = true,
-                                                    onClick = onOpenUpdatePrompt,
-                                                    emphasize = true
+                                            is UpdateUiState.Downloading -> {
+                                                if (updateUiState.progress >= 0f) {
+                                                    CircularProgressIndicator(
+                                                        progress = { updateUiState.progress.coerceIn(0f, 1f) },
+                                                        color = colors.textPrimary,
+                                                        strokeWidth = 2.dp,
+                                                        modifier = Modifier.size(18.dp)
+                                                    )
+                                                } else {
+                                                    CircularProgressIndicator(
+                                                        color = colors.textPrimary,
+                                                        strokeWidth = 2.dp,
+                                                        modifier = Modifier.size(18.dp)
+                                                    )
+                                                }
+                                            }
+                                            is UpdateUiState.UpToDate -> {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.CheckCircle,
+                                                    contentDescription = null,
+                                                    tint = colors.success,
+                                                    modifier = Modifier.size(20.dp)
                                                 )
                                             }
-                                        }
-                                        is UpdateUiState.ReadyToInstall -> {
-                                            Row(
-                                                verticalAlignment = Alignment.CenterVertically,
-                                                horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                            ) {
-                                                RedDotIndicator(size = 6.dp)
+                                            is UpdateUiState.UpdateAvailable -> {
+                                                Row(
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                                ) {
+                                                    RedDotIndicator(size = 6.dp)
+                                                    SettingsCompactActionPill(
+                                                        label = stringResource(R.string.settings_updates_update_cta),
+                                                        enabled = true,
+                                                        onClick = onOpenUpdatePrompt,
+                                                        emphasize = true
+                                                    )
+                                                }
+                                            }
+                                            is UpdateUiState.ReadyToInstall -> {
+                                                Row(
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                                ) {
+                                                    RedDotIndicator(size = 6.dp)
+                                                    SettingsCompactActionPill(
+                                                        label = stringResource(R.string.settings_updates_install_cta),
+                                                        enabled = true,
+                                                        onClick = onOpenUpdatePrompt,
+                                                        emphasize = true
+                                                    )
+                                                }
+                                            }
+                                            else -> {
                                                 SettingsCompactActionPill(
-                                                    label = stringResource(R.string.settings_updates_install_cta),
+                                                    label = stringResource(R.string.settings_updates_check_cta),
                                                     enabled = true,
-                                                    onClick = onOpenUpdatePrompt,
-                                                    emphasize = true
+                                                    onClick = onCheckForUpdates
                                                 )
                                             }
-                                        }
-                                        else -> {
-                                            SettingsCompactActionPill(
-                                                label = stringResource(R.string.settings_updates_check_cta),
-                                                enabled = true,
-                                                onClick = onCheckForUpdates
-                                            )
                                         }
                                     }
                                 }
+
+                                HairlineDivider(modifier = Modifier.padding(horizontal = 16.dp))
+
+                                // Report Bug / Feature Request (GitHub Issues)
+                                SettingsSupportLinkRow(
+                                    title = stringResource(R.string.settings_support_github_issues_title),
+                                    pillLabel = stringResource(R.string.settings_support_github_issues_pill),
+                                    onClick = {
+                                        haptics.navTick()
+                                        openExternalUrl(
+                                            context = context,
+                                            url = buildGitHubIssueUrl()
+                                        )
+                                    },
+                                    testTag = "settings_support_github_issues_row"
+                                )
+
+                                HairlineDivider(modifier = Modifier.padding(horizontal = 16.dp))
+
+                                // Contact Us (Email)
+                                SettingsSupportLinkRow(
+                                    title = stringResource(R.string.settings_support_email_title),
+                                    pillLabel = stringResource(R.string.settings_support_email_pill),
+                                    onClick = {
+                                        haptics.navTick()
+                                        openFeedbackEmail(context)
+                                    },
+                                    testTag = "settings_support_email_row"
+                                )
+
+                                HairlineDivider(modifier = Modifier.padding(horizontal = 16.dp))
+
+                                // Instagram
+                                SettingsSupportLinkRow(
+                                    title = stringResource(R.string.settings_support_instagram_title),
+                                    pillLabel = stringResource(R.string.settings_support_instagram_pill),
+                                    onClick = {
+                                        haptics.navTick()
+                                        openExternalUrl(
+                                            context = context,
+                                            url = "https://instagram.com/being_ash__"
+                                        )
+                                    },
+                                    testTag = "settings_support_instagram_row"
+                                )
+
+                                HairlineDivider(modifier = Modifier.padding(horizontal = 16.dp))
+
+                                // Website
+                                SettingsSupportLinkRow(
+                                    title = stringResource(R.string.settings_support_website_title),
+                                    pillLabel = stringResource(R.string.settings_support_website_pill),
+                                    onClick = {
+                                        haptics.navTick()
+                                        openExternalUrl(
+                                            context = context,
+                                            url = "https://codevean.sidvean.me"
+                                        )
+                                    },
+                                    testTag = "settings_support_website_row"
+                                )
+
+                                HairlineDivider(modifier = Modifier.padding(horizontal = 16.dp))
+
+                                // Clear offline cache row with live cache size pill
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .defaultMinSize(minHeight = 58.dp)
+                                        .padding(horizontal = 16.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Text(
+                                        text = stringResource(R.string.settings_clear_offline_cache_title),
+                                        style = MaterialTheme.typography.titleSmall,
+                                        color = colors.textPrimary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        SettingsStatePill(
+                                            label = uiState.cacheSizeLabel,
+                                            dotColor = null,
+                                            textColor = colors.textMuted,
+                                            modifier = Modifier.testTag("settings_cache_size_value")
+                                        )
+                                        SettingsCompactActionPill(
+                                            label = if (uiState.isClearingCache) {
+                                                stringResource(R.string.settings_clearing_cache)
+                                            } else {
+                                                stringResource(R.string.settings_clear_cta_short)
+                                            },
+                                            enabled = !uiState.isClearingCache,
+                                            onClick = onClearOfflineCache,
+                                            testTag = "settings_clear_cache_button"
+                                        )
+                                    }
+                                }
+
+                                HairlineDivider(modifier = Modifier.padding(horizontal = 16.dp))
+
+                                // Replay Intro row
+                                SettingsSupportLinkRow(
+                                    title = stringResource(R.string.settings_replay_intro_title),
+                                    pillLabel = stringResource(R.string.settings_replay_intro_pill),
+                                    onClick = {
+                                        haptics.navTick()
+                                        onReplayIntro()
+                                    },
+                                    testTag = "settings_replay_intro_row"
+                                )
+
+                                HairlineDivider(modifier = Modifier.padding(horizontal = 16.dp))
+
+                                // Version row (7-tap unlocks Admin Tools sheet)
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .defaultMinSize(minHeight = 56.dp)
+                                        .clickable(role = Role.Button, onClick = onVersionTap)
+                                        .padding(horizontal = 16.dp, vertical = 10.dp)
+                                        .testTag("settings_version_row"),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Text(
+                                        text = stringResource(R.string.settings_version_title),
+                                        style = MaterialTheme.typography.titleSmall,
+                                        color = colors.textPrimary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    SettingsStatePill(
+                                        label = "v${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})",
+                                        dotColor = null,
+                                        textColor = colors.textSecondary
+                                    )
+                                }
                             }
+
+                            Text(
+                                text = stringResource(R.string.settings_support_privacy_note),
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontFamily = JetBrainsMonoFontFamily,
+                                    fontSize = 10.5.sp,
+                                    letterSpacing = 0.2.sp
+                                ),
+                                color = colors.textSubtle,
+                                textAlign = TextAlign.Center,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 8.dp, vertical = 2.dp)
+                                    .testTag("settings_privacy_mono_note")
+                            )
                         }
                     }
                 }
 
-                if (!showAppearanceSection && !showEditorSection && !showAiRunnerSection && !showSystemSection) {
+                if (!showAccountSection &&
+                    !showAppearanceSection &&
+                    !showEditorSection &&
+                    !showCoreMemorySection &&
+                    !showRunnerSection &&
+                    !showSystemSection
+                ) {
                     item(key = "settings_search_empty") {
                         CarbonSettingsCard {
                             Column(
@@ -1001,11 +1245,6 @@ fun AppSettingsScreen(
                                     text = "No matching settings",
                                     style = MaterialTheme.typography.titleSmall,
                                     color = colors.textPrimary
-                                )
-                                Text(
-                                    text = "Try searching for theme, font, runner, keys, or updates.",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = colors.textMuted
                                 )
                             }
                         }
@@ -1038,6 +1277,164 @@ fun AppSettingsScreen(
             },
             onTestCustomRunnerHealth = onTestCustomRunnerHealth
         )
+    }
+
+    if (showTermuxSheet) {
+        TermuxRunnerModalSheet(
+            isTermuxInstalled = uiState.isTermuxInstalled,
+            hasTermuxPermission = uiState.hasTermuxPermission,
+            onDismiss = { showTermuxSheet = false }
+        )
+    }
+
+    if (showAdminToolsSheet) {
+        AdminToolsModalSheet(
+            uiState = uiState,
+            updateUiState = updateUiState,
+            projectsCount = projectsCount,
+            activeThemeSummary = activeThemeSummary,
+            onDismiss = { showAdminToolsSheet = false },
+            onReplayOnboarding = {
+                showAdminToolsSheet = false
+                onAdminReplayOnboarding()
+            },
+            onPingAzureServices = onPingAzureServices,
+            onForceOtaCheck = onCheckForUpdates,
+            onOpenUpdatePrompt = {
+                showAdminToolsSheet = false
+                onOpenUpdatePrompt()
+            }
+        )
+    }
+}
+
+private fun buildDiagnosticsBody(): String = buildString {
+    appendLine("Version: ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})")
+    appendLine("Android: ${Build.VERSION.RELEASE}")
+    append("Device: ${Build.MODEL}")
+}
+
+private fun buildGitHubIssueUrl(): String {
+    val body = "\n\n---\n${buildDiagnosticsBody()}"
+    return "https://github.com/sidvean/Codevean-new/issues/new" +
+        "?title=${Uri.encode("")}&body=${Uri.encode(body)}"
+}
+
+private fun openFeedbackEmail(context: Context) {
+    val mailUri = Uri.parse(
+        "mailto:sidvean@gmail.com" +
+            "?subject=${Uri.encode("Codevean Feedback")}" +
+            "&body=${Uri.encode(buildDiagnosticsBody())}"
+    )
+    val intent = Intent(Intent.ACTION_SENDTO, mailUri)
+    try {
+        context.startActivity(intent)
+    } catch (_: ActivityNotFoundException) {
+        Toast.makeText(
+            context,
+            context.getString(R.string.settings_support_email_no_app),
+            Toast.LENGTH_SHORT
+        ).show()
+    }
+}
+
+private fun openExternalUrl(context: Context, url: String) {
+    val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url))
+    try {
+        context.startActivity(intent)
+    } catch (_: ActivityNotFoundException) {
+        Toast.makeText(
+            context,
+            context.getString(R.string.settings_support_open_link_failed),
+            Toast.LENGTH_SHORT
+        ).show()
+    }
+}
+
+@Composable
+private fun SettingsStatePill(
+    label: String,
+    dotColor: Color?,
+    textColor: Color,
+    modifier: Modifier = Modifier
+) {
+    val colors = LocalCodeveanColors.current
+    val pillShape = colors.chipShape
+    Row(
+        modifier = modifier
+            .widthIn(max = 180.dp)
+            .clip(pillShape)
+            .background(colors.canvas)
+            .border(1.dp, colors.hairline, pillShape)
+            .padding(horizontal = 9.dp, vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(5.dp)
+    ) {
+        if (dotColor != null) {
+            Box(
+                modifier = Modifier
+                    .size(5.dp)
+                    .clip(CircleShape)
+                    .background(dotColor)
+            )
+        }
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall.copy(
+                fontFamily = JetBrainsMonoFontFamily,
+                fontSize = 10.5.sp,
+                letterSpacing = 0.2.sp
+            ),
+            color = textColor,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
+}
+
+@Composable
+private fun SettingsSupportLinkRow(
+    title: String,
+    pillLabel: String,
+    onClick: () -> Unit,
+    testTag: String
+) {
+    val colors = LocalCodeveanColors.current
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .defaultMinSize(minHeight = 56.dp)
+            .clickable(role = Role.Button, onClick = onClick)
+            .padding(horizontal = 16.dp, vertical = 10.dp)
+            .testTag(testTag),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        Text(
+            text = title,
+            style = MaterialTheme.typography.titleSmall,
+            color = colors.textPrimary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f)
+        )
+        Spacer(modifier = Modifier.width(8.dp))
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            SettingsStatePill(
+                label = pillLabel,
+                dotColor = null,
+                textColor = colors.textSecondary
+            )
+            Icon(
+                imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                contentDescription = null,
+                tint = colors.textSubtle,
+                modifier = Modifier.size(20.dp)
+            )
+        }
     }
 }
 
