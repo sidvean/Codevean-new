@@ -24,6 +24,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.IOException
+import java.nio.ByteBuffer
 
 class SocialLayerTest {
 
@@ -54,6 +55,57 @@ class SocialLayerTest {
         assertNull(SocialQrCodec.parseProfileHandle("javascript:alert(1)"))
         assertNull(SocialQrCodec.parseProfileHandle("codevean://u/a/b"))
         assertNull(SocialQrCodec.parseProfileHandle("@bad handle!"))
+    }
+
+    @Test
+    fun `packYPlane strips padded rowStride and pixelStride and decodes normal and inverted QRs`() {
+        val payload = SocialQrCodec.buildProfileQrPayload("sidvean")
+        val matrix = SocialQrCodec.encodeQrMatrix(payload, sizePx = 220)
+        val width = matrix.width
+        val height = matrix.height
+
+        // 1. Padded rowStride (e.g. Samsung 64-byte alignment) with tight last row (no trailing padding)
+        val rowStride = width + 36
+        val paddedBufferSize = (height - 1) * rowStride + width
+        val padded = ByteArray(paddedBufferSize) { 0x7F.toByte() }
+        for (y in 0 until height) {
+            val rowOffset = y * rowStride
+            for (x in 0 until width) {
+                padded[rowOffset + x] = if (matrix.get(x, y)) 0x00.toByte() else 0xFF.toByte()
+            }
+        }
+        val packed = SocialQrCodec.packYPlane(
+            buffer = ByteBuffer.wrap(padded),
+            width = width,
+            height = height,
+            rowStride = rowStride,
+            pixelStride = 1
+        )
+        assertNotNull(packed)
+        assertEquals(width * height, packed!!.size)
+        assertEquals(payload, SocialQrCodec.decodeQrFromYuvPlane(packed, width, height))
+
+        // 2. Strided pixelStride = 2 + inverted colors (white QR on dark OLED background)
+        val pixelStride = 2
+        val stridedRowStride = width * pixelStride + 16
+        val stridedSize = (height - 1) * stridedRowStride + (width - 1) * pixelStride + 1
+        val invertedStrided = ByteArray(stridedSize) { 0x55.toByte() }
+        for (y in 0 until height) {
+            val rowOffset = y * stridedRowStride
+            for (x in 0 until width) {
+                invertedStrided[rowOffset + x * pixelStride] =
+                    if (matrix.get(x, y)) 0xFF.toByte() else 0x00.toByte()
+            }
+        }
+        val packedInverted = SocialQrCodec.packYPlane(
+            buffer = ByteBuffer.wrap(invertedStrided),
+            width = width,
+            height = height,
+            rowStride = stridedRowStride,
+            pixelStride = pixelStride
+        )
+        assertNotNull(packedInverted)
+        assertEquals(payload, SocialQrCodec.decodeQrFromYuvPlane(packedInverted!!, width, height))
     }
 
     // -------------------------------------------------------------------------
@@ -227,6 +279,40 @@ class SocialLayerTest {
         assertFalse(SocialApiClient.isTrustedSocialOrigin("http://social.65-52-164-114.sslip.io".toHttpUrl()))
         assertFalse(SocialApiClient.isTrustedSocialOrigin("https://social.65-52-164-114.sslip.io.evil.com".toHttpUrl()))
     }
+
+    @Test
+    fun `ProfileIdentityPolicy reserves veanter alongside codevean and sidvean`() {
+        assertTrue(com.sidvean.codevean.feature.profile.ProfileIdentityPolicy.isReservedHandleBlocked("veanter", "regularuser"))
+        assertTrue(com.sidvean.codevean.feature.profile.ProfileIdentityPolicy.isReservedHandleBlocked("@Veanter", "regularuser"))
+        assertFalse(com.sidvean.codevean.feature.profile.ProfileIdentityPolicy.isReservedHandleBlocked("veanter", "sidvean"))
+    }
+
+    @Test
+    fun `SocialQrCodec packYPlane strips Samsung rowStride and pixelStride padding accurately`() {
+        val width = 3
+        val height = 2
+        val rowStride = 8
+        val pixelStride = 2
+        val padded = ByteArray(rowStride * height) { 0x7F.toByte() }
+        // Row 0: pixels at 0, 2, 4 -> 1, 2, 3
+        padded[0] = 1
+        padded[2] = 2
+        padded[4] = 3
+        // Row 1: pixels at 8, 10, 12 -> 4, 5, 6
+        padded[8] = 4
+        padded[10] = 5
+        padded[12] = 6
+
+        val packed = SocialQrCodec.packYPlane(
+            buffer = java.nio.ByteBuffer.wrap(padded),
+            width = width,
+            height = height,
+            rowStride = rowStride,
+            pixelStride = pixelStride
+        )
+        assertNotNull(packed)
+        assertEquals(listOf<Byte>(1, 2, 3, 4, 5, 6), packed!!.toList())
+    }
 }
 
 private class InMemorySocialCacheDao : SocialCacheDao {
@@ -245,6 +331,12 @@ private class InMemorySocialCacheDao : SocialCacheDao {
 
     override suspend fun upsertProfiles(entities: List<SocialProfileCacheEntity>) {
         profiles.value = profiles.value + entities.associateBy { it.handleKey }
+    }
+
+    override suspend fun deleteStaleHandlesForGithubId(githubId: Long, handleKey: String) {
+        profiles.value = profiles.value.filterValues {
+            !(it.githubId == githubId && it.handleKey != handleKey)
+        }
     }
 
     override suspend fun clearAllFollowingFlags() {

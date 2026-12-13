@@ -60,6 +60,24 @@ class SocialRepository(
         return result
     }
 
+    private suspend fun upsertDeduplicatedProfile(entity: SocialProfileCacheEntity) {
+        if (entity.githubId > 0L) {
+            cacheDao.deleteStaleHandlesForGithubId(entity.githubId, entity.handleKey)
+        }
+        cacheDao.upsertProfile(entity)
+    }
+
+    private suspend fun upsertDeduplicatedProfiles(entities: List<SocialProfileCacheEntity>) {
+        entities.forEach { entity ->
+            if (entity.githubId > 0L) {
+                cacheDao.deleteStaleHandlesForGithubId(entity.githubId, entity.handleKey)
+            }
+        }
+        if (entities.isNotEmpty()) {
+            cacheDao.upsertProfiles(entities)
+        }
+    }
+
     /**
      * Silently refreshes the authenticated user's Following list into Room.
      */
@@ -69,7 +87,7 @@ class SocialRepository(
         result.onSuccess { profiles ->
             cacheDao.clearAllFollowingFlags()
             if (profiles.isNotEmpty()) {
-                cacheDao.upsertProfiles(
+                upsertDeduplicatedProfiles(
                     profiles.map { it.copy(isFollowing = true).toEntity(cacheJson, now) }
                 )
             }
@@ -80,7 +98,7 @@ class SocialRepository(
     suspend fun syncMyProfile(request: UpdateMyProfileRequest): Result<SocialProfile> {
         val result = apiClient.updateMyProfile(request)
         result.onSuccess { synced ->
-            cacheDao.upsertProfile(synced.toEntity(cacheJson, clockMs()))
+            upsertDeduplicatedProfile(synced.toEntity(cacheJson, clockMs()))
         }
         return result
     }
@@ -102,7 +120,7 @@ class SocialRepository(
         val remote = apiClient.getUserProfile(key)
         return remote.fold(
             onSuccess = { fresh ->
-                cacheDao.upsertProfile(fresh.toEntity(cacheJson, clockMs()))
+                upsertDeduplicatedProfile(fresh.toEntity(cacheJson, clockMs()))
                 PublicProfileFetchResult(
                     profile = fresh,
                     isFromCache = false,
@@ -133,7 +151,7 @@ class SocialRepository(
         result.onSuccess { users ->
             val now = clockMs()
             if (users.isNotEmpty()) {
-                cacheDao.upsertProfiles(users.map { it.toEntity(cacheJson, now) })
+                upsertDeduplicatedProfiles(users.map { it.toEntity(cacheJson, now) })
             }
         }
         return result
@@ -142,7 +160,7 @@ class SocialRepository(
     suspend fun followUser(profile: SocialProfile): Result<Unit> {
         val result = apiClient.followUser(profile.githubId)
         result.onSuccess {
-            cacheDao.upsertProfile(
+            upsertDeduplicatedProfile(
                 profile.copy(
                     isFollowing = true,
                     followersCount = profile.followersCount + 1
@@ -155,7 +173,7 @@ class SocialRepository(
     suspend fun unfollowUser(profile: SocialProfile): Result<Unit> {
         val result = apiClient.unfollowUser(profile.githubId)
         result.onSuccess {
-            cacheDao.upsertProfile(
+            upsertDeduplicatedProfile(
                 profile.copy(
                     isFollowing = false,
                     followersCount = (profile.followersCount - 1).coerceAtLeast(0)

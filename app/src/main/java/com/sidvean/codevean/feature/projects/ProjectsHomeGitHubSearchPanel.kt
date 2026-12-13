@@ -24,9 +24,12 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
+import androidx.compose.material.icons.filled.PushPin
+import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -222,6 +225,7 @@ internal fun ProjectsHomeGitHubSearchContent(
     onRetry: () -> Unit,
     onSelectAuthorizedRepo: (AuthorizedGitHubRepo) -> Unit,
     onQuickCloneAuthorizedRepo: (AuthorizedGitHubRepo) -> Unit,
+    onTogglePinAuthorizedRepo: (AuthorizedGitHubRepo) -> Unit = {},
     onSelectPublicRepo: (GitHubRepoDto) -> Unit,
     onQuickClonePublicRepo: (GitHubRepoDto) -> Unit,
     modifier: Modifier = Modifier
@@ -304,8 +308,13 @@ internal fun ProjectsHomeGitHubSearchContent(
                 items = authorizedMatches,
                 key = { "auth_${it.slug}" }
             ) { repo ->
+                val isPinned = uiState.account.profilePinnedRepos.any {
+                    it.equals(repo.slug, ignoreCase = true)
+                }
                 HomeAuthorizedRepoCard(
                     repo = repo,
+                    isPinnedToProfile = isPinned,
+                    onTogglePin = { onTogglePinAuthorizedRepo(repo) },
                     onOpenInCloneSheet = { onSelectAuthorizedRepo(repo) },
                     onQuickClone = { onQuickCloneAuthorizedRepo(repo) }
                 )
@@ -504,6 +513,8 @@ private fun HomeFilterChip(
 @Composable
 private fun HomeAuthorizedRepoCard(
     repo: AuthorizedGitHubRepo,
+    isPinnedToProfile: Boolean,
+    onTogglePin: () -> Unit,
     onOpenInCloneSheet: () -> Unit,
     onQuickClone: () -> Unit
 ) {
@@ -518,7 +529,7 @@ private fun HomeAuthorizedRepoCard(
             .padding(horizontal = 14.dp, vertical = 12.dp)
             .testTag("projects_home_auth_repo_${repo.slug}"),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp)
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         Column(
             modifier = Modifier.weight(1f),
@@ -540,6 +551,21 @@ private fun HomeAuthorizedRepoCard(
                 color = colors.textMuted,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
+            )
+        }
+        IconButton(
+            onClick = onTogglePin,
+            modifier = Modifier
+                .size(44.dp)
+                .testTag("projects_home_auth_repo_pin_${repo.slug}")
+        ) {
+            Icon(
+                imageVector = if (isPinnedToProfile) Icons.Filled.PushPin else Icons.Outlined.PushPin,
+                contentDescription = stringResource(
+                    if (isPinnedToProfile) R.string.projects_unpin_from_profile else R.string.projects_pin_to_profile
+                ),
+                tint = if (isPinnedToProfile) colors.redDot else colors.textMuted,
+                modifier = Modifier.size(18.dp)
             )
         }
         HomeRepoClonePill(

@@ -125,9 +125,11 @@ import com.sidvean.codevean.feature.projects.ProjectsLoadState
 import com.sidvean.codevean.feature.projects.ProjectsScreen
 import com.sidvean.codevean.feature.projects.ProjectsViewModel
 import com.sidvean.codevean.core.data.social.SocialProfile
+import com.sidvean.codevean.feature.social.CreateStoryMode
 import com.sidvean.codevean.feature.social.CreateStorySheet
 import com.sidvean.codevean.feature.social.FindDeveloperSheet
 import com.sidvean.codevean.feature.social.ProfileQrSheet
+import com.sidvean.codevean.feature.social.ProfileSyncOutcome
 import com.sidvean.codevean.feature.social.PublicProfileScreen
 import com.sidvean.codevean.feature.social.QrScannerOverlay
 import com.sidvean.codevean.feature.social.SocialQrCodec
@@ -168,6 +170,13 @@ private const val ROUTE_TOOLS_ISSUES = "tools_issues"
 private const val ROUTE_TOOLS_APP_SETTINGS = "tools_app_settings"
 private const val ROUTE_TOOLS_CORE_MEMORY = "tools_core_memory"
 private const val ROUTE_TOOLS_KEYBOARD_ACCESSORY = "tools_keyboard_accessory"
+
+private data class StoryComposerPrefill(
+    val code: String? = null,
+    val language: String? = null,
+    val repoSlug: String? = null,
+    val mode: CreateStoryMode? = null
+)
 
 /**
  * 3-tab destinations inside an active Codevean Workspace (`ROUTE_WORKSPACE`).
@@ -771,12 +780,14 @@ private fun CodeveanNavHost(
 
     var launchedExportProjectId by rememberSaveable { mutableStateOf<String?>(null) }
 
-    // Social sheets & full-screen overlays (strictly scoped outside ROUTE_WORKSPACE)
+    // Social sheets & full-screen overlays
     var qrSheetProfile by remember { mutableStateOf<SocialProfile?>(null) }
     var isQrScannerVisible by remember { mutableStateOf(false) }
     var isFindDeveloperSheetVisible by remember { mutableStateOf(false) }
     var isCreateStorySheetVisible by remember { mutableStateOf(false) }
+    var storyComposerPrefill by remember { mutableStateOf<StoryComposerPrefill?>(null) }
     var activeStoryRingIndex by remember { mutableStateOf<Int?>(null) }
+    var lastAutoSyncedGitHubUser by rememberSaveable { mutableStateOf<String?>(null) }
 
     val ownStoryRings = remember(
         socialUiState.stories,
@@ -805,18 +816,48 @@ private fun CodeveanNavHost(
         displayName: String,
         bio: String,
         languages: Set<String>,
-        pinnedRepos: Set<String>
+        pinnedRepos: Set<String>,
+        onResult: (ProfileSyncOutcome) -> Unit
     ) -> Unit = remember(socialViewModel, projectsUiState.account) {
-        { handle, displayName, bio, languages, pinnedRepos ->
+        { handle, displayName, bio, languages, pinnedRepos, onResult ->
             socialViewModel.syncOwnProfile(
                 isGitHubConnected = projectsUiState.account.isGitHubConnected,
-                handle = handle.ifBlank { projectsUiState.account.resolvedHandle },
+                handle = handle.ifBlank {
+                    projectsUiState.account.effectiveGitHubUsername
+                        ?.takeIf { it.isNotBlank() }
+                        ?: projectsUiState.account.resolvedHandle
+                },
                 displayName = displayName.ifBlank { projectsUiState.account.resolvedDisplayName },
                 bio = bio,
                 languages = languages,
                 pinnedRepos = pinnedRepos,
-                avatarUrl = projectsUiState.account.resolvedRemoteAvatarUrl
+                avatarUrl = projectsUiState.account.resolvedRemoteAvatarUrl,
+                onResult = onResult
             )
+        }
+    }
+
+    // Auto-sync own profile once on GitHub sign-in / app launch so GET /users/{handle} & QR work immediately
+    LaunchedEffect(
+        projectsUiState.account.isGitHubConnected,
+        projectsUiState.account.effectiveGitHubUsername
+    ) {
+        val acct = projectsUiState.account
+        val ghLogin = acct.effectiveGitHubUsername?.trim().orEmpty()
+        if (acct.isGitHubConnected && ghLogin.isNotEmpty() && lastAutoSyncedGitHubUser != ghLogin) {
+            lastAutoSyncedGitHubUser = ghLogin
+            val initialHandle = acct.resolvedHandle.removePrefix("@")
+                .takeIf { it.isNotBlank() && !it.equals("local", ignoreCase = true) }
+                ?: ghLogin
+            syncOwnProfileToSocial(
+                initialHandle,
+                acct.resolvedDisplayName,
+                acct.profileBio,
+                acct.profileLanguages,
+                acct.profilePinnedRepos
+            ) {}
+        } else if (!acct.isGitHubConnected) {
+            lastAutoSyncedGitHubUser = null
         }
     }
 
@@ -1034,6 +1075,18 @@ private fun CodeveanNavHost(
                 onRetryHomeGitHubSearch = projectsViewModel::onRetryHomeGitHubSearch,
                 onSelectHomeAuthorizedRepo = projectsViewModel::onSelectHomeAuthorizedRepo,
                 onQuickCloneHomeAuthorizedRepo = projectsViewModel::onQuickCloneHomeAuthorizedRepo,
+                onTogglePinHomeAuthorizedRepo = { repo ->
+                    projectsViewModel.togglePinRepoToProfile(repo.slug) { updatedPinned ->
+                        val acct = projectsUiState.account
+                        syncOwnProfileToSocial(
+                            acct.resolvedHandle,
+                            acct.resolvedDisplayName,
+                            acct.profileBio,
+                            acct.profileLanguages,
+                            updatedPinned
+                        ) {}
+                    }
+                },
                 onSelectHomeGitHubRepo = projectsViewModel::onSelectHomeGitHubRepo,
                 onQuickCloneHomeGitHubRepo = projectsViewModel::onQuickCloneHomeGitHubRepo,
                 onWorkspaceClick = { project ->
@@ -1123,6 +1176,7 @@ private fun CodeveanNavHost(
                         .orEmpty()
                     socialViewModel.loadLocalWorkspaceSnippets(workspaces)
                     socialViewModel.clearStoryCreateError()
+                    storyComposerPrefill = null
                     isCreateStorySheetVisible = true
                 },
                 onOpenStoryRing = { ring ->
@@ -1151,7 +1205,7 @@ private fun CodeveanNavHost(
                                 acct.profileBio,
                                 acct.profileLanguages,
                                 acct.profilePinnedRepos + newSlug
-                            )
+                            ) {}
                         }
                     )
                 }
@@ -1314,6 +1368,24 @@ private fun CodeveanNavHost(
                                 onDismissGhostSuggestion = weaveViewModel::dismissGhostSuggestion,
                                 isDockHidden = isDockHidden,
                                 onToggleDockVisibility = onToggleDockVisibility,
+                                onShareToStory = { code, language, repoSlug ->
+                                    if (!projectsUiState.account.isGitHubConnected) {
+                                        onShowSnackbar("Connect GitHub in Profile to post a 24h Story.")
+                                    } else {
+                                        val workspaces = (projectsUiState.loadState as? ProjectsLoadState.Content)
+                                            ?.workspaces
+                                            .orEmpty()
+                                        socialViewModel.loadLocalWorkspaceSnippets(workspaces)
+                                        socialViewModel.clearStoryCreateError()
+                                        storyComposerPrefill = StoryComposerPrefill(
+                                            code = code,
+                                            language = language,
+                                            repoSlug = repoSlug,
+                                            mode = CreateStoryMode.CODE_CARD
+                                        )
+                                        isCreateStorySheetVisible = true
+                                    }
+                                },
                                 isTabActive = pagerState.currentPage == WorkspaceTab.CODE.ordinal
                             )
                         }
@@ -1680,15 +1752,38 @@ private fun CodeveanNavHost(
                 onSaveCustomAvatarPath = projectsViewModel::saveCustomAvatarPath,
                 onResetCustomAvatarToGitHub = projectsViewModel::resetCustomAvatarToGitHub,
                 onSaveProfileIdentity = { displayName, handle, bio ->
-                    projectsViewModel.saveProfileIdentity(displayName, handle, bio)
-                    val acct = projectsUiState.account
-                    syncOwnProfileToSocial(
-                        handle.ifBlank { acct.resolvedHandle },
-                        displayName.ifBlank { acct.resolvedDisplayName },
-                        bio,
-                        acct.profileLanguages,
-                        acct.profilePinnedRepos
-                    )
+                    val validationError = projectsViewModel.validateProfileHandleForSave(handle)
+                    if (validationError != null) {
+                        projectsViewModel.reportProfileError(validationError)
+                    } else {
+                        val acct = projectsUiState.account
+                        if (acct.isGitHubConnected) {
+                            val targetHandle = if (handle.isBlank()) {
+                                acct.effectiveGitHubUsername.orEmpty()
+                            } else {
+                                SocialQrCodec.normalizeHandle(handle).orEmpty()
+                            }
+                            syncOwnProfileToSocial(
+                                targetHandle,
+                                displayName.ifBlank { acct.resolvedDisplayName },
+                                bio,
+                                acct.profileLanguages,
+                                acct.profilePinnedRepos
+                            ) { outcome ->
+                                when (outcome) {
+                                    ProfileSyncOutcome.Synced,
+                                    ProfileSyncOutcome.OfflineOrTransient -> {
+                                        projectsViewModel.saveProfileIdentity(displayName, handle, bio)
+                                    }
+                                    is ProfileSyncOutcome.Rejected -> {
+                                        // Keep the previous valid local handle intact so QR & Story Ring stay synced with server.
+                                    }
+                                }
+                            }
+                        } else {
+                            projectsViewModel.saveProfileIdentity(displayName, handle, bio)
+                        }
+                    }
                 },
                 onToggleProfileLanguage = { lang ->
                     val current = projectsUiState.account.profileLanguages
@@ -1701,7 +1796,7 @@ private fun CodeveanNavHost(
                         acct.profileBio,
                         updated,
                         acct.profilePinnedRepos
-                    )
+                    ) {}
                 },
                 onReportProfileError = projectsViewModel::reportProfileError,
                 onContinueWithGitHub = {
@@ -1830,9 +1925,60 @@ private fun CodeveanNavHost(
         )
     }
 
-    // Social overlays (never shown while inside ROUTE_WORKSPACE)
+    // Social overlays (never shown while inside ROUTE_WORKSPACE, except explicit Share-to-Story modal)
     val activeNavRoute = navController.currentBackStackEntryAsState().value?.destination?.route
     val isInWorkspace = activeNavRoute == ROUTE_WORKSPACE
+
+    if (isCreateStorySheetVisible) {
+        val linkedRepoSlugs = remember(
+            projectsUiState.account.profilePinnedRepos,
+            projectsUiState.account.authorizedRepos
+        ) {
+            (projectsUiState.account.profilePinnedRepos.filterNot { it.startsWith("gist:") } +
+                projectsUiState.account.authorizedRepos.map { it.slug }).distinct()
+        }
+        val prefill = storyComposerPrefill
+        CreateStorySheet(
+            localSnippets = socialUiState.localSnippets,
+            availableRepoSlugs = linkedRepoSlugs,
+            isSubmitting = socialUiState.isCreatingStory,
+            serverError = socialUiState.storyCreateError,
+            onClearError = socialViewModel::clearStoryCreateError,
+            onSubmitStory = { code, language, caption, repoSlug, allowClone ->
+                socialViewModel.createStory(
+                    code = code,
+                    language = language,
+                    caption = caption,
+                    repoSlug = repoSlug,
+                    allowClone = allowClone,
+                    onCreated = {
+                        isCreateStorySheetVisible = false
+                        storyComposerPrefill = null
+                    }
+                )
+            },
+            onSubmitPhotoStory = { imageFile, caption, repoSlug, allowClone ->
+                socialViewModel.createPhotoStory(
+                    imageFile = imageFile,
+                    caption = caption,
+                    repoSlug = repoSlug,
+                    allowClone = allowClone,
+                    onCreated = {
+                        isCreateStorySheetVisible = false
+                        storyComposerPrefill = null
+                    }
+                )
+            },
+            onDismiss = {
+                isCreateStorySheetVisible = false
+                storyComposerPrefill = null
+            },
+            initialCode = prefill?.code,
+            initialLanguage = prefill?.language,
+            initialRepoSlug = prefill?.repoSlug,
+            initialMode = prefill?.mode
+        )
+    }
 
     if (!isInWorkspace) {
         val currentQrProfile = qrSheetProfile
@@ -1841,6 +1987,11 @@ private fun CodeveanNavHost(
                 projectsUiState.account.resolvedHandle.removePrefix("@"),
                 ignoreCase = true
             )
+            val isQrConnected = if (isOwnQr) {
+                projectsUiState.account.isGitHubConnected
+            } else {
+                currentQrProfile.githubLogin.isNotBlank()
+            }
             ProfileQrSheet(
                 handle = currentQrProfile.normalizedHandle,
                 displayName = currentQrProfile.displayName,
@@ -1848,6 +1999,19 @@ private fun CodeveanNavHost(
                 isFounder = currentQrProfile.isFounder,
                 avatarUrl = currentQrProfile.avatarUrl.takeIf { it.isNotBlank() },
                 localAvatarPath = if (isOwnQr) projectsUiState.account.resolvedCustomAvatarPath else null,
+                isGitHubConnected = isQrConnected,
+                onConnectGitHub = if (isOwnQr && !projectsUiState.account.isGitHubConnected) {
+                    {
+                        val activity = context.findActivity()
+                        if (activity != null) {
+                            projectsViewModel.signInWithGitHub(activity)
+                        } else {
+                            projectsViewModel.reportAuthError("Unable to launch GitHub sign-in from this window.")
+                        }
+                    }
+                } else {
+                    null
+                },
                 onOpenScanner = {
                     qrSheetProfile = null
                     isQrScannerVisible = true
@@ -1877,43 +2041,6 @@ private fun CodeveanNavHost(
             )
         }
 
-        if (isCreateStorySheetVisible) {
-            val linkedRepoSlugs = remember(
-                projectsUiState.account.profilePinnedRepos,
-                projectsUiState.account.authorizedRepos
-            ) {
-                (projectsUiState.account.profilePinnedRepos.filterNot { it.startsWith("gist:") } +
-                    projectsUiState.account.authorizedRepos.map { it.slug }).distinct()
-            }
-            CreateStorySheet(
-                localSnippets = socialUiState.localSnippets,
-                availableRepoSlugs = linkedRepoSlugs,
-                isSubmitting = socialUiState.isCreatingStory,
-                serverError = socialUiState.storyCreateError,
-                onClearError = socialViewModel::clearStoryCreateError,
-                onSubmitStory = { code, language, caption, repoSlug, allowClone ->
-                    socialViewModel.createStory(
-                        code = code,
-                        language = language,
-                        caption = caption,
-                        repoSlug = repoSlug,
-                        allowClone = allowClone,
-                        onCreated = { isCreateStorySheetVisible = false }
-                    )
-                },
-                onSubmitPhotoStory = { imageFile, caption, repoSlug, allowClone ->
-                    socialViewModel.createPhotoStory(
-                        imageFile = imageFile,
-                        caption = caption,
-                        repoSlug = repoSlug,
-                        allowClone = allowClone,
-                        onCreated = { isCreateStorySheetVisible = false }
-                    )
-                },
-                onDismiss = { isCreateStorySheetVisible = false }
-            )
-        }
-
         val viewerIndex = activeStoryRingIndex
         if (viewerIndex != null && ownStoryRings.isNotEmpty()) {
             StoryViewerScreen(
@@ -1930,6 +2057,17 @@ private fun CodeveanNavHost(
                 onCloneLinkedRepo = { slug ->
                     activeStoryRingIndex = null
                     projectsViewModel.clonePublicRepoBySlug(slug)
+                },
+                onTryCodeSnippet = { code, language ->
+                    activeStoryRingIndex = null
+                    projectsViewModel.openOrCreateScratchpadForStory(
+                        code = code,
+                        language = language,
+                        onWorkspaceReady = { projectId, relativePath ->
+                            weaveViewModel.openFreshWorkspaceFile(projectId, relativePath)
+                            onOpenWorkspace(projectId, WorkspaceTab.CODE)
+                        }
+                    )
                 },
                 onDeleteStory = { storyId, isFounderAdminDelete ->
                     socialViewModel.deleteStory(

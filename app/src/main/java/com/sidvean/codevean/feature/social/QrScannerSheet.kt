@@ -2,12 +2,14 @@ package com.sidvean.codevean.feature.social
 
 import android.Manifest
 import android.content.pm.PackageManager
+import android.view.MotionEvent
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.camera.core.Camera
 import androidx.camera.core.CameraSelector
+import androidx.camera.core.FocusMeteringAction
 import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.Preview
 import androidx.camera.lifecycle.ProcessCameraProvider
@@ -79,6 +81,7 @@ import com.sidvean.codevean.core.designsystem.SecondaryPillButton
 import com.sidvean.codevean.core.designsystem.rememberCodeveanHaptics
 import kotlinx.coroutines.launch
 import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
 private val ScannerRedDot = Color(0xFFFF2A3C)
@@ -108,8 +111,10 @@ fun QrScannerOverlay(
     var hasRequestedPermission by remember { mutableStateOf(false) }
     var torchEnabled by remember { mutableStateOf(false) }
     var activeCamera by remember { mutableStateOf<Camera?>(null) }
+    var cameraProvider by remember { mutableStateOf<ProcessCameraProvider?>(null) }
     var feedbackBanner by remember { mutableStateOf<String?>(null) }
     val scanConsumed = remember { AtomicBoolean(false) }
+    val isDisposed = remember { AtomicBoolean(false) }
 
     BackHandler(onBack = onDismiss)
 
@@ -146,7 +151,9 @@ fun QrScannerOverlay(
     val analysisExecutor = remember { Executors.newSingleThreadExecutor() }
     DisposableEffect(Unit) {
         onDispose {
+            isDisposed.set(true)
             runCatching { activeCamera?.cameraControl?.enableTorch(false) }
+            runCatching { cameraProvider?.unbindAll() }
             runCatching { analysisExecutor.shutdown() }
         }
     }
@@ -163,12 +170,40 @@ fun QrScannerOverlay(
                 factory = { viewContext ->
                     val previewView = PreviewView(viewContext).apply {
                         scaleType = PreviewView.ScaleType.FILL_CENTER
+                        setOnTouchListener { view, event ->
+                            when (event.action) {
+                                MotionEvent.ACTION_DOWN -> true
+                                MotionEvent.ACTION_UP -> {
+                                    view.performClick()
+                                    val camera = activeCamera
+                                    if (camera != null) {
+                                        runCatching {
+                                            val point = meteringPointFactory.createPoint(event.x, event.y)
+                                            val action = FocusMeteringAction.Builder(
+                                                point,
+                                                FocusMeteringAction.FLAG_AF or FocusMeteringAction.FLAG_AE
+                                            )
+                                                .setAutoCancelDuration(3, TimeUnit.SECONDS)
+                                                .build()
+                                            camera.cameraControl.startFocusAndMetering(action)
+                                        }
+                                    }
+                                    true
+                                }
+                                else -> false
+                            }
+                        }
                     }
                     val cameraProviderFuture = ProcessCameraProvider.getInstance(viewContext)
                     cameraProviderFuture.addListener(
                         {
                             runCatching {
                                 val provider = cameraProviderFuture.get()
+                                if (isDisposed.get()) {
+                                    provider.unbindAll()
+                                    return@runCatching
+                                }
+                                cameraProvider = provider
                                 val preview = Preview.Builder().build().also {
                                     it.surfaceProvider = previewView.surfaceProvider
                                 }
@@ -177,15 +212,14 @@ fun QrScannerOverlay(
                                     .build()
                                 analysis.setAnalyzer(analysisExecutor) { imageProxy ->
                                     try {
-                                        if (scanConsumed.get()) return@setAnalyzer
+                                        if (scanConsumed.get() || isDisposed.get()) return@setAnalyzer
                                         val plane = imageProxy.planes.firstOrNull() ?: return@setAnalyzer
-                                        val buffer = plane.buffer
-                                        val bytes = ByteArray(buffer.remaining())
-                                        buffer.get(bytes)
                                         val decoded = SocialQrCodec.decodeQrFromYuvPlane(
-                                            yBytes = bytes,
+                                            buffer = plane.buffer,
                                             width = imageProxy.width,
-                                            height = imageProxy.height
+                                            height = imageProxy.height,
+                                            rowStride = plane.rowStride,
+                                            pixelStride = plane.pixelStride
                                         )
                                         val parsedHandle = SocialQrCodec.parseProfileHandle(decoded)
                                         if (parsedHandle != null && scanConsumed.compareAndSet(false, true)) {

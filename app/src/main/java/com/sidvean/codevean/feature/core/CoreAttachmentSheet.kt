@@ -153,9 +153,10 @@ object CoreAttachmentProcessor {
 
                 // First pass: inspect bounds without loading full bitmap into RAM
                 val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-                resolver.openInputStream(uri)?.use { stream ->
+                val boundsStream = resolver.openInputStream(uri) ?: error("Unable to open selected image.")
+                boundsStream.use { stream ->
                     BitmapFactory.decodeStream(stream, null, bounds)
-                } ?: error("Unable to open selected image.")
+                }
 
                 val srcW = bounds.outWidth
                 val srcH = bounds.outHeight

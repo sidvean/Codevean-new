@@ -11,6 +11,7 @@ object ProfileIdentityPolicy {
     val RESERVED_HANDLES: Set<String> = setOf(
         "sidvean",
         "codevean",
+        "veanter",
         "tervean",
         "core",
         "admin",

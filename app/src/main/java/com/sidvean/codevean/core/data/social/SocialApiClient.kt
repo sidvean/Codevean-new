@@ -431,7 +431,7 @@ class SocialApiClient internal constructor(
             if (!res.isSuccessful) {
                 val parsedError = extractServerErrorMessage(rawBody, token)
                 val friendlyMessage = when (res.code) {
-                    413 -> parsedError.ifEmpty { "Photo exceeds the 1 MB upload limit." }
+                    413 -> parsedError.ifEmpty { "Photo exceeds the 2 MB upload limit." }
                     401 -> parsedError.ifEmpty { "GitHub authentication expired." }
                     400 -> parsedError.ifEmpty { "Photo story rejected by server." }
                     else -> parsedError.ifEmpty { "Photo upload failed (HTTP ${res.code})." }

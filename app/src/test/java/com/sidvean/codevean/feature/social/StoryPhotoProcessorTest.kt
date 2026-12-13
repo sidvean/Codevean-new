@@ -40,11 +40,12 @@ class StoryPhotoProcessorTest {
     }
 
     // -------------------------------------------------------------------------
-    // 1. Input Size Rejection (> 10 MB)
+    // 1. Input Size Rejection (> 20 MB)
     // -------------------------------------------------------------------------
 
     @Test
-    fun `validateInputSizeBytes accepts up to 10 MB and rejects over 10 MB or empty`() {
+    fun `validateInputSizeBytes accepts up to 20 MB and rejects over 20 MB or empty`() {
+        assertEquals(20L * 1024L * 1024L, StoryPhotoProcessor.MAX_INPUT_BYTES)
         assertTrue(StoryPhotoProcessor.validateInputSizeBytes(1L).isSuccess)
         assertTrue(StoryPhotoProcessor.validateInputSizeBytes(StoryPhotoProcessor.MAX_INPUT_BYTES).isSuccess)
 
@@ -57,74 +58,101 @@ class StoryPhotoProcessorTest {
     }
 
     // -------------------------------------------------------------------------
-    // 2. 1440px Aspect-Preserving Scaling & inSampleSize
+    // 2. 1920px Aspect-Preserving Scaling & inSampleSize
     // -------------------------------------------------------------------------
 
     @Test
-    fun `computeTargetDimensions caps longest edge at 1440px without upscaling`() {
+    fun `computeTargetDimensions caps longest edge at 1920px without upscaling`() {
         // Landscape 2:1
-        assertEquals(1440 to 720, StoryPhotoProcessor.computeTargetDimensions(4000, 2000))
+        assertEquals(1920 to 960, StoryPhotoProcessor.computeTargetDimensions(4000, 2000))
         // Portrait 9:16
-        assertEquals(810 to 1440, StoryPhotoProcessor.computeTargetDimensions(2160, 3840))
-        // Square > 1440
-        assertEquals(1440 to 1440, StoryPhotoProcessor.computeTargetDimensions(2880, 2880))
-        // Smaller than 1440 -> never upscaled
+        assertEquals(1080 to 1920, StoryPhotoProcessor.computeTargetDimensions(2160, 3840))
+        // Square > 1920
+        assertEquals(1920 to 1920, StoryPhotoProcessor.computeTargetDimensions(2880, 2880))
+        // Smaller than 1920 -> never upscaled
         assertEquals(800 to 600, StoryPhotoProcessor.computeTargetDimensions(800, 600))
-        assertEquals(1440 to 1080, StoryPhotoProcessor.computeTargetDimensions(1440, 1080))
+        assertEquals(1920 to 1080, StoryPhotoProcessor.computeTargetDimensions(1920, 1080))
     }
 
     @Test
     fun `computeInSampleSize returns safe power of two downsampling`() {
-        assertEquals(1, StoryPhotoProcessor.computeInSampleSize(1200, 900))
+        assertEquals(1, StoryPhotoProcessor.computeInSampleSize(1920, 1080))
         assertEquals(2, StoryPhotoProcessor.computeInSampleSize(4000, 3000))
-        assertEquals(4, StoryPhotoProcessor.computeInSampleSize(6000, 4000))
+        assertEquals(4, StoryPhotoProcessor.computeInSampleSize(8000, 6000))
     }
 
     // -------------------------------------------------------------------------
-    // 3. Quality Stepping (82 -> 74 -> 65) & Strict < 1 MB Cap
+    // 3. Quality Stepping (88 -> 80 -> 72) & Strict < 2 MB Cap
     // -------------------------------------------------------------------------
 
     @Test
-    fun `compressWithQualityStepping stops at 82 when output is under 950 KB`() {
+    fun `compressWithQualityStepping stops at 88 when output is under 1850 KB`() {
         val triedQualities = mutableListOf<Int>()
         val result = StoryPhotoProcessor.compressWithQualityStepping { q ->
             triedQualities += q
-            ByteArray(420 * 1024)
+            ByteArray(920 * 1024)
         }
         assertTrue(result.isSuccess)
-        assertEquals(listOf(82), triedQualities)
-        assertEquals(82, result.getOrThrow().qualityUsed)
+        assertEquals(listOf(88), triedQualities)
+        assertEquals(88, result.getOrThrow().qualityUsed)
         assertTrue(result.getOrThrow().bytes.size < StoryPhotoProcessor.MAX_UPLOAD_BYTES)
     }
 
     @Test
-    fun `compressWithQualityStepping steps down 82 to 74 to 65 when over 950 KB`() {
+    fun `compressWithQualityStepping steps down 88 to 80 to 72 when over 1850 KB`() {
         val triedQualities = mutableListOf<Int>()
         val result = StoryPhotoProcessor.compressWithQualityStepping { q ->
             triedQualities += q
             when (q) {
-                82 -> ByteArray(1_120 * 1024)
-                74 -> ByteArray(980 * 1024)
-                65 -> ByteArray(890 * 1024)
+                88 -> ByteArray(2_120 * 1024)
+                80 -> ByteArray(1_920 * 1024)
+                72 -> ByteArray(1_740 * 1024)
                 else -> ByteArray(500 * 1024)
             }
         }
         assertTrue(result.isSuccess)
-        assertEquals(listOf(82, 74, 65), triedQualities)
-        assertEquals(65, result.getOrThrow().qualityUsed)
+        assertEquals(listOf(88, 80, 72), triedQualities)
+        assertEquals(72, result.getOrThrow().qualityUsed)
         assertTrue(result.getOrThrow().bytes.size < StoryPhotoProcessor.MAX_UPLOAD_BYTES)
     }
 
     @Test
-    fun `compressWithQualityStepping fails if even quality 65 reaches 1 MB cap`() {
+    fun `compressWithQualityStepping fails if even quality 72 reaches 2 MB cap`() {
         val triedQualities = mutableListOf<Int>()
         val result = StoryPhotoProcessor.compressWithQualityStepping { q ->
             triedQualities += q
-            ByteArray(StoryPhotoProcessor.MAX_UPLOAD_BYTES) // exactly 1 MB -> must be strictly < 1 MB
+            ByteArray(StoryPhotoProcessor.MAX_UPLOAD_BYTES) // exactly 2 MB -> must be strictly < 2 MB
         }
         assertTrue(result.isFailure)
-        assertEquals(listOf(82, 74, 65), triedQualities)
+        assertEquals(listOf(88, 80, 72), triedQualities)
         assertEquals(StoryPhotoProcessor.ERROR_COMPRESSED_TOO_LARGE, result.exceptionOrNull()?.message)
+    }
+
+    @Test
+    fun `StoryCodeCardExporter maps extensions, scratchpad suffixes, and snippets accurately`() {
+        assertEquals("C", StoryCodeCardExporter.detectStoryLanguageFromExtension("c"))
+        assertEquals("Python", StoryCodeCardExporter.detectStoryLanguageFromExtension("py"))
+        assertEquals("Kotlin", StoryCodeCardExporter.detectStoryLanguageFromExtension("kt"))
+        assertEquals("JS/Web", StoryCodeCardExporter.detectStoryLanguageFromExtension("tsx"))
+        assertEquals("Git", StoryCodeCardExporter.detectStoryLanguageFromExtension("sh"))
+
+        assertEquals("c", StoryCodeCardExporter.scratchpadExtensionForLanguage("C"))
+        assertEquals("py", StoryCodeCardExporter.scratchpadExtensionForLanguage("Python"))
+        assertEquals("kt", StoryCodeCardExporter.scratchpadExtensionForLanguage("Kotlin"))
+        assertEquals("js", StoryCodeCardExporter.scratchpadExtensionForLanguage("JS/Web"))
+        assertEquals("sh", StoryCodeCardExporter.scratchpadExtensionForLanguage("Git"))
+
+        // Prefers active selection over full file
+        assertEquals(
+            "val x = 1",
+            StoryCodeCardExporter.extractSnippetForStory("  val x = 1  ", "fun main() {}")
+        )
+        // Falls back to first 40 non-empty lines when selection is blank
+        val sixtyLines = (1..60).joinToString("\n") { "line $it" }
+        val extracted = StoryCodeCardExporter.extractSnippetForStory("", sixtyLines)
+        assertEquals(40, extracted.lines().size)
+        assertEquals("line 1", extracted.lines().first())
+        assertEquals("line 40", extracted.lines().last())
     }
 
     // -------------------------------------------------------------------------
@@ -280,6 +308,7 @@ private class NoOpPhotoSocialCacheDao : SocialCacheDao {
     override suspend fun getProfileByHandleKey(handleKey: String): SocialProfileCacheEntity? = null
     override suspend fun upsertProfile(entity: SocialProfileCacheEntity) = Unit
     override suspend fun upsertProfiles(entities: List<SocialProfileCacheEntity>) = Unit
+    override suspend fun deleteStaleHandlesForGithubId(githubId: Long, handleKey: String) = Unit
     override suspend fun clearAllFollowingFlags() = Unit
     override suspend fun updateFollowingByGithubId(githubId: Long, isFollowing: Boolean) = Unit
     override suspend fun updateBlockedByGithubId(githubId: Long, isBlocked: Boolean) = Unit

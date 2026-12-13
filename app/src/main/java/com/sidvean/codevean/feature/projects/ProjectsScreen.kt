@@ -106,6 +106,7 @@ fun ProjectsScreen(
     onRetryHomeGitHubSearch: () -> Unit = {},
     onSelectHomeAuthorizedRepo: (AuthorizedGitHubRepo) -> Unit = {},
     onQuickCloneHomeAuthorizedRepo: (AuthorizedGitHubRepo) -> Unit = {},
+    onTogglePinHomeAuthorizedRepo: (AuthorizedGitHubRepo) -> Unit = {},
     onSelectHomeGitHubRepo: (com.sidvean.codevean.core.data.remote.GitHubRepoDto) -> Unit = {},
     onQuickCloneHomeGitHubRepo: (com.sidvean.codevean.core.data.remote.GitHubRepoDto) -> Unit = {},
     onWorkspaceClick: (WorkspaceProject) -> Unit,
@@ -208,6 +209,7 @@ fun ProjectsScreen(
                         onRetry = onRetryHomeGitHubSearch,
                         onSelectAuthorizedRepo = onSelectHomeAuthorizedRepo,
                         onQuickCloneAuthorizedRepo = onQuickCloneHomeAuthorizedRepo,
+                        onTogglePinAuthorizedRepo = onTogglePinHomeAuthorizedRepo,
                         onSelectPublicRepo = onSelectHomeGitHubRepo,
                         onQuickClonePublicRepo = onQuickCloneHomeGitHubRepo
                     )

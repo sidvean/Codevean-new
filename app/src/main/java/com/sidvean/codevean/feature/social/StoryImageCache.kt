@@ -21,7 +21,7 @@ object StoryImageCache {
 
     private const val CACHE_DIR_NAME = "story_media_cache"
     const val DEFAULT_MAX_AGE_MS: Long = 24L * 60L * 60L * 1000L
-    private const val MAX_DOWNLOAD_BYTES: Long = 2L * 1024L * 1024L
+    private const val MAX_DOWNLOAD_BYTES: Long = 3L * 1024L * 1024L
 
     fun cacheDir(context: Context): File =
         File(context.applicationContext.cacheDir, CACHE_DIR_NAME).apply { mkdirs() }

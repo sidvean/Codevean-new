@@ -83,6 +83,8 @@ class WeaveViewModel(
     private var userOverrodeAiAutocomplete: Boolean = false
     private var lastTextEditTimestampMs: Long = 0L
     private var loadedProjectId: String? = null
+    @Volatile
+    private var pendingOpenRelativePath: String? = null
 
     init {
         observeActiveWorkspace()
@@ -385,7 +387,10 @@ class WeaveViewModel(
             workspaceFileManager.listWorkspaceTree(project.workspacePath)
         }.getOrDefault(emptyList())
 
-        val primaryFile = pickPrimaryFile(nodes, project.template)
+        val requestedPath = pendingOpenRelativePath?.also { pendingOpenRelativePath = null }
+        val primaryFile = requestedPath?.let { target ->
+            nodes.firstOrNull { !it.isDirectory && it.relativePath == target }
+        } ?: pickPrimaryFile(nodes, project.template)
         val initialTabs = if (primaryFile != null) {
             when (val res = workspaceFileManager.readEditorFileSafe(project.workspacePath, primaryFile.relativePath)) {
                 is EditorFileLoadResult.Success -> listOf(
@@ -527,6 +532,69 @@ class WeaveViewModel(
     }
 
     // --- Editor, Tabs, Cursor & Jumps ---
+
+    fun openFreshWorkspaceFile(targetProjectId: String, relativePath: String) {
+        pendingOpenRelativePath = relativePath
+        val active = _uiState.value.activeProject
+        if (active == null || active.id != targetProjectId) {
+            return
+        }
+        pendingOpenRelativePath = null
+        viewModelScope.launch {
+            val updatedNodes = suspendRunCatching {
+                workspaceFileManager.listWorkspaceTree(active.workspacePath)
+            }.getOrDefault(_uiState.value.fileTree)
+            val res = workspaceFileManager.readEditorFileSafe(active.workspacePath, relativePath)
+            val freshText = (res as? EditorFileLoadResult.Success)?.text
+            if (freshText == null) {
+                openFile(relativePath)
+                return@launch
+            }
+            _uiState.update { state ->
+                if (state.activeProject?.id != targetProjectId) return@update state
+                val existingIdx = state.openTabs.indexOfFirst { it.relativePath == relativePath }
+                val updatedTab = if (existingIdx >= 0) {
+                    state.openTabs[existingIdx].copy(
+                        content = freshText,
+                        savedContent = freshText,
+                        isDirty = false,
+                        isBufferEvicted = false,
+                        externalRevision = state.openTabs[existingIdx].externalRevision + 1L
+                    )
+                } else {
+                    OpenEditorTab(
+                        relativePath = relativePath,
+                        fileName = relativePath.substringAfterLast('/'),
+                        content = freshText,
+                        savedContent = freshText,
+                        isDirty = false,
+                        cursorLine = 1,
+                        cursorColumn = 1,
+                        externalRevision = 1L
+                    )
+                }
+                val nextTabs = if (existingIdx >= 0) {
+                    state.openTabs.toMutableList().apply { set(existingIdx, updatedTab) }
+                } else {
+                    state.openTabs + updatedTab
+                }
+                state.copy(
+                    surfaceMode = WeaveSurfaceMode.EDITOR,
+                    fileTree = updatedNodes,
+                    openTabs = boundOpenTabBuffers(nextTabs, relativePath),
+                    activeTabPath = relativePath,
+                    activeCursorLine = 1,
+                    activeCursorColumn = 1,
+                    pendingJump = null,
+                    terminalVisible = false,
+                    commandsVisible = false,
+                    workspaceSearch = state.workspaceSearch.copy(visible = false)
+                )
+            }
+            refreshActiveFileGitDiff()
+            refreshWorkspaceAnalysis(targetProjectId, active.workspacePath, updatedNodes, _uiState.value.openTabs)
+        }
+    }
 
     fun openFile(relativePath: String, targetLine: Int? = null, targetColumn: Int = 1) {
         val project = _uiState.value.activeProject ?: return

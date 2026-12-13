@@ -913,19 +913,28 @@
     <string name="social_find_placeholder">Search @handle…</string>
 
     <string name="social_create_story_title">New 24h Story</string>
-    <string name="social_story_tab_code">Code Card</string>
+    <string name="social_story_tab_code">Code</string>
     <string name="social_story_tab_photo">Photo</string>
     <string name="social_create_story_code_label">Code snippet</string>
-    <string name="social_create_story_code_placeholder">Paste or pick a snippet…</string>
+    <string name="social_create_story_code_placeholder">Paste or type code…</string>
     <string name="social_create_story_caption_label">Caption</string>
-    <string name="social_create_story_caption_placeholder">What are you building?</string>
-    <string name="social_photo_caption_placeholder">Short caption (optional, github.com links only)</string>
+    <string name="social_create_story_caption_placeholder">Add a caption…</string>
+    <string name="social_photo_caption_placeholder">Add a caption…</string>
     <string name="social_photo_pick_cta">Choose Photo</string>
-    <string name="social_photo_change_cta">Change Photo</string>
-    <string name="social_photo_hint">Up to 10 MB · Optimized to WebP (&lt; 1 MB)</string>
+    <string name="social_photo_change_cta">Change</string>
+    <string name="social_photo_hint">Up to 20 MB · Crisp 1080p WebP</string>
     <string name="social_photo_compressing">Optimizing photo…</string>
     <string name="social_photo_preview_cd">Selected photo story preview</string>
-    <string name="social_photo_uploading">Uploading…</string>
+    <string name="social_photo_uploading">Posting…</string>
+    <string name="social_composer_no_repo">No repo</string>
+    <string name="social_composer_link_repo_title">Link Public Repo</string>
+    <string name="social_composer_post">Post</string>
+    <string name="social_composer_from_workspace">From Workspace</string>
+    <string name="social_composer_share_png_cd">Save or share code card PNG</string>
+    <string name="social_composer_card_theme_cd">Toggle Carbon or Paper code card theme</string>
+    <string name="social_composer_language_picker_title">Language</string>
+    <string name="social_composer_workspace_picker_title">Pick From Workspace</string>
+    <string name="social_composer_share_card_title">Share Code Card</string>
     <string name="social_story_photo_loading">Loading photo…</string>
     <string name="social_story_photo_error">Unable to load photo story.</string>
     <string name="social_story_photo_cd">Photo story by @%1$s</string>
@@ -935,6 +944,10 @@
     <string name="social_story_delete">Delete Story</string>
     <string name="social_story_founder_delete">Founder Delete</string>
     <string name="social_story_open_clone_repo">Open / Clone Repo</string>
+    <string name="social_story_try_in_codevean">Try in Codevean</string>
+    <string name="weave_share_to_story">Share to Story</string>
+    <string name="projects_pin_to_profile">Pin to Profile</string>
+    <string name="projects_unpin_from_profile">Pinned on Profile</string>
     <string name="social_qr_card_eyebrow">CODEVEAN DEVELOPER CARD</string>
     <string name="social_qr_matrix_cd">QR code for @%1$s</string>
     <string name="social_qr_sharing">Preparing…</string>
@@ -943,5 +956,7 @@
     <string name="social_qr_camera_permission_title">Camera Access Needed</string>
     <string name="social_qr_scan_title">Scan Developer QR</string>
     <string name="social_qr_scan_from_gallery">Scan from Gallery</string>
+    <string name="social_qr_connect_github_title">Connect GitHub to share your QR</string>
+    <string name="social_qr_connect_github_body">Your Developer QR card links to your verified GitHub identity so other developers can follow you and clone your public repos.</string>
     <string name="social_retry_cta">Retry</string>
 </resources>

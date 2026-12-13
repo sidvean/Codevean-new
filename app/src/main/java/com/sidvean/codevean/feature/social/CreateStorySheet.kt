@@ -2,6 +2,7 @@ package com.sidvean.codevean.feature.social
 
 import android.graphics.BitmapFactory
 import android.net.Uri
+import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -16,7 +17,6 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -26,26 +26,38 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.AddPhotoAlternate
-import androidx.compose.material.icons.rounded.Code
-import androidx.compose.material.icons.rounded.PhotoLibrary
+import androidx.compose.material.icons.outlined.DarkMode
+import androidx.compose.material.icons.outlined.FolderOpen
+import androidx.compose.material.icons.outlined.IosShare
+import androidx.compose.material.icons.outlined.LightMode
+import androidx.compose.material.icons.outlined.Link
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.SwapHoriz
 import androidx.compose.material.icons.rounded.WarningAmber
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
@@ -60,8 +72,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -73,6 +88,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import com.sidvean.codevean.R
 import com.sidvean.codevean.core.data.social.SecretGuardResult
 import com.sidvean.codevean.core.data.social.StoryCaptionGuard
@@ -81,29 +98,35 @@ import com.sidvean.codevean.core.designsystem.InterFontFamily
 import com.sidvean.codevean.core.designsystem.JetBrainsMonoFontFamily
 import com.sidvean.codevean.core.designsystem.LocalCodeveanColors
 import com.sidvean.codevean.core.designsystem.NewsreaderFontFamily
-import com.sidvean.codevean.core.designsystem.pillShape
 import com.sidvean.codevean.core.designsystem.rememberCodeveanHaptics
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 
-private val CreateStoryRedDot = Color(0xFFFF2A3C)
-private val StoryLanguages = listOf("C", "Python", "Kotlin", "JS/Web", "Git")
+private val ComposerCanvas = Color(0xFF050505)
+private val ComposerSurface = Color(0xFF0E0E10)
+private val ComposerSurfaceTranslucent = Color(0xCC111114)
+private val ComposerBorder = Color(0xFF25252A)
+private val ComposerRedDot = Color(0xFFFF2A3C)
+private val PaperCardSurface = Color(0xFFFAF8F4)
+private val PaperCardBorder = Color(0xFFD9D3C7)
+private val PaperCardText = Color(0xFF1A1918)
 
-private enum class CreateStoryMode {
-    CODE_CARD,
-    PHOTO
+enum class CreateStoryMode {
+    PHOTO,
+    CODE_CARD
 }
 
 /**
- * 24h Code Card & Photo Story creation sheet.
+ * Full-screen edge-to-edge Canvas Story Composer (Instagram/Telegram minimalism meets Ray.so).
  *
- * - Supports a 2-tab mode toggle: "Code Card" | "Photo".
- * - Uses the zero-permission Android Photo Picker ([ActivityResultContracts.PickVisualMedia])
- *   with [StoryPhotoProcessor] for EXIF-correct, <=1440px, <1MB WebP compression.
- * - Enforces mandatory client-side [StorySecretGuard] and [StoryCaptionGuard] live and before
- *   submission so API keys, tokens, or non-github.com URLs cannot leave the device.
+ * - Minimal 3-item top bar: Close (`X`), compact Link Repo pill (with popover + Allow Clone), Red Dot Post pill.
+ * - Photo Mode: zero-permission Android Photo Picker (up to 20 MB -> crisp 1920px <2 MB WebP) rendered edge-to-edge.
+ * - Code Mode: live syntax-highlighted Ray.so-style Code Card with Carbon/Paper toggle, language picker,
+ *   "From Workspace" snippet picker sheet, and "Save / Share PNG" exporter via FileProvider.
+ * - Floating translucent bottom caption pill above the keyboard (`imePadding()`) and compact 2-item switcher.
+ * - Enforces mandatory client-side [StorySecretGuard] and [StoryCaptionGuard] before submission.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -115,27 +138,42 @@ fun CreateStorySheet(
     onClearError: () -> Unit,
     onSubmitStory: (code: String, language: String, caption: String, repoSlug: String?, allowClone: Boolean) -> Unit,
     onSubmitPhotoStory: (imageFile: File, caption: String, repoSlug: String?, allowClone: Boolean) -> Unit,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    initialCode: String? = null,
+    initialLanguage: String? = null,
+    initialRepoSlug: String? = null,
+    initialMode: CreateStoryMode? = null
 ) {
-    val colors = LocalCodeveanColors.current
+    val appColors = LocalCodeveanColors.current
     val haptics = rememberCodeveanHaptics()
     val context = LocalContext.current
     val coroutineScope = rememberCoroutineScope()
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    val sheetShape = remember(colors.isPaperTheme) {
-        if (colors.isPaperTheme) RoundedCornerShape(topStart = 8.dp, topEnd = 8.dp)
-        else RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp)
-    }
-    val previewShape = remember(colors.isPaperTheme) {
-        if (colors.isPaperTheme) RoundedCornerShape(8.dp) else RoundedCornerShape(18.dp)
-    }
 
-    var storyMode by rememberSaveable { mutableStateOf(CreateStoryMode.CODE_CARD) }
-    var codeText by rememberSaveable { mutableStateOf("") }
-    var selectedLanguage by rememberSaveable { mutableStateOf("Python") }
+    val resolvedInitialMode = remember(initialMode, initialCode) {
+        initialMode ?: if (!initialCode.isNullOrBlank()) CreateStoryMode.CODE_CARD else CreateStoryMode.PHOTO
+    }
+    var storyMode by rememberSaveable(resolvedInitialMode) { mutableStateOf(resolvedInitialMode) }
+    var codeText by rememberSaveable(initialCode) { mutableStateOf(initialCode.orEmpty().take(4_000)) }
+    var selectedLanguage by rememberSaveable(initialLanguage) {
+        mutableStateOf(
+            initialLanguage?.takeIf { it in StoryCodeCardExporter.SUPPORTED_LANGUAGES } ?: "Python"
+        )
+    }
     var caption by rememberSaveable { mutableStateOf("") }
-    var selectedRepoSlug by rememberSaveable { mutableStateOf<String?>(null) }
-    var allowClone by rememberSaveable { mutableStateOf(false) }
+    var isCaptionFocused by remember { mutableStateOf(false) }
+    var selectedRepoSlug by rememberSaveable(initialRepoSlug) {
+        mutableStateOf(initialRepoSlug?.takeIf { it.isNotBlank() })
+    }
+    var allowClone by rememberSaveable(initialRepoSlug) {
+        mutableStateOf(!initialRepoSlug.isNullOrBlank())
+    }
+    var isPaperCodeCard by rememberSaveable { mutableStateOf(appColors.isPaperTheme) }
+
+    // Sub-sheets / menus
+    var showRepoSheet by remember { mutableStateOf(false) }
+    var showWorkspaceSheet by remember { mutableStateOf(false) }
+    var showLanguageMenu by remember { mutableStateOf(false) }
+    var isExportingCardPng by remember { mutableStateOf(false) }
 
     // Photo Story state
     var selectedSourceUri by remember { mutableStateOf<Uri?>(null) }
@@ -145,7 +183,7 @@ fun CreateStorySheet(
     var photoPrepError by remember { mutableStateOf<String?>(null) }
     var pendingUploadFile by remember { mutableStateOf<File?>(null) }
 
-    // Clean up any temp WebP file if the sheet is dismissed without an active upload owning it
+    // Clean up any temp WebP file if dismissed without an active upload owning it
     DisposableEffect(Unit) {
         onDispose {
             val tempFile = preparedPhoto?.file
@@ -155,7 +193,7 @@ fun CreateStorySheet(
         }
     }
 
-    // Decode preview thumbnail off the main thread whenever a new compressed photo is ready
+    // Decode preview off the main thread whenever a new compressed photo is ready
     LaunchedEffect(preparedPhoto?.file?.absolutePath) {
         val file = preparedPhoto?.file
         if (file == null || !file.isFile) {
@@ -213,695 +251,653 @@ fun CreateStorySheet(
         140
     }
 
+    // Strictly gate Photo mode Post on preparedPhoto != null (never allow posting an unprocessed/errored URI)
     val canPost = when (storyMode) {
         CreateStoryMode.CODE_CARD -> !isSubmitting && codeText.isNotBlank() && guardWarning == null
         CreateStoryMode.PHOTO -> !isSubmitting &&
             !isProcessingPhoto &&
-            (preparedPhoto != null || selectedSourceUri != null) &&
+            preparedPhoto != null &&
             photoPrepError == null &&
             guardWarning == null
     }
 
-    ModalBottomSheet(
+    val mergedRepoSlugs = remember(availableRepoSlugs, initialRepoSlug) {
+        buildList {
+            if (!initialRepoSlug.isNullOrBlank()) add(initialRepoSlug)
+            addAll(availableRepoSlugs)
+        }.distinct()
+    }
+
+    Dialog(
         onDismissRequest = onDismiss,
-        sheetState = sheetState,
-        shape = sheetShape,
-        containerColor = colors.surface,
-        contentColor = colors.textPrimary,
-        modifier = Modifier.testTag("create_story_sheet")
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            decorFitsSystemWindows = false
+        )
     ) {
-        Column(
+        Surface(
+            color = ComposerCanvas,
+            contentColor = Color(0xFFF4F4F4),
             modifier = Modifier
-                .fillMaxWidth()
-                .verticalScroll(rememberScrollState())
-                .imePadding()
-                .navigationBarsPadding()
-                .padding(horizontal = 18.dp, vertical = 6.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+                .fillMaxSize()
+                .testTag("create_story_sheet")
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(ComposerCanvas)
             ) {
-                Text(
-                    text = stringResource(R.string.social_create_story_title),
-                    style = TextStyle(
-                        fontFamily = NewsreaderFontFamily,
-                        fontSize = 23.sp,
-                        fontWeight = FontWeight.Medium
-                    ),
-                    color = colors.textPrimary
-                )
-                Box(
-                    modifier = Modifier
-                        .clip(CircleShape)
-                        .background(colors.canvas)
-                        .border(1.dp, colors.hairline, CircleShape)
-                        .padding(horizontal = 10.dp, vertical = 4.dp)
-                ) {
-                    Text(
-                        text = "24H",
-                        style = TextStyle(
-                            fontFamily = JetBrainsMonoFontFamily,
-                            fontSize = 10.5.sp,
-                            fontWeight = FontWeight.SemiBold
-                        ),
-                        color = colors.textMuted
+                // Full-bleed Photo layer behind translucent chrome when Photo mode has a preview
+                if (storyMode == CreateStoryMode.PHOTO && previewBitmap != null && preparedPhoto != null) {
+                    Image(
+                        bitmap = previewBitmap!!,
+                        contentDescription = stringResource(R.string.social_photo_preview_cd),
+                        contentScale = ContentScale.Fit,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .testTag("create_story_photo_preview")
+                    )
+
+                    // Subtle top & bottom gradient scrims for crisp chrome contrast
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(140.dp)
+                            .align(Alignment.TopCenter)
+                            .background(
+                                Brush.verticalGradient(
+                                    colors = listOf(
+                                        Color.Black.copy(alpha = 0.78f),
+                                        Color.Black.copy(alpha = 0.28f),
+                                        Color.Transparent
+                                    )
+                                )
+                            )
+                    )
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(210.dp)
+                            .align(Alignment.BottomCenter)
+                            .background(
+                                Brush.verticalGradient(
+                                    colors = listOf(
+                                        Color.Transparent,
+                                        Color.Black.copy(alpha = 0.56f),
+                                        Color.Black.copy(alpha = 0.88f)
+                                    )
+                                )
+                            )
                     )
                 }
-            }
 
-            // 2-tab mode toggle: "Code Card" | "Photo"
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(colors.pillShape)
-                    .background(colors.canvas)
-                    .border(1.dp, colors.hairline, colors.pillShape)
-                    .padding(4.dp),
-                horizontalArrangement = Arrangement.spacedBy(4.dp)
-            ) {
-                StoryModeTab(
-                    label = stringResource(R.string.social_story_tab_code),
-                    icon = Icons.Rounded.Code,
-                    selected = storyMode == CreateStoryMode.CODE_CARD,
-                    onClick = {
-                        haptics.navTick()
-                        onClearError()
-                        storyMode = CreateStoryMode.CODE_CARD
-                    },
+                Column(
                     modifier = Modifier
-                        .weight(1f)
-                        .testTag("create_story_tab_code")
-                )
-                StoryModeTab(
-                    label = stringResource(R.string.social_story_tab_photo),
-                    icon = Icons.Rounded.PhotoLibrary,
-                    selected = storyMode == CreateStoryMode.PHOTO,
-                    onClick = {
-                        haptics.navTick()
-                        onClearError()
-                        storyMode = CreateStoryMode.PHOTO
-                    },
-                    modifier = Modifier
-                        .weight(1f)
-                        .testTag("create_story_tab_photo")
-                )
-            }
+                        .fillMaxSize()
+                        .statusBarsPadding()
+                        .navigationBarsPadding()
+                        .imePadding()
+                ) {
+                    // 1. Minimal 3-item Top Bar: Close | Link Repo pill | Red Dot Post pill
+                    ComposerTopBar(
+                        selectedRepoSlug = selectedRepoSlug,
+                        allowClone = allowClone,
+                        canPost = canPost,
+                        isSubmitting = isSubmitting,
+                        onClose = onDismiss,
+                        onOpenRepoPicker = {
+                            haptics.navTick()
+                            showRepoSheet = true
+                        },
+                        onPost = {
+                            haptics.navTick()
+                            when (storyMode) {
+                                CreateStoryMode.CODE_CARD -> {
+                                    onSubmitStory(
+                                        codeText,
+                                        selectedLanguage,
+                                        caption,
+                                        selectedRepoSlug,
+                                        if (selectedRepoSlug != null) allowClone else false
+                                    )
+                                }
+                                CreateStoryMode.PHOTO -> {
+                                    val existingFile = preparedPhoto?.file?.takeIf { it.isFile && it.length() > 0L }
+                                    if (existingFile != null) {
+                                        pendingUploadFile = existingFile
+                                        onSubmitPhotoStory(
+                                            existingFile,
+                                            caption,
+                                            selectedRepoSlug,
+                                            if (selectedRepoSlug != null) allowClone else false
+                                        )
+                                    } else {
+                                        val sourceUri = selectedSourceUri ?: return@ComposerTopBar
+                                        coroutineScope.launch {
+                                            isProcessingPhoto = true
+                                            val result = StoryPhotoProcessor.preparePhotoStoryFile(context, sourceUri)
+                                            isProcessingPhoto = false
+                                            result.onSuccess { fresh ->
+                                                preparedPhoto = fresh
+                                                pendingUploadFile = fresh.file
+                                                onSubmitPhotoStory(
+                                                    fresh.file,
+                                                    caption,
+                                                    selectedRepoSlug,
+                                                    if (selectedRepoSlug != null) allowClone else false
+                                                )
+                                            }.onFailure { err ->
+                                                photoPrepError = err.message ?: StoryPhotoProcessor.ERROR_IMAGE_UNREADABLE
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    )
 
-            if (storyMode == CreateStoryMode.CODE_CARD) {
-                // Pick from local workspace files
-                if (localSnippets.isNotEmpty()) {
-                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text(
-                            text = "PICK FROM WORKSPACE",
-                            style = TextStyle(
-                                fontFamily = JetBrainsMonoFontFamily,
-                                fontSize = 10.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                letterSpacing = 0.8.sp
-                            ),
-                            color = colors.textMuted
-                        )
+                    // 2. Center Live Canvas (Photo Mode OR Ray.so-style Code Card Mode)
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth()
+                    ) {
+                        if (storyMode == CreateStoryMode.PHOTO) {
+                            PhotoCanvasOverlay(
+                                hasPreview = previewBitmap != null && preparedPhoto != null,
+                                preparedPhoto = preparedPhoto,
+                                isProcessing = isProcessingPhoto,
+                                onPickPhoto = {
+                                    haptics.navTick()
+                                    photoPickerLauncher.launch(
+                                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                    )
+                                }
+                            )
+                        } else {
+                            CodeCardCanvas(
+                                codeText = codeText,
+                                onCodeChange = {
+                                    onClearError()
+                                    codeText = it.take(4_000)
+                                },
+                                selectedLanguage = selectedLanguage,
+                                onSelectLanguage = { lang ->
+                                    haptics.navTick()
+                                    selectedLanguage = lang
+                                    showLanguageMenu = false
+                                },
+                                showLanguageMenu = showLanguageMenu,
+                                onToggleLanguageMenu = { showLanguageMenu = it },
+                                isPaperCard = isPaperCodeCard,
+                                onTogglePaperCard = {
+                                    haptics.navTick()
+                                    isPaperCodeCard = !isPaperCodeCard
+                                },
+                                hasWorkspaceSnippets = localSnippets.isNotEmpty(),
+                                onOpenWorkspacePicker = {
+                                    haptics.navTick()
+                                    showWorkspaceSheet = true
+                                },
+                                isExportingPng = isExportingCardPng,
+                                onExportSharePng = {
+                                    if (codeText.isBlank() || isExportingCardPng) return@CodeCardCanvas
+                                    haptics.navTick()
+                                    coroutineScope.launch {
+                                        isExportingCardPng = true
+                                        val exportResult = StoryCodeCardExporter.exportCodeCardPng(
+                                            context = context,
+                                            code = codeText,
+                                            language = selectedLanguage,
+                                            repoSlug = selectedRepoSlug,
+                                            isPaperCard = isPaperCodeCard
+                                        )
+                                        isExportingCardPng = false
+                                        exportResult.onSuccess { pngFile ->
+                                            StoryCodeCardExporter.shareCodeCardPng(context, pngFile)
+                                                .onFailure {
+                                                    Toast.makeText(
+                                                        context,
+                                                        "Unable to share code card.",
+                                                        Toast.LENGTH_SHORT
+                                                    ).show()
+                                                }
+                                        }.onFailure {
+                                            Toast.makeText(
+                                                context,
+                                                "Unable to render code card PNG.",
+                                                Toast.LENGTH_SHORT
+                                            ).show()
+                                        }
+                                    }
+                                },
+                                hasGuardWarning = guardWarning != null
+                            )
+                        }
+                    }
+
+                    // 3. Bottom Floating Overlay: optional warning + Caption Pill + 2-item Photo/Code Switcher
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        val inlineWarning = photoPrepError ?: guardWarning ?: serverError?.takeIf { it.isNotBlank() }
+                        if (inlineWarning != null) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .background(Color(0xE622080C))
+                                    .border(1.dp, ComposerRedDot.copy(alpha = 0.65f), RoundedCornerShape(14.dp))
+                                    .padding(horizontal = 12.dp, vertical = 9.dp)
+                                    .testTag(
+                                        if (photoPrepError != null || guardWarning != null) {
+                                            "create_story_secret_warning"
+                                        } else {
+                                            "create_story_server_error"
+                                        }
+                                    ),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.WarningAmber,
+                                    contentDescription = null,
+                                    tint = ComposerRedDot,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Text(
+                                    text = inlineWarning,
+                                    style = TextStyle(
+                                        fontFamily = InterFontFamily,
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Medium
+                                    ),
+                                    color = Color(0xFFFFA8B0),
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+
+                        // Floating translucent caption pill
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .horizontalScroll(rememberScrollState()),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            localSnippets.forEachIndexed { idx, snippet ->
-                                Row(
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(12.dp))
-                                        .background(colors.canvas)
-                                        .border(1.dp, colors.hairlineStrong, RoundedCornerShape(12.dp))
-                                        .clickable(role = Role.Button) {
-                                            haptics.navTick()
-                                            onClearError()
-                                            codeText = snippet.content
-                                            selectedLanguage = snippet.language
-                                        }
-                                        .padding(horizontal = 10.dp, vertical = 8.dp)
-                                        .testTag("create_story_snippet_pick_$idx"),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Code,
-                                        contentDescription = null,
-                                        tint = CreateStoryRedDot,
-                                        modifier = Modifier.size(14.dp)
-                                    )
-                                    Text(
-                                        text = "${snippet.workspaceName}/${snippet.relativePath.substringAfterLast('/')}",
-                                        style = TextStyle(
-                                            fontFamily = JetBrainsMonoFontFamily,
-                                            fontSize = 11.sp
-                                        ),
-                                        color = colors.textPrimary,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-
-                // Code snippet editor
-                OutlinedTextField(
-                    value = codeText,
-                    onValueChange = {
-                        onClearError()
-                        codeText = it.take(4_000)
-                    },
-                    label = { Text(stringResource(R.string.social_create_story_code_label)) },
-                    placeholder = {
-                        Text(
-                            text = stringResource(R.string.social_create_story_code_placeholder),
-                            fontFamily = JetBrainsMonoFontFamily,
-                            fontSize = 12.sp
-                        )
-                    },
-                    textStyle = TextStyle(
-                        fontFamily = JetBrainsMonoFontFamily,
-                        fontSize = 12.5.sp,
-                        lineHeight = 18.sp,
-                        color = colors.textPrimary
-                    ),
-                    minLines = 5,
-                    maxLines = 10,
-                    isError = guardWarning != null,
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = if (guardWarning != null) CreateStoryRedDot else colors.hairlineStrong,
-                        unfocusedBorderColor = if (guardWarning != null) CreateStoryRedDot else colors.hairline,
-                        focusedTextColor = colors.textPrimary,
-                        unfocusedTextColor = colors.textPrimary,
-                        cursorColor = CreateStoryRedDot
-                    ),
-                    shape = RoundedCornerShape(14.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("create_story_code_input")
-                )
-
-                // Language selector chips
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    StoryLanguages.forEach { lang ->
-                        val selected = selectedLanguage == lang
-                        Box(
-                            modifier = Modifier
+                                .defaultMinSize(minHeight = 46.dp)
                                 .clip(CircleShape)
-                                .background(if (selected) CreateStoryRedDot.copy(alpha = 0.16f) else colors.canvas)
+                                .background(ComposerSurfaceTranslucent)
                                 .border(
                                     width = 1.dp,
-                                    color = if (selected) CreateStoryRedDot else colors.hairlineStrong,
+                                    color = when {
+                                        guardWarning != null && storyMode == CreateStoryMode.PHOTO -> ComposerRedDot
+                                        isCaptionFocused -> Color.White.copy(alpha = 0.34f)
+                                        else -> Color.White.copy(alpha = 0.14f)
+                                    },
                                     shape = CircleShape
                                 )
-                                .clickable(role = Role.RadioButton) {
-                                    haptics.navTick()
-                                    selectedLanguage = lang
-                                }
-                                .padding(horizontal = 12.dp, vertical = 6.dp)
-                                .testTag("create_story_lang_${lang.lowercase()}"),
-                            contentAlignment = Alignment.Center
+                                .padding(horizontal = 16.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            Text(
-                                text = lang,
-                                style = TextStyle(
-                                    fontFamily = JetBrainsMonoFontFamily,
-                                    fontSize = 11.5.sp,
-                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal
-                                ),
-                                color = if (selected) CreateStoryRedDot else colors.textSecondary
-                            )
-                        }
-                    }
-                }
-            } else {
-                // Photo Story picker & rounded preview
-                PhotoStoryPickerCard(
-                    previewBitmap = previewBitmap,
-                    preparedPhoto = preparedPhoto,
-                    isProcessing = isProcessingPhoto,
-                    previewShape = previewShape,
-                    onPickPhoto = {
-                        haptics.navTick()
-                        photoPickerLauncher.launch(
-                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                        )
-                    }
-                )
-            }
-
-            // Inline warnings: Photo prep error, Secret/URL guard warning, or Server error
-            val inlineWarning = photoPrepError ?: guardWarning
-            if (inlineWarning != null) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(CreateStoryRedDot.copy(alpha = 0.12f))
-                        .border(1.dp, CreateStoryRedDot.copy(alpha = 0.55f), RoundedCornerShape(12.dp))
-                        .padding(horizontal = 12.dp, vertical = 10.dp)
-                        .testTag("create_story_secret_warning"),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.WarningAmber,
-                        contentDescription = null,
-                        tint = CreateStoryRedDot,
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Text(
-                        text = inlineWarning,
-                        style = TextStyle(
-                            fontFamily = InterFontFamily,
-                            fontSize = 12.5.sp,
-                            fontWeight = FontWeight.Medium
-                        ),
-                        color = CreateStoryRedDot
-                    )
-                }
-            } else if (!serverError.isNullOrBlank()) {
-                Text(
-                    text = serverError,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = CreateStoryRedDot,
-                    modifier = Modifier.testTag("create_story_server_error")
-                )
-            }
-
-            // Short caption
-            OutlinedTextField(
-                value = caption,
-                onValueChange = {
-                    onClearError()
-                    caption = it.replace("\n", " ").take(captionMaxLen)
-                },
-                singleLine = true,
-                isError = guardWarning != null && storyMode == CreateStoryMode.PHOTO,
-                label = { Text(stringResource(R.string.social_create_story_caption_label)) },
-                placeholder = {
-                    Text(
-                        text = if (storyMode == CreateStoryMode.PHOTO) {
-                            stringResource(R.string.social_photo_caption_placeholder)
-                        } else {
-                            stringResource(R.string.social_create_story_caption_placeholder)
-                        }
-                    )
-                },
-                supportingText = if (storyMode == CreateStoryMode.PHOTO) {
-                    {
-                        Text(
-                            text = "${caption.length}/$captionMaxLen",
-                            style = TextStyle(
-                                fontFamily = JetBrainsMonoFontFamily,
-                                fontSize = 10.5.sp
-                            ),
-                            color = colors.textMuted
-                        )
-                    }
-                } else {
-                    null
-                },
-                colors = OutlinedTextFieldDefaults.colors(
-                    focusedBorderColor = if (guardWarning != null && storyMode == CreateStoryMode.PHOTO) {
-                        CreateStoryRedDot
-                    } else {
-                        colors.hairlineStrong
-                    },
-                    unfocusedBorderColor = if (guardWarning != null && storyMode == CreateStoryMode.PHOTO) {
-                        CreateStoryRedDot
-                    } else {
-                        colors.hairline
-                    },
-                    focusedTextColor = colors.textPrimary,
-                    unfocusedTextColor = colors.textPrimary,
-                    cursorColor = CreateStoryRedDot
-                ),
-                shape = RoundedCornerShape(14.dp),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("create_story_caption_input")
-            )
-
-            // Optional linked public GitHub repo selector
-            if (availableRepoSlugs.isNotEmpty()) {
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text(
-                        text = "LINK PUBLIC REPO (OPTIONAL)",
-                        style = TextStyle(
-                            fontFamily = JetBrainsMonoFontFamily,
-                            fontSize = 10.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            letterSpacing = 0.8.sp
-                        ),
-                        color = colors.textMuted
-                    )
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        val noneSelected = selectedRepoSlug == null
-                        Box(
-                            modifier = Modifier
-                                .clip(CircleShape)
-                                .background(if (noneSelected) colors.surfaceElevated else colors.canvas)
-                                .border(
-                                    1.dp,
-                                    if (noneSelected) colors.textPrimary else colors.hairline,
-                                    CircleShape
-                                )
-                                .clickable(role = Role.RadioButton) {
-                                    selectedRepoSlug = null
-                                    allowClone = false
-                                }
-                                .padding(horizontal = 11.dp, vertical = 6.dp)
-                        ) {
-                            Text(
-                                text = "None",
-                                style = TextStyle(
-                                    fontFamily = JetBrainsMonoFontFamily,
-                                    fontSize = 11.sp
-                                ),
-                                color = colors.textPrimary
-                            )
-                        }
-                        availableRepoSlugs.distinct().take(12).forEach { slug ->
-                            val selected = selectedRepoSlug == slug
-                            Box(
-                                modifier = Modifier
-                                    .clip(CircleShape)
-                                    .background(if (selected) CreateStoryRedDot.copy(alpha = 0.14f) else colors.canvas)
-                                    .border(
-                                        1.dp,
-                                        if (selected) CreateStoryRedDot else colors.hairline,
-                                        CircleShape
+                            Box(modifier = Modifier.weight(1f)) {
+                                if (caption.isEmpty()) {
+                                    Text(
+                                        text = stringResource(R.string.social_photo_caption_placeholder),
+                                        style = TextStyle(
+                                            fontFamily = InterFontFamily,
+                                            fontSize = 14.sp
+                                        ),
+                                        color = Color(0xFF8A8A92)
                                     )
-                                    .clickable(role = Role.RadioButton) {
-                                        selectedRepoSlug = slug
-                                    }
-                                    .padding(horizontal = 11.dp, vertical = 6.dp)
-                            ) {
+                                }
+                                BasicTextField(
+                                    value = caption,
+                                    onValueChange = {
+                                        onClearError()
+                                        caption = it.replace("\n", " ").take(captionMaxLen)
+                                    },
+                                    singleLine = true,
+                                    textStyle = TextStyle(
+                                        fontFamily = InterFontFamily,
+                                        fontSize = 14.sp,
+                                        color = Color(0xFFF4F4F4)
+                                    ),
+                                    cursorBrush = SolidColor(ComposerRedDot),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .onFocusChanged { isCaptionFocused = it.isFocused }
+                                        .testTag("create_story_caption_input")
+                                )
+                            }
+                            if (isCaptionFocused) {
                                 Text(
-                                    text = slug.substringAfter('/'),
+                                    text = "${caption.length}/$captionMaxLen",
                                     style = TextStyle(
                                         fontFamily = JetBrainsMonoFontFamily,
-                                        fontSize = 11.sp
+                                        fontSize = 10.5.sp
                                     ),
-                                    color = if (selected) CreateStoryRedDot else colors.textSecondary
+                                    color = Color(0xFF9A9AA2)
                                 )
                             }
                         }
-                    }
-                }
-            }
 
-            // "View Only" vs "Allow Clone" pill toggle
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                StoryPermissionPill(
-                    label = stringResource(R.string.social_story_view_only),
-                    selected = !allowClone,
-                    onClick = { allowClone = false },
-                    modifier = Modifier
-                        .weight(1f)
-                        .testTag("create_story_view_only_pill")
-                )
-                StoryPermissionPill(
-                    label = stringResource(R.string.social_story_allow_clone),
-                    selected = allowClone,
-                    enabled = selectedRepoSlug != null,
-                    onClick = { allowClone = true },
-                    modifier = Modifier
-                        .weight(1f)
-                        .testTag("create_story_allow_clone_pill")
-                )
-            }
-
-            Button(
-                onClick = {
-                    haptics.navTick()
-                    when (storyMode) {
-                        CreateStoryMode.CODE_CARD -> {
-                            onSubmitStory(codeText, selectedLanguage, caption, selectedRepoSlug, allowClone)
-                        }
-                        CreateStoryMode.PHOTO -> {
-                            val existingFile = preparedPhoto?.file?.takeIf { it.isFile && it.length() > 0L }
-                            if (existingFile != null) {
-                                pendingUploadFile = existingFile
-                                onSubmitPhotoStory(existingFile, caption, selectedRepoSlug, allowClone)
-                            } else {
-                                // Re-prepare from source URI if an earlier upload attempt already deleted the temp file
-                                val sourceUri = selectedSourceUri ?: return@Button
-                                coroutineScope.launch {
-                                    isProcessingPhoto = true
-                                    val result = StoryPhotoProcessor.preparePhotoStoryFile(context, sourceUri)
-                                    isProcessingPhoto = false
-                                    result.onSuccess { fresh ->
-                                        preparedPhoto = fresh
-                                        pendingUploadFile = fresh.file
-                                        onSubmitPhotoStory(fresh.file, caption, selectedRepoSlug, allowClone)
-                                    }.onFailure { err ->
-                                        photoPrepError = err.message ?: StoryPhotoProcessor.ERROR_IMAGE_UNREADABLE
-                                    }
-                                }
-                            }
-                        }
-                    }
-                },
-                enabled = canPost,
-                shape = colors.pillShape,
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = CreateStoryRedDot,
-                    contentColor = Color.White,
-                    disabledContainerColor = colors.hairlineStrong,
-                    disabledContentColor = colors.textMuted
-                ),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .defaultMinSize(minHeight = 48.dp)
-                    .testTag("create_story_submit_button")
-            ) {
-                if (isSubmitting) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        CircularProgressIndicator(
-                            color = Color.White,
-                            strokeWidth = 2.dp,
-                            modifier = Modifier.size(18.dp)
-                        )
-                        if (storyMode == CreateStoryMode.PHOTO) {
-                            Text(
-                                text = stringResource(R.string.social_photo_uploading),
-                                fontWeight = FontWeight.SemiBold
+                        // Compact 2-item bottom mode switcher: "Photo" | "Code"
+                        Row(
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .background(ComposerSurfaceTranslucent)
+                                .border(1.dp, Color.White.copy(alpha = 0.14f), CircleShape)
+                                .padding(3.dp),
+                            horizontalArrangement = Arrangement.spacedBy(2.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            ComposerModePill(
+                                label = stringResource(R.string.social_story_tab_photo),
+                                selected = storyMode == CreateStoryMode.PHOTO,
+                                onClick = {
+                                    haptics.navTick()
+                                    onClearError()
+                                    storyMode = CreateStoryMode.PHOTO
+                                },
+                                modifier = Modifier.testTag("create_story_tab_photo")
+                            )
+                            ComposerModePill(
+                                label = stringResource(R.string.social_story_tab_code),
+                                selected = storyMode == CreateStoryMode.CODE_CARD,
+                                onClick = {
+                                    haptics.navTick()
+                                    onClearError()
+                                    storyMode = CreateStoryMode.CODE_CARD
+                                },
+                                modifier = Modifier.testTag("create_story_tab_code")
                             )
                         }
                     }
-                } else {
-                    Text(
-                        text = stringResource(R.string.social_create_story_post_cta),
-                        fontWeight = FontWeight.SemiBold
-                    )
                 }
             }
+        }
+    }
 
-            Spacer(modifier = Modifier.height(6.dp))
+    // Link Public Repo bottom sheet (with Allow Clone switch shown only when a repo is selected)
+    if (showRepoSheet) {
+        LinkRepoPickerSheet(
+            availableRepoSlugs = mergedRepoSlugs,
+            selectedRepoSlug = selectedRepoSlug,
+            allowClone = allowClone,
+            onSelectRepo = { slug ->
+                haptics.navTick()
+                selectedRepoSlug = slug
+                if (slug == null) {
+                    allowClone = false
+                }
+            },
+            onToggleAllowClone = { enabled ->
+                haptics.navTick()
+                allowClone = enabled
+            },
+            onDismiss = { showRepoSheet = false }
+        )
+    }
+
+    // "From Workspace" snippet picker bottom sheet
+    if (showWorkspaceSheet) {
+        WorkspaceSnippetPickerSheet(
+            localSnippets = localSnippets,
+            onPickSnippet = { snippet ->
+                haptics.navTick()
+                onClearError()
+                codeText = snippet.content.take(4_000)
+                val ext = snippet.relativePath.substringAfterLast('.', "")
+                selectedLanguage = if (snippet.language in StoryCodeCardExporter.SUPPORTED_LANGUAGES) {
+                    snippet.language
+                } else {
+                    StoryCodeCardExporter.detectStoryLanguageFromExtension(ext)
+                }
+                showWorkspaceSheet = false
+            },
+            onDismiss = { showWorkspaceSheet = false }
+        )
+    }
+}
+
+@Composable
+private fun ComposerTopBar(
+    selectedRepoSlug: String?,
+    allowClone: Boolean,
+    canPost: Boolean,
+    isSubmitting: Boolean,
+    onClose: () -> Unit,
+    onOpenRepoPicker: () -> Unit,
+    onPost: () -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        // 1. Left: Close (X)
+        IconButton(
+            onClick = onClose,
+            modifier = Modifier
+                .size(48.dp)
+                .clip(CircleShape)
+                .background(ComposerSurfaceTranslucent)
+                .border(1.dp, Color.White.copy(alpha = 0.14f), CircleShape)
+                .testTag("create_story_close_button")
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.Close,
+                contentDescription = stringResource(R.string.sheet_close_cd),
+                tint = Color(0xFFF4F4F4),
+                modifier = Modifier.size(20.dp)
+            )
+        }
+
+        // 2. Center: Compact "Link Repo" pill
+        val repoLabel = selectedRepoSlug?.substringAfter('/')?.takeIf { it.isNotBlank() }
+            ?: stringResource(R.string.social_composer_no_repo)
+        Row(
+            modifier = Modifier
+                .padding(horizontal = 8.dp)
+                .defaultMinSize(minHeight = 40.dp)
+                .clip(CircleShape)
+                .background(ComposerSurfaceTranslucent)
+                .border(
+                    width = 1.dp,
+                    color = if (selectedRepoSlug != null) ComposerRedDot.copy(alpha = 0.6f) else Color.White.copy(alpha = 0.14f),
+                    shape = CircleShape
+                )
+                .clickable(role = Role.Button, onClick = onOpenRepoPicker)
+                .padding(horizontal = 12.dp, vertical = 8.dp)
+                .testTag("create_story_repo_pill"),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp)
+        ) {
+            Icon(
+                imageVector = Icons.Outlined.Link,
+                contentDescription = null,
+                tint = if (selectedRepoSlug != null) ComposerRedDot else Color(0xFFA0A0A8),
+                modifier = Modifier.size(14.dp)
+            )
+            Text(
+                text = repoLabel,
+                style = TextStyle(
+                    fontFamily = JetBrainsMonoFontFamily,
+                    fontSize = 11.5.sp,
+                    fontWeight = FontWeight.Medium
+                ),
+                color = if (selectedRepoSlug != null) Color(0xFFF4F4F4) else Color(0xFFB4B4BC),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            if (selectedRepoSlug != null && allowClone) {
+                Box(
+                    modifier = Modifier
+                        .size(6.dp)
+                        .clip(CircleShape)
+                        .background(ComposerRedDot)
+                )
+            }
+            Icon(
+                imageVector = Icons.Rounded.KeyboardArrowDown,
+                contentDescription = null,
+                tint = Color(0xFF9A9AA2),
+                modifier = Modifier.size(15.dp)
+            )
+        }
+
+        // 3. Right: Solid Red Dot "Post" pill
+        Box(
+            modifier = Modifier
+                .defaultMinSize(minWidth = 76.dp, minHeight = 42.dp)
+                .clip(CircleShape)
+                .background(if (canPost) ComposerRedDot else Color(0xFF26262C))
+                .clickable(enabled = canPost, role = Role.Button, onClick = onPost)
+                .padding(horizontal = 18.dp, vertical = 9.dp)
+                .testTag("create_story_submit_button"),
+            contentAlignment = Alignment.Center
+        ) {
+            if (isSubmitting) {
+                CircularProgressIndicator(
+                    color = Color.White,
+                    strokeWidth = 2.dp,
+                    modifier = Modifier.size(16.dp)
+                )
+            } else {
+                Text(
+                    text = stringResource(R.string.social_composer_post),
+                    style = TextStyle(
+                        fontFamily = InterFontFamily,
+                        fontSize = 13.5.sp,
+                        fontWeight = FontWeight.SemiBold
+                    ),
+                    color = if (canPost) Color.White else Color(0xFF72727A)
+                )
+            }
         }
     }
 }
 
 @Composable
-private fun StoryModeTab(
-    label: String,
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
-    selected: Boolean,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    val colors = LocalCodeveanColors.current
-    Row(
-        modifier = modifier
-            .defaultMinSize(minHeight = 42.dp)
-            .clip(colors.pillShape)
-            .background(if (selected) colors.surfaceElevated else Color.Transparent)
-            .border(
-                width = if (selected) 1.dp else 0.dp,
-                color = if (selected) colors.hairlineStrong else Color.Transparent,
-                shape = colors.pillShape
-            )
-            .clickable(role = Role.Tab, onClick = onClick)
-            .padding(horizontal = 12.dp, vertical = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.Center
-    ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = null,
-            tint = if (selected) CreateStoryRedDot else colors.textMuted,
-            modifier = Modifier.size(15.dp)
-        )
-        Spacer(modifier = Modifier.width(6.dp))
-        Text(
-            text = label,
-            style = TextStyle(
-                fontFamily = InterFontFamily,
-                fontSize = 13.sp,
-                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium
-            ),
-            color = if (selected) colors.textPrimary else colors.textMuted,
-            maxLines = 1
-        )
-    }
-}
-
-@Composable
-private fun PhotoStoryPickerCard(
-    previewBitmap: ImageBitmap?,
+private fun PhotoCanvasOverlay(
+    hasPreview: Boolean,
     preparedPhoto: PreparedStoryPhoto?,
     isProcessing: Boolean,
-    previewShape: RoundedCornerShape,
     onPickPhoto: () -> Unit
 ) {
-    val colors = LocalCodeveanColors.current
-    val hasPreview = previewBitmap != null && preparedPhoto != null
-
-    if (!hasPreview) {
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(210.dp)
-                .clip(previewShape)
-                .background(colors.canvas)
-                .border(1.dp, colors.hairlineStrong, previewShape)
-                .clickable(enabled = !isProcessing, role = Role.Button, onClick = onPickPhoto)
-                .testTag("create_story_pick_photo_button"),
-            contentAlignment = Alignment.Center
-        ) {
-            if (isProcessing) {
-                Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    CircularProgressIndicator(
-                        color = CreateStoryRedDot,
-                        strokeWidth = 2.dp,
-                        modifier = Modifier.size(26.dp)
-                    )
-                    Text(
-                        text = stringResource(R.string.social_photo_compressing),
-                        style = TextStyle(
-                            fontFamily = JetBrainsMonoFontFamily,
-                            fontSize = 11.5.sp
-                        ),
-                        color = colors.textSecondary
-                    )
-                }
-            } else {
-                Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier.padding(horizontal = 20.dp)
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(48.dp)
-                            .clip(CircleShape)
-                            .background(CreateStoryRedDot.copy(alpha = 0.14f))
-                            .border(1.dp, CreateStoryRedDot.copy(alpha = 0.4f), CircleShape),
-                        contentAlignment = Alignment.Center
+    Box(modifier = Modifier.fillMaxSize()) {
+        if (!hasPreview) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .padding(horizontal = 28.dp)
+                    .fillMaxWidth()
+                    .heightIn(min = 240.dp)
+                    .clip(RoundedCornerShape(22.dp))
+                    .background(ComposerSurface)
+                    .border(1.dp, ComposerBorder, RoundedCornerShape(22.dp))
+                    .clickable(enabled = !isProcessing, role = Role.Button, onClick = onPickPhoto)
+                    .padding(28.dp)
+                    .testTag("create_story_pick_photo_button"),
+                contentAlignment = Alignment.Center
+            ) {
+                if (isProcessing) {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
-                        Icon(
-                            imageVector = Icons.Outlined.AddPhotoAlternate,
-                            contentDescription = null,
-                            tint = CreateStoryRedDot,
-                            modifier = Modifier.size(24.dp)
+                        CircularProgressIndicator(
+                            color = ComposerRedDot,
+                            strokeWidth = 2.dp,
+                            modifier = Modifier.size(28.dp)
+                        )
+                        Text(
+                            text = stringResource(R.string.social_photo_compressing),
+                            style = TextStyle(
+                                fontFamily = JetBrainsMonoFontFamily,
+                                fontSize = 12.sp
+                            ),
+                            color = Color(0xFFB8B8C0)
                         )
                     }
+                } else {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(54.dp)
+                                .clip(CircleShape)
+                                .background(ComposerRedDot.copy(alpha = 0.14f))
+                                .border(1.dp, ComposerRedDot.copy(alpha = 0.45f), CircleShape),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.AddPhotoAlternate,
+                                contentDescription = null,
+                                tint = ComposerRedDot,
+                                modifier = Modifier.size(26.dp)
+                            )
+                        }
+                        Text(
+                            text = stringResource(R.string.social_photo_pick_cta),
+                            style = TextStyle(
+                                fontFamily = InterFontFamily,
+                                fontSize = 16.sp,
+                                fontWeight = FontWeight.SemiBold
+                            ),
+                            color = Color(0xFFF4F4F4)
+                        )
+                        Text(
+                            text = stringResource(R.string.social_photo_hint),
+                            style = TextStyle(
+                                fontFamily = JetBrainsMonoFontFamily,
+                                fontSize = 11.sp
+                            ),
+                            color = Color(0xFF8C8C94)
+                        )
+                    }
+                }
+            }
+        } else {
+            // Subtle size pill top-left + translucent "Change" pill top-right
+            val photo = preparedPhoto
+            if (photo != null) {
+                val sizeKb = ((photo.sizeBytes + 512L) / 1024L).coerceAtLeast(1L)
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .padding(horizontal = 16.dp, vertical = 6.dp)
+                        .clip(CircleShape)
+                        .background(ComposerSurfaceTranslucent)
+                        .border(1.dp, Color.White.copy(alpha = 0.14f), CircleShape)
+                        .padding(horizontal = 10.dp, vertical = 5.dp)
+                ) {
                     Text(
-                        text = stringResource(R.string.social_photo_pick_cta),
-                        style = TextStyle(
-                            fontFamily = InterFontFamily,
-                            fontSize = 14.sp,
-                            fontWeight = FontWeight.SemiBold
-                        ),
-                        color = colors.textPrimary
-                    )
-                    Text(
-                        text = stringResource(R.string.social_photo_hint),
+                        text = "${sizeKb} KB · WebP",
                         style = TextStyle(
                             fontFamily = JetBrainsMonoFontFamily,
                             fontSize = 10.5.sp
                         ),
-                        color = colors.textMuted
+                        color = Color(0xFFDCDCE2)
                     )
                 }
             }
-        }
-    } else {
-        val ratio = (preparedPhoto.width.toFloat() / preparedPhoto.height.coerceAtLeast(1).toFloat())
-            .coerceIn(0.65f, 1.75f)
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .heightIn(min = 180.dp, max = 300.dp)
-                .aspectRatio(ratio)
-                .clip(previewShape)
-                .background(Color(0xFF050505))
-                .border(1.dp, colors.hairlineStrong, previewShape)
-                .testTag("create_story_photo_preview")
-        ) {
-            Image(
-                bitmap = previewBitmap,
-                contentDescription = stringResource(R.string.social_photo_preview_cd),
-                contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize()
-            )
 
-            // Compressed size & dimension badge
-            val sizeKb = ((preparedPhoto.sizeBytes + 512L) / 1024L).coerceAtLeast(1L)
-            Box(
-                modifier = Modifier
-                    .align(Alignment.TopStart)
-                    .padding(10.dp)
-                    .clip(CircleShape)
-                    .background(Color.Black.copy(alpha = 0.72f))
-                    .border(1.dp, Color.White.copy(alpha = 0.16f), CircleShape)
-                    .padding(horizontal = 10.dp, vertical = 4.dp)
-            ) {
-                Text(
-                    text = "${sizeKb} KB · ${preparedPhoto.width}×${preparedPhoto.height} · WebP",
-                    style = TextStyle(
-                        fontFamily = JetBrainsMonoFontFamily,
-                        fontSize = 10.sp,
-                        fontWeight = FontWeight.Medium
-                    ),
-                    color = Color(0xFFEAEAEA)
-                )
-            }
-
-            // Change Photo CTA pill
             Row(
                 modifier = Modifier
-                    .align(Alignment.BottomEnd)
-                    .padding(10.dp)
+                    .align(Alignment.TopEnd)
+                    .padding(horizontal = 16.dp, vertical = 4.dp)
                     .defaultMinSize(minHeight = 40.dp)
                     .clip(CircleShape)
-                    .background(Color.Black.copy(alpha = 0.78f))
+                    .background(ComposerSurfaceTranslucent)
                     .border(1.dp, Color.White.copy(alpha = 0.22f), CircleShape)
                     .clickable(enabled = !isProcessing, role = Role.Button, onClick = onPickPhoto)
                     .padding(horizontal = 12.dp, vertical = 8.dp)
@@ -934,9 +930,9 @@ private fun PhotoStoryPickerCard(
                     contentAlignment = Alignment.Center
                 ) {
                     CircularProgressIndicator(
-                        color = CreateStoryRedDot,
+                        color = ComposerRedDot,
                         strokeWidth = 2.dp,
-                        modifier = Modifier.size(26.dp)
+                        modifier = Modifier.size(28.dp)
                     )
                 }
             }
@@ -945,46 +941,617 @@ private fun PhotoStoryPickerCard(
 }
 
 @Composable
-private fun StoryPermissionPill(
+private fun CodeCardCanvas(
+    codeText: String,
+    onCodeChange: (String) -> Unit,
+    selectedLanguage: String,
+    onSelectLanguage: (String) -> Unit,
+    showLanguageMenu: Boolean,
+    onToggleLanguageMenu: (Boolean) -> Unit,
+    isPaperCard: Boolean,
+    onTogglePaperCard: () -> Unit,
+    hasWorkspaceSnippets: Boolean,
+    onOpenWorkspacePicker: () -> Unit,
+    isExportingPng: Boolean,
+    onExportSharePng: () -> Unit,
+    hasGuardWarning: Boolean
+) {
+    val cardBg = if (isPaperCard) PaperCardSurface else ComposerSurface
+    val cardBorder = when {
+        hasGuardWarning -> ComposerRedDot.copy(alpha = 0.8f)
+        isPaperCard -> PaperCardBorder
+        else -> ComposerBorder
+    }
+    val dotMuted = if (isPaperCard) Color(0xFFC7C1B5) else Color(0xFF3A3A40)
+    val placeholderColor = if (isPaperCard) Color(0xFF8C857A) else Color(0xFF66666E)
+    val textColor = if (isPaperCard) PaperCardText else Color(0xFFEAEAEF)
+    val visualTransformation = remember(isPaperCard) {
+        StoryCodeVisualTransformation(isPaperTheme = isPaperCard)
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(horizontal = 16.dp, vertical = 6.dp),
+        verticalArrangement = Arrangement.Center,
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        // Subtle utility row above the Ray.so Code Card: "From Workspace" + "Save / Share PNG"
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(bottom = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            if (hasWorkspaceSnippets) {
+                Row(
+                    modifier = Modifier
+                        .defaultMinSize(minHeight = 38.dp)
+                        .clip(CircleShape)
+                        .background(ComposerSurface)
+                        .border(1.dp, ComposerBorder, CircleShape)
+                        .clickable(role = Role.Button, onClick = onOpenWorkspacePicker)
+                        .padding(horizontal = 12.dp, vertical = 7.dp)
+                        .testTag("create_story_from_workspace_button"),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.FolderOpen,
+                        contentDescription = null,
+                        tint = ComposerRedDot,
+                        modifier = Modifier.size(15.dp)
+                    )
+                    Text(
+                        text = stringResource(R.string.social_composer_from_workspace),
+                        style = TextStyle(
+                            fontFamily = InterFontFamily,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium
+                        ),
+                        color = Color(0xFFE4E4EA)
+                    )
+                }
+            } else {
+                Spacer(modifier = Modifier.width(1.dp))
+            }
+
+            // Save / Share PNG button (Ray.so-style)
+            Row(
+                modifier = Modifier
+                    .defaultMinSize(minHeight = 38.dp)
+                    .clip(CircleShape)
+                    .background(ComposerSurface)
+                    .border(1.dp, ComposerBorder, CircleShape)
+                    .clickable(
+                        enabled = codeText.isNotBlank() && !isExportingPng,
+                        role = Role.Button,
+                        onClick = onExportSharePng
+                    )
+                    .padding(horizontal = 12.dp, vertical = 7.dp)
+                    .testTag("create_story_share_png_button"),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp)
+            ) {
+                if (isExportingPng) {
+                    CircularProgressIndicator(
+                        color = ComposerRedDot,
+                        strokeWidth = 1.8.dp,
+                        modifier = Modifier.size(14.dp)
+                    )
+                } else {
+                    Icon(
+                        imageVector = Icons.Outlined.IosShare,
+                        contentDescription = stringResource(R.string.social_composer_share_png_cd),
+                        tint = if (codeText.isNotBlank()) Color(0xFFE4E4EA) else Color(0xFF66666E),
+                        modifier = Modifier.size(15.dp)
+                    )
+                }
+                Text(
+                    text = "PNG",
+                    style = TextStyle(
+                        fontFamily = JetBrainsMonoFontFamily,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Medium
+                    ),
+                    color = if (codeText.isNotBlank()) Color(0xFFE4E4EA) else Color(0xFF66666E)
+                )
+            }
+        }
+
+        // Styled Ray.so-like Code Card
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .weight(1f, fill = false)
+                .heightIn(min = 240.dp, max = 460.dp)
+                .clip(RoundedCornerShape(20.dp))
+                .background(cardBg)
+                .border(1.dp, cardBorder, RoundedCornerShape(20.dp))
+        ) {
+            // Card chrome header: window dots + theme toggle + language dropdown pill
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 11.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(7.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(9.dp)
+                            .clip(CircleShape)
+                            .background(ComposerRedDot)
+                    )
+                    Box(
+                        modifier = Modifier
+                            .size(9.dp)
+                            .clip(CircleShape)
+                            .background(dotMuted)
+                    )
+                    Box(
+                        modifier = Modifier
+                            .size(9.dp)
+                            .clip(CircleShape)
+                            .background(dotMuted)
+                    )
+                }
+
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    // Carbon / Paper Code Card theme toggle
+                    Box(
+                        modifier = Modifier
+                            .size(34.dp)
+                            .clip(CircleShape)
+                            .background(
+                                if (isPaperCard) Color.Black.copy(alpha = 0.06f)
+                                else Color.White.copy(alpha = 0.06f)
+                            )
+                            .clickable(role = Role.Button, onClick = onTogglePaperCard)
+                            .testTag("create_story_card_theme_toggle"),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = if (isPaperCard) Icons.Outlined.DarkMode else Icons.Outlined.LightMode,
+                            contentDescription = stringResource(R.string.social_composer_card_theme_cd),
+                            tint = if (isPaperCard) PaperCardText else Color(0xFFD6D6DC),
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
+
+                    // Compact language selector pill ("Python ▾")
+                    Box {
+                        Row(
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .background(ComposerRedDot.copy(alpha = 0.14f))
+                                .border(1.dp, ComposerRedDot.copy(alpha = 0.42f), CircleShape)
+                                .clickable(role = Role.DropdownList) { onToggleLanguageMenu(true) }
+                                .padding(horizontal = 10.dp, vertical = 5.dp)
+                                .testTag("create_story_language_pill"),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            Text(
+                                text = selectedLanguage,
+                                style = TextStyle(
+                                    fontFamily = JetBrainsMonoFontFamily,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                ),
+                                color = ComposerRedDot
+                            )
+                            Icon(
+                                imageVector = Icons.Rounded.KeyboardArrowDown,
+                                contentDescription = null,
+                                tint = ComposerRedDot,
+                                modifier = Modifier.size(14.dp)
+                            )
+                        }
+
+                        DropdownMenu(
+                            expanded = showLanguageMenu,
+                            onDismissRequest = { onToggleLanguageMenu(false) },
+                            modifier = Modifier.background(Color(0xFF16161A))
+                        ) {
+                            StoryCodeCardExporter.SUPPORTED_LANGUAGES.forEach { lang ->
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(
+                                            text = lang,
+                                            style = TextStyle(
+                                                fontFamily = JetBrainsMonoFontFamily,
+                                                fontSize = 12.5.sp,
+                                                fontWeight = if (lang == selectedLanguage) {
+                                                    FontWeight.SemiBold
+                                                } else {
+                                                    FontWeight.Normal
+                                                }
+                                            ),
+                                            color = if (lang == selectedLanguage) ComposerRedDot else Color(0xFFF0F0F4)
+                                        )
+                                    },
+                                    trailingIcon = if (lang == selectedLanguage) {
+                                        {
+                                            Icon(
+                                                imageVector = Icons.Rounded.Check,
+                                                contentDescription = null,
+                                                tint = ComposerRedDot,
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                        }
+                                    } else {
+                                        null
+                                    },
+                                    onClick = { onSelectLanguage(lang) },
+                                    modifier = Modifier.testTag("create_story_lang_${lang.lowercase()}")
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            HorizontalDivider(
+                thickness = 1.dp,
+                color = if (isPaperCard) PaperCardBorder else Color(0xFF1D1D22)
+            )
+
+            // Live syntax-highlighted code editor directly inside the card
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f)
+                    .verticalScroll(rememberScrollState())
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = 16.dp, vertical = 14.dp)
+            ) {
+                if (codeText.isEmpty()) {
+                    Text(
+                        text = stringResource(R.string.social_create_story_code_placeholder),
+                        style = TextStyle(
+                            fontFamily = JetBrainsMonoFontFamily,
+                            fontSize = 13.sp,
+                            lineHeight = 20.sp
+                        ),
+                        color = placeholderColor
+                    )
+                }
+                BasicTextField(
+                    value = codeText,
+                    onValueChange = onCodeChange,
+                    textStyle = TextStyle(
+                        fontFamily = JetBrainsMonoFontFamily,
+                        fontSize = 13.sp,
+                        lineHeight = 20.sp,
+                        color = textColor
+                    ),
+                    cursorBrush = SolidColor(ComposerRedDot),
+                    visualTransformation = visualTransformation,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .defaultMinSize(minWidth = 280.dp, minHeight = 160.dp)
+                        .testTag("create_story_code_input")
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ComposerModePill(
     label: String,
     selected: Boolean,
-    enabled: Boolean = true,
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val colors = LocalCodeveanColors.current
-    val bg = when {
-        !enabled -> colors.canvas.copy(alpha = 0.5f)
-        selected -> CreateStoryRedDot.copy(alpha = 0.14f)
-        else -> colors.canvas
-    }
-    val border = when {
-        !enabled -> colors.hairline
-        selected -> CreateStoryRedDot
-        else -> colors.hairlineStrong
-    }
     Box(
         modifier = modifier
-            .defaultMinSize(minHeight = 40.dp)
-            .clip(colors.pillShape)
-            .background(bg)
-            .border(BorderStroke(1.dp, border), colors.pillShape)
-            .clickable(enabled = enabled, role = Role.RadioButton, onClick = onClick)
-            .padding(horizontal = 12.dp, vertical = 8.dp),
+            .defaultMinSize(minWidth = 82.dp, minHeight = 36.dp)
+            .clip(CircleShape)
+            .background(if (selected) Color(0xFF26262C) else Color.Transparent)
+            .border(
+                width = if (selected) 1.dp else 0.dp,
+                color = if (selected) Color.White.copy(alpha = 0.18f) else Color.Transparent,
+                shape = CircleShape
+            )
+            .clickable(role = Role.Tab, onClick = onClick)
+            .padding(horizontal = 18.dp, vertical = 8.dp),
         contentAlignment = Alignment.Center
     ) {
         Text(
             text = label,
             style = TextStyle(
                 fontFamily = InterFontFamily,
-                fontSize = 12.5.sp,
+                fontSize = 13.sp,
                 fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium
             ),
-            color = when {
-                !enabled -> colors.textDim
-                selected -> CreateStoryRedDot
-                else -> colors.textSecondary
-            }
+            color = if (selected) Color.White else Color(0xFF8C8C94)
         )
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun LinkRepoPickerSheet(
+    availableRepoSlugs: List<String>,
+    selectedRepoSlug: String?,
+    allowClone: Boolean,
+    onSelectRepo: (String?) -> Unit,
+    onToggleAllowClone: (Boolean) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = Color(0xFF101013),
+        contentColor = Color(0xFFF4F4F4),
+        shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp),
+        modifier = Modifier.testTag("create_story_repo_sheet")
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .padding(horizontal = 18.dp, vertical = 6.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Text(
+                text = stringResource(R.string.social_composer_link_repo_title),
+                style = TextStyle(
+                    fontFamily = NewsreaderFontFamily,
+                    fontSize = 21.sp,
+                    fontWeight = FontWeight.Medium
+                ),
+                color = Color(0xFFF4F4F4)
+            )
+
+            // Allow Clone toggle — visible ONLY when a repo is selected
+            if (selectedRepoSlug != null) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(ComposerSurface)
+                        .border(1.dp, ComposerBorder, RoundedCornerShape(14.dp))
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = stringResource(R.string.social_story_allow_clone),
+                            style = TextStyle(
+                                fontFamily = InterFontFamily,
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.SemiBold
+                            ),
+                            color = Color(0xFFF4F4F4)
+                        )
+                        Text(
+                            text = selectedRepoSlug,
+                            style = TextStyle(
+                                fontFamily = JetBrainsMonoFontFamily,
+                                fontSize = 11.sp
+                            ),
+                            color = Color(0xFF94949C),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    Switch(
+                        checked = allowClone,
+                        onCheckedChange = onToggleAllowClone,
+                        colors = SwitchDefaults.colors(
+                            checkedThumbColor = Color.White,
+                            checkedTrackColor = ComposerRedDot,
+                            uncheckedThumbColor = Color(0xFFB4B4BC),
+                            uncheckedTrackColor = Color(0xFF26262C)
+                        ),
+                        modifier = Modifier.testTag("create_story_allow_clone_switch")
+                    )
+                }
+            }
+
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 300.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                item {
+                    val isNone = selectedRepoSlug == null
+                    RepoPickerRow(
+                        title = stringResource(R.string.social_composer_no_repo),
+                        subtitle = null,
+                        selected = isNone,
+                        onClick = {
+                            onSelectRepo(null)
+                            onDismiss()
+                        },
+                        modifier = Modifier.testTag("create_story_repo_none")
+                    )
+                }
+                itemsIndexed(availableRepoSlugs.take(24)) { idx, slug ->
+                    val isSelected = selectedRepoSlug == slug
+                    RepoPickerRow(
+                        title = slug.substringAfter('/'),
+                        subtitle = slug,
+                        selected = isSelected,
+                        onClick = { onSelectRepo(slug) },
+                        modifier = Modifier.testTag("create_story_repo_item_$idx")
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.height(8.dp))
+        }
+    }
+}
+
+@Composable
+private fun RepoPickerRow(
+    title: String,
+    subtitle: String?,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .defaultMinSize(minHeight = 48.dp)
+            .clip(RoundedCornerShape(14.dp))
+            .background(if (selected) ComposerRedDot.copy(alpha = 0.14f) else ComposerSurface)
+            .border(
+                BorderStroke(1.dp, if (selected) ComposerRedDot else ComposerBorder),
+                RoundedCornerShape(14.dp)
+            )
+            .clickable(role = Role.RadioButton, onClick = onClick)
+            .padding(horizontal = 14.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = title,
+                style = TextStyle(
+                    fontFamily = JetBrainsMonoFontFamily,
+                    fontSize = 13.sp,
+                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium
+                ),
+                color = if (selected) Color.White else Color(0xFFE4E4EA),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            if (!subtitle.isNullOrBlank()) {
+                Text(
+                    text = subtitle,
+                    style = TextStyle(
+                        fontFamily = JetBrainsMonoFontFamily,
+                        fontSize = 10.5.sp
+                    ),
+                    color = Color(0xFF8C8C94),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+        if (selected) {
+            Icon(
+                imageVector = Icons.Rounded.Check,
+                contentDescription = null,
+                tint = ComposerRedDot,
+                modifier = Modifier.size(18.dp)
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun WorkspaceSnippetPickerSheet(
+    localSnippets: List<LocalSnippetCandidate>,
+    onPickSnippet: (LocalSnippetCandidate) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = Color(0xFF101013),
+        contentColor = Color(0xFFF4F4F4),
+        shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp),
+        modifier = Modifier.testTag("create_story_workspace_sheet")
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .padding(horizontal = 18.dp, vertical = 6.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Text(
+                text = stringResource(R.string.social_composer_workspace_picker_title),
+                style = TextStyle(
+                    fontFamily = NewsreaderFontFamily,
+                    fontSize = 21.sp,
+                    fontWeight = FontWeight.Medium
+                ),
+                color = Color(0xFFF4F4F4)
+            )
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 320.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                itemsIndexed(localSnippets) { idx, snippet ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .defaultMinSize(minHeight = 52.dp)
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(ComposerSurface)
+                            .border(1.dp, ComposerBorder, RoundedCornerShape(14.dp))
+                            .clickable(role = Role.Button) { onPickSnippet(snippet) }
+                            .padding(horizontal = 14.dp, vertical = 10.dp)
+                            .testTag("create_story_snippet_pick_$idx"),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = snippet.relativePath.substringAfterLast('/'),
+                                style = TextStyle(
+                                    fontFamily = JetBrainsMonoFontFamily,
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                ),
+                                color = Color(0xFFF4F4F4),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = "${snippet.workspaceName} · ${snippet.relativePath}",
+                                style = TextStyle(
+                                    fontFamily = JetBrainsMonoFontFamily,
+                                    fontSize = 10.5.sp
+                                ),
+                                color = Color(0xFF8C8C94),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        Box(
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .background(ComposerRedDot.copy(alpha = 0.14f))
+                                .padding(horizontal = 8.dp, vertical = 3.dp)
+                        ) {
+                            Text(
+                                text = snippet.language,
+                                style = TextStyle(
+                                    fontFamily = JetBrainsMonoFontFamily,
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                ),
+                                color = ComposerRedDot
+                            )
+                        }
+                    }
+                }
+            }
+            Spacer(modifier = Modifier.height(8.dp))
+        }
     }
 }

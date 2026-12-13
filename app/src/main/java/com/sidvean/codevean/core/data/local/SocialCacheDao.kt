@@ -21,6 +21,9 @@ interface SocialCacheDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertProfiles(entities: List<SocialProfileCacheEntity>)
 
+    @Query("DELETE FROM social_profiles_cache WHERE github_id = :githubId AND handle_key != :handleKey")
+    suspend fun deleteStaleHandlesForGithubId(githubId: Long, handleKey: String)
+
     @Query("UPDATE social_profiles_cache SET is_following = 0 WHERE is_following = 1")
     suspend fun clearAllFollowingFlags()
 

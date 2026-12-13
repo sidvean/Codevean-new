@@ -1704,24 +1704,47 @@ class ProjectsViewModel(
         }
     }
 
-    fun saveProfileIdentity(displayName: String, handle: String, bio: String) {
+    /**
+     * Validates a user-entered custom handle locally before syncing or persisting.
+     * Blank handle is valid (means revert to verified GitHub username).
+     * Returns an error message if invalid or reserved, or `null` when valid.
+     */
+    fun validateProfileHandleForSave(handle: String): String? {
+        val trimmed = handle.trim()
+        if (trimmed.isEmpty()) return null
+        val normalized = com.sidvean.codevean.feature.social.SocialQrCodec.normalizeHandle(trimmed)
+            ?: return "Handle must be 1–32 chars (letters, numbers, ., _, -)"
         val signedInGitHub = _uiState.value.account.effectiveGitHubUsername
         if (com.sidvean.codevean.feature.profile.ProfileIdentityPolicy.isReservedHandleBlocked(
-                handle = handle,
+                handle = normalized,
                 signedInGitHubUsername = signedInGitHub
             )
         ) {
-            _uiState.update { it.copy(snackbarMessage = "That handle is reserved.") }
-            return
+            return "That handle is reserved."
+        }
+        return null
+    }
+
+    fun saveProfileIdentity(displayName: String, handle: String, bio: String): Boolean {
+        val validationError = validateProfileHandleForSave(handle)
+        if (validationError != null) {
+            _uiState.update { it.copy(snackbarMessage = validationError) }
+            return false
+        }
+        val persistedHandle = if (handle.isBlank()) {
+            ""
+        } else {
+            com.sidvean.codevean.feature.social.SocialQrCodec.normalizeHandle(handle).orEmpty()
         }
         viewModelScope.launch {
             settingsRepository.updateProfileIdentity(
                 displayName = displayName,
-                handle = handle,
+                handle = persistedHandle,
                 bio = bio
             )
             _uiState.update { it.copy(snackbarMessage = "Profile updated") }
         }
+        return true
     }
 
     fun toggleProfileLanguage(language: String) {
@@ -1732,6 +1755,103 @@ class ProjectsViewModel(
         }
         viewModelScope.launch {
             settingsRepository.setProfileLanguages(updated)
+        }
+    }
+
+    fun togglePinRepoToProfile(
+        repoSlug: String,
+        onPinnedReposChanged: (Set<String>) -> Unit = {}
+    ) {
+        val cleanSlug = repoSlug.trim()
+        if (cleanSlug.isEmpty()) return
+        val current = _uiState.value.account.profilePinnedRepos
+        val existingMatch = current.firstOrNull { it.equals(cleanSlug, ignoreCase = true) }
+        val shortName = cleanSlug.substringAfter('/')
+        val updated: Set<String>
+        val toast: String
+        if (existingMatch != null) {
+            updated = current - existingMatch
+            toast = "Unpinned $shortName from Profile"
+        } else {
+            if (current.size >= 4) {
+                _uiState.update {
+                    it.copy(snackbarMessage = "Up to 4 repos can be pinned to your profile.")
+                }
+                return
+            }
+            updated = current + cleanSlug
+            toast = "Pinned $shortName to Profile"
+        }
+        _uiState.update { state ->
+            state.copy(
+                account = state.account.copy(profilePinnedRepos = updated),
+                snackbarMessage = toast
+            )
+        }
+        viewModelScope.launch {
+            settingsRepository.setProfilePinnedRepos(updated)
+            onPinnedReposChanged(updated)
+        }
+    }
+
+    /**
+     * Writes a story code snippet to `scratch_story.<ext>` inside the active (or first) workspace,
+     * creating a lightweight local "Story Scratchpad" workspace if none exists yet, then invokes
+     * [onWorkspaceReady] with the target workspace ID and relative file path.
+     */
+    fun openOrCreateScratchpadForStory(
+        code: String,
+        language: String,
+        onWorkspaceReady: (projectId: String, relativePath: String) -> Unit
+    ) {
+        val cleanCode = code.trimEnd()
+        if (cleanCode.isBlank()) return
+        val ext = com.sidvean.codevean.feature.social.StoryCodeCardExporter
+            .scratchpadExtensionForLanguage(language)
+        val fileName = "scratch_story.$ext"
+        val targetTemplate = when (ext) {
+            "c" -> LanguageTemplate.C
+            "py" -> LanguageTemplate.PYTHON
+            "kt" -> LanguageTemplate.KOTLIN_ANDROID
+            "js" -> LanguageTemplate.WEB
+            else -> LanguageTemplate.PYTHON
+        }
+
+        viewModelScope.launch {
+            suspendRunCatching {
+                val existingWorkspaces = (_uiState.value.loadState as? ProjectsLoadState.Content)
+                    ?.workspaces
+                    .orEmpty()
+                val preferred = existingWorkspaces.firstOrNull { it.id == _uiState.value.activeWorkspaceId }
+                    ?: existingWorkspaces.firstOrNull()
+                if (preferred != null && java.io.File(preferred.workspacePath).isDirectory) {
+                    withContext(Dispatchers.IO) {
+                        java.io.File(preferred.workspacePath, fileName).writeText(cleanCode + "\n")
+                    }
+                    settingsRepository.setActiveWorkspaceId(preferred.id)
+                    preferred.id to fileName
+                } else {
+                    val created = projectsRepository.createLocalProjectWithFiles(
+                        name = "Story Scratchpad",
+                        template = targetTemplate,
+                        files = mapOf(fileName to (cleanCode + "\n"))
+                    )
+                    settingsRepository.setActiveWorkspaceId(created.id)
+                    created.id to fileName
+                }
+            }.onSuccess { (projectId, relPath) ->
+                _uiState.update { state ->
+                    state.copy(
+                        activeWorkspaceId = projectId,
+                        snackbarMessage = "Opened $relPath in Codevean"
+                    )
+                }
+                onWorkspaceReady(projectId, relPath)
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(snackbarMessage = err.message ?: "Unable to open snippet in Codevean.")
+                }
+            }
         }
     }
 

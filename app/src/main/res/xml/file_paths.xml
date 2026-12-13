@@ -20,6 +20,11 @@
         name="qr_cards"
         path="qr_cards/" />
 
+    <!-- Rendered Story Code Card PNGs shared via Android Share Sheet -->
+    <cache-path
+        name="story_cards"
+        path="story_cards/" />
+
     <!-- App-scoped external workspace exports and ZIP archives -->
     <external-files-path
         name="external_workspaces"

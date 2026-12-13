@@ -35,6 +35,12 @@ data class LocalSnippetCandidate(
     val content: String
 )
 
+sealed interface ProfileSyncOutcome {
+    data object Synced : ProfileSyncOutcome
+    data object OfflineOrTransient : ProfileSyncOutcome
+    data class Rejected(val statusCode: Int, val message: String) : ProfileSyncOutcome
+}
+
 data class PublicProfileUiState(
     val requestedHandle: String = "",
     val isLoading: Boolean = false,
@@ -112,8 +118,8 @@ class SocialViewModel(
 
     /**
      * Syncs the user's editable profile fields to `PUT /me/profile` when GitHub is connected.
-     * Surfaces server 409 ("Handle already taken") and 403 ("That handle is reserved.") inline,
-     * while staying silent on transient offline errors.
+     * Surfaces server 400/403/409/422 validation errors inline and notifies [onResult] so callers
+     * can commit locally on success/offline or keep the previous valid handle on server rejection.
      */
     fun syncOwnProfile(
         isGitHubConnected: Boolean,
@@ -122,11 +128,20 @@ class SocialViewModel(
         bio: String,
         languages: Set<String>,
         pinnedRepos: Set<String>,
-        avatarUrl: String?
+        avatarUrl: String?,
+        onResult: (ProfileSyncOutcome) -> Unit = {}
     ) {
-        if (!isGitHubConnected) return
+        if (!isGitHubConnected) {
+            onResult(ProfileSyncOutcome.OfflineOrTransient)
+            return
+        }
         val cleanHandle = handle.trim().removePrefix("@")
-        if (cleanHandle.isEmpty()) return
+        if (cleanHandle.isEmpty()) {
+            val msg = "Handle must be 1–32 chars (letters, numbers, ., _, -)"
+            _uiState.update { it.copy(profileSyncError = msg) }
+            onResult(ProfileSyncOutcome.Rejected(statusCode = 400, message = msg))
+            return
+        }
 
         viewModelScope.launch {
             val result = socialRepository.syncMyProfile(
@@ -141,17 +156,30 @@ class SocialViewModel(
             )
             result.onSuccess {
                 _uiState.update { it.copy(profileSyncError = null) }
+                onResult(ProfileSyncOutcome.Synced)
             }.onFailure { err ->
                 val apiErr = err as? SocialApiException
-                when (apiErr?.statusCode) {
-                    409 -> _uiState.update {
-                        it.copy(profileSyncError = "Handle already taken")
+                val status = apiErr?.statusCode ?: 0
+                when (status) {
+                    409 -> {
+                        val msg = apiErr?.message?.takeIf { it.isNotBlank() } ?: "Handle already taken"
+                        _uiState.update { it.copy(profileSyncError = msg) }
+                        onResult(ProfileSyncOutcome.Rejected(statusCode = 409, message = msg))
                     }
-                    403 -> _uiState.update {
-                        it.copy(profileSyncError = "That handle is reserved.")
+                    403 -> {
+                        val msg = apiErr?.message?.takeIf { it.isNotBlank() } ?: "That handle is reserved."
+                        _uiState.update { it.copy(profileSyncError = msg) }
+                        onResult(ProfileSyncOutcome.Rejected(statusCode = 403, message = msg))
+                    }
+                    400, 422 -> {
+                        val msg = apiErr?.message?.takeIf { it.isNotBlank() }
+                            ?: "Handle must be 1–32 chars (letters, numbers, ., _, -)"
+                        _uiState.update { it.copy(profileSyncError = msg) }
+                        onResult(ProfileSyncOutcome.Rejected(statusCode = status, message = msg))
                     }
                     else -> {
                         // Offline or unreachable server: keep local DataStore edits silently without noise.
+                        onResult(ProfileSyncOutcome.OfflineOrTransient)
                     }
                 }
             }

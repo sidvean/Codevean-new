@@ -35,6 +35,7 @@ import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.rounded.Redo
 import androidx.compose.material.icons.automirrored.rounded.Undo
+import androidx.compose.material.icons.outlined.AutoStories
 import androidx.compose.material.icons.outlined.FindReplace
 import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.rounded.Close
@@ -42,12 +43,15 @@ import androidx.compose.material.icons.rounded.Fullscreen
 import androidx.compose.material.icons.rounded.FullscreenExit
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.KeyboardArrowUp
+import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Save
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.material.icons.rounded.UnfoldMore
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -171,6 +175,7 @@ fun WeaveScreen(
     onDismissGhostSuggestion: () -> Unit = {},
     isDockHidden: Boolean = false,
     onToggleDockVisibility: () -> Unit = {},
+    onShareToStory: (code: String, language: String, repoSlug: String?) -> Unit = { _, _, _ -> },
     isTabActive: Boolean = true,
     modifier: Modifier = Modifier
 ) {
@@ -286,6 +291,8 @@ fun WeaveScreen(
                     onDismissGhostSuggestion = onDismissGhostSuggestion,
                     isDockHidden = isDockHidden,
                     onToggleDockVisibility = onToggleDockVisibility,
+                    linkedRepoSlug = linkedRepoSlug,
+                    onShareToStory = onShareToStory,
                     isTabActive = isTabActive
                 )
             }
@@ -428,6 +435,8 @@ private fun WeaveEditorContent(
     onDismissGhostSuggestion: () -> Unit,
     isDockHidden: Boolean = false,
     onToggleDockVisibility: () -> Unit = {},
+    linkedRepoSlug: String? = null,
+    onShareToStory: (code: String, language: String, repoSlug: String?) -> Unit = { _, _, _ -> },
     isTabActive: Boolean = true
 ) {
     val colors = LocalCodeveanColors.current
@@ -820,6 +829,59 @@ private fun WeaveEditorContent(
                                     modifier = Modifier.size(18.dp)
                                 )
                             }
+                            var overflowExpanded by remember { mutableStateOf(false) }
+                            Box {
+                                IconButton(
+                                    onClick = { overflowExpanded = true },
+                                    modifier = Modifier
+                                        .size(38.dp)
+                                        .testTag("weave_editor_overflow_button")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.MoreVert,
+                                        contentDescription = stringResource(R.string.workspace_more_actions_cd),
+                                        tint = colors.textMuted,
+                                        modifier = Modifier.size(17.dp)
+                                    )
+                                }
+                                DropdownMenu(
+                                    expanded = overflowExpanded,
+                                    onDismissRequest = { overflowExpanded = false },
+                                    modifier = Modifier.background(colors.surface)
+                                ) {
+                                    DropdownMenuItem(
+                                        leadingIcon = {
+                                            Icon(
+                                                imageVector = Icons.Outlined.AutoStories,
+                                                contentDescription = null,
+                                                tint = colors.redDot,
+                                                modifier = Modifier.size(17.dp)
+                                            )
+                                        },
+                                        text = {
+                                            Text(
+                                                text = stringResource(R.string.weave_share_to_story),
+                                                color = colors.textPrimary
+                                            )
+                                        },
+                                        onClick = {
+                                            overflowExpanded = false
+                                            editorController.flushPendingContentEmit()
+                                            val snippet = com.sidvean.codevean.feature.social.StoryCodeCardExporter
+                                                .extractSnippetForStory(
+                                                    selection = selectedEditorText,
+                                                    fullFileContent = activeTab.content
+                                                )
+                                            val lang = com.sidvean.codevean.feature.social.StoryCodeCardExporter
+                                                .detectStoryLanguageFromExtension(
+                                                    activeTab.fileName.substringAfterLast('.', "")
+                                                )
+                                            onShareToStory(snippet, lang, linkedRepoSlug)
+                                        },
+                                        modifier = Modifier.testTag("weave_overflow_share_to_story")
+                                    )
+                                }
+                            }
                         }
 
                         // Dirty-tab external change banner (Phase 1.3)
@@ -967,6 +1029,33 @@ private fun WeaveEditorContent(
                                         color = colors.textPrimary
                                     )
                                 }
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .clip(CircleShape)
+                                    .background(colors.canvas)
+                                    .border(1.dp, colors.redDot.copy(alpha = 0.5f), CircleShape)
+                                    .clickable(role = Role.Button) {
+                                        editorController.flushPendingContentEmit()
+                                        val snippet = com.sidvean.codevean.feature.social.StoryCodeCardExporter
+                                            .extractSnippetForStory(
+                                                selection = selectedEditorText,
+                                                fullFileContent = activeTab.content
+                                            )
+                                        val lang = com.sidvean.codevean.feature.social.StoryCodeCardExporter
+                                            .detectStoryLanguageFromExtension(
+                                                activeTab.fileName.substringAfterLast('.', "")
+                                            )
+                                        onShareToStory(snippet, lang, linkedRepoSlug)
+                                    }
+                                    .padding(horizontal = 10.dp, vertical = 4.dp)
+                                    .testTag("weave_selection_share_story")
+                            ) {
+                                Text(
+                                    text = "Story",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                                    color = colors.redDot
+                                )
                             }
                         }
                     }

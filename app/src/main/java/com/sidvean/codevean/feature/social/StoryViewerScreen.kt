@@ -35,6 +35,7 @@ import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Flag
 import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Code
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material3.AlertDialog
@@ -126,6 +127,7 @@ fun StoryViewerScreen(
     onMarkStoryViewed: (String) -> Unit,
     onOpenAuthorProfile: (String) -> Unit,
     onCloneLinkedRepo: (String) -> Unit,
+    onTryCodeSnippet: (code: String, language: String) -> Unit = { _, _ -> },
     onDeleteStory: (storyId: String, isFounderAdminDelete: Boolean) -> Unit,
     onReportStory: (storyId: String, reason: String) -> Unit,
     onClose: () -> Unit,
@@ -227,11 +229,11 @@ fun StoryViewerScreen(
         onMarkStoryViewed(currentStory.id)
     }
 
-    LaunchedEffect(currentStory.id, isPaused, menuExpanded, showReportDialog, isPhotoLoading) {
+    LaunchedEffect(currentStory.id, isPaused, menuExpanded, showReportDialog, isPhotoLoading, photoLoadError) {
         val tickMs = 50L
         while (progress < 1f) {
             delay(tickMs)
-            if (!isPaused && !menuExpanded && !showReportDialog && !isPhotoLoading) {
+            if (!isPaused && !menuExpanded && !showReportDialog && !isPhotoLoading && photoLoadError == null) {
                 progress = (progress + tickMs.toFloat() / STORY_DURATION_MS).coerceAtMost(1f)
             }
         }
@@ -738,31 +740,82 @@ fun StoryViewerScreen(
                 }
 
                 val linkedSlug = currentStory.repoSlug?.takeIf { it.isNotBlank() && currentStory.allowClone }
-                if (linkedSlug != null) {
-                    Button(
-                        onClick = {
-                            haptics.navTick()
-                            onCloneLinkedRepo(linkedSlug)
-                        },
-                        shape = CircleShape,
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = ViewerRedDot,
-                            contentColor = Color.White
-                        ),
-                        modifier = Modifier
-                            .defaultMinSize(minHeight = 44.dp)
-                            .testTag("story_viewer_clone_repo_cta")
+                val canTryCode = !currentStory.isPhotoStory &&
+                    currentStory.code.isNotBlank() &&
+                    (currentStory.allowClone || currentStory.repoSlug.isNullOrBlank())
+
+                if (canTryCode || linkedSlug != null) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Download,
-                            contentDescription = null,
-                            modifier = Modifier.size(16.dp)
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(
-                            text = stringResource(R.string.social_story_open_clone_repo),
-                            fontWeight = FontWeight.SemiBold
-                        )
+                        if (canTryCode) {
+                            Row(
+                                modifier = Modifier
+                                    .defaultMinSize(minHeight = 44.dp)
+                                    .clip(CircleShape)
+                                    .background(if (linkedSlug == null) ViewerRedDot else Color(0xFF1A1A20))
+                                    .border(
+                                        width = 1.dp,
+                                        color = if (linkedSlug == null) ViewerRedDot else Color.White.copy(alpha = 0.22f),
+                                        shape = CircleShape
+                                    )
+                                    .clickable(role = Role.Button) {
+                                        haptics.navTick()
+                                        onTryCodeSnippet(currentStory.code, currentStory.language)
+                                    }
+                                    .padding(horizontal = 14.dp, vertical = 10.dp)
+                                    .testTag("story_viewer_try_in_codevean_cta"),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Code,
+                                    contentDescription = null,
+                                    tint = Color.White,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Text(
+                                    text = stringResource(R.string.social_story_try_in_codevean),
+                                    style = TextStyle(
+                                        fontFamily = InterFontFamily,
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.SemiBold
+                                    ),
+                                    color = Color.White,
+                                    maxLines = 1
+                                )
+                            }
+                        }
+
+                        if (linkedSlug != null) {
+                            Button(
+                                onClick = {
+                                    haptics.navTick()
+                                    onCloneLinkedRepo(linkedSlug)
+                                },
+                                shape = CircleShape,
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = ViewerRedDot,
+                                    contentColor = Color.White
+                                ),
+                                modifier = Modifier
+                                    .defaultMinSize(minHeight = 44.dp)
+                                    .testTag("story_viewer_clone_repo_cta")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Download,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = stringResource(R.string.social_story_open_clone_repo),
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -851,30 +904,3 @@ private fun formatStoryAge(createdAtMs: Long): String {
     }
 }
 
-private val KEYWORD_REGEX = Regex(
-    "\\b(fun|val|var|class|object|interface|return|if|else|when|for|while|import|package|suspend|" +
-        "def|async|await|from|as|with|try|except|finally|yield|lambda|None|True|False|" +
-        "int|void|char|float|double|struct|typedef|const|static|include|define|sizeof|" +
-        "function|let|export|default|new|this|null|true|false)\\b"
-)
-private val STRING_REGEX = Regex("\"([^\"\\\\]|\\\\.)*\"|'([^'\\\\]|\\\\.)*'")
-private val COMMENT_REGEX = Regex("(//.*$|#.*$)", RegexOption.MULTILINE)
-private val NUMBER_REGEX = Regex("\\b\\d+(?:\\.\\d+)?\\b")
-
-private fun highlightStoryCode(code: String): AnnotatedString = buildAnnotatedString {
-    append(code)
-    addStyle(SpanStyle(color = Color(0xFFE6E6E6)), 0, code.length)
-
-    NUMBER_REGEX.findAll(code).forEach { m ->
-        addStyle(SpanStyle(color = Color(0xFFF6C177)), m.range.first, m.range.last + 1)
-    }
-    KEYWORD_REGEX.findAll(code).forEach { m ->
-        addStyle(SpanStyle(color = Color(0xFFFF5C6C), fontWeight = FontWeight.SemiBold), m.range.first, m.range.last + 1)
-    }
-    STRING_REGEX.findAll(code).forEach { m ->
-        addStyle(SpanStyle(color = Color(0xFF9CCFD8)), m.range.first, m.range.last + 1)
-    }
-    COMMENT_REGEX.findAll(code).forEach { m ->
-        addStyle(SpanStyle(color = Color(0xFF6E6E6E)), m.range.first, m.range.last + 1)
-    }
-}

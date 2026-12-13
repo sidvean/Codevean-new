@@ -51,9 +51,10 @@ object ProfileAvatarStorage {
             }.getOrDefault(0f)
 
             val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-            resolver.openInputStream(sourceUri)?.use { stream ->
+            val boundsStream = resolver.openInputStream(sourceUri) ?: error("Unable to read selected image.")
+            boundsStream.use { stream ->
                 BitmapFactory.decodeStream(stream, null, boundsOpts)
-            } ?: error("Unable to read selected image.")
+            }
 
             val rawWidth = boundsOpts.outWidth
             val rawHeight = boundsOpts.outHeight

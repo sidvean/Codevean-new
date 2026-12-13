@@ -16,6 +16,7 @@ class ProfileAndAdminToolsTest {
         val reserved = listOf(
             "sidvean",
             "codevean",
+            "veanter",
             "tervean",
             "core",
             "admin",

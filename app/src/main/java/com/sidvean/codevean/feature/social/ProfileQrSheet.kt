@@ -91,6 +91,8 @@ fun ProfileQrSheet(
     isFounder: Boolean,
     avatarUrl: String?,
     localAvatarPath: String? = null,
+    isGitHubConnected: Boolean = !verifiedGitHubLogin.isNullOrBlank(),
+    onConnectGitHub: (() -> Unit)? = null,
     onOpenScanner: () -> Unit,
     onShowMessage: (String) -> Unit,
     onDismiss: () -> Unit
@@ -104,15 +106,22 @@ fun ProfileQrSheet(
     val cleanHandle = remember(handle) {
         SocialQrCodec.normalizeHandle(handle) ?: "local"
     }
+    val isOfflineLocalProfile = !isGitHubConnected ||
+        verifiedGitHubLogin.isNullOrBlank() ||
+        cleanHandle.equals("local", ignoreCase = true)
     val qrPayload = remember(cleanHandle) { SocialQrCodec.buildProfileQrPayload(cleanHandle) }
     val webLink = remember(cleanHandle) { SocialQrCodec.buildProfileWebLink(cleanHandle) }
-    val qrBitmap = remember(qrPayload) {
-        SocialQrCodec.renderQrMatrixBitmap(
-            payload = qrPayload,
-            sizePx = 560,
-            foregroundColor = Color(0xFF0A0A0C).toArgb(),
-            backgroundColor = Color.White.toArgb()
-        )
+    val qrBitmap = remember(qrPayload, isOfflineLocalProfile) {
+        if (isOfflineLocalProfile) {
+            null
+        } else {
+            SocialQrCodec.renderQrMatrixBitmap(
+                payload = qrPayload,
+                sizePx = 560,
+                foregroundColor = Color(0xFF0A0A0C).toArgb(),
+                backgroundColor = Color.White.toArgb()
+            )
+        }
     }
 
     var isSharing by remember { mutableStateOf(false) }
@@ -163,233 +172,70 @@ fun ProfileQrSheet(
 
             Spacer(modifier = Modifier.height(10.dp))
 
-            // Developer QR Card
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(cardShape)
-                    .background(colors.canvas)
-                    .border(1.dp, colors.hairlineStrong, cardShape)
-                    .padding(horizontal = 20.dp, vertical = 22.dp),
-                horizontalAlignment = Alignment.CenterHorizontally
-            ) {
-                Text(
-                    text = stringResource(R.string.social_qr_card_eyebrow),
-                    style = TextStyle(
-                        fontFamily = JetBrainsMonoFontFamily,
-                        fontSize = 10.sp,
-                        letterSpacing = 1.4.sp,
-                        fontWeight = FontWeight.Medium
-                    ),
-                    color = colors.textMuted
-                )
-
-                Spacer(modifier = Modifier.height(16.dp))
-
-                // QR Matrix with centered avatar or Codevean hex mark
-                Box(
+            if (isOfflineLocalProfile || qrBitmap == null) {
+                Column(
                     modifier = Modifier
-                        .size(228.dp)
-                        .clip(RoundedCornerShape(16.dp))
-                        .background(Color.White)
-                        .padding(12.dp),
-                    contentAlignment = Alignment.Center
+                        .fillMaxWidth()
+                        .clip(cardShape)
+                        .background(colors.canvas)
+                        .border(1.dp, colors.hairlineStrong, cardShape)
+                        .padding(horizontal = 22.dp, vertical = 26.dp)
+                        .testTag("profile_qr_connect_github_prompt"),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    Image(
-                        bitmap = qrBitmap.asImageBitmap(),
-                        contentDescription = stringResource(R.string.social_qr_matrix_cd, cleanHandle),
-                        modifier = Modifier
-                            .size(204.dp)
-                            .testTag("profile_qr_matrix_image")
-                    )
-
                     Box(
                         modifier = Modifier
-                            .size(54.dp)
+                            .size(52.dp)
                             .clip(CircleShape)
-                            .background(Color.White)
-                            .padding(3.dp)
-                            .clip(CircleShape)
-                            .background(colors.surface)
-                            .border(1.5.dp, QrRedDotAccent, CircleShape),
+                            .background(QrRedDotAccent.copy(alpha = 0.14f))
+                            .border(1.dp, QrRedDotAccent.copy(alpha = 0.4f), CircleShape),
                         contentAlignment = Alignment.Center
                     ) {
-                        if (!localAvatarPath.isNullOrBlank() || !avatarUrl.isNullOrBlank()) {
-                            RemoteAvatarImage(
-                                avatarUrl = avatarUrl,
-                                customAvatarPath = localAvatarPath,
-                                fallbackLabel = displayName,
-                                forceCircular = true,
-                                contentDescription = displayName,
-                                modifier = Modifier.size(48.dp)
-                            )
-                        } else {
-                            Icon(
-                                imageVector = CodeveanIcons.CoreHex,
-                                contentDescription = null,
-                                tint = colors.textPrimary,
-                                modifier = Modifier.size(24.dp)
-                            )
-                        }
+                        Icon(
+                            imageVector = CodeveanIcons.GitBranch,
+                            contentDescription = null,
+                            tint = QrRedDotAccent,
+                            modifier = Modifier.size(24.dp)
+                        )
                     }
+                    Text(
+                        text = stringResource(R.string.social_qr_connect_github_title),
+                        style = MaterialTheme.typography.titleMedium.copy(
+                            fontFamily = NewsreaderFontFamily
+                        ),
+                        color = colors.textPrimary,
+                        textAlign = TextAlign.Center
+                    )
+                    Text(
+                        text = stringResource(R.string.social_qr_connect_github_body),
+                        style = TextStyle(
+                            fontFamily = InterFontFamily,
+                            fontSize = 13.sp,
+                            lineHeight = 19.sp
+                        ),
+                        color = colors.textMuted,
+                        textAlign = TextAlign.Center
+                    )
                 }
 
                 Spacer(modifier = Modifier.height(16.dp))
 
-                Text(
-                    text = displayName.trim().ifEmpty { "@$cleanHandle" },
-                    style = MaterialTheme.typography.titleLarge.copy(
-                        fontFamily = NewsreaderFontFamily
-                    ),
-                    color = colors.textPrimary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    textAlign = TextAlign.Center
-                )
-
-                Spacer(modifier = Modifier.height(4.dp))
-
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Text(
-                        text = "@$cleanHandle",
-                        style = TextStyle(
-                            fontFamily = JetBrainsMonoFontFamily,
-                            fontSize = 13.5.sp,
-                            fontWeight = FontWeight.SemiBold
-                        ),
-                        color = colors.textPrimary
+                if (onConnectGitHub != null) {
+                    PrimaryPillButton(
+                        text = stringResource(R.string.onboarding_continue_github),
+                        leadingIcon = CodeveanIcons.GitBranch,
+                        onClick = {
+                            haptics.navTick()
+                            onDismiss()
+                            onConnectGitHub()
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("profile_qr_connect_github_button")
                     )
-                    if (isFounder) {
-                        Row(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(999.dp))
-                                .background(QrRedDotAccent)
-                                .padding(horizontal = 8.dp, vertical = 2.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp)
-                        ) {
-                            Icon(
-                                imageVector = CodeveanIcons.CoreHex,
-                                contentDescription = null,
-                                tint = Color.White,
-                                modifier = Modifier.size(10.dp)
-                            )
-                            Text(
-                                text = stringResource(R.string.profile_founder_badge),
-                                style = TextStyle(
-                                    fontFamily = JetBrainsMonoFontFamily,
-                                    fontSize = 10.sp,
-                                    fontWeight = FontWeight.SemiBold
-                                ),
-                                color = Color.White
-                            )
-                        }
-                    }
+                    Spacer(modifier = Modifier.height(10.dp))
                 }
-
-                if (!verifiedGitHubLogin.isNullOrBlank()) {
-                    Spacer(modifier = Modifier.height(4.dp))
-                    Text(
-                        text = "GitHub · @${verifiedGitHubLogin.trim().removePrefix("@")}",
-                        style = TextStyle(
-                            fontFamily = JetBrainsMonoFontFamily,
-                            fontSize = 11.5.sp
-                        ),
-                        color = colors.textMuted,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-            }
-
-            Spacer(modifier = Modifier.height(16.dp))
-
-            // Primary action: Share QR Card PNG
-            PrimaryPillButton(
-                text = if (isSharing) {
-                    stringResource(R.string.social_qr_sharing)
-                } else {
-                    stringResource(R.string.social_qr_share_card)
-                },
-                leadingIcon = Icons.Outlined.Share,
-                enabled = !isSharing,
-                onClick = {
-                    haptics.navTick()
-                    isSharing = true
-                    scope.launch {
-                        val localBmp: Bitmap? = withContext(Dispatchers.IO) {
-                            localAvatarPath?.takeIf { File(it).isFile }?.let { path ->
-                                runCatching { BitmapFactory.decodeFile(path) }.getOrNull()
-                            }
-                        }
-                        val fileResult = SocialQrCodec.renderDeveloperQrCardPng(
-                            context = context,
-                            handle = cleanHandle,
-                            displayName = displayName,
-                            verifiedGitHubLogin = verifiedGitHubLogin,
-                            isFounder = isFounder,
-                            isPaperTheme = colors.isPaperTheme,
-                            avatarBitmap = localBmp
-                        )
-                        localBmp?.recycle()
-                        isSharing = false
-                        fileResult.onSuccess { pngFile ->
-                            runCatching {
-                                val contentUri = FileProvider.getUriForFile(
-                                    context,
-                                    "${context.packageName}.fileprovider",
-                                    pngFile
-                                )
-                                val shareIntent = Intent(Intent.ACTION_SEND).apply {
-                                    type = "image/png"
-                                    putExtra(Intent.EXTRA_STREAM, contentUri)
-                                    putExtra(
-                                        Intent.EXTRA_TEXT,
-                                        "Follow @$cleanHandle on Codevean: $webLink"
-                                    )
-                                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                                }
-                                context.startActivity(
-                                    Intent.createChooser(
-                                        shareIntent,
-                                        context.getString(R.string.social_qr_share_card)
-                                    )
-                                )
-                            }.onFailure {
-                                onShowMessage("Unable to open Share Sheet.")
-                            }
-                        }.onFailure {
-                            onShowMessage("Unable to render QR card.")
-                        }
-                    }
-                },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("profile_qr_share_button")
-            )
-
-            Spacer(modifier = Modifier.height(10.dp))
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                SecondaryPillButton(
-                    text = stringResource(R.string.social_qr_copy_link),
-                    leadingIcon = Icons.Outlined.ContentCopy,
-                    onClick = {
-                        haptics.navTick()
-                        val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                        clipboard?.setPrimaryClip(ClipData.newPlainText("Codevean Profile", webLink))
-                        onShowMessage(context.getString(R.string.social_qr_link_copied))
-                    },
-                    modifier = Modifier
-                        .weight(1f)
-                        .testTag("profile_qr_copy_link_button")
-                )
 
                 SecondaryPillButton(
                     text = stringResource(R.string.social_qr_scan_button),
@@ -399,9 +245,250 @@ fun ProfileQrSheet(
                         onOpenScanner()
                     },
                     modifier = Modifier
-                        .weight(1f)
+                        .fillMaxWidth()
                         .testTag("profile_qr_scan_button")
                 )
+            } else {
+                // Developer QR Card
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(cardShape)
+                        .background(colors.canvas)
+                        .border(1.dp, colors.hairlineStrong, cardShape)
+                        .padding(horizontal = 20.dp, vertical = 22.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    Text(
+                        text = stringResource(R.string.social_qr_card_eyebrow),
+                        style = TextStyle(
+                            fontFamily = JetBrainsMonoFontFamily,
+                            fontSize = 10.sp,
+                            letterSpacing = 1.4.sp,
+                            fontWeight = FontWeight.Medium
+                        ),
+                        color = colors.textMuted
+                    )
+
+                    Spacer(modifier = Modifier.height(16.dp))
+
+                    // QR Matrix with centered avatar or Codevean hex mark
+                    Box(
+                        modifier = Modifier
+                            .size(228.dp)
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(Color.White)
+                            .padding(12.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Image(
+                            bitmap = qrBitmap.asImageBitmap(),
+                            contentDescription = stringResource(R.string.social_qr_matrix_cd, cleanHandle),
+                            modifier = Modifier
+                                .size(204.dp)
+                                .testTag("profile_qr_matrix_image")
+                        )
+
+                        Box(
+                            modifier = Modifier
+                                .size(54.dp)
+                                .clip(CircleShape)
+                                .background(Color.White)
+                                .padding(3.dp)
+                                .clip(CircleShape)
+                                .background(colors.surface)
+                                .border(1.5.dp, QrRedDotAccent, CircleShape),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            if (!localAvatarPath.isNullOrBlank() || !avatarUrl.isNullOrBlank()) {
+                                RemoteAvatarImage(
+                                    avatarUrl = avatarUrl,
+                                    customAvatarPath = localAvatarPath,
+                                    fallbackLabel = displayName,
+                                    forceCircular = true,
+                                    contentDescription = displayName,
+                                    modifier = Modifier.size(48.dp)
+                                )
+                            } else {
+                                Icon(
+                                    imageVector = CodeveanIcons.CoreHex,
+                                    contentDescription = null,
+                                    tint = colors.textPrimary,
+                                    modifier = Modifier.size(24.dp)
+                                )
+                            }
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(16.dp))
+
+                    Text(
+                        text = displayName.trim().ifEmpty { "@$cleanHandle" },
+                        style = MaterialTheme.typography.titleLarge.copy(
+                            fontFamily = NewsreaderFontFamily
+                        ),
+                        color = colors.textPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        textAlign = TextAlign.Center
+                    )
+
+                    Spacer(modifier = Modifier.height(4.dp))
+
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            text = "@$cleanHandle",
+                            style = TextStyle(
+                                fontFamily = JetBrainsMonoFontFamily,
+                                fontSize = 13.5.sp,
+                                fontWeight = FontWeight.SemiBold
+                            ),
+                            color = colors.textPrimary
+                        )
+                        if (isFounder) {
+                            Row(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(999.dp))
+                                    .background(QrRedDotAccent)
+                                    .padding(horizontal = 8.dp, vertical = 2.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Icon(
+                                    imageVector = CodeveanIcons.CoreHex,
+                                    contentDescription = null,
+                                    tint = Color.White,
+                                    modifier = Modifier.size(10.dp)
+                                )
+                                Text(
+                                    text = stringResource(R.string.profile_founder_badge),
+                                    style = TextStyle(
+                                        fontFamily = JetBrainsMonoFontFamily,
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.SemiBold
+                                    ),
+                                    color = Color.White
+                                )
+                            }
+                        }
+                    }
+
+                    if (!verifiedGitHubLogin.isNullOrBlank()) {
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            text = "GitHub · @${verifiedGitHubLogin.trim().removePrefix("@")}",
+                            style = TextStyle(
+                                fontFamily = JetBrainsMonoFontFamily,
+                                fontSize = 11.5.sp
+                            ),
+                            color = colors.textMuted,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(16.dp))
+
+                // Primary action: Share QR Card PNG
+                PrimaryPillButton(
+                    text = if (isSharing) {
+                        stringResource(R.string.social_qr_sharing)
+                    } else {
+                        stringResource(R.string.social_qr_share_card)
+                    },
+                    leadingIcon = Icons.Outlined.Share,
+                    enabled = !isSharing,
+                    onClick = {
+                        haptics.navTick()
+                        isSharing = true
+                        scope.launch {
+                            val localBmp: Bitmap? = withContext(Dispatchers.IO) {
+                                localAvatarPath?.takeIf { File(it).isFile }?.let { path ->
+                                    runCatching { BitmapFactory.decodeFile(path) }.getOrNull()
+                                }
+                            }
+                            val fileResult = SocialQrCodec.renderDeveloperQrCardPng(
+                                context = context,
+                                handle = cleanHandle,
+                                displayName = displayName,
+                                verifiedGitHubLogin = verifiedGitHubLogin,
+                                isFounder = isFounder,
+                                isPaperTheme = colors.isPaperTheme,
+                                avatarBitmap = localBmp
+                            )
+                            localBmp?.recycle()
+                            isSharing = false
+                            fileResult.onSuccess { pngFile ->
+                                runCatching {
+                                    val contentUri = FileProvider.getUriForFile(
+                                        context,
+                                        "${context.packageName}.fileprovider",
+                                        pngFile
+                                    )
+                                    val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                                        type = "image/png"
+                                        putExtra(Intent.EXTRA_STREAM, contentUri)
+                                        putExtra(
+                                            Intent.EXTRA_TEXT,
+                                            "Follow @$cleanHandle on Codevean: $webLink"
+                                        )
+                                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                    }
+                                    context.startActivity(
+                                        Intent.createChooser(
+                                            shareIntent,
+                                            context.getString(R.string.social_qr_share_card)
+                                        )
+                                    )
+                                }.onFailure {
+                                    onShowMessage("Unable to open Share Sheet.")
+                                }
+                            }.onFailure {
+                                onShowMessage("Unable to render QR card.")
+                            }
+                        }
+                    },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("profile_qr_share_button")
+                )
+
+                Spacer(modifier = Modifier.height(10.dp))
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    SecondaryPillButton(
+                        text = stringResource(R.string.social_qr_copy_link),
+                        leadingIcon = Icons.Outlined.ContentCopy,
+                        onClick = {
+                            haptics.navTick()
+                            val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                            clipboard?.setPrimaryClip(ClipData.newPlainText("Codevean Profile", webLink))
+                            onShowMessage(context.getString(R.string.social_qr_link_copied))
+                        },
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("profile_qr_copy_link_button")
+                    )
+
+                    SecondaryPillButton(
+                        text = stringResource(R.string.social_qr_scan_button),
+                        leadingIcon = Icons.Rounded.QrCodeScanner,
+                        onClick = {
+                            haptics.navTick()
+                            onOpenScanner()
+                        },
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("profile_qr_scan_button")
+                    )
+                }
             }
         }
     }

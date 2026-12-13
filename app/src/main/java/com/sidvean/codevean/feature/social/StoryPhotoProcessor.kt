@@ -34,26 +34,26 @@ internal data class EncodedPhotoPayload(
  * On-device Photo Story preprocessor.
  *
  * Guarantees:
- * - Rejects source images larger than 10 MB BEFORE decoding bitmaps.
+ * - Rejects source images larger than 20 MB BEFORE decoding bitmaps.
  * - Reads EXIF orientation and decodes with [BitmapFactory.Options.inSampleSize] so RAM stays low
  *   on 4-6 GB devices.
- * - Scales down (preserving aspect ratio, never upscaling) so the longest edge is at most 1440px.
- * - Compresses to WebP starting at quality 82, stepping down (74 -> 65) whenever the encoded size
- *   exceeds 950 KB, ensuring the final upload is strictly under the 1 MB server limit.
+ * - Scales down (preserving aspect ratio, never upscaling) so the longest edge is at most 1920px.
+ * - Compresses to WebP starting at quality 88, stepping down (80 -> 72) whenever the encoded size
+ *   exceeds 1850 KB, ensuring the final upload is strictly under the 2 MB server limit.
  * - Tracks the active [Bitmap] across decode/rotate/scale and recycles it in one outer `try/finally`.
  * - Writes output into a temporary file under `cacheDir/story_uploads/` for guaranteed cleanup.
  */
 object StoryPhotoProcessor {
 
-    const val MAX_INPUT_BYTES: Long = 10L * 1024L * 1024L
-    const val MAX_LONGEST_EDGE_PX: Int = 1440
-    const val QUALITY_STEP_THRESHOLD_BYTES: Int = 950 * 1024
-    const val MAX_UPLOAD_BYTES: Int = 1024 * 1024
-    val QUALITY_STEPS: IntArray = intArrayOf(82, 74, 65)
+    const val MAX_INPUT_BYTES: Long = 20L * 1024L * 1024L
+    const val MAX_LONGEST_EDGE_PX: Int = 1920
+    const val QUALITY_STEP_THRESHOLD_BYTES: Int = 1850 * 1024
+    const val MAX_UPLOAD_BYTES: Int = 2 * 1024 * 1024
+    val QUALITY_STEPS: IntArray = intArrayOf(88, 80, 72)
 
-    const val ERROR_IMAGE_TOO_LARGE = "Image must be 10 MB or smaller."
+    const val ERROR_IMAGE_TOO_LARGE = "Image must be 20 MB or smaller."
     const val ERROR_IMAGE_UNREADABLE = "Unable to read the selected image."
-    const val ERROR_COMPRESSED_TOO_LARGE = "Photo is still over 1 MB after compression. Try a simpler image."
+    const val ERROR_COMPRESSED_TOO_LARGE = "Photo is still over 2 MB after compression. Try a simpler image."
 
     private const val UPLOAD_TEMP_DIR = "story_uploads"
     private const val STALE_TEMP_MAX_AGE_MS = 6L * 60L * 60L * 1000L
@@ -163,9 +163,10 @@ object StoryPhotoProcessor {
             }.getOrDefault(ExifInterface.ORIENTATION_NORMAL)
 
             val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-            resolver.openInputStream(sourceUri)?.use { stream ->
+            val boundsStream = resolver.openInputStream(sourceUri) ?: error(ERROR_IMAGE_UNREADABLE)
+            boundsStream.use { stream ->
                 BitmapFactory.decodeStream(stream, null, boundsOpts)
-            } ?: error(ERROR_IMAGE_UNREADABLE)
+            }
 
             val rawWidth = boundsOpts.outWidth
             val rawHeight = boundsOpts.outHeight

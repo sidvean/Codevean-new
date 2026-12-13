@@ -27,6 +27,7 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileOutputStream
 import java.net.URI
+import java.nio.ByteBuffer
 import kotlin.math.cos
 import kotlin.math.min
 import kotlin.math.sin
@@ -136,41 +137,139 @@ object SocialQrCodec {
 
     private val qrDecodeHints: Map<DecodeHintType, Any> = mapOf(
         DecodeHintType.POSSIBLE_FORMATS to listOf(BarcodeFormat.QR_CODE),
-        DecodeHintType.TRY_HARDER to true
+        DecodeHintType.TRY_HARDER to true,
+        DecodeHintType.ALSO_INVERTED to true
     )
+
+    /**
+     * Strips `rowStride` and `pixelStride` padding from a CameraX YUV_420_888 Y-plane [ByteBuffer]
+     * into a tightly packed `width * height` luminance [ByteArray], avoiding shearing on devices
+     * (such as Samsung Exynos/Snapdragon cameras) with padded row strides.
+     */
+    fun packYPlane(
+        buffer: ByteBuffer,
+        width: Int,
+        height: Int,
+        rowStride: Int,
+        pixelStride: Int
+    ): ByteArray? {
+        if (width <= 0 || height <= 0 || rowStride < width || pixelStride <= 0) return null
+        val dup = buffer.duplicate()
+        val basePos = dup.position()
+        val limit = dup.limit()
+        val packedSize = width * height
+        val out = ByteArray(packedSize)
+
+        if (pixelStride == 1 && rowStride == width) {
+            if (limit - basePos < packedSize) return null
+            dup.get(out, 0, packedSize)
+            return out
+        }
+
+        if (pixelStride == 1) {
+            for (row in 0 until height) {
+                val rowStart = basePos + row * rowStride
+                if (rowStart + width > limit) return null
+                dup.position(rowStart)
+                dup.get(out, row * width, width)
+            }
+            return out
+        }
+
+        for (row in 0 until height) {
+            val rowStart = basePos + row * rowStride
+            val lastSampleIndex = rowStart + (width - 1) * pixelStride
+            if (lastSampleIndex >= limit) return null
+            val dstRow = row * width
+            for (col in 0 until width) {
+                out[dstRow + col] = dup.get(rowStart + col * pixelStride)
+            }
+        }
+        return out
+    }
+
+    fun decodeQrFromYuvPlane(
+        buffer: ByteBuffer,
+        width: Int,
+        height: Int,
+        rowStride: Int,
+        pixelStride: Int
+    ): String? {
+        val packed = packYPlane(
+            buffer = buffer,
+            width = width,
+            height = height,
+            rowStride = rowStride,
+            pixelStride = pixelStride
+        ) ?: return null
+        return decodeQrFromYuvPlane(
+            yBytes = packed,
+            width = width,
+            height = height,
+            rowStride = width,
+            pixelStride = 1
+        )
+    }
 
     fun decodeQrFromYuvPlane(
         yBytes: ByteArray,
         width: Int,
-        height: Int
+        height: Int,
+        rowStride: Int = width,
+        pixelStride: Int = 1
     ): String? {
-        if (width <= 0 || height <= 0 || yBytes.size < width * height) return null
-        return runCatching {
-            val source = PlanarYUVLuminanceSource(
-                yBytes,
-                width,
-                height,
-                0,
-                0,
-                width,
-                height,
-                false
-            )
-            val bitmap = BinaryBitmap(HybridBinarizer(source))
-            MultiFormatReader().apply { setHints(qrDecodeHints) }.decodeWithState(bitmap).text
-        }.getOrNull()
+        if (width <= 0 || height <= 0 || rowStride < width || pixelStride <= 0) return null
+        val contiguous = if (rowStride != width || pixelStride != 1) {
+            packYPlane(
+                buffer = ByteBuffer.wrap(yBytes),
+                width = width,
+                height = height,
+                rowStride = rowStride,
+                pixelStride = pixelStride
+            ) ?: return null
+        } else {
+            if (yBytes.size < width * height) return null
+            yBytes
+        }
+        val source = PlanarYUVLuminanceSource(
+            contiguous,
+            width,
+            height,
+            0,
+            0,
+            width,
+            height,
+            false
+        )
+        return decodeWithNormalAndInvertedFallback(source)
     }
 
     fun decodeQrFromBitmap(bitmap: Bitmap): String? {
         val scaled = downscaleIfNeeded(bitmap, maxSide = 1280)
-        val width = scaled.width
-        val height = scaled.height
-        val pixels = IntArray(width * height)
-        scaled.getPixels(pixels, 0, width, 0, 0, width, height)
-        return runCatching {
+        return try {
+            val width = scaled.width
+            val height = scaled.height
+            val pixels = IntArray(width * height)
+            scaled.getPixels(pixels, 0, width, 0, 0, width, height)
             val source = RGBLuminanceSource(width, height, pixels)
-            val binary = BinaryBitmap(HybridBinarizer(source))
-            MultiFormatReader().apply { setHints(qrDecodeHints) }.decodeWithState(binary).text
+            decodeWithNormalAndInvertedFallback(source)
+        } finally {
+            if (scaled !== bitmap && !scaled.isRecycled) {
+                scaled.recycle()
+            }
+        }
+    }
+
+    private fun decodeWithNormalAndInvertedFallback(source: com.google.zxing.LuminanceSource): String? {
+        val reader = MultiFormatReader().apply { setHints(qrDecodeHints) }
+        val normal = runCatching {
+            reader.decodeWithState(BinaryBitmap(HybridBinarizer(source))).text
+        }.getOrNull()
+        if (normal != null) return normal
+
+        reader.reset()
+        return runCatching {
+            reader.decodeWithState(BinaryBitmap(HybridBinarizer(source.invert()))).text
         }.getOrNull()
     }
 
