@@ -850,7 +850,20 @@
     <string name="settings_admin_ping_copilot_label">Copilot Bridge</string>
     <string name="settings_admin_ping_runner_label">Cloud Runner</string>
     <string name="settings_admin_force_ota_title">Force OTA Update Check</string>
+    <string name="settings_admin_nightly_ci_title">Receive Nightly CI Builds</string>
+    <string name="settings_admin_nightly_ci_pill_on">Releases + CI</string>
+    <string name="settings_admin_nightly_ci_pill_off">Releases only</string>
+    <string name="settings_admin_runner_telemetry_title">Azure Runner Live Telemetry</string>
+    <string name="settings_admin_runner_telemetry_founder_pill">FOUNDER</string>
+    <string name="settings_admin_runner_telemetry_idle">Tap Ping to query /admin/status</string>
+    <string name="settings_admin_runner_telemetry_loading">Querying /admin/status…</string>
+    <string name="settings_admin_runner_telemetry_uptime">Uptime</string>
+    <string name="settings_admin_runner_telemetry_runs">Runs</string>
+    <string name="settings_admin_runner_telemetry_memory">Memory</string>
     <string name="settings_admin_copy_diagnostics_title">Copy Diagnostics</string>
     <string name="settings_admin_copy_cta">Copy</string>
     <string name="settings_admin_copied_cta">Copied</string>
+
+    <!-- Veanter Local Offline Runner Bridge -->
+    <string name="run_sheet_veanter_local_pty_badge">Veanter Local PTY</string>
 </resources>

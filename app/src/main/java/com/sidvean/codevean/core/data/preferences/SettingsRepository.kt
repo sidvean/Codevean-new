@@ -71,7 +71,8 @@ data class CodeveanSettings(
     val profileDisplayName: String = "",
     val profileHandle: String = "",
     val profileBio: String = "",
-    val profileLanguages: Set<String> = emptySet()
+    val profileLanguages: Set<String> = emptySet(),
+    val receiveNightlyCiBuilds: Boolean = false
 ) {
     companion object {
         const val DEFAULT_FONT_SIZE_SP = 14
@@ -199,6 +200,7 @@ class SettingsRepository(context: Context) {
         val PROFILE_HANDLE = stringPreferencesKey("profile_handle")
         val PROFILE_BIO = stringPreferencesKey("profile_bio")
         val PROFILE_LANGUAGES = stringSetPreferencesKey("profile_languages")
+        val RECEIVE_NIGHTLY_CI_BUILDS = booleanPreferencesKey("receive_nightly_ci_builds")
     }
 
     val settingsFlow: Flow<CodeveanSettings> = dataStore.data
@@ -254,7 +256,8 @@ class SettingsRepository(context: Context) {
                 profileDisplayName = prefs[Keys.PROFILE_DISPLAY_NAME]?.trim().orEmpty(),
                 profileHandle = prefs[Keys.PROFILE_HANDLE]?.trim().orEmpty(),
                 profileBio = prefs[Keys.PROFILE_BIO]?.trim().orEmpty(),
-                profileLanguages = prefs[Keys.PROFILE_LANGUAGES].orEmpty()
+                profileLanguages = prefs[Keys.PROFILE_LANGUAGES].orEmpty(),
+                receiveNightlyCiBuilds = prefs[Keys.RECEIVE_NIGHTLY_CI_BUILDS] ?: false
             )
         }
 
@@ -862,6 +865,12 @@ class SettingsRepository(context: Context) {
             } else {
                 prefs[Keys.PROFILE_LANGUAGES] = cleaned
             }
+        }
+    }
+
+    suspend fun setReceiveNightlyCiBuilds(enabled: Boolean) {
+        dataStore.edit { prefs ->
+            prefs[Keys.RECEIVE_NIGHTLY_CI_BUILDS] = enabled
         }
     }
 }

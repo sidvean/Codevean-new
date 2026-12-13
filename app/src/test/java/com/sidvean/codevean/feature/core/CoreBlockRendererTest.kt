@@ -96,4 +96,51 @@ class CoreBlockRendererTest {
         assertEquals("x =", formatLatexToUnicodeMath("x = \\sq"))
         assertEquals("a / b", formatLatexToUnicodeMath("\\frac{a}{b"))
     }
+
+    @Test
+    fun formatInlineRichText_rendersInlineDollarAndParenMath_andPreservesCurrency() {
+        val colors = com.sidvean.codevean.core.designsystem.resolveCodeveanColors(
+            themeFamily = com.sidvean.codevean.core.data.preferences.ThemeFamily.DEFAULT,
+            themeSurfaceMode = com.sidvean.codevean.core.data.preferences.ThemeSurfaceMode.TRUE_DARK
+        )
+
+        val complexity = formatInlineRichText(
+            text = "Merge sort runs in \$O(n \\log n)\$ time.",
+            colors = colors
+        )
+        assertEquals("Merge sort runs in O(n log n) time.", complexity.text)
+        assertTrue(
+            "Expected italic span on inline \$...\$ math",
+            complexity.spanStyles.any {
+                it.item.fontStyle == androidx.compose.ui.text.font.FontStyle.Italic &&
+                    complexity.text.substring(it.start, it.end) == "O(n log n)"
+            }
+        )
+
+        val pythagorean = formatInlineRichText(
+            text = "Identity \\(a^2 + b^2\\) equals c.",
+            colors = colors
+        )
+        assertEquals("Identity a² + b² equals c.", pythagorean.text)
+        assertTrue(
+            "Expected italic span on inline \\(...\\) math",
+            pythagorean.spanStyles.any {
+                it.item.fontStyle == androidx.compose.ui.text.font.FontStyle.Italic &&
+                    pythagorean.text.substring(it.start, it.end) == "a² + b²"
+            }
+        )
+
+        val currency = formatInlineRichText(
+            text = "Costs \$5 or \$19.99 today (save \$5 to \$10).",
+            colors = colors
+        )
+        assertEquals("Costs \$5 or \$19.99 today (save \$5 to \$10).", currency.text)
+        assertTrue(
+            "Currency literals must not receive inline math italic spans",
+            currency.spanStyles.none { it.item.fontStyle == androidx.compose.ui.text.font.FontStyle.Italic }
+        )
+
+        assertEquals("\$5", formatInlineRichText("\$5", colors).text)
+        assertEquals("\$19.99", formatInlineRichText("\$19.99", colors).text)
+    }
 }

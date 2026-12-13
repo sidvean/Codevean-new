@@ -72,42 +72,60 @@ object ProfileAvatarStorage {
                 this.inSampleSize = inSampleSize
                 this.inPreferredConfig = Bitmap.Config.ARGB_8888
             }
-            val decoded = resolver.openInputStream(sourceUri)?.use { stream ->
-                BitmapFactory.decodeStream(stream, null, decodeOpts)
-            } ?: error("Failed to decode selected photo.")
-
-            val rotated = if (orientationDegrees != 0f) {
-                val matrix = Matrix().apply { postRotate(orientationDegrees) }
-                Bitmap.createBitmap(decoded, 0, 0, decoded.width, decoded.height, matrix, true).also {
-                    if (it !== decoded) decoded.recycle()
-                }
-            } else {
-                decoded
-            }
-
-            // Center-crop to square so circular avatar rendering stays sharp and centered
-            val squareSize = min(rotated.width, rotated.height)
-            val cropX = ((rotated.width - squareSize) / 2).coerceAtLeast(0)
-            val cropY = ((rotated.height - squareSize) / 2).coerceAtLeast(0)
-            val cropped = if (rotated.width != rotated.height) {
-                Bitmap.createBitmap(rotated, cropX, cropY, squareSize, squareSize).also {
-                    if (it !== rotated) rotated.recycle()
-                }
-            } else {
-                rotated
-            }
-
-            val finalBitmap = if (cropped.width > TARGET_MAX_PX || cropped.height > TARGET_MAX_PX) {
-                Bitmap.createScaledBitmap(cropped, TARGET_MAX_PX, TARGET_MAX_PX, true).also {
-                    if (it !== cropped) cropped.recycle()
-                }
-            } else {
-                cropped
-            }
 
             val targetFile = avatarFile(appContext)
             val tempFile = File(appContext.filesDir, "$AVATAR_FILENAME.tmp")
+            var activeBitmap: Bitmap? = null
             try {
+                activeBitmap = resolver.openInputStream(sourceUri)?.use { stream ->
+                    BitmapFactory.decodeStream(stream, null, decodeOpts)
+                } ?: error("Failed to decode selected photo.")
+
+                if (orientationDegrees != 0f) {
+                    val current = activeBitmap ?: error("Failed to decode selected photo.")
+                    val matrix = Matrix().apply { postRotate(orientationDegrees) }
+                    val rotated = Bitmap.createBitmap(
+                        current,
+                        0,
+                        0,
+                        current.width,
+                        current.height,
+                        matrix,
+                        true
+                    )
+                    if (rotated !== current) {
+                        current.recycle()
+                    }
+                    activeBitmap = rotated
+                }
+
+                // Center-crop to square so circular avatar rendering stays sharp and centered
+                run {
+                    val current = activeBitmap ?: error("Failed to prepare avatar photo.")
+                    val squareSize = min(current.width, current.height)
+                    val cropX = ((current.width - squareSize) / 2).coerceAtLeast(0)
+                    val cropY = ((current.height - squareSize) / 2).coerceAtLeast(0)
+                    if (current.width != current.height) {
+                        val cropped = Bitmap.createBitmap(current, cropX, cropY, squareSize, squareSize)
+                        if (cropped !== current) {
+                            current.recycle()
+                        }
+                        activeBitmap = cropped
+                    }
+                }
+
+                run {
+                    val current = activeBitmap ?: error("Failed to prepare avatar photo.")
+                    if (current.width > TARGET_MAX_PX || current.height > TARGET_MAX_PX) {
+                        val scaled = Bitmap.createScaledBitmap(current, TARGET_MAX_PX, TARGET_MAX_PX, true)
+                        if (scaled !== current) {
+                            current.recycle()
+                        }
+                        activeBitmap = scaled
+                    }
+                }
+
+                val finalBitmap = activeBitmap ?: error("Failed to prepare avatar photo.")
                 FileOutputStream(tempFile).use { out ->
                     val ok = finalBitmap.compress(Bitmap.CompressFormat.JPEG, JPEG_QUALITY, out)
                     out.flush()
@@ -121,7 +139,7 @@ object ProfileAvatarStorage {
                     tempFile.delete()
                 }
             } finally {
-                finalBitmap.recycle()
+                activeBitmap?.takeUnless { it.isRecycled }?.recycle()
                 if (tempFile.exists()) {
                     tempFile.delete()
                 }

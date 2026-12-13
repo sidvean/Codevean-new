@@ -11,6 +11,9 @@ class CodeveanApplication : Application() {
     lateinit var appContainer: AppContainer
         private set
 
+    val isContainerInitialized: Boolean
+        get() = ::appContainer.isInitialized
+
     override fun onCreate() {
         super.onCreate()
         appContainer = AppContainer(applicationContext)

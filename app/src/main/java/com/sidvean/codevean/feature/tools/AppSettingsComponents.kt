@@ -1199,11 +1199,13 @@ internal fun AdminToolsModalSheet(
     updateUiState: UpdateUiState,
     projectsCount: Int,
     activeThemeSummary: String,
+    isFounderAccount: Boolean = false,
     onDismiss: () -> Unit,
     onReplayOnboarding: () -> Unit,
     onPingAzureServices: () -> Unit,
     onForceOtaCheck: () -> Unit,
-    onOpenUpdatePrompt: () -> Unit
+    onOpenUpdatePrompt: () -> Unit,
+    onReceiveNightlyCiBuildsChanged: (Boolean) -> Unit = {}
 ) {
     val colors = LocalCodeveanColors.current
     val context = LocalContext.current
@@ -1389,6 +1391,15 @@ internal fun AdminToolsModalSheet(
                                 .testTag("admin_ping_runner_pill")
                         )
                     }
+
+                    if (isFounderAccount) {
+                        AdminRunnerTelemetryCard(
+                            telemetryState = pingState.runnerTelemetry,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("admin_runner_telemetry_card")
+                        )
+                    }
                 }
 
                 HairlineDivider(modifier = Modifier.padding(horizontal = 16.dp))
@@ -1496,6 +1507,58 @@ internal fun AdminToolsModalSheet(
 
                 HairlineDivider(modifier = Modifier.padding(horizontal = 16.dp))
 
+                // 3b. Receive Nightly CI Builds Toggle (Admin Tools)
+                val nightlyEnabled = uiState.settings.receiveNightlyCiBuilds
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .defaultMinSize(minHeight = 56.dp)
+                        .clickable(
+                            role = Role.Switch,
+                            onClick = {
+                                haptics.navTick()
+                                onReceiveNightlyCiBuildsChanged(!nightlyEnabled)
+                            }
+                        )
+                        .padding(horizontal = 16.dp, vertical = 10.dp)
+                        .testTag("admin_nightly_ci_builds_row"),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Text(
+                            text = stringResource(R.string.settings_admin_nightly_ci_title),
+                            style = MaterialTheme.typography.titleSmall,
+                            color = colors.textPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        AdminPillBadge(
+                            label = stringResource(
+                                if (nightlyEnabled) R.string.settings_admin_nightly_ci_pill_on
+                                else R.string.settings_admin_nightly_ci_pill_off
+                            ),
+                            dotColor = if (nightlyEnabled) colors.redDot else colors.textDim,
+                            textColor = if (nightlyEnabled) colors.textPrimary else colors.textMuted,
+                            modifier = Modifier.testTag("admin_nightly_ci_builds_pill")
+                        )
+                    }
+                    Spacer(modifier = Modifier.width(12.dp))
+                    CarbonWhiteSwitch(
+                        checked = nightlyEnabled,
+                        onCheckedChange = { checked ->
+                            haptics.navTick()
+                            onReceiveNightlyCiBuildsChanged(checked)
+                        },
+                        modifier = Modifier.testTag("admin_nightly_ci_builds_toggle")
+                    )
+                }
+
+                HairlineDivider(modifier = Modifier.padding(horizontal = 16.dp))
+
                 // 4. Copy Diagnostics
                 AdminActionRow(
                     title = stringResource(R.string.settings_admin_copy_diagnostics_title),
@@ -1527,6 +1590,158 @@ internal fun AdminToolsModalSheet(
                 )
             }
         }
+    }
+}
+
+@Composable
+private fun AdminRunnerTelemetryCard(
+    telemetryState: AdminRunnerTelemetryState,
+    modifier: Modifier = Modifier
+) {
+    val colors = LocalCodeveanColors.current
+    Column(
+        modifier = modifier
+            .clip(colors.innerCardShape)
+            .background(colors.surface)
+            .border(1.dp, colors.hairline, colors.innerCardShape)
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Text(
+                text = stringResource(R.string.settings_admin_runner_telemetry_title),
+                style = MaterialTheme.typography.labelMedium.copy(
+                    fontWeight = FontWeight.SemiBold
+                ),
+                color = colors.textPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
+            )
+            Spacer(modifier = Modifier.width(8.dp))
+            when (telemetryState) {
+                AdminRunnerTelemetryState.Idle -> AdminPillBadge(
+                    label = stringResource(R.string.settings_admin_runner_telemetry_founder_pill),
+                    dotColor = colors.redDot,
+                    textColor = colors.textSecondary
+                )
+                AdminRunnerTelemetryState.Loading -> AdminPillBadge(
+                    label = stringResource(R.string.settings_admin_pinging_cta),
+                    dotColor = colors.redDot,
+                    textColor = colors.textMuted
+                )
+                is AdminRunnerTelemetryState.Loaded -> AdminPillBadge(
+                    label = "${telemetryState.snapshot.status} · ${telemetryState.latencyMs}ms",
+                    dotColor = colors.success,
+                    textColor = colors.success
+                )
+                is AdminRunnerTelemetryState.Unavailable -> AdminPillBadge(
+                    label = telemetryState.reason,
+                    dotColor = colors.textDim,
+                    textColor = colors.textMuted
+                )
+                is AdminRunnerTelemetryState.Failed -> AdminPillBadge(
+                    label = telemetryState.reason,
+                    dotColor = colors.error,
+                    textColor = colors.error
+                )
+            }
+        }
+
+        when (telemetryState) {
+            AdminRunnerTelemetryState.Idle -> {
+                Text(
+                    text = stringResource(R.string.settings_admin_runner_telemetry_idle),
+                    style = MaterialTheme.typography.bodySmall.copy(
+                        fontFamily = JetBrainsMonoFontFamily,
+                        fontSize = 11.sp
+                    ),
+                    color = colors.textMuted,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            AdminRunnerTelemetryState.Loading -> {
+                Text(
+                    text = stringResource(R.string.settings_admin_runner_telemetry_loading),
+                    style = MaterialTheme.typography.bodySmall.copy(
+                        fontFamily = JetBrainsMonoFontFamily,
+                        fontSize = 11.sp
+                    ),
+                    color = colors.textMuted,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            is AdminRunnerTelemetryState.Loaded -> {
+                val snap = telemetryState.snapshot
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    AdminTelemetryMetricPill(
+                        label = stringResource(R.string.settings_admin_runner_telemetry_uptime),
+                        value = snap.uptimeLabel ?: "—",
+                        modifier = Modifier.weight(1f)
+                    )
+                    AdminTelemetryMetricPill(
+                        label = stringResource(R.string.settings_admin_runner_telemetry_runs),
+                        value = snap.runsLabel ?: "—",
+                        modifier = Modifier.weight(1f)
+                    )
+                    AdminTelemetryMetricPill(
+                        label = stringResource(R.string.settings_admin_runner_telemetry_memory),
+                        value = snap.memoryLabel ?: "—",
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+            }
+            is AdminRunnerTelemetryState.Unavailable,
+            is AdminRunnerTelemetryState.Failed -> Unit
+        }
+    }
+}
+
+@Composable
+private fun AdminTelemetryMetricPill(
+    label: String,
+    value: String,
+    modifier: Modifier = Modifier
+) {
+    val colors = LocalCodeveanColors.current
+    Column(
+        modifier = modifier
+            .clip(colors.chipShape)
+            .background(colors.canvas)
+            .border(1.dp, colors.hairline, colors.chipShape)
+            .padding(horizontal = 8.dp, vertical = 6.dp),
+        verticalArrangement = Arrangement.spacedBy(2.dp)
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall.copy(
+                fontFamily = JetBrainsMonoFontFamily,
+                fontSize = 10.sp
+            ),
+            color = colors.textMuted,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+        Text(
+            text = value,
+            style = MaterialTheme.typography.labelMedium.copy(
+                fontFamily = JetBrainsMonoFontFamily,
+                fontWeight = FontWeight.SemiBold,
+                fontSize = 11.5.sp
+            ),
+            color = colors.textPrimary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
     }
 }
 

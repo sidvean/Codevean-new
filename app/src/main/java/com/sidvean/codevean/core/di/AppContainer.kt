@@ -28,6 +28,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import okhttp3.OkHttpClient
@@ -203,7 +204,8 @@ class AppContainer(context: Context) {
         AppUpdateManager(
             context = appContext,
             okHttpClient = otaHttpClient,
-            secretVault = secretVault
+            secretVault = secretVault,
+            includeNightlyBuildsProvider = { settingsRepository.settingsFlow.first().receiveNightlyCiBuilds }
         )
     }
 
@@ -239,6 +241,7 @@ class AppContainer(context: Context) {
 
     fun provideProjectsViewModelFactory(): ProjectsViewModel.Factory =
         ProjectsViewModel.Factory(
+            appContext = appContext,
             projectsRepository = projectsRepository,
             workspaceFileManager = workspaceFileManager,
             settingsRepository = settingsRepository,

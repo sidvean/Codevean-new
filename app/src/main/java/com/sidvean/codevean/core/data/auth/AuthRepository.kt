@@ -85,6 +85,8 @@ data class AuthUiState(
     val mode: AuthMode = AuthMode.Offline,
     val isGitHubConnected: Boolean = false,
     val gitHubUsername: String? = null,
+    val gitHubDisplayName: String? = null,
+    val gitHubAvatarUrl: String? = null,
     val gitHubTokenSource: GitHubTokenSource = GitHubTokenSource.NONE,
     val gitHubHealth: GitHubConnectionHealth = GitHubConnectionHealth.DISCONNECTED,
     val gitHubScopes: Set<String> = emptySet(),
@@ -142,7 +144,8 @@ class AuthRepository internal constructor(
     private val clearCredentialManagerState: suspend () -> Unit,
     private val resolveGoogleWebClientIdFn: () -> String?,
     private val clockMs: () -> Long = { System.currentTimeMillis() },
-    private val resolveSigningSha1Fn: () -> String? = { null }
+    private val resolveSigningSha1Fn: () -> String? = { null },
+    private val profileCache: SharedAuthProfileCache? = null
 ) {
 
     constructor(
@@ -171,7 +174,8 @@ class AuthRepository internal constructor(
         },
         resolveGoogleWebClientIdFn = { resolveGoogleWebClientId(context.applicationContext) },
         clockMs = { System.currentTimeMillis() },
-        resolveSigningSha1Fn = { resolveInstalledAppSha1(context.applicationContext) }
+        resolveSigningSha1Fn = { resolveInstalledAppSha1(context.applicationContext) },
+        profileCache = SharedAuthProfileCache(context.applicationContext)
     )
 
     private data class PendingGitHubLink(
@@ -192,9 +196,13 @@ class AuthRepository internal constructor(
         run {
             val hasToken = tokenStore.hasGitHubToken()
             val tokenSource = if (hasToken) tokenStore.getGitHubTokenSource() else GitHubTokenSource.NONE
+            val cachedProfile = if (hasToken) profileCache?.read() else null
             AuthUiState(
                 mode = firebaseAuth?.currentUser?.toAuthMode() ?: AuthMode.Offline,
                 isGitHubConnected = hasToken,
+                gitHubUsername = cachedProfile?.username?.takeIf { it.isNotEmpty() },
+                gitHubDisplayName = cachedProfile?.displayName?.takeIf { it.isNotEmpty() },
+                gitHubAvatarUrl = cachedProfile?.avatarUrl?.takeIf { it.isNotEmpty() },
                 gitHubTokenSource = tokenSource,
                 gitHubHealth = if (hasToken) GitHubConnectionHealth.UNKNOWN else GitHubConnectionHealth.DISCONNECTED,
                 isFirebaseAvailable = firebaseAuth != null
@@ -677,6 +685,8 @@ class AuthRepository internal constructor(
         val hasToken = tokenStore.hasGitHubToken()
         val tokenSource = if (hasToken) tokenStore.getGitHubTokenSource() else GitHubTokenSource.NONE
         var resolvedHandle = additionalHandle
+        var resolvedDisplayName = signedIn.displayName?.takeIf { it.isNotBlank() }
+        var resolvedAvatarUrl = signedIn.avatarUrl?.takeIf { it.isNotBlank() }
         var resolvedHealth = if (hasToken) GitHubConnectionHealth.UNKNOWN else GitHubConnectionHealth.DISCONNECTED
         var resolvedScopes = emptySet<String>()
 
@@ -684,11 +694,20 @@ class AuthRepository internal constructor(
             val ghResult = fetchGitHubUser()
             ghResult.onSuccess { ghUser ->
                 resolvedHandle = ghUser.login
+                resolvedDisplayName = ghUser.name?.takeIf { it.isNotBlank() } ?: resolvedDisplayName
+                resolvedAvatarUrl = ghUser.avatarUrl?.takeIf { it.isNotBlank() } ?: resolvedAvatarUrl
                 resolvedHealth = GitHubConnectionHealth.VALID
                 resolvedScopes = ghUser.scopes
             }.onFailure { err ->
                 resolvedHealth = classifyGitHubFailureHealth(err)
             }
+            profileCache?.save(
+                username = resolvedHandle,
+                displayName = resolvedDisplayName,
+                avatarUrl = resolvedAvatarUrl
+            )
+        } else {
+            profileCache?.clear()
         }
 
         pendingGitHubLink = null
@@ -697,6 +716,8 @@ class AuthRepository internal constructor(
                 mode = signedIn,
                 isGitHubConnected = hasToken,
                 gitHubUsername = resolvedHandle ?: state.gitHubUsername,
+                gitHubDisplayName = resolvedDisplayName ?: state.gitHubDisplayName,
+                gitHubAvatarUrl = resolvedAvatarUrl ?: state.gitHubAvatarUrl,
                 gitHubTokenSource = tokenSource,
                 gitHubHealth = resolvedHealth,
                 gitHubScopes = if (hasToken) resolvedScopes else emptySet(),
@@ -749,6 +770,9 @@ class AuthRepository internal constructor(
                 }
 
                 val hasRemainingToken = tokenStore.hasGitHubToken()
+                if (!hasRemainingToken) {
+                    profileCache?.clear()
+                }
                 val remainingSource = if (hasRemainingToken) {
                     tokenStore.getGitHubTokenSource()
                 } else {
@@ -760,6 +784,8 @@ class AuthRepository internal constructor(
                         mode = AuthMode.Offline,
                         isGitHubConnected = hasRemainingToken,
                         gitHubUsername = if (hasRemainingToken) previousState.gitHubUsername else null,
+                        gitHubDisplayName = if (hasRemainingToken) previousState.gitHubDisplayName else null,
+                        gitHubAvatarUrl = if (hasRemainingToken) previousState.gitHubAvatarUrl else null,
                         gitHubTokenSource = remainingSource,
                         gitHubHealth = if (hasRemainingToken) {
                             previousState.gitHubHealth.takeIf { it != GitHubConnectionHealth.DISCONNECTED }
@@ -813,10 +839,13 @@ class AuthRepository internal constructor(
         val hasToken = tokenStore.hasGitHubToken()
         val tokenSource = if (hasToken) tokenStore.getGitHubTokenSource() else GitHubTokenSource.NONE
         if (!hasToken) {
+            profileCache?.clear()
             _authState.update { state ->
                 state.copy(
                     isGitHubConnected = false,
                     gitHubUsername = null,
+                    gitHubDisplayName = null,
+                    gitHubAvatarUrl = null,
                     gitHubTokenSource = GitHubTokenSource.NONE,
                     gitHubHealth = GitHubConnectionHealth.DISCONNECTED,
                     gitHubScopes = emptySet()
@@ -834,6 +863,10 @@ class AuthRepository internal constructor(
             fetchedUser != null -> fetchedUser.login
             else -> _authState.value.gitHubUsername
         }
+        val resolvedDisplayName = fetchedUser?.name?.takeIf { it.isNotBlank() }
+            ?: _authState.value.gitHubDisplayName
+        val resolvedAvatarUrl = fetchedUser?.avatarUrl?.takeIf { it.isNotBlank() }
+            ?: _authState.value.gitHubAvatarUrl
         val resolvedHealth = when {
             health != null -> health
             fetchedResult != null -> fetchedResult.fold(
@@ -849,10 +882,18 @@ class AuthRepository internal constructor(
             else -> _authState.value.gitHubScopes
         }
 
+        profileCache?.save(
+            username = resolvedUsername,
+            displayName = resolvedDisplayName,
+            avatarUrl = resolvedAvatarUrl
+        )
+
         _authState.update { state ->
             state.copy(
                 isGitHubConnected = true,
                 gitHubUsername = resolvedUsername,
+                gitHubDisplayName = resolvedDisplayName,
+                gitHubAvatarUrl = resolvedAvatarUrl,
                 gitHubTokenSource = tokenSource,
                 gitHubHealth = resolvedHealth,
                 gitHubScopes = resolvedScopes

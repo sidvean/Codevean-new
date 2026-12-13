@@ -294,6 +294,7 @@ fun OnboardingScreen(
                     else -> OnboardingStep3StarterPage(
                         palette = palette,
                         isPageActive = pagerState.settledPage == 2 || pagerState.currentPage == 2,
+                        isCreatingStarter = projectsUiState.isCreatingOnboardingStarter,
                         heroParallaxModifier = heroParallaxModifier,
                         onSelectStarter = { starter ->
                             haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -980,6 +981,7 @@ private fun OnboardingStep2GitHubPage(
 private fun OnboardingStep3StarterPage(
     palette: AnimatedOnboardingPalette,
     isPageActive: Boolean,
+    isCreatingStarter: Boolean,
     heroParallaxModifier: Modifier,
     onSelectStarter: (OnboardingStarter) -> Unit
 ) {
@@ -1045,6 +1047,7 @@ private fun OnboardingStep3StarterPage(
             ) {
                 OnboardingStarterCard(
                     visible = revealedCount >= 1,
+                    enabled = !isCreatingStarter,
                     title = stringResource(R.string.onboarding_starter_c_title),
                     monoHint = stringResource(R.string.onboarding_starter_c_file),
                     icon = Icons.Rounded.Code,
@@ -1056,6 +1059,7 @@ private fun OnboardingStep3StarterPage(
                 )
                 OnboardingStarterCard(
                     visible = revealedCount >= 2,
+                    enabled = !isCreatingStarter,
                     title = stringResource(R.string.onboarding_starter_python_title),
                     monoHint = stringResource(R.string.onboarding_starter_python_file),
                     icon = Icons.Rounded.Terminal,
@@ -1072,6 +1076,7 @@ private fun OnboardingStep3StarterPage(
             ) {
                 OnboardingStarterCard(
                     visible = revealedCount >= 3,
+                    enabled = !isCreatingStarter,
                     title = stringResource(R.string.onboarding_starter_blank_title),
                     monoHint = stringResource(R.string.onboarding_starter_blank_file),
                     icon = Icons.Outlined.Description,
@@ -1083,6 +1088,7 @@ private fun OnboardingStep3StarterPage(
                 )
                 OnboardingStarterCard(
                     visible = revealedCount >= 4,
+                    enabled = !isCreatingStarter,
                     title = stringResource(R.string.onboarding_starter_clone_title),
                     monoHint = stringResource(R.string.onboarding_starter_clone_file),
                     icon = CodeveanIcons.GitBranch,
@@ -1100,6 +1106,7 @@ private fun OnboardingStep3StarterPage(
 @Composable
 private fun OnboardingStarterCard(
     visible: Boolean,
+    enabled: Boolean,
     title: String,
     monoHint: String,
     icon: ImageVector,
@@ -1112,12 +1119,17 @@ private fun OnboardingStarterCard(
     val interactionSource = remember { MutableInteractionSource() }
     val isPressed by interactionSource.collectIsPressedAsState()
     val scale by animateFloatAsState(
-        targetValue = if (isPressed) 0.96f else 1f,
+        targetValue = if (isPressed && enabled) 0.96f else 1f,
         animationSpec = spring(
             dampingRatio = Spring.DampingRatioNoBouncy,
             stiffness = Spring.StiffnessMedium
         ),
         label = "onboarding_starter_scale"
+    )
+    val contentAlpha by animateFloatAsState(
+        targetValue = if (enabled) 1f else 0.55f,
+        animationSpec = tween(180, easing = FastOutSlowInEasing),
+        label = "onboarding_starter_alpha"
     )
 
     Box(modifier = modifier) {
@@ -1139,11 +1151,13 @@ private fun OnboardingStarterCard(
                     .graphicsLayer {
                         scaleX = scale
                         scaleY = scale
+                        alpha = contentAlpha
                     }
                     .clip(OnboardingCardShape)
                     .background(palette.surface)
                     .border(1.dp, palette.hairlineStrong, OnboardingCardShape)
                     .clickable(
+                        enabled = enabled,
                         interactionSource = interactionSource,
                         indication = ripple(color = accentTint.copy(alpha = 0.18f)),
                         role = Role.Button,

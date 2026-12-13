@@ -6,15 +6,20 @@
         android:name="android.hardware.camera"
         android:required="false" />
 
+    <permission
+        android:name="com.sidvean.permission.SHARED_AUTH"
+        android:protectionLevel="signature" />
+
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.CAMERA" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <uses-permission android:name="com.termux.permission.RUN_COMMAND" />
 
-    <!-- Android 11+ package visibility for Termux bridge & Firebase GitHub OAuth Custom Tabs -->
+    <!-- Android 11+ package visibility for Termux/Veanter bridges & Firebase GitHub OAuth Custom Tabs -->
     <queries>
         <package android:name="com.termux" />
+        <package android:name="com.sidvean.veanter" />
         <intent>
             <action android:name="android.support.customtabs.action.CustomTabsService" />
         </intent>
@@ -51,6 +56,12 @@
                 android:name="android.support.FILE_PROVIDER_PATHS"
                 android:resource="@xml/file_paths" />
         </provider>
+
+        <provider
+            android:name=".core.data.auth.SharedAuthContentProvider"
+            android:authorities="com.sidvean.codevean.sharedauth"
+            android:exported="true"
+            android:readPermission="com.sidvean.permission.SHARED_AUTH" />
 
         <activity
             android:name=".MainActivity"

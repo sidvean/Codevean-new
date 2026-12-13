@@ -29,6 +29,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
@@ -216,14 +217,52 @@ fun RunBuildSheet(
 
             Spacer(modifier = Modifier.height(2.dp))
 
-            Text(
-                text = "${project.name} · $subtitleTask",
-                style = MaterialTheme.typography.bodyMedium.copy(
-                    fontFamily = RobotoMonoFontFamily,
-                    fontSize = 12.5.sp
-                ),
-                color = colors.textMuted
-            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Text(
+                    text = "${project.name} · $subtitleTask",
+                    style = MaterialTheme.typography.bodyMedium.copy(
+                        fontFamily = RobotoMonoFontFamily,
+                        fontSize = 12.5.sp
+                    ),
+                    color = colors.textMuted,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                if (state.isVeanterLocalPty) {
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(colors.surfaceElevated)
+                            .border(1.dp, colors.hairline, RoundedCornerShape(999.dp))
+                            .padding(horizontal = 9.dp, vertical = 4.dp)
+                            .testTag("run_build_veanter_pty_badge"),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(6.dp)
+                                .clip(CircleShape)
+                                .background(colors.success)
+                        )
+                        Text(
+                            text = stringResource(R.string.run_sheet_veanter_local_pty_badge),
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontFamily = RobotoMonoFontFamily,
+                                fontSize = 10.5.sp,
+                                fontWeight = FontWeight.Medium
+                            ),
+                            color = colors.textPrimary,
+                            maxLines = 1
+                        )
+                    }
+                }
+            }
 
             Spacer(modifier = Modifier.height(14.dp))
 

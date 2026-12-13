@@ -1,6 +1,7 @@
 package com.sidvean.codevean.feature.projects
 
 import android.app.Activity
+import android.content.Context
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
@@ -18,6 +19,7 @@ import com.sidvean.codevean.core.data.security.SecretVault
 import com.sidvean.codevean.core.data.workspace.GitSyncBaselineStore
 import com.sidvean.codevean.core.data.workspace.WorkspaceFileManager
 import com.sidvean.codevean.core.util.suspendRunCatching
+import com.sidvean.codevean.feature.profile.ProfileAvatarStorage
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -42,7 +44,8 @@ class ProjectsViewModel(
     private val settingsRepository: SettingsRepository,
     private val secretVault: SecretVault,
     private val gitHubApiClient: GitHubApiClient,
-    private val authRepository: AuthRepository
+    private val authRepository: AuthRepository,
+    private val appContext: Context? = null
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(
@@ -57,6 +60,7 @@ class ProjectsViewModel(
     private var observationJob: Job? = null
     private var refreshGitHubJob: Job? = null
     private var cloneBranchesJob: Job? = null
+    private var isCreatingOnboardingStarter: Boolean = false
     private var lastSelectedAiProvider: AiProvider = AiProvider.GEMINI
     private val globalRepoSearchCoordinator = GlobalRepoSearchCoordinator(
         scope = viewModelScope,
@@ -1033,30 +1037,38 @@ class ProjectsViewModel(
         template: LanguageTemplate,
         files: Map<String, String>
     ) {
+        if (isCreatingOnboardingStarter) return
+        isCreatingOnboardingStarter = true
+        _uiState.update { it.copy(isCreatingOnboardingStarter = true) }
         viewModelScope.launch {
-            suspendRunCatching {
-                val created = projectsRepository.createLocalProjectWithFiles(
-                    name = name,
-                    template = template,
-                    files = files
-                )
-                settingsRepository.setActiveWorkspaceId(created.id)
-                created
-            }.onSuccess { created ->
-                _uiState.update { state ->
-                    state.copy(
-                        activeWorkspaceId = created.id,
-                        pendingOpenWorkspaceId = created.id,
-                        activeSheet = ProjectsSheetState.None,
-                        snackbarMessage = "Created ${created.name}"
+            try {
+                suspendRunCatching {
+                    val created = projectsRepository.createLocalProjectWithFiles(
+                        name = name,
+                        template = template,
+                        files = files
                     )
+                    settingsRepository.setActiveWorkspaceId(created.id)
+                    created
+                }.onSuccess { created ->
+                    _uiState.update { state ->
+                        state.copy(
+                            activeWorkspaceId = created.id,
+                            pendingOpenWorkspaceId = created.id,
+                            activeSheet = ProjectsSheetState.None,
+                            snackbarMessage = "Created ${created.name}"
+                        )
+                    }
+                }.onFailure { throwable ->
+                    _uiState.update { state ->
+                        state.copy(
+                            snackbarMessage = throwable.message ?: "Failed to create workspace."
+                        )
+                    }
                 }
-            }.onFailure { throwable ->
-                _uiState.update { state ->
-                    state.copy(
-                        snackbarMessage = throwable.message ?: "Failed to create workspace."
-                    )
-                }
+            } finally {
+                isCreatingOnboardingStarter = false
+                _uiState.update { it.copy(isCreatingOnboardingStarter = false) }
             }
         }
     }
@@ -1672,6 +1684,11 @@ class ProjectsViewModel(
 
     fun resetCustomAvatarToGitHub() {
         viewModelScope.launch {
+            appContext?.let { ctx ->
+                suspendRunCatching {
+                    ProfileAvatarStorage.deleteCustomAvatar(ctx)
+                }
+            }
             settingsRepository.setProfileCustomAvatarPath(null)
             _uiState.update { state ->
                 val hasGitHubAvatar = !state.account.resolvedRemoteAvatarUrl.isNullOrBlank()
@@ -1731,7 +1748,8 @@ class ProjectsViewModel(
         private val settingsRepository: SettingsRepository,
         private val secretVault: SecretVault,
         private val gitHubApiClient: GitHubApiClient,
-        private val authRepository: AuthRepository
+        private val authRepository: AuthRepository,
+        private val appContext: Context? = null
     ) : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")
         override fun <T : ViewModel> create(modelClass: Class<T>): T {
@@ -1742,7 +1760,8 @@ class ProjectsViewModel(
                     settingsRepository = settingsRepository,
                     secretVault = secretVault,
                     gitHubApiClient = gitHubApiClient,
-                    authRepository = authRepository
+                    authRepository = authRepository,
+                    appContext = appContext
                 ) as T
             }
             throw IllegalArgumentException("Unknown ViewModel class: ${modelClass.name}")

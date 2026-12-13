@@ -199,7 +199,8 @@ class AppUpdateManager(
     private val nightlyBaseUrl: String = "https://nightly.link",
     private val installedPackageUpdateTimeMsProvider: (() -> Long)? = null,
     private val apkValidator: ((Context, File) -> String?)? = null,
-    private val preferRelease: Boolean = !BuildConfig.DEBUG
+    private val preferRelease: Boolean = !BuildConfig.DEBUG,
+    private val includeNightlyBuildsProvider: suspend () -> Boolean = { false }
 ) {
     private val appContext: Context = context.applicationContext
     private val prefs: SharedPreferences by lazy {
@@ -533,9 +534,15 @@ class AppUpdateManager(
 
         val token = suspendRunCatching { tokenProvider() }.getOrNull()?.trim()?.takeIf { it.isNotEmpty() }
         val releaseCandidate = fetchLatestReleaseUpdateInfo(repoSlug, token)
-        val workflowCandidate = suspendRunCatching {
-            fetchLatestWorkflowArtifactUpdateInfo(repoSlug, token)
-        }.getOrNull()
+        val includeNightlyBuilds = suspendRunCatching { includeNightlyBuildsProvider() }
+            .getOrDefault(false)
+        val workflowCandidate = if (includeNightlyBuilds) {
+            suspendRunCatching {
+                fetchLatestWorkflowArtifactUpdateInfo(repoSlug, token)
+            }.getOrNull()
+        } else {
+            null
+        }
 
         return selectBestUpdateCandidate(
             releaseCandidate = releaseCandidate,

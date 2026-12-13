@@ -64,6 +64,11 @@ enum class ExecutionRuntime(
     ANDROID_APK("Android APK Build", "APK Ready")
 }
 
+data class ResolvedInteractiveRunnerTarget(
+    val baseUrl: String,
+    val isVeanterLocal: Boolean
+)
+
 data class WebPreviewHandle(
     val htmlContent: String,
     val baseUrl: String,
@@ -278,10 +283,32 @@ class ExecutionRuntimeManager(
     }
 
     /**
-     * Executes C or Python interactively over WebSocket (`wss://<base>/ws/run`) so programs
-     * stream output live and pause at `scanf()` / `input()` for real-time user input.
-     * Automatically falls back to HTTP `POST <base>/run` if the server does not yet expose
-     * `/ws/run` (HTTP 404/405/426/501), and refreshes expired Firebase ID tokens once on 401.
+     * Resolves the interactive C/Python runner target:
+     * 1. If a custom third-party runner URL overrides the default Azure Cloud Runner, honors it directly.
+     * 2. Otherwise performs a fast 400ms `GET http://127.0.0.1:18765/health` probe for Veanter.
+     *    If Veanter responds `200 OK` with `{"app":"veanter"}`, routes offline to `ws://127.0.0.1:18765/ws/run`.
+     * 3. Otherwise falls back seamlessly to the Azure Cloud Runner with zero error flash.
+     */
+    suspend fun resolveInteractiveRunnerTarget(
+        configuredRunnerUrl: String = "",
+        veanterBaseUrl: String = VEANTER_LOCAL_RUNNER_URL
+    ): ResolvedInteractiveRunnerTarget? {
+        val rawUrl = configuredRunnerUrl.trim().ifEmpty { getConfiguredCustomRunnerUrl() }
+        return resolveInteractiveRunnerTargetHttp(
+            okHttpClient = okHttpClient,
+            configuredRunnerUrl = rawUrl,
+            defaultCloudRunnerUrl = DEFAULT_CLOUD_RUNNER_URL,
+            veanterBaseUrl = veanterBaseUrl,
+            timeoutMs = VEANTER_LOCAL_HEALTH_TIMEOUT_MS
+        )
+    }
+
+    /**
+     * Executes C or Python interactively over WebSocket (`ws://127.0.0.1:18765/ws/run` when Veanter
+     * local runner is reachable and no custom third-party runner overrides it, or `wss://<base>/ws/run`
+     * on Azure Cloud Runner / custom runner). Automatically falls back from Veanter to Azure Cloud Runner
+     * if local WS fails before opening, falls back to HTTP `POST <base>/run` if `/ws/run` is absent,
+     * and refreshes expired Firebase ID tokens once on 401.
      */
     suspend fun executeInteractiveViaCustomRunner(
         language: String,
@@ -290,86 +317,50 @@ class ExecutionRuntimeManager(
         files: Map<String, String> = emptyMap(),
         entry: String = "",
         customRunnerUrlOverride: String? = null,
+        resolvedTargetOverride: ResolvedInteractiveRunnerTarget? = null,
+        onRunnerBackendResolved: (isVeanterLocal: Boolean) -> Unit = {},
         onStatus: (String) -> Unit = {},
         onSessionReady: (InteractiveCloudRunnerSession) -> Unit = {},
         onOutput: (chunk: String, isError: Boolean) -> Unit = { _, _ -> }
     ): CustomRunnerResult {
-        val rawUrl = (customRunnerUrlOverride ?: getConfiguredCustomRunnerUrl()).trim()
+        val configuredUrl = (customRunnerUrlOverride ?: getConfiguredCustomRunnerUrl()).trim()
         val vaultToken = secretVault.getCustomRunnerToken()
-        val token = resolveCustomRunnerAuthToken(
-            rawUrl = rawUrl,
-            vaultToken = vaultToken,
-            forceRefreshFirebase = false
-        )
 
-        val firstAttempt = executeCustomRunnerWebSocket(
+        return executeInteractiveWithVeanterAutoDetectHttp(
             okHttpClient = okHttpClient,
-            rawUrl = rawUrl,
+            configuredRunnerUrl = configuredUrl,
             language = language,
             code = code,
             initialStdin = initialStdin,
             files = files,
             entry = entry,
-            bearerToken = token,
-            onStatus = onStatus,
-            onSessionReady = onSessionReady,
-            onOutput = onOutput
-        )
-
-        return when (firstAttempt) {
-            is InteractiveWsAttempt.Finished -> firstAttempt.result
-            is InteractiveWsAttempt.FallbackToHttp -> {
+            resolvedTargetOverride = resolvedTargetOverride,
+            tokenResolver = { targetUrl, forceRefresh ->
+                resolveCustomRunnerAuthToken(
+                    rawUrl = targetUrl,
+                    vaultToken = if (forceRefresh) null else vaultToken,
+                    forceRefreshFirebase = forceRefresh
+                )
+            },
+            canRefreshFirebaseToken = { targetUrl ->
+                vaultToken.isNullOrBlank() && isDefaultCloudRunnerUrl(targetUrl)
+            },
+            httpFallbackExecutor = { targetUrl ->
                 executeViaCustomRunner(
                     language = language,
                     code = code,
                     stdin = initialStdin,
                     files = files,
                     entry = entry,
-                    customRunnerUrlOverride = rawUrl,
+                    customRunnerUrlOverride = targetUrl,
                     onStatus = {}
                 )
-            }
-            is InteractiveWsAttempt.Unauthorized -> {
-                if (vaultToken.isNullOrBlank() && isDefaultCloudRunnerUrl(rawUrl)) {
-                    val refreshedToken = resolveCustomRunnerAuthToken(
-                        rawUrl = rawUrl,
-                        vaultToken = null,
-                        forceRefreshFirebase = true
-                    )
-                    if (refreshedToken.isNotBlank() && refreshedToken != token) {
-                        return when (
-                            val retryAttempt = executeCustomRunnerWebSocket(
-                                okHttpClient = okHttpClient,
-                                rawUrl = rawUrl,
-                                language = language,
-                                code = code,
-                                initialStdin = initialStdin,
-                                files = files,
-                                entry = entry,
-                                bearerToken = refreshedToken,
-                                onStatus = {},
-                                onSessionReady = onSessionReady,
-                                onOutput = onOutput
-                            )
-                        ) {
-                            is InteractiveWsAttempt.Finished -> retryAttempt.result
-                            is InteractiveWsAttempt.FallbackToHttp -> executeViaCustomRunner(
-                                language = language,
-                                code = code,
-                                stdin = initialStdin,
-                                files = files,
-                                entry = entry,
-                                customRunnerUrlOverride = rawUrl,
-                                onStatus = {}
-                            )
-                            is InteractiveWsAttempt.Unauthorized ->
-                                CustomRunnerResult.Failure(retryAttempt.message)
-                        }
-                    }
-                }
-                CustomRunnerResult.Failure(firstAttempt.message)
-            }
-        }
+            },
+            onRunnerBackendResolved = onRunnerBackendResolved,
+            onStatus = onStatus,
+            onSessionReady = onSessionReady,
+            onOutput = onOutput
+        )
     }
 
     /**
@@ -401,42 +392,29 @@ class ExecutionRuntimeManager(
      */
     suspend fun pingServiceHealth(
         healthUrl: String
-    ): com.sidvean.codevean.feature.tools.AdminEndpointPingStatus {
-        val startedNs = System.nanoTime()
-        val request = Request.Builder()
-            .url(healthUrl)
-            .header("Accept", "application/json, text/plain")
-            .get()
-            .build()
-        val pingClient = okHttpClient.newBuilder()
-            .connectTimeout(10, TimeUnit.SECONDS)
-            .readTimeout(10, TimeUnit.SECONDS)
-            .build()
+    ): com.sidvean.codevean.feature.tools.AdminEndpointPingStatus =
+        pingServiceHealthHttp(
+            okHttpClient = okHttpClient,
+            healthUrl = healthUrl
+        )
 
-        return suspendRunCatching {
-            pingClient.awaitResponse(request).use { response ->
-                val elapsedMs = ((System.nanoTime() - startedNs) / 1_000_000L).coerceAtLeast(1L)
-                if (response.isSuccessful) {
-                    com.sidvean.codevean.feature.tools.AdminEndpointPingStatus.Reachable(
-                        httpCode = response.code,
-                        latencyMs = elapsedMs
-                    )
-                } else {
-                    com.sidvean.codevean.feature.tools.AdminEndpointPingStatus.HttpError(
-                        httpCode = response.code,
-                        latencyMs = elapsedMs
-                    )
-                }
-            }
-        }.getOrElse { err ->
-            if (err is CancellationException) throw err
-            val elapsedMs = ((System.nanoTime() - startedNs) / 1_000_000L).coerceAtLeast(1L)
-            com.sidvean.codevean.feature.tools.AdminEndpointPingStatus.Failed(
-                reason = sanitizeRunnerNetworkError(err).take(40),
-                latencyMs = elapsedMs
-            )
-        }
-    }
+    /**
+     * Fetches Founder-only Azure Cloud Runner telemetry from `GET <runnerBaseUrl>/admin/status`.
+     * Strictly requires [isFounderAccount] == true AND [runnerBaseUrl] matching
+     * [DEFAULT_CLOUD_RUNNER_URL] so the GitHub token is never sent to third-party runner hosts.
+     */
+    suspend fun fetchRunnerAdminStatus(
+        runnerBaseUrl: String,
+        githubToken: String?,
+        isFounderAccount: Boolean
+    ): com.sidvean.codevean.feature.tools.AdminRunnerTelemetryState =
+        fetchRunnerAdminStatusHttp(
+            okHttpClient = okHttpClient,
+            runnerBaseUrl = runnerBaseUrl,
+            githubToken = githubToken,
+            isFounderAccount = isFounderAccount,
+            defaultRunnerUrl = DEFAULT_CLOUD_RUNNER_URL
+        )
 
     // -------------------------------------------------------------------------
     // 1. Web Projects -> Local WebView Entry
@@ -1296,10 +1274,78 @@ class ExecutionRuntimeManager(
                 .replace("`", "\\`")
 
         const val DEFAULT_CLOUD_RUNNER_URL = BuildConfig.DEFAULT_CLOUD_RUNNER_URL
+        const val VEANTER_LOCAL_RUNNER_URL = "http://127.0.0.1:18765"
+        const val VEANTER_LOCAL_HEALTH_TIMEOUT_MS = 400L
+        const val RUNNER_LABEL_VEANTER_LOCAL_PTY = "Veanter Local PTY"
+        const val RUNNER_LABEL_CLOUD_CODE_RUNNER = "Cloud Code Runner"
         const val STATUS_WAKING_CLOUD_RUNNER = "Waking cloud runner..."
         const val CUSTOM_RUNNER_READ_TIMEOUT_SECONDS = 65L
         const val CUSTOM_RUNNER_MAX_FILES = 40
         const val CUSTOM_RUNNER_MAX_TOTAL_BYTES = 512 * 1024
+
+        internal fun isCustomThirdPartyRunnerOverride(
+            configuredRunnerUrl: String,
+            defaultCloudRunnerUrl: String = DEFAULT_CLOUD_RUNNER_URL
+        ): Boolean {
+            val trimmed = configuredRunnerUrl.trim()
+            return trimmed.isNotEmpty() && !isDefaultCloudRunnerUrl(trimmed, defaultCloudRunnerUrl)
+        }
+
+        internal fun isVeanterHealthResponse(body: String): Boolean {
+            if (body.isBlank()) return false
+            return runCatching {
+                val obj = runnerJson.parseToJsonElement(body).jsonObject
+                obj["app"]?.jsonPrimitive?.contentOrNull?.trim().equals("veanter", ignoreCase = true)
+            }.getOrDefault(false)
+        }
+
+        internal suspend fun probeVeanterLocalRunnerHttp(
+            okHttpClient: OkHttpClient,
+            veanterBaseUrl: String = VEANTER_LOCAL_RUNNER_URL,
+            timeoutMs: Long = VEANTER_LOCAL_HEALTH_TIMEOUT_MS
+        ): Boolean = withContext(Dispatchers.IO) {
+            val healthUrl = normalizeCustomRunnerEndpoints(veanterBaseUrl).getOrNull()?.healthUrl
+                ?: return@withContext false
+            val probeClient = okHttpClient.newBuilder()
+                .connectTimeout(timeoutMs, TimeUnit.MILLISECONDS)
+                .readTimeout(timeoutMs, TimeUnit.MILLISECONDS)
+                .writeTimeout(timeoutMs, TimeUnit.MILLISECONDS)
+                .callTimeout(timeoutMs, TimeUnit.MILLISECONDS)
+                .retryOnConnectionFailure(false)
+                .build()
+            val request = Request.Builder()
+                .url(healthUrl)
+                .header("Accept", "application/json")
+                .get()
+                .build()
+            suspendRunCatching {
+                probeClient.newCall(request).execute().use { response ->
+                    if (response.code != 200) return@use false
+                    val body = response.body?.string().orEmpty()
+                    isVeanterHealthResponse(body)
+                }
+            }.getOrDefault(false)
+        }
+
+        internal suspend fun resolveInteractiveRunnerTargetHttp(
+            okHttpClient: OkHttpClient,
+            configuredRunnerUrl: String,
+            defaultCloudRunnerUrl: String = DEFAULT_CLOUD_RUNNER_URL,
+            veanterBaseUrl: String = VEANTER_LOCAL_RUNNER_URL,
+            timeoutMs: Long = VEANTER_LOCAL_HEALTH_TIMEOUT_MS
+        ): ResolvedInteractiveRunnerTarget? {
+            val trimmed = configuredRunnerUrl.trim()
+            if (isCustomThirdPartyRunnerOverride(trimmed, defaultCloudRunnerUrl)) {
+                return ResolvedInteractiveRunnerTarget(baseUrl = trimmed, isVeanterLocal = false)
+            }
+            if (probeVeanterLocalRunnerHttp(okHttpClient, veanterBaseUrl, timeoutMs)) {
+                return ResolvedInteractiveRunnerTarget(baseUrl = veanterBaseUrl, isVeanterLocal = true)
+            }
+            val cloudFallback = trimmed.ifEmpty { defaultCloudRunnerUrl.trim() }
+            return cloudFallback.takeIf { it.isNotEmpty() }?.let {
+                ResolvedInteractiveRunnerTarget(baseUrl = it, isVeanterLocal = false)
+            }
+        }
 
         internal fun isDefaultCloudRunnerUrl(
             rawUrl: String,
@@ -1738,6 +1784,192 @@ class ExecutionRuntimeManager(
 
         private const val INTERACTIVE_OUTPUT_BUFFER_CAP = 256 * 1024
 
+        internal suspend fun executeInteractiveWithVeanterAutoDetectHttp(
+            okHttpClient: OkHttpClient,
+            configuredRunnerUrl: String,
+            language: String,
+            code: String,
+            initialStdin: String = "",
+            files: Map<String, String> = emptyMap(),
+            entry: String = "",
+            defaultCloudRunnerUrl: String = DEFAULT_CLOUD_RUNNER_URL,
+            veanterBaseUrl: String = VEANTER_LOCAL_RUNNER_URL,
+            veanterTimeoutMs: Long = VEANTER_LOCAL_HEALTH_TIMEOUT_MS,
+            resolvedTargetOverride: ResolvedInteractiveRunnerTarget? = null,
+            tokenResolver: suspend (targetUrl: String, forceRefresh: Boolean) -> String = { _, _ -> "" },
+            canRefreshFirebaseToken: (targetUrl: String) -> Boolean = { false },
+            httpFallbackExecutor: suspend (targetUrl: String) -> CustomRunnerResult = { targetUrl ->
+                executeCustomRunnerHttp(
+                    okHttpClient = okHttpClient,
+                    rawUrl = targetUrl,
+                    language = language,
+                    code = code,
+                    stdin = initialStdin,
+                    files = files,
+                    entry = entry,
+                    bearerToken = tokenResolver(targetUrl, false),
+                    onStatus = {}
+                )
+            },
+            onRunnerBackendResolved: (isVeanterLocal: Boolean) -> Unit = {},
+            onStatus: (String) -> Unit = {},
+            onSessionReady: (InteractiveCloudRunnerSession) -> Unit = {},
+            onOutput: (chunk: String, isError: Boolean) -> Unit = { _, _ -> }
+        ): CustomRunnerResult {
+            val target = resolvedTargetOverride ?: resolveInteractiveRunnerTargetHttp(
+                okHttpClient = okHttpClient,
+                configuredRunnerUrl = configuredRunnerUrl,
+                defaultCloudRunnerUrl = defaultCloudRunnerUrl,
+                veanterBaseUrl = veanterBaseUrl,
+                timeoutMs = veanterTimeoutMs
+            ) ?: return CustomRunnerResult.Failure("No code runner is configured.")
+
+            if (target.isVeanterLocal) {
+                onRunnerBackendResolved(true)
+                var sessionOpened = false
+                val localAttempt = executeCustomRunnerWebSocket(
+                    okHttpClient = okHttpClient,
+                    rawUrl = target.baseUrl,
+                    language = language,
+                    code = code,
+                    initialStdin = initialStdin,
+                    files = files,
+                    entry = entry,
+                    bearerToken = "",
+                    emitWakingStatus = false,
+                    onStatus = onStatus,
+                    onSessionReady = { session ->
+                        sessionOpened = true
+                        onSessionReady(session)
+                    },
+                    onOutput = onOutput
+                )
+                if (sessionOpened) {
+                    return when (localAttempt) {
+                        is InteractiveWsAttempt.Finished -> localAttempt.result
+                        is InteractiveWsAttempt.FallbackToHttp ->
+                            CustomRunnerResult.Failure("Veanter local session ended unexpectedly.")
+                        is InteractiveWsAttempt.Unauthorized ->
+                            CustomRunnerResult.Failure(localAttempt.message)
+                    }
+                }
+                if (localAttempt is InteractiveWsAttempt.Finished &&
+                    localAttempt.result is CustomRunnerResult.Completed
+                ) {
+                    return localAttempt.result
+                }
+                // Veanter became unreachable between /health and /ws/run: fall back seamlessly to Azure Cloud Runner.
+                val cloudFallbackUrl = configuredRunnerUrl.trim().ifEmpty { defaultCloudRunnerUrl.trim() }
+                if (cloudFallbackUrl.isEmpty()) {
+                    return when (localAttempt) {
+                        is InteractiveWsAttempt.Finished -> localAttempt.result
+                        is InteractiveWsAttempt.Unauthorized -> CustomRunnerResult.Failure(localAttempt.message)
+                        is InteractiveWsAttempt.FallbackToHttp ->
+                            CustomRunnerResult.Failure("Veanter local runner is unavailable.")
+                    }
+                }
+                onRunnerBackendResolved(false)
+                return executeCloudInteractiveRunnerWebSocketWithFallback(
+                    okHttpClient = okHttpClient,
+                    targetUrl = cloudFallbackUrl,
+                    language = language,
+                    code = code,
+                    initialStdin = initialStdin,
+                    files = files,
+                    entry = entry,
+                    tokenResolver = tokenResolver,
+                    canRefreshFirebaseToken = canRefreshFirebaseToken,
+                    httpFallbackExecutor = httpFallbackExecutor,
+                    onStatus = onStatus,
+                    onSessionReady = onSessionReady,
+                    onOutput = onOutput
+                )
+            }
+
+            onRunnerBackendResolved(false)
+            return executeCloudInteractiveRunnerWebSocketWithFallback(
+                okHttpClient = okHttpClient,
+                targetUrl = target.baseUrl,
+                language = language,
+                code = code,
+                initialStdin = initialStdin,
+                files = files,
+                entry = entry,
+                tokenResolver = tokenResolver,
+                canRefreshFirebaseToken = canRefreshFirebaseToken,
+                httpFallbackExecutor = httpFallbackExecutor,
+                onStatus = onStatus,
+                onSessionReady = onSessionReady,
+                onOutput = onOutput
+            )
+        }
+
+        private suspend fun executeCloudInteractiveRunnerWebSocketWithFallback(
+            okHttpClient: OkHttpClient,
+            targetUrl: String,
+            language: String,
+            code: String,
+            initialStdin: String,
+            files: Map<String, String>,
+            entry: String,
+            tokenResolver: suspend (targetUrl: String, forceRefresh: Boolean) -> String,
+            canRefreshFirebaseToken: (targetUrl: String) -> Boolean,
+            httpFallbackExecutor: suspend (targetUrl: String) -> CustomRunnerResult,
+            onStatus: (String) -> Unit,
+            onSessionReady: (InteractiveCloudRunnerSession) -> Unit,
+            onOutput: (chunk: String, isError: Boolean) -> Unit
+        ): CustomRunnerResult {
+            val token = tokenResolver(targetUrl, false)
+            val firstAttempt = executeCustomRunnerWebSocket(
+                okHttpClient = okHttpClient,
+                rawUrl = targetUrl,
+                language = language,
+                code = code,
+                initialStdin = initialStdin,
+                files = files,
+                entry = entry,
+                bearerToken = token,
+                emitWakingStatus = true,
+                onStatus = onStatus,
+                onSessionReady = onSessionReady,
+                onOutput = onOutput
+            )
+
+            return when (firstAttempt) {
+                is InteractiveWsAttempt.Finished -> firstAttempt.result
+                is InteractiveWsAttempt.FallbackToHttp -> httpFallbackExecutor(targetUrl)
+                is InteractiveWsAttempt.Unauthorized -> {
+                    if (canRefreshFirebaseToken(targetUrl)) {
+                        val refreshedToken = tokenResolver(targetUrl, true)
+                        if (refreshedToken.isNotBlank() && refreshedToken != token) {
+                            return when (
+                                val retryAttempt = executeCustomRunnerWebSocket(
+                                    okHttpClient = okHttpClient,
+                                    rawUrl = targetUrl,
+                                    language = language,
+                                    code = code,
+                                    initialStdin = initialStdin,
+                                    files = files,
+                                    entry = entry,
+                                    bearerToken = refreshedToken,
+                                    emitWakingStatus = false,
+                                    onStatus = {},
+                                    onSessionReady = onSessionReady,
+                                    onOutput = onOutput
+                                )
+                            ) {
+                                is InteractiveWsAttempt.Finished -> retryAttempt.result
+                                is InteractiveWsAttempt.FallbackToHttp -> httpFallbackExecutor(targetUrl)
+                                is InteractiveWsAttempt.Unauthorized ->
+                                    CustomRunnerResult.Failure(retryAttempt.message)
+                            }
+                        }
+                    }
+                    CustomRunnerResult.Failure(firstAttempt.message)
+                }
+            }
+        }
+
         internal suspend fun executeCustomRunnerWebSocket(
             okHttpClient: OkHttpClient,
             rawUrl: String,
@@ -1747,6 +1979,7 @@ class ExecutionRuntimeManager(
             files: Map<String, String> = emptyMap(),
             entry: String = "",
             bearerToken: String = "",
+            emitWakingStatus: Boolean = true,
             onStatus: (String) -> Unit = {},
             onSessionReady: (InteractiveCloudRunnerSession) -> Unit = {},
             onOutput: (chunk: String, isError: Boolean) -> Unit = { _, _ -> }
@@ -1765,7 +1998,9 @@ class ExecutionRuntimeManager(
                 )
             }
 
-            onStatus(STATUS_WAKING_CLOUD_RUNNER)
+            if (emitWakingStatus) {
+                onStatus(STATUS_WAKING_CLOUD_RUNNER)
+            }
 
             val startPayload = buildInteractiveStartFrameJson(
                 language = normalizedLanguage,
@@ -2107,6 +2342,135 @@ class ExecutionRuntimeManager(
                     )
                 }
             )
+        }
+
+        internal suspend fun pingServiceHealthHttp(
+            okHttpClient: OkHttpClient,
+            healthUrl: String
+        ): com.sidvean.codevean.feature.tools.AdminEndpointPingStatus {
+            val startedNs = System.nanoTime()
+            return suspendRunCatching {
+                val request = Request.Builder()
+                    .url(healthUrl.trim())
+                    .header("Accept", "application/json, text/plain")
+                    .get()
+                    .build()
+                val pingClient = okHttpClient.newBuilder()
+                    .connectTimeout(10, TimeUnit.SECONDS)
+                    .readTimeout(10, TimeUnit.SECONDS)
+                    .build()
+
+                pingClient.awaitResponse(request).use { response ->
+                    val elapsedMs = ((System.nanoTime() - startedNs) / 1_000_000L).coerceAtLeast(1L)
+                    if (response.isSuccessful) {
+                        com.sidvean.codevean.feature.tools.AdminEndpointPingStatus.Reachable(
+                            httpCode = response.code,
+                            latencyMs = elapsedMs
+                        )
+                    } else {
+                        com.sidvean.codevean.feature.tools.AdminEndpointPingStatus.HttpError(
+                            httpCode = response.code,
+                            latencyMs = elapsedMs
+                        )
+                    }
+                }
+            }.getOrElse { err ->
+                if (err is CancellationException) throw err
+                val elapsedMs = ((System.nanoTime() - startedNs) / 1_000_000L).coerceAtLeast(1L)
+                com.sidvean.codevean.feature.tools.AdminEndpointPingStatus.Failed(
+                    reason = sanitizeRunnerNetworkError(err).take(40),
+                    latencyMs = elapsedMs
+                )
+            }
+        }
+
+        internal suspend fun fetchRunnerAdminStatusHttp(
+            okHttpClient: OkHttpClient,
+            runnerBaseUrl: String,
+            githubToken: String?,
+            isFounderAccount: Boolean,
+            defaultRunnerUrl: String = DEFAULT_CLOUD_RUNNER_URL
+        ): com.sidvean.codevean.feature.tools.AdminRunnerTelemetryState {
+            if (!isFounderAccount) {
+                return com.sidvean.codevean.feature.tools.AdminRunnerTelemetryState.Unavailable(
+                    reason = "Founder account required"
+                )
+            }
+            val statusUrl = com.sidvean.codevean.feature.tools.AdminDiagnosticsHelper
+                .resolveCloudRunnerAdminStatusUrl(
+                    runnerBaseUrl = runnerBaseUrl,
+                    defaultRunnerUrl = defaultRunnerUrl
+                )
+                ?: return com.sidvean.codevean.feature.tools.AdminRunnerTelemetryState.Unavailable(
+                    reason = "Custom runner active"
+                )
+            val cleanToken = githubToken?.trim().orEmpty()
+            if (cleanToken.isEmpty()) {
+                return com.sidvean.codevean.feature.tools.AdminRunnerTelemetryState.Unavailable(
+                    reason = "GitHub token unavailable"
+                )
+            }
+
+            val startedNs = System.nanoTime()
+            return suspendRunCatching {
+                val request = Request.Builder()
+                    .url(statusUrl)
+                    .header("Accept", "application/json")
+                    .header("Authorization", "Bearer $cleanToken")
+                    .get()
+                    .build()
+                val adminClient = okHttpClient.newBuilder()
+                    .connectTimeout(10, TimeUnit.SECONDS)
+                    .readTimeout(10, TimeUnit.SECONDS)
+                    .build()
+
+                adminClient.awaitResponse(request).use { response ->
+                    val elapsedMs = ((System.nanoTime() - startedNs) / 1_000_000L).coerceAtLeast(1L)
+                    val bodyText = withContext(Dispatchers.IO) {
+                        response.body?.string().orEmpty()
+                    }
+                    if (!response.isSuccessful) {
+                        val detail = extractRunnerErrorDetail(bodyText)
+                        val rawReason = if (!detail.isNullOrBlank()) {
+                            "HTTP ${response.code} · $detail"
+                        } else {
+                            "HTTP ${response.code}"
+                        }
+                        val safeReason = com.sidvean.codevean.feature.tools.AdminDiagnosticsHelper
+                            .redactSensitiveTokens(
+                                redactRunnerSecret(rawReason, cleanToken),
+                                explicitSecret = cleanToken
+                            )
+                            .take(64)
+                        return@use com.sidvean.codevean.feature.tools.AdminRunnerTelemetryState.Failed(
+                            reason = safeReason
+                        )
+                    }
+                    val snapshot = com.sidvean.codevean.feature.tools.AdminDiagnosticsHelper
+                        .parseRunnerAdminStatusJson(bodyText)
+                    if (snapshot != null) {
+                        com.sidvean.codevean.feature.tools.AdminRunnerTelemetryState.Loaded(
+                            snapshot = snapshot,
+                            latencyMs = elapsedMs
+                        )
+                    } else {
+                        com.sidvean.codevean.feature.tools.AdminRunnerTelemetryState.Failed(
+                            reason = "Invalid telemetry payload"
+                        )
+                    }
+                }
+            }.getOrElse { err ->
+                if (err is CancellationException) throw err
+                val safeReason = com.sidvean.codevean.feature.tools.AdminDiagnosticsHelper
+                    .redactSensitiveTokens(
+                        redactRunnerSecret(sanitizeRunnerNetworkError(err), cleanToken),
+                        explicitSecret = cleanToken
+                    )
+                    .take(64)
+                com.sidvean.codevean.feature.tools.AdminRunnerTelemetryState.Failed(
+                    reason = safeReason
+                )
+            }
         }
 
         private suspend fun OkHttpClient.awaitResponse(request: Request): Response =

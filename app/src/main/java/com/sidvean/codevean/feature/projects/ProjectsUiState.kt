@@ -299,6 +299,7 @@ data class ProjectsUiState(
     val pendingDeleteProject: WorkspaceProject? = null,
     val pendingExportProject: WorkspaceProject? = null,
     val pendingOpenWorkspaceId: String? = null,
+    val isCreatingOnboardingStarter: Boolean = false,
     val snackbarMessage: String? = null
 ) {
     val activeWorkspaceName: String

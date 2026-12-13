@@ -2703,8 +2703,17 @@ class WeaveViewModel(
 
                     val customRunnerUrl = _uiState.value.settings.customRunnerUrl.trim()
                         .ifEmpty { executionRuntimeManager.getConfiguredCustomRunnerUrl() }
+                    val resolvedTarget = executionRuntimeManager.resolveInteractiveRunnerTarget(
+                        configuredRunnerUrl = customRunnerUrl
+                    )
 
-                    if (customRunnerUrl.isNotBlank()) {
+                    if (resolvedTarget != null) {
+                        val isVeanterLocal = resolvedTarget.isVeanterLocal
+                        val engineLabel = if (isVeanterLocal) {
+                            ExecutionRuntimeManager.RUNNER_LABEL_VEANTER_LOCAL_PTY
+                        } else {
+                            ExecutionRuntimeManager.RUNNER_LABEL_CLOUD_CODE_RUNNER
+                        }
                         val languageKey = if (isC) "c" else "python"
                         val currentTabsSnapshot = if (saveDirtyTabsFirst) {
                             _uiState.value.openTabs.filterNot { it.isBufferEvicted }
@@ -2736,7 +2745,8 @@ class WeaveViewModel(
                                 state.copy(
                                     runBuild = state.runBuild.copy(
                                         targetFilePath = targetFile,
-                                        runnerEngineLabel = "Cloud Code Runner",
+                                        runnerEngineLabel = engineLabel,
+                                        isVeanterLocalPty = isVeanterLocal,
                                         status = RunBuildStatus.FAILED,
                                         elapsedSeconds = elapsedSec,
                                         progressFraction = 1f,
@@ -2766,11 +2776,12 @@ class WeaveViewModel(
                         }
                         val stdinPayload = _uiState.value.runBuild.stdinInput
 
+                        val runnerCmdPrefix = if (isVeanterLocal) "veanter-pty" else "cloud-runner"
                         val runHeaderLine = TerminalLine(
                             text = if (workspaceFiles.size > 1) {
-                                "$ cloud-runner $languageKey \"$activeEntryPath\" (${workspaceFiles.size} files)"
+                                "$ $runnerCmdPrefix $languageKey \"$activeEntryPath\" (${workspaceFiles.size} files)"
                             } else {
-                                "$ cloud-runner $languageKey \"$activeEntryPath\""
+                                "$ $runnerCmdPrefix $languageKey \"$activeEntryPath\""
                             },
                             isCommand = true
                         )
@@ -2779,8 +2790,9 @@ class WeaveViewModel(
                             state.copy(
                                 runBuild = state.runBuild.copy(
                                     targetFilePath = targetFile,
-                                    runnerEngineLabel = "Cloud Code Runner",
-                                    runtimeNotice = ExecutionRuntimeManager.STATUS_WAKING_CLOUD_RUNNER,
+                                    runnerEngineLabel = engineLabel,
+                                    isVeanterLocalPty = isVeanterLocal,
+                                    runtimeNotice = if (isVeanterLocal) null else ExecutionRuntimeManager.STATUS_WAKING_CLOUD_RUNNER,
                                     logs = state.runBuild.logs + runHeaderLine
                                 ),
                                 shellHistory = (state.shellHistory + runHeaderLine).takeLast(160)
@@ -2812,6 +2824,22 @@ class WeaveViewModel(
                                 files = workspaceFiles,
                                 entry = activeEntryPath,
                                 customRunnerUrlOverride = customRunnerUrl,
+                                resolvedTargetOverride = resolvedTarget,
+                                onRunnerBackendResolved = { resolvedLocal ->
+                                    _uiState.update { state ->
+                                        if (state.activeProject?.id != expectedProjectId) return@update state
+                                        state.copy(
+                                            runBuild = state.runBuild.copy(
+                                                runnerEngineLabel = if (resolvedLocal) {
+                                                    ExecutionRuntimeManager.RUNNER_LABEL_VEANTER_LOCAL_PTY
+                                                } else {
+                                                    ExecutionRuntimeManager.RUNNER_LABEL_CLOUD_CODE_RUNNER
+                                                },
+                                                isVeanterLocalPty = resolvedLocal
+                                            )
+                                        )
+                                    }
+                                },
                                 onStatus = { statusText ->
                                     _uiState.update { state ->
                                         if (state.activeProject?.id != expectedProjectId) return@update state

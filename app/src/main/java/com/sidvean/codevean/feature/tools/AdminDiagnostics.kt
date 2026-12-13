@@ -2,7 +2,17 @@ package com.sidvean.codevean.feature.tools
 
 import com.sidvean.codevean.core.data.remote.AiProvider
 import com.sidvean.codevean.core.data.runtime.ExecutionRuntimeManager
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.doubleOrNull
+import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.longOrNull
 import java.net.URI
+import kotlin.math.roundToInt
 
 sealed interface AdminEndpointPingStatus {
     data object Idle : AdminEndpointPingStatus
@@ -18,18 +28,51 @@ sealed interface AdminEndpointPingStatus {
     }
 }
 
+data class AdminRunnerTelemetrySnapshot(
+    val status: String,
+    val uptimeLabel: String? = null,
+    val activeRuns: Int? = null,
+    val maxConcurrentRuns: Int? = null,
+    val memoryLabel: String? = null
+) {
+    val runsLabel: String?
+        get() = when {
+            activeRuns != null && maxConcurrentRuns != null -> "$activeRuns/$maxConcurrentRuns"
+            activeRuns != null -> activeRuns.toString()
+            else -> null
+        }
+}
+
+sealed interface AdminRunnerTelemetryState {
+    data object Idle : AdminRunnerTelemetryState
+    data object Loading : AdminRunnerTelemetryState
+    data class Loaded(
+        val snapshot: AdminRunnerTelemetrySnapshot,
+        val latencyMs: Long
+    ) : AdminRunnerTelemetryState
+    data class Unavailable(val reason: String) : AdminRunnerTelemetryState
+    data class Failed(val reason: String) : AdminRunnerTelemetryState
+}
+
 data class AdminAzurePingState(
     val isPinging: Boolean = false,
     val copilotStatus: AdminEndpointPingStatus = AdminEndpointPingStatus.Idle,
-    val runnerStatus: AdminEndpointPingStatus = AdminEndpointPingStatus.Idle
+    val runnerStatus: AdminEndpointPingStatus = AdminEndpointPingStatus.Idle,
+    val runnerTelemetry: AdminRunnerTelemetryState = AdminRunnerTelemetryState.Idle
 )
 
 /**
  * Pure-Kotlin helpers for the local Admin Tools sheet:
- * resolves /health endpoints for Copilot Bridge and Cloud Runner, and produces
- * strictly sanitized diagnostic summaries excluding all API keys and OAuth tokens.
+ * resolves /health and Founder-only /admin/status endpoints for Copilot Bridge and Cloud Runner,
+ * parses runner telemetry safely, and produces strictly sanitized diagnostic summaries excluding
+ * all API keys and OAuth tokens.
  */
 object AdminDiagnosticsHelper {
+
+    private val telemetryJson = Json {
+        ignoreUnknownKeys = true
+        isLenient = true
+    }
 
     fun resolveCopilotBridgeHealthUrl(
         baseUrl: String = AiProvider.GITHUB_COPILOT.defaultBaseUrl
@@ -66,6 +109,176 @@ object AdminDiagnosticsHelper {
         }
     }
 
+    /**
+     * Resolves the Founder-only `<runnerBaseUrl>/admin/status` endpoint strictly when
+     * [runnerBaseUrl] matches [defaultRunnerUrl]. Returns null for any third-party runner host so
+     * a GitHub OAuth token is never sent outside the official Codevean Cloud Runner.
+     */
+    fun resolveCloudRunnerAdminStatusUrl(
+        runnerBaseUrl: String,
+        defaultRunnerUrl: String = ExecutionRuntimeManager.DEFAULT_CLOUD_RUNNER_URL
+    ): String? {
+        val candidate = runnerBaseUrl.trim().ifEmpty { defaultRunnerUrl.trim() }
+        if (!ExecutionRuntimeManager.isDefaultCloudRunnerUrl(candidate, defaultRunnerUrl)) {
+            return null
+        }
+        val normalizedBase = ExecutionRuntimeManager.normalizeCustomRunnerEndpoints(candidate)
+            .getOrNull()
+            ?.normalizedBaseString
+            ?: candidate.trimEnd('/').removeSuffix("/health").removeSuffix("/run")
+        if (normalizedBase.isBlank()) return null
+        return "$normalizedBase/admin/status"
+    }
+
+    /**
+     * Tolerantly parses JSON returned by `GET /admin/status` on the Azure Cloud Runner.
+     * Unknown keys are ignored and common field naming variations are normalized cleanly.
+     */
+    fun parseRunnerAdminStatusJson(bodyText: String): AdminRunnerTelemetrySnapshot? {
+        val trimmed = bodyText.trim()
+        if (trimmed.isEmpty()) return null
+        return runCatching {
+            val root = telemetryJson.parseToJsonElement(trimmed).jsonObject
+            val status = root.stringValue("status", "state", "health")
+                ?.replaceFirstChar { it.uppercase() }
+                ?: if (root.booleanValue("ok", "healthy") == false) "Degraded" else "Healthy"
+
+            val uptimeLabel = root.stringValue("uptimeFormatted", "uptime_formatted", "uptimeHuman", "uptime_human")
+                ?: root.stringValue("uptime")?.takeIf { it.any(Char::isLetter) }
+                ?: root.longValue("uptimeSeconds", "uptime_seconds", "uptimeSec", "uptime_sec", "uptime")
+                    ?.let(::formatUptimeSeconds)
+                ?: root.longValue("uptimeMs", "uptime_ms")
+                    ?.let { formatUptimeSeconds(it / 1000L) }
+
+            val runsObj = root["runs"] as? JsonObject ?: root["concurrency"] as? JsonObject
+            val activeRuns = root.intValue("activeRuns", "active_runs", "activeJobs", "active_jobs", "running", "inFlight", "in_flight")
+                ?: runsObj?.intValue("active", "current", "running", "inFlight", "in_flight")
+            val maxConcurrentRuns = root.intValue(
+                "maxConcurrentRuns",
+                "max_concurrent_runs",
+                "maxConcurrency",
+                "max_concurrency",
+                "maxRuns",
+                "max_runs",
+                "concurrencyLimit",
+                "concurrency_limit"
+            ) ?: runsObj?.intValue("max", "limit", "maxConcurrent", "max_concurrent")
+
+            val memoryLabel = extractMemoryLabel(root)
+
+            AdminRunnerTelemetrySnapshot(
+                status = status.take(32),
+                uptimeLabel = uptimeLabel?.take(32),
+                activeRuns = activeRuns?.coerceAtLeast(0),
+                maxConcurrentRuns = maxConcurrentRuns?.coerceAtLeast(0),
+                memoryLabel = memoryLabel?.take(32)
+            )
+        }.getOrNull()
+    }
+
+    private fun extractMemoryLabel(root: JsonObject): String? {
+        root.stringValue("memoryFormatted", "memory_formatted")?.let { return it }
+        root.doubleValue("memoryMb", "memory_mb", "memoryRssMb", "memory_rss_mb", "rssMb", "rss_mb", "memMb", "mem_mb")
+            ?.let { return "${it.roundToInt()} MB" }
+        root.longValue("memoryBytes", "memory_bytes", "rssBytes", "rss_bytes", "rss")
+            ?.let { bytes ->
+                if (bytes >= 1024L * 1024L) {
+                    return "${(bytes / (1024.0 * 1024.0)).roundToInt()} MB"
+                }
+            }
+        val memElement: JsonElement? = root["memory"] ?: root["mem"]
+        return when (memElement) {
+            is JsonPrimitive -> {
+                val asDouble = memElement.doubleOrNull
+                when {
+                    asDouble != null && asDouble > 10_000.0 -> "${(asDouble / (1024.0 * 1024.0)).roundToInt()} MB"
+                    asDouble != null -> "${asDouble.roundToInt()} MB"
+                    else -> memElement.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
+                }
+            }
+            is JsonObject -> {
+                val rssMb = memElement.doubleValue("rssMb", "rss_mb", "usedMb", "used_mb", "heapUsedMb", "heap_used_mb")
+                val totalMb = memElement.doubleValue("totalMb", "total_mb", "limitMb", "limit_mb")
+                when {
+                    rssMb != null && totalMb != null -> "${rssMb.roundToInt()}/${totalMb.roundToInt()} MB"
+                    rssMb != null -> "${rssMb.roundToInt()} MB"
+                    else -> {
+                        val rssBytes = memElement.longValue("rss", "rssBytes", "rss_bytes", "used", "heapUsed", "heap_used")
+                        val totalBytes = memElement.longValue("total", "limit", "heapTotal", "heap_total")
+                        when {
+                            rssBytes != null && totalBytes != null && totalBytes > 0L ->
+                                "${(rssBytes / (1024.0 * 1024.0)).roundToInt()}/${(totalBytes / (1024.0 * 1024.0)).roundToInt()} MB"
+                            rssBytes != null && rssBytes >= 1024L * 1024L ->
+                                "${(rssBytes / (1024.0 * 1024.0)).roundToInt()} MB"
+                            else -> memElement.stringValue("label", "usedFormatted", "summary")
+                        }
+                    }
+                }
+            }
+            else -> null
+        }
+    }
+
+    internal fun formatUptimeSeconds(totalSeconds: Long): String {
+        val safeSeconds = totalSeconds.coerceAtLeast(0L)
+        val days = safeSeconds / 86_400L
+        val hours = (safeSeconds % 86_400L) / 3_600L
+        val minutes = (safeSeconds % 3_600L) / 60L
+        val seconds = safeSeconds % 60L
+        return when {
+            days > 0L -> "${days}d ${hours}h"
+            hours > 0L -> "${hours}h ${minutes}m"
+            minutes > 0L -> "${minutes}m ${seconds}s"
+            else -> "${seconds}s"
+        }
+    }
+
+    private fun JsonObject.stringValue(vararg keys: String): String? {
+        for (key in keys) {
+            val primitive = this[key] as? JsonPrimitive ?: continue
+            if (!primitive.isString) continue
+            val value = primitive.contentOrNull?.trim()
+            if (!value.isNullOrEmpty()) return value
+        }
+        return null
+    }
+
+    private fun JsonObject.intValue(vararg keys: String): Int? {
+        for (key in keys) {
+            val primitive = this[key] as? JsonPrimitive ?: continue
+            primitive.intOrNull?.let { return it }
+            primitive.doubleOrNull?.let { return it.roundToInt() }
+        }
+        return null
+    }
+
+    private fun JsonObject.longValue(vararg keys: String): Long? {
+        for (key in keys) {
+            val primitive = this[key] as? JsonPrimitive ?: continue
+            primitive.longOrNull?.let { return it }
+            primitive.doubleOrNull?.let { return it.toLong() }
+        }
+        return null
+    }
+
+    private fun JsonObject.doubleValue(vararg keys: String): Double? {
+        for (key in keys) {
+            val primitive = this[key] as? JsonPrimitive ?: continue
+            primitive.doubleOrNull?.let { return it }
+        }
+        return null
+    }
+
+    private fun JsonObject.booleanValue(vararg keys: String): Boolean? {
+        for (key in keys) {
+            val primitive = this[key] as? JsonPrimitive ?: continue
+            val text = primitive.contentOrNull?.trim()?.lowercase()
+            if (text == "true") return true
+            if (text == "false") return false
+        }
+        return null
+    }
+
     fun sanitizeDiagnosticsUrl(rawUrl: String): String {
         val trimmed = rawUrl.trim()
         if (trimmed.isEmpty()) return "Not configured"
@@ -77,10 +290,20 @@ object AdminDiagnosticsHelper {
         return redactSensitiveTokens("$scheme://$host$portPart$cleanPath")
     }
 
-    fun redactSensitiveTokens(raw: String): String = raw
-        .replace(BEARER_REGEX, "$1[REDACTED]")
-        .replace(KNOWN_KEY_PREFIX_REGEX, "[REDACTED]")
-        .replace(QUERY_SECRET_REGEX, "$1=[REDACTED]")
+    fun redactSensitiveTokens(
+        raw: String,
+        explicitSecret: String? = null
+    ): String {
+        var sanitized = raw
+        val secret = explicitSecret?.trim().orEmpty()
+        if (secret.isNotEmpty()) {
+            sanitized = sanitized.replace(secret, "[REDACTED]")
+        }
+        return sanitized
+            .replace(BEARER_REGEX, "$1[REDACTED]")
+            .replace(KNOWN_KEY_PREFIX_REGEX, "[REDACTED]")
+            .replace(QUERY_SECRET_REGEX, "$1=[REDACTED]")
+    }
 
     fun buildSanitizedDiagnosticsSummary(
         versionName: String,
@@ -90,12 +313,13 @@ object AdminDiagnosticsHelper {
         deviceModel: String,
         activeRunnerUrl: String,
         themeLabel: String,
-        projectsCount: Int
+        projectsCount: Int,
+        explicitSecrets: List<String> = emptyList()
     ): String {
         val safeRunnerUrl = sanitizeDiagnosticsUrl(
             activeRunnerUrl.trim().ifEmpty { ExecutionRuntimeManager.DEFAULT_CLOUD_RUNNER_URL }
         )
-        val report = buildString {
+        var report = buildString {
             appendLine("Codevean Diagnostics")
             appendLine("Version: $versionName ($versionCode)")
             appendLine("Android: $androidRelease (API $sdkInt)")
@@ -103,6 +327,9 @@ object AdminDiagnosticsHelper {
             appendLine("Theme: ${themeLabel.trim().ifEmpty { "Carbon" }}")
             appendLine("Projects: ${projectsCount.coerceAtLeast(0)}")
             append("Active Runner: $safeRunnerUrl")
+        }
+        explicitSecrets.forEach { secret ->
+            report = redactSensitiveTokens(report, explicitSecret = secret)
         }
         return redactSensitiveTokens(report)
     }

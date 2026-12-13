@@ -294,11 +294,8 @@ fun ProfileScreen(
                         onChangePhotoClick = launchPhotoPicker,
                         onUseGitHubPhotoClick = {
                             haptics.navTick()
-                            scope.launch {
-                                ProfileAvatarStorage.deleteCustomAvatar(context)
-                                invalidateProfileAvatarCache()
-                                onResetCustomAvatarToGitHub()
-                            }
+                            invalidateProfileAvatarCache()
+                            onResetCustomAvatarToGitHub()
                         }
                     )
                 }

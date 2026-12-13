@@ -78,6 +78,7 @@ import com.sidvean.codevean.core.designsystem.CodeveanColors
 import com.sidvean.codevean.core.designsystem.HairlineDivider
 import com.sidvean.codevean.core.designsystem.InterFontFamily
 import com.sidvean.codevean.core.designsystem.LocalCodeveanColors
+import com.sidvean.codevean.core.designsystem.NewsreaderFontFamily
 import com.sidvean.codevean.core.designsystem.RobotoMonoFontFamily
 import kotlinx.coroutines.delay
 import org.json.JSONObject
@@ -1046,6 +1047,55 @@ private fun AnnotatedString.Builder.appendInlineRichText(
             }
         }
 
+        // 4b. Inline LaTeX math: \(...\) and single-dollar $...$ (guarding currency literals like $5 / $19.99)
+        if (text.startsWith("\\(", i) && !(i > 0 && text[i - 1] == '\\')) {
+            val closeIdx = findInlineParenMathClose(text, i + 2)
+            if (closeIdx > i + 2) {
+                val rawExpr = text.substring(i + 2, closeIdx)
+                val formatted = formatLatexToUnicodeMath(rawExpr)
+                if (formatted.isNotEmpty()) {
+                    withStyle(
+                        SpanStyle(
+                            fontFamily = NewsreaderFontFamily,
+                            fontStyle = FontStyle.Italic,
+                            fontWeight = if (isBold) FontWeight.Bold else null,
+                            color = inheritedColor ?: defaultColor
+                        )
+                    ) {
+                        append(formatted)
+                    }
+                    i = closeIdx + 2
+                    continue
+                }
+            }
+        }
+
+        if (text[i] == '$' &&
+            !(i > 0 && text[i - 1] == '\\') &&
+            !(i > 0 && text[i - 1] == '$') &&
+            !text.startsWith("$$", i)
+        ) {
+            val closeIdx = findInlineDollarMathClose(text, i)
+            if (closeIdx > i + 1) {
+                val rawExpr = text.substring(i + 1, closeIdx)
+                val formatted = formatLatexToUnicodeMath(rawExpr)
+                if (formatted.isNotEmpty()) {
+                    withStyle(
+                        SpanStyle(
+                            fontFamily = NewsreaderFontFamily,
+                            fontStyle = FontStyle.Italic,
+                            fontWeight = if (isBold) FontWeight.Bold else null,
+                            color = inheritedColor ?: defaultColor
+                        )
+                    ) {
+                        append(formatted)
+                    }
+                    i = closeIdx + 1
+                    continue
+                }
+            }
+        }
+
         // 5. Bold **...** (supports nesting with {color:...} and ==...==)
         if (text.startsWith("**", i)) {
             val end = text.indexOf("**", i + 2)
@@ -1119,6 +1169,67 @@ private fun AnnotatedString.Builder.appendInlineRichText(
         append(text[i])
         i++
     }
+}
+
+private val CURRENCY_LITERAL_REGEX = Regex("""^\d[\d,]*(?:\.\d+)?(?:\s*(?:USD|EUR|GBP|INR|CAD|AUD|JPY|cents?))?$""", RegexOption.IGNORE_CASE)
+private val INLINE_MATH_INDICATOR_REGEX = Regex("""[\\^_=<>+*/(){}\[\]|]|(?:\d[A-Za-z])|(?:[A-Za-z]\d)""")
+private val CURRENCY_PROSE_BRIDGE_REGEX = Regex("""(?i)\s+(?:and|or|to|for|per|off|plus|minus|vs\.?)\s+""")
+
+private fun findInlineParenMathClose(text: String, contentStart: Int): Int {
+    var cursor = contentStart
+    while (cursor + 1 < text.length) {
+        if (text[cursor] == '\n') return -1
+        if (text[cursor] == '\\' && text[cursor + 1] == ')') {
+            val inner = text.substring(contentStart, cursor)
+            return if (inner.isNotBlank()) cursor else -1
+        }
+        cursor++
+    }
+    return -1
+}
+
+private fun findInlineDollarMathClose(text: String, openDollarIdx: Int): Int {
+    val contentStart = openDollarIdx + 1
+    if (contentStart >= text.length) return -1
+    val firstChar = text[contentStart]
+    if (firstChar.isWhitespace() || firstChar == '$') return -1
+
+    var cursor = contentStart
+    while (cursor < text.length) {
+        val ch = text[cursor]
+        if (ch == '\n') return -1
+        if (ch == '\\' && cursor + 1 < text.length) {
+            cursor += 2
+            continue
+        }
+        if (ch == '$') {
+            if (cursor + 1 < text.length && text[cursor + 1] == '$') {
+                return -1
+            }
+            val prevChar = text[cursor - 1]
+            val followedByDigit = cursor + 1 < text.length && text[cursor + 1].isDigit()
+            if (!prevChar.isWhitespace() && !followedByDigit) {
+                val candidate = text.substring(contentStart, cursor)
+                if (isLikelyInlineMathExpression(candidate)) {
+                    return cursor
+                }
+            }
+            return -1
+        }
+        cursor++
+    }
+    return -1
+}
+
+private fun isLikelyInlineMathExpression(expr: String): Boolean {
+    val trimmed = expr.trim()
+    if (trimmed.isEmpty()) return false
+    if (CURRENCY_LITERAL_REGEX.matches(trimmed)) return false
+    if (trimmed.first().isDigit()) {
+        if (CURRENCY_PROSE_BRIDGE_REGEX.containsMatchIn(trimmed)) return false
+        if (!INLINE_MATH_INDICATOR_REGEX.containsMatchIn(trimmed)) return false
+    }
+    return true
 }
 
 // -----------------------------------------------------------------------------
@@ -1497,6 +1608,8 @@ private val LATEX_SYMBOL_REPLACEMENTS: List<Pair<Regex, String>> = listOf(
     "\\times" to "×",
     "\\cdot" to "·",
     "\\infty" to "∞",
+    "\\Theta" to "Θ",
+    "\\Omega" to "Ω",
     "\\theta" to "θ",
     "\\alpha" to "α",
     "\\beta" to "β",
@@ -1515,6 +1628,18 @@ private val LATEX_SYMBOL_REPLACEMENTS: List<Pair<Regex, String>> = listOf(
     "\\sum" to "∑",
     "\\prod" to "∏",
     "\\int" to "∫",
+    "\\log" to "log",
+    "\\ln" to "ln",
+    "\\sin" to "sin",
+    "\\cos" to "cos",
+    "\\tan" to "tan",
+    "\\lim" to "lim",
+    "\\min" to "min",
+    "\\max" to "max",
+    "\\mod" to "mod",
+    "\\exp" to "exp",
+    "\\gcd" to "gcd",
+    "\\det" to "det",
     "\\pm" to "±",
     "\\pi" to "π",
     "\\ne" to "≠",

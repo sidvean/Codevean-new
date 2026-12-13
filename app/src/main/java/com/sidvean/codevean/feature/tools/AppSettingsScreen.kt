@@ -132,6 +132,7 @@ fun AppSettingsScreen(
     projectsCount: Int = 0,
     onPingAzureServices: () -> Unit = {},
     onAdminReplayOnboarding: () -> Unit = onReplayIntro,
+    onReceiveNightlyCiBuildsChanged: (Boolean) -> Unit = {},
     accountState: AccountConnectionsState? = null,
     onOpenAccountProfile: () -> Unit = {},
     modifier: Modifier = Modifier
@@ -1293,6 +1294,7 @@ fun AppSettingsScreen(
             updateUiState = updateUiState,
             projectsCount = projectsCount,
             activeThemeSummary = activeThemeSummary,
+            isFounderAccount = accountState?.isFounderAccount == true,
             onDismiss = { showAdminToolsSheet = false },
             onReplayOnboarding = {
                 showAdminToolsSheet = false
@@ -1303,7 +1305,8 @@ fun AppSettingsScreen(
             onOpenUpdatePrompt = {
                 showAdminToolsSheet = false
                 onOpenUpdatePrompt()
-            }
+            },
+            onReceiveNightlyCiBuildsChanged = onReceiveNightlyCiBuildsChanged
         )
     }
 }

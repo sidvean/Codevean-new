@@ -335,6 +335,26 @@ class AppUpdateManagerTest {
         }
 
         try {
+            // Default behavior (receiveNightlyCiBuilds = false): Releases-only; does NOT fall back to CI Actions artifacts
+            val releasesOnlyManager = AppUpdateManager(
+                context = context,
+                okHttpClient = OkHttpClient(),
+                secretVault = vault,
+                currentVersionCode = 110,
+                currentVersionName = "1.1.0",
+                updateRepo = "sidvean/Codevean-new",
+                apiBaseUrl = baseUrl,
+                tokenProvider = { "ghp_WorkflowArtifactUpdateToken123456" },
+                nightlyBaseUrl = baseUrl,
+                apkValidator = { _, _ -> null }
+            )
+            releasesOnlyManager.checkForUpdate(force = true)
+            assertTrue(
+                "Default Releases-only mode must report UpToDate when no GitHub Release exists, got ${releasesOnlyManager.uiState.value}",
+                releasesOnlyManager.uiState.value is UpdateUiState.UpToDate
+            )
+
+            // Nightly CI enabled (receiveNightlyCiBuilds = true): falls back to latest Actions workflow artifact
             var installedFile: File? = null
             val simulatedInstallTimeMs = AtomicLong(1_700_000_000_000L)
             val manager = AppUpdateManager(
@@ -352,7 +372,8 @@ class AppUpdateManagerTest {
                 tokenProvider = { "ghp_WorkflowArtifactUpdateToken123456" },
                 nightlyBaseUrl = baseUrl,
                 installedPackageUpdateTimeMsProvider = { simulatedInstallTimeMs.get() },
-                apkValidator = { _, _ -> null }
+                apkValidator = { _, _ -> null },
+                includeNightlyBuildsProvider = { true }
             )
 
             manager.checkForUpdate(force = true)
@@ -742,7 +763,8 @@ class AppUpdateManagerTest {
                 currentVersionName = "1.0.0",
                 updateRepo = "sidvean/Codevean-new",
                 apiBaseUrl = baseUrl,
-                preferRelease = true
+                preferRelease = true,
+                includeNightlyBuildsProvider = { true }
             )
             manager.checkForUpdate(force = true)
             val available = manager.uiState.value as UpdateUiState.UpdateAvailable

@@ -4651,9 +4651,13 @@ class ToolsViewModel(
 
     fun pingAzureServices() {
         val copilotHealthUrl = AdminDiagnosticsHelper.resolveCopilotBridgeHealthUrl()
+        val configuredRunnerUrl = _uiState.value.settings.customRunnerUrl
         val runnerHealthUrl = AdminDiagnosticsHelper.resolveCloudRunnerHealthUrl(
-            configuredRunnerUrl = _uiState.value.settings.customRunnerUrl
+            configuredRunnerUrl = configuredRunnerUrl
         )
+        val signedInGitHubUsername = authRepository.authState.value.gitHubUsername
+        val isFounder = com.sidvean.codevean.feature.profile.ProfileIdentityPolicy
+            .isFounderAccount(signedInGitHubUsername)
         adminAzurePingJob?.cancel()
         adminAzurePingJob = viewModelScope.launch {
             _uiState.update {
@@ -4661,7 +4665,12 @@ class ToolsViewModel(
                     adminAzurePing = AdminAzurePingState(
                         isPinging = true,
                         copilotStatus = AdminEndpointPingStatus.Pinging,
-                        runnerStatus = AdminEndpointPingStatus.Pinging
+                        runnerStatus = AdminEndpointPingStatus.Pinging,
+                        runnerTelemetry = if (isFounder) {
+                            AdminRunnerTelemetryState.Loading
+                        } else {
+                            AdminRunnerTelemetryState.Idle
+                        }
                     )
                 )
             }
@@ -4671,17 +4680,37 @@ class ToolsViewModel(
             val runnerDeferred = async {
                 executionRuntimeManager.pingServiceHealth(runnerHealthUrl)
             }
+            val telemetryDeferred = if (isFounder) {
+                async {
+                    val token = withContext(Dispatchers.IO) { secretVault.getGitHubToken() }
+                    executionRuntimeManager.fetchRunnerAdminStatus(
+                        runnerBaseUrl = configuredRunnerUrl,
+                        githubToken = token,
+                        isFounderAccount = true
+                    )
+                }
+            } else {
+                null
+            }
             val copilotStatus = copilotDeferred.await()
             val runnerStatus = runnerDeferred.await()
+            val runnerTelemetry = telemetryDeferred?.await() ?: AdminRunnerTelemetryState.Idle
             _uiState.update {
                 it.copy(
                     adminAzurePing = AdminAzurePingState(
                         isPinging = false,
                         copilotStatus = copilotStatus,
-                        runnerStatus = runnerStatus
+                        runnerStatus = runnerStatus,
+                        runnerTelemetry = runnerTelemetry
                     )
                 )
             }
+        }
+    }
+
+    fun setReceiveNightlyCiBuilds(enabled: Boolean) {
+        viewModelScope.launch {
+            settingsRepository.setReceiveNightlyCiBuilds(enabled)
         }
     }
 

@@ -340,14 +340,21 @@ fun CodeveanAppShell(
     LaunchedEffect(hasCompletedOnboarding, projectsUiState.loadState) {
         if (hasEvaluatedOnboardingGate) return@LaunchedEffect
         val completed = hasCompletedOnboarding ?: return@LaunchedEffect
-        val contentState = projectsUiState.loadState as? ProjectsLoadState.Content ?: return@LaunchedEffect
-        hasEvaluatedOnboardingGate = true
+        val loadState = projectsUiState.loadState
+        if (loadState is ProjectsLoadState.Loading) return@LaunchedEffect
+        val hasZeroProjects = when (loadState) {
+            is ProjectsLoadState.Empty -> true
+            is ProjectsLoadState.Content -> loadState.workspaces.isEmpty()
+            is ProjectsLoadState.Error -> false
+            is ProjectsLoadState.Loading -> return@LaunchedEffect
+        }
         if (!completed &&
-            contentState.workspaces.isEmpty() &&
+            hasZeroProjects &&
             navController.currentBackStackEntry?.destination?.route == ROUTE_PROJECTS_HOME
         ) {
             navController.navigate(ROUTE_ONBOARDING) { launchSingleTop = true }
         }
+        hasEvaluatedOnboardingGate = true
     }
 
     val navigateToWorkspaceTab: (WorkspaceTab) -> Unit = remember(
@@ -670,6 +677,18 @@ fun CodeveanAppShell(
                 }
             )
         }
+
+        val isEvaluatingInitialRoute = hasCompletedOnboarding == null ||
+            projectsUiState.loadState is ProjectsLoadState.Loading ||
+            !hasEvaluatedOnboardingGate
+        if (isEvaluatingInitialRoute) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(colors.canvas)
+                    .testTag("onboarding_gate_overlay")
+            )
+        }
     }
 }
 
@@ -873,9 +892,13 @@ private fun CodeveanNavHost(
                 },
                 onCompleteToProjects = {
                     onMarkOnboardingCompleted()
-                    val popped = navController.popBackStack(ROUTE_PROJECTS_HOME, inclusive = false)
-                    if (!popped) {
-                        navController.navigate(ROUTE_PROJECTS_HOME) { launchSingleTop = true }
+                    if (isReplayingFromSettings) {
+                        popRouteSafely(ROUTE_ONBOARDING)
+                    } else {
+                        val popped = navController.popBackStack(ROUTE_PROJECTS_HOME, inclusive = false)
+                        if (!popped) {
+                            navController.navigate(ROUTE_PROJECTS_HOME) { launchSingleTop = true }
+                        }
                     }
                 },
                 onSkip = {
@@ -1496,6 +1519,7 @@ private fun CodeveanNavHost(
                 },
                 projectsCount = workspacesCount,
                 onPingAzureServices = toolsViewModel::pingAzureServices,
+                onReceiveNightlyCiBuildsChanged = toolsViewModel::setReceiveNightlyCiBuilds,
                 onAdminReplayOnboarding = {
                     onResetOnboarding()
                     navController.navigate(ROUTE_ONBOARDING) { launchSingleTop = true }
