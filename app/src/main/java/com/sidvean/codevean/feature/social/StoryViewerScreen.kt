@@ -1,6 +1,10 @@
 package com.sidvean.codevean.feature.social
 
+import android.graphics.Bitmap
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -26,6 +30,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.BrokenImage
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Flag
 import androidx.compose.material.icons.outlined.Visibility
@@ -35,6 +40,7 @@ import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
@@ -53,21 +59,31 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextLinkStyles
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withLink
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.sidvean.codevean.R
+import com.sidvean.codevean.core.data.social.BioLinkSanitizer
 import com.sidvean.codevean.core.data.social.SocialStory
 import com.sidvean.codevean.core.data.social.StoryAuthorRing
 import com.sidvean.codevean.core.designsystem.CodeveanIcons
@@ -76,6 +92,7 @@ import com.sidvean.codevean.core.designsystem.JetBrainsMonoFontFamily
 import com.sidvean.codevean.core.designsystem.rememberCodeveanHaptics
 import com.sidvean.codevean.feature.projects.RemoteAvatarImage
 import kotlinx.coroutines.delay
+import okhttp3.OkHttpClient
 import java.util.concurrent.TimeUnit
 
 private val ViewerCanvas = Color(0xFF050505)
@@ -85,13 +102,16 @@ private val ViewerRedDot = Color(0xFFFF2A3C)
 private const val STORY_DURATION_MS = 8_000L
 
 /**
- * Full-screen 24h Code & Project Story Viewer.
+ * Full-screen 24h Code Card & Photo Story Viewer.
  *
  * Interactions:
  * - Tap left 30% -> previous story / previous ring
  * - Tap right 70% -> next story / next ring
  * - Press & hold -> pause progress timer cleanly
  * - Tappable author header -> opens [PublicProfileScreen]
+ * - Photo stories render full-bleed on dark Carbon OLED (#050505) with smooth fade-in,
+ *   top/bottom legibility scrims, and 24h auto-expiring `cacheDir` media caching
+ * - Captions sanitize links so ONLY `https://github.com/...` URLs are clickable
  * - 1-tap "Open / Clone Repo" CTA when linked repo + allowClone is enabled
  * - Private viewer count shown ONLY on the author's own stories
  * - Report / Delete (own) / Founder Delete (when [isFounderAccount] is true)
@@ -102,6 +122,7 @@ fun StoryViewerScreen(
     initialRingIndex: Int,
     ownGithubLogin: String?,
     isFounderAccount: Boolean,
+    okHttpClient: OkHttpClient,
     onMarkStoryViewed: (String) -> Unit,
     onOpenAuthorProfile: (String) -> Unit,
     onCloneLinkedRepo: (String) -> Unit,
@@ -111,7 +132,13 @@ fun StoryViewerScreen(
     modifier: Modifier = Modifier
 ) {
     val haptics = rememberCodeveanHaptics()
+    val context = LocalContext.current
     BackHandler(onBack = onClose)
+
+    // Auto-prune cached photo story images older than 24 hours whenever the viewer opens
+    LaunchedEffect(Unit) {
+        StoryImageCache.pruneExpired(context)
+    }
 
     if (rings.isEmpty()) {
         LaunchedEffect(Unit) { onClose() }
@@ -142,6 +169,37 @@ fun StoryViewerScreen(
     var showReportDialog by remember { mutableStateOf(false) }
     var reportReason by remember { mutableStateOf("") }
 
+    // Photo Story loading state (cached in cacheDir with 24h auto-eviction)
+    var photoBitmap by remember(currentStory.id) { mutableStateOf<Bitmap?>(null) }
+    var isPhotoLoading by remember(currentStory.id) { mutableStateOf(currentStory.isPhotoStory) }
+    var photoLoadError by remember(currentStory.id) { mutableStateOf<String?>(null) }
+    var photoRetryNonce by remember(currentStory.id) { mutableIntStateOf(0) }
+
+    LaunchedEffect(currentStory.id, currentStory.imageUrl, photoRetryNonce) {
+        if (!currentStory.isPhotoStory) {
+            photoBitmap = null
+            isPhotoLoading = false
+            photoLoadError = null
+            return@LaunchedEffect
+        }
+        val imageUrl = currentStory.imageUrl.orEmpty()
+        isPhotoLoading = true
+        photoLoadError = null
+        val loaded = StoryImageCache.loadStoryBitmap(
+            context = context,
+            okHttpClient = okHttpClient,
+            imageUrl = imageUrl
+        )
+        isPhotoLoading = false
+        loaded.onSuccess { bmp ->
+            photoBitmap = bmp
+            photoLoadError = null
+        }.onFailure { err ->
+            photoBitmap = null
+            photoLoadError = err.message ?: "Unable to load photo story."
+        }
+    }
+
     val isOwnStory = currentRing.isOwnRing ||
         (!ownGithubLogin.isNullOrBlank() && currentStory.authorLogin.equals(ownGithubLogin, ignoreCase = true))
 
@@ -169,11 +227,11 @@ fun StoryViewerScreen(
         onMarkStoryViewed(currentStory.id)
     }
 
-    LaunchedEffect(currentStory.id, isPaused, menuExpanded, showReportDialog) {
+    LaunchedEffect(currentStory.id, isPaused, menuExpanded, showReportDialog, isPhotoLoading) {
         val tickMs = 50L
         while (progress < 1f) {
             delay(tickMs)
-            if (!isPaused && !menuExpanded && !showReportDialog) {
+            if (!isPaused && !menuExpanded && !showReportDialog && !isPhotoLoading) {
                 progress = (progress + tickMs.toFloat() / STORY_DURATION_MS).coerceAtMost(1f)
             }
         }
@@ -182,12 +240,16 @@ fun StoryViewerScreen(
         }
     }
 
+    val photoFadeAlpha by animateFloatAsState(
+        targetValue = if (photoBitmap != null) 1f else 0f,
+        animationSpec = tween(durationMillis = 220),
+        label = "photo_story_fade"
+    )
+
     Box(
         modifier = modifier
             .fillMaxSize()
             .background(ViewerCanvas)
-            .statusBarsPadding()
-            .navigationBarsPadding()
             .pointerInput(currentStory.id, ringIndex, safeStoryIndex) {
                 detectTapGestures(
                     onPress = {
@@ -206,9 +268,127 @@ fun StoryViewerScreen(
             }
             .testTag("story_viewer_screen")
     ) {
+        // Full-bleed Photo Story layer behind chrome overlays
+        if (currentStory.isPhotoStory) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(ViewerCanvas)
+                    .testTag("story_viewer_photo_layer"),
+                contentAlignment = Alignment.Center
+            ) {
+                val bmp = photoBitmap
+                if (bmp != null) {
+                    val imageBitmap = remember(bmp) { bmp.asImageBitmap() }
+                    Image(
+                        bitmap = imageBitmap,
+                        contentDescription = stringResource(
+                            R.string.social_story_photo_cd,
+                            currentStory.normalizedAuthorHandle
+                        ),
+                        contentScale = ContentScale.Fit,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .alpha(photoFadeAlpha)
+                            .testTag("story_viewer_photo_image")
+                    )
+                } else if (isPhotoLoading) {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        CircularProgressIndicator(
+                            color = ViewerRedDot,
+                            strokeWidth = 2.dp,
+                            modifier = Modifier.size(28.dp)
+                        )
+                        Text(
+                            text = stringResource(R.string.social_story_photo_loading),
+                            style = TextStyle(
+                                fontFamily = JetBrainsMonoFontFamily,
+                                fontSize = 11.5.sp
+                            ),
+                            color = Color(0xFF9E9E9E)
+                        )
+                    }
+                } else if (photoLoadError != null) {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier
+                            .padding(horizontal = 32.dp)
+                            .clip(RoundedCornerShape(18.dp))
+                            .background(ViewerSurface)
+                            .border(1.dp, ViewerBorder, RoundedCornerShape(18.dp))
+                            .padding(horizontal = 20.dp, vertical = 18.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.BrokenImage,
+                            contentDescription = null,
+                            tint = Color(0xFF8A8A8A),
+                            modifier = Modifier.size(28.dp)
+                        )
+                        Text(
+                            text = stringResource(R.string.social_story_photo_error),
+                            style = TextStyle(
+                                fontFamily = InterFontFamily,
+                                fontSize = 13.5.sp,
+                                fontWeight = FontWeight.Medium
+                            ),
+                            color = Color(0xFFE6E6E6)
+                        )
+                        TextButton(
+                            onClick = { photoRetryNonce++ },
+                            modifier = Modifier.testTag("story_viewer_photo_retry")
+                        ) {
+                            Text(
+                                text = stringResource(R.string.social_retry_cta),
+                                color = ViewerRedDot,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Subtle top & bottom gradient scrims for crisp legibility over full-bleed photos
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(160.dp)
+                    .align(Alignment.TopCenter)
+                    .background(
+                        Brush.verticalGradient(
+                            colors = listOf(
+                                Color.Black.copy(alpha = 0.78f),
+                                Color.Black.copy(alpha = 0.32f),
+                                Color.Transparent
+                            )
+                        )
+                    )
+            )
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(220.dp)
+                    .align(Alignment.BottomCenter)
+                    .background(
+                        Brush.verticalGradient(
+                            colors = listOf(
+                                Color.Transparent,
+                                Color.Black.copy(alpha = 0.56f),
+                                Color.Black.copy(alpha = 0.88f)
+                            )
+                        )
+                    )
+            )
+        }
+
         Column(
             modifier = Modifier
                 .fillMaxSize()
+                .statusBarsPadding()
+                .navigationBarsPadding()
                 .padding(horizontal = 16.dp, vertical = 10.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
@@ -228,7 +408,7 @@ fun StoryViewerScreen(
                             .weight(1f)
                             .height(2.5.dp)
                             .clip(CircleShape)
-                            .background(Color.White.copy(alpha = 0.22f))
+                            .background(Color.White.copy(alpha = 0.24f))
                     ) {
                         Box(
                             modifier = Modifier
@@ -299,7 +479,7 @@ fun StoryViewerScreen(
                                     fontFamily = JetBrainsMonoFontFamily,
                                     fontSize = 11.sp
                                 ),
-                                color = Color(0xFF8A8A8A)
+                                color = Color(0xFFB8B8B8)
                             )
                         }
                         if (currentStory.authorLogin.isNotBlank()) {
@@ -309,7 +489,7 @@ fun StoryViewerScreen(
                                     fontFamily = JetBrainsMonoFontFamily,
                                     fontSize = 10.5.sp
                                 ),
-                                color = Color(0xFF767676),
+                                color = Color(0xFF9C9C9C),
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
@@ -325,7 +505,7 @@ fun StoryViewerScreen(
                         Icon(
                             imageVector = Icons.Rounded.MoreVert,
                             contentDescription = stringResource(R.string.workspace_more_actions_cd),
-                            tint = Color(0xFFD0D0D0)
+                            tint = Color(0xFFE0E0E0)
                         )
                     }
                     DropdownMenu(
@@ -412,93 +592,100 @@ fun StoryViewerScreen(
                     Icon(
                         imageVector = Icons.Rounded.Close,
                         contentDescription = stringResource(R.string.sheet_close_cd),
-                        tint = Color(0xFFD0D0D0)
+                        tint = Color(0xFFE0E0E0)
                     )
                 }
             }
 
-            // Syntax-highlighted code card
-            val highlightedCode = remember(currentStory.id, currentStory.code) {
-                highlightStoryCode(currentStory.code)
-            }
-            Column(
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(18.dp))
-                    .background(ViewerSurface)
-                    .border(1.dp, ViewerBorder, RoundedCornerShape(18.dp))
-                    .padding(16.dp)
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .clip(CircleShape)
-                            .background(ViewerRedDot.copy(alpha = 0.14f))
-                            .border(1.dp, ViewerRedDot.copy(alpha = 0.4f), CircleShape)
-                            .padding(horizontal = 10.dp, vertical = 3.dp)
-                    ) {
-                        Text(
-                            text = currentStory.language.ifBlank { "CODE" }.uppercase(),
-                            style = TextStyle(
-                                fontFamily = JetBrainsMonoFontFamily,
-                                fontSize = 10.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                letterSpacing = 0.8.sp
-                            ),
-                            color = ViewerRedDot
-                        )
-                    }
-                    if (!currentStory.repoSlug.isNullOrBlank()) {
-                        Text(
-                            text = currentStory.repoSlug,
-                            style = TextStyle(
-                                fontFamily = JetBrainsMonoFontFamily,
-                                fontSize = 11.sp
-                            ),
-                            color = Color(0xFF9A9A9A),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
+            // Center content: Photo spacer (photo renders full-bleed behind) OR syntax-highlighted code card
+            if (currentStory.isPhotoStory) {
+                Spacer(modifier = Modifier.weight(1f))
+            } else {
+                val highlightedCode = remember(currentStory.id, currentStory.code) {
+                    highlightStoryCode(currentStory.code)
                 }
-
-                Spacer(modifier = Modifier.height(12.dp))
-
-                Box(
+                Column(
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxWidth()
-                        .verticalScroll(rememberScrollState())
-                        .horizontalScroll(rememberScrollState())
+                        .clip(RoundedCornerShape(18.dp))
+                        .background(ViewerSurface)
+                        .border(1.dp, ViewerBorder, RoundedCornerShape(18.dp))
+                        .padding(16.dp)
                 ) {
-                    Text(
-                        text = highlightedCode,
-                        style = TextStyle(
-                            fontFamily = JetBrainsMonoFontFamily,
-                            fontSize = 13.sp,
-                            lineHeight = 20.sp
-                        ),
-                        modifier = Modifier.testTag("story_viewer_code_block")
-                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .background(ViewerRedDot.copy(alpha = 0.14f))
+                                .border(1.dp, ViewerRedDot.copy(alpha = 0.4f), CircleShape)
+                                .padding(horizontal = 10.dp, vertical = 3.dp)
+                        ) {
+                            Text(
+                                text = currentStory.language.ifBlank { "CODE" }.uppercase(),
+                                style = TextStyle(
+                                    fontFamily = JetBrainsMonoFontFamily,
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    letterSpacing = 0.8.sp
+                                ),
+                                color = ViewerRedDot
+                            )
+                        }
+                        if (!currentStory.repoSlug.isNullOrBlank()) {
+                            Text(
+                                text = currentStory.repoSlug,
+                                style = TextStyle(
+                                    fontFamily = JetBrainsMonoFontFamily,
+                                    fontSize = 11.sp
+                                ),
+                                color = Color(0xFF9A9A9A),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(12.dp))
+
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth()
+                            .verticalScroll(rememberScrollState())
+                            .horizontalScroll(rememberScrollState())
+                    ) {
+                        Text(
+                            text = highlightedCode,
+                            style = TextStyle(
+                                fontFamily = JetBrainsMonoFontFamily,
+                                fontSize = 13.sp,
+                                lineHeight = 20.sp
+                            ),
+                            modifier = Modifier.testTag("story_viewer_code_block")
+                        )
+                    }
                 }
             }
 
-            // Caption + bottom metadata / CTA
+            // Caption overlay (with sanitized https://github.com-only clickable links)
             if (currentStory.caption.isNotBlank()) {
+                val annotatedCaption = remember(currentStory.id, currentStory.caption) {
+                    buildSanitizedStoryCaption(currentStory.caption)
+                }
                 Text(
-                    text = currentStory.caption,
+                    text = annotatedCaption,
                     style = TextStyle(
                         fontFamily = InterFontFamily,
                         fontSize = 14.sp,
-                        lineHeight = 20.sp
+                        lineHeight = 20.sp,
+                        color = Color(0xFFF2F2F2)
                     ),
-                    color = Color(0xFFEAEAEA),
-                    maxLines = 3,
+                    maxLines = 4,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier
                         .padding(horizontal = 4.dp)
@@ -506,6 +693,7 @@ fun StoryViewerScreen(
                 )
             }
 
+            // Bottom metadata row: private view count (own only) + optional linked repo pill
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -522,7 +710,7 @@ fun StoryViewerScreen(
                         Icon(
                             imageVector = Icons.Outlined.Visibility,
                             contentDescription = null,
-                            tint = Color(0xFF9E9E9E),
+                            tint = Color(0xFFC4C4C4),
                             modifier = Modifier.size(16.dp)
                         )
                         Text(
@@ -531,9 +719,20 @@ fun StoryViewerScreen(
                                 fontFamily = JetBrainsMonoFontFamily,
                                 fontSize = 12.sp
                             ),
-                            color = Color(0xFF9E9E9E)
+                            color = Color(0xFFC4C4C4)
                         )
                     }
+                } else if (currentStory.isPhotoStory && !currentStory.repoSlug.isNullOrBlank() && !currentStory.allowClone) {
+                    Text(
+                        text = currentStory.repoSlug,
+                        style = TextStyle(
+                            fontFamily = JetBrainsMonoFontFamily,
+                            fontSize = 11.5.sp
+                        ),
+                        color = Color(0xFFC4C4C4),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 } else {
                     Spacer(modifier = Modifier.width(1.dp))
                 }
@@ -601,7 +800,7 @@ fun StoryViewerScreen(
                 TextButton(
                     onClick = {
                         showReportDialog = false
-                        onReportStory(currentStory.id, reportReason.ifBlank { "Inappropriate code or spam" })
+                        onReportStory(currentStory.id, reportReason.ifBlank { "Inappropriate content or spam" })
                     }
                 ) {
                     Text(
@@ -612,6 +811,31 @@ fun StoryViewerScreen(
                 }
             }
         )
+    }
+}
+
+private fun buildSanitizedStoryCaption(caption: String): AnnotatedString = buildAnnotatedString {
+    val segments = BioLinkSanitizer.parseBioSegments(caption)
+    segments.forEach { segment ->
+        val url = segment.clickableUrl
+        if (url != null) {
+            withLink(
+                LinkAnnotation.Url(
+                    url = url,
+                    styles = TextLinkStyles(
+                        style = SpanStyle(
+                            color = ViewerRedDot,
+                            fontWeight = FontWeight.Medium,
+                            textDecoration = TextDecoration.Underline
+                        )
+                    )
+                )
+            ) {
+                append(segment.text)
+            }
+        } else {
+            append(segment.text)
+        }
     }
 }
 

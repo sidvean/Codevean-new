@@ -3,10 +3,12 @@ package com.sidvean.codevean.core.data.social
 import com.sidvean.codevean.core.data.local.SocialCacheDao
 import com.sidvean.codevean.core.data.local.SocialProfileCacheEntity
 import com.sidvean.codevean.core.data.local.SocialStoryCacheEntity
+import com.sidvean.codevean.feature.social.StoryPhotoProcessor
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import java.io.File
 import java.util.Locale
 
 data class PublicProfileFetchResult(
@@ -197,6 +199,41 @@ class SocialRepository(
         return result
     }
 
+    /**
+     * Uploads a preprocessed WebP Photo Story (`<= 1 MB`) and always deletes [imageFile] in a
+     * `finally` block once the upload succeeds, fails, or is rejected by pre-upload guardrails.
+     */
+    suspend fun createPhotoStory(
+        imageFile: File,
+        caption: String,
+        repoSlug: String?,
+        allowClone: Boolean
+    ): Result<SocialStory> = try {
+        val cleanCaption = caption.trim()
+        when (val guard = StoryCaptionGuard.inspect(cleanCaption)) {
+            is SecretGuardResult.Blocked -> Result.failure(
+                SocialApiException(
+                    statusCode = 400,
+                    message = guard.warningMessage
+                )
+            )
+            SecretGuardResult.Safe -> {
+                val result = apiClient.createPhotoStory(
+                    imageFile = imageFile,
+                    caption = cleanCaption,
+                    repoSlug = repoSlug?.trim()?.takeIf { it.isNotEmpty() },
+                    allowClone = allowClone
+                )
+                result.onSuccess { story ->
+                    cacheDao.upsertStory(story.toEntity(clockMs()))
+                }
+                result
+            }
+        }
+    } finally {
+        StoryPhotoProcessor.deleteTempUploadFile(imageFile)
+    }
+
     suspend fun markStoryViewed(storyId: String) {
         cacheDao.markStoryViewed(storyId)
         apiClient.markStoryViewed(storyId)
@@ -346,12 +383,16 @@ private fun SocialStory.toEntity(nowMs: Long): SocialStoryCacheEntity =
         hasViewed = hasViewed,
         createdAtMs = createdAtEpochMs,
         expiresAtMs = expiresAtEpochMs,
-        cachedAtMs = nowMs
+        cachedAtMs = nowMs,
+        storyType = type,
+        imageUrl = imageUrl
     )
 
 private fun SocialStoryCacheEntity.toDomain(): SocialStory =
     SocialStory(
         id = id,
+        type = storyType,
+        imageUrl = imageUrl,
         authorGithubId = authorGithubId,
         authorHandle = authorHandle,
         authorLogin = authorLogin,

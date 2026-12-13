@@ -11,13 +11,17 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonObject
+import com.sidvean.codevean.feature.social.StoryPhotoProcessor
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.MultipartBody
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody
+import okhttp3.RequestBody.Companion.asRequestBody
 import okhttp3.RequestBody.Companion.toRequestBody
+import java.io.File
 import java.io.IOException
 import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
@@ -153,6 +157,59 @@ class SocialApiClient internal constructor(
                     path = "/stories",
                     jsonBody = payload,
                     requireAuth = true
+                )
+                parseStoryResponse(body)
+            }
+        }
+
+    suspend fun createPhotoStory(
+        imageFile: File,
+        caption: String = "",
+        repoSlug: String? = null,
+        allowClone: Boolean = false
+    ): Result<SocialStory> =
+        withContext(Dispatchers.IO) {
+            suspendRunCatching {
+                val cleanCaption = caption.trim()
+                when (val guard = StoryCaptionGuard.inspect(cleanCaption)) {
+                    is SecretGuardResult.Blocked -> throw SocialApiException(
+                        statusCode = 400,
+                        message = guard.warningMessage
+                    )
+                    SecretGuardResult.Safe -> Unit
+                }
+                if (!imageFile.isFile || imageFile.length() <= 0L) {
+                    throw SocialApiException(
+                        statusCode = 400,
+                        message = StoryPhotoProcessor.ERROR_IMAGE_UNREADABLE
+                    )
+                }
+                if (imageFile.length() > StoryPhotoProcessor.MAX_UPLOAD_BYTES.toLong()) {
+                    throw SocialApiException(
+                        statusCode = 400,
+                        message = StoryPhotoProcessor.ERROR_COMPRESSED_TOO_LARGE
+                    )
+                }
+
+                val multipartBuilder = MultipartBody.Builder()
+                    .setType(MultipartBody.FORM)
+                    .addFormDataPart(
+                        name = "image",
+                        filename = imageFile.name.ifBlank { "story.webp" },
+                        body = imageFile.asRequestBody(WEBP_MEDIA_TYPE)
+                    )
+                if (cleanCaption.isNotEmpty()) {
+                    multipartBuilder.addFormDataPart("caption", cleanCaption)
+                }
+                val cleanRepo = repoSlug?.trim()?.takeIf { it.isNotEmpty() }
+                if (cleanRepo != null) {
+                    multipartBuilder.addFormDataPart("repoSlug", cleanRepo)
+                    multipartBuilder.addFormDataPart("allowClone", allowClone.toString())
+                }
+
+                val body = executeMultipartPost(
+                    path = "/stories/photo",
+                    multipartBody = multipartBuilder.build()
                 )
                 parseStoryResponse(body)
             }
@@ -326,6 +383,71 @@ class SocialApiClient internal constructor(
         }
     }
 
+    private suspend fun executeMultipartPost(
+        path: String,
+        multipartBody: RequestBody
+    ): String {
+        val cleanBase = baseUrl.trim().trimEnd('/')
+        val fullUrl = "$cleanBase$path".toHttpUrlOrNull()
+            ?: throw SocialApiException(statusCode = 0, message = "Invalid Social API URL.")
+
+        val token = tokenProvider()?.trim().orEmpty()
+        if (token.isEmpty()) {
+            throw SocialApiException(
+                statusCode = 401,
+                message = "Connect GitHub to use social features."
+            )
+        }
+        if (!isTrustedSocialOrigin(fullUrl, trustedBaseUrl)) {
+            throw SocialApiException(
+                statusCode = 403,
+                message = "Untrusted social upload origin."
+            )
+        }
+
+        val request = Request.Builder()
+            .url(fullUrl)
+            .header("Accept", "application/json")
+            .header("Authorization", "Bearer $token")
+            .post(multipartBody)
+            .build()
+
+        val response = try {
+            okHttpClient.newCall(request).execute()
+        } catch (io: IOException) {
+            val safeMsg = AdminDiagnosticsHelper.redactSensitiveTokens(
+                io.message ?: "Social service unreachable.",
+                explicitSecret = token
+            )
+            throw SocialApiException(
+                statusCode = 0,
+                message = safeMsg,
+                isOffline = true
+            )
+        }
+
+        return response.use { res ->
+            val rawBody = runCatching { res.body?.string().orEmpty() }.getOrDefault("")
+            if (!res.isSuccessful) {
+                val parsedError = extractServerErrorMessage(rawBody, token)
+                val friendlyMessage = when (res.code) {
+                    413 -> parsedError.ifEmpty { "Photo exceeds the 1 MB upload limit." }
+                    401 -> parsedError.ifEmpty { "GitHub authentication expired." }
+                    400 -> parsedError.ifEmpty { "Photo story rejected by server." }
+                    else -> parsedError.ifEmpty { "Photo upload failed (HTTP ${res.code})." }
+                }
+                throw SocialApiException(
+                    statusCode = res.code,
+                    message = AdminDiagnosticsHelper.redactSensitiveTokens(
+                        friendlyMessage,
+                        explicitSecret = token
+                    )
+                )
+            }
+            rawBody
+        }
+    }
+
     private fun extractServerErrorMessage(rawBody: String, secretToken: String): String {
         if (rawBody.isBlank()) return ""
         val parsed = runCatching {
@@ -394,6 +516,7 @@ class SocialApiClient internal constructor(
 
     companion object {
         private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
+        private val WEBP_MEDIA_TYPE = "image/webp".toMediaType()
         private val EMPTY_JSON_BODY = "{}".toRequestBody(JSON_MEDIA_TYPE)
 
         /**

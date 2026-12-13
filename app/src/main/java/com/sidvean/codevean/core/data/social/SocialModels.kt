@@ -41,10 +41,17 @@ data class UpdateMyProfileRequest(
     val avatarUrl: String
 )
 
+const val STORY_TYPE_CODE = "code"
+const val STORY_TYPE_PHOTO = "photo"
+
 @Serializable
 data class SocialStoryDto(
     @SerialName("id")
     val id: String = "",
+    @SerialName("type")
+    val type: String = STORY_TYPE_CODE,
+    @SerialName("imageUrl")
+    val imageUrl: String? = null,
     @SerialName("authorGithubId")
     val authorGithubId: Long = 0L,
     @SerialName("authorHandle")
@@ -76,6 +83,8 @@ data class SocialStoryDto(
     @SerialName("expiresAtEpochMs")
     val expiresAtEpochMs: Long = 0L
 )
+
+typealias StoryDto = SocialStoryDto
 
 @Serializable
 data class CreateStoryRequest(
@@ -151,6 +160,8 @@ data class SocialProfile(
 
 data class SocialStory(
     val id: String,
+    val type: String = STORY_TYPE_CODE,
+    val imageUrl: String? = null,
     val authorGithubId: Long,
     val authorHandle: String,
     val authorLogin: String,
@@ -167,6 +178,9 @@ data class SocialStory(
     val createdAtEpochMs: Long,
     val expiresAtEpochMs: Long
 ) {
+    val isPhotoStory: Boolean
+        get() = type.equals(STORY_TYPE_PHOTO, ignoreCase = true) && !imageUrl.isNullOrBlank()
+
     val normalizedAuthorHandle: String
         get() = authorHandle.trim().removePrefix("@").ifEmpty { authorLogin }
 
@@ -222,8 +236,19 @@ internal fun SocialStoryDto.toDomain(): SocialStory {
     val created = if (createdAtEpochMs > 0L) createdAtEpochMs else now
     val expires = if (expiresAtEpochMs > 0L) expiresAtEpochMs else created + TWENTY_FOUR_HOURS_MS
     val cleanHandle = authorHandle.trim().removePrefix("@").ifEmpty { authorLogin.trim() }
+    val cleanImageUrl = imageUrl?.trim()?.takeIf { it.isNotEmpty() }
+    val resolvedType = if (
+        type.equals(STORY_TYPE_PHOTO, ignoreCase = true) ||
+        (cleanImageUrl != null && code.isBlank())
+    ) {
+        STORY_TYPE_PHOTO
+    } else {
+        STORY_TYPE_CODE
+    }
     return SocialStory(
         id = id.trim(),
+        type = resolvedType,
+        imageUrl = cleanImageUrl,
         authorGithubId = authorGithubId,
         authorHandle = cleanHandle,
         authorLogin = authorLogin.trim().removePrefix("@"),

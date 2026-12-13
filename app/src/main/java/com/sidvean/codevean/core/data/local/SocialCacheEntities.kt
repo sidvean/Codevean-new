@@ -88,5 +88,9 @@ data class SocialStoryCacheEntity(
     @ColumnInfo(name = "expires_at_ms")
     val expiresAtMs: Long,
     @ColumnInfo(name = "cached_at_ms")
-    val cachedAtMs: Long
+    val cachedAtMs: Long,
+    @ColumnInfo(name = "story_type", defaultValue = "code")
+    val storyType: String = "code",
+    @ColumnInfo(name = "image_url")
+    val imageUrl: String? = null
 )

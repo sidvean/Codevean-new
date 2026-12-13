@@ -11,6 +11,7 @@ import com.sidvean.codevean.core.data.social.SocialProfile
 import com.sidvean.codevean.core.data.social.SocialRepository
 import com.sidvean.codevean.core.data.social.SocialStory
 import com.sidvean.codevean.core.data.social.StoryAuthorRing
+import com.sidvean.codevean.core.data.social.StoryCaptionGuard
 import com.sidvean.codevean.core.data.social.StorySecretGuard
 import com.sidvean.codevean.core.data.social.UpdateMyProfileRequest
 import com.sidvean.codevean.core.util.suspendRunCatching
@@ -409,6 +410,49 @@ class SocialViewModel(
                     it.copy(
                         isCreatingStory = false,
                         storyCreateError = err.message ?: "Unable to publish story."
+                    )
+                }
+            }
+        }
+    }
+
+    fun createPhotoStory(
+        imageFile: File,
+        caption: String,
+        repoSlug: String?,
+        allowClone: Boolean,
+        onCreated: () -> Unit
+    ) {
+        if (_uiState.value.isCreatingStory) return
+        val trimmedCaption = caption.trim()
+        when (val guard = StoryCaptionGuard.inspect(trimmedCaption)) {
+            is SecretGuardResult.Blocked -> {
+                _uiState.update { it.copy(storyCreateError = guard.warningMessage) }
+                return
+            }
+            SecretGuardResult.Safe -> Unit
+        }
+        viewModelScope.launch {
+            _uiState.update { it.copy(isCreatingStory = true, storyCreateError = null) }
+            socialRepository.createPhotoStory(
+                imageFile = imageFile,
+                caption = trimmedCaption,
+                repoSlug = repoSlug?.trim()?.takeIf { it.isNotEmpty() },
+                allowClone = allowClone
+            ).onSuccess {
+                _uiState.update {
+                    it.copy(
+                        isCreatingStory = false,
+                        storyCreateError = null,
+                        statusMessage = "Photo story live for 24h"
+                    )
+                }
+                onCreated()
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(
+                        isCreatingStory = false,
+                        storyCreateError = err.message ?: "Unable to publish photo story."
                     )
                 }
             }

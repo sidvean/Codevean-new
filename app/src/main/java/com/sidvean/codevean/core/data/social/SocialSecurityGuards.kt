@@ -55,6 +55,7 @@ data class BioSegment(
 object BioLinkSanitizer {
 
     private val URL_CANDIDATE_REGEX = Regex("""https?://[^\s<>()"']+""")
+    private val ANY_URL_OR_SCHEME_REGEX = Regex("""(?i)(?:https?://|ftp://|javascript:|www\.)[^\s<>()"']+""")
 
     fun isAllowedGitHubUrl(rawUrl: String): Boolean = isAllowedGitHubBioUrl(rawUrl)
 
@@ -66,6 +67,15 @@ object BioLinkSanitizer {
         val host = parsed.host?.lowercase() ?: return false
         if (scheme != "https") return false
         return host == "github.com" || host == "www.github.com"
+    }
+
+    fun findDisallowedUrls(text: String): List<String> {
+        if (text.isBlank()) return emptyList()
+        return ANY_URL_OR_SCHEME_REGEX.findAll(text)
+            .map { it.value.trimEnd('.', ',', ';', ')', ']', '!', '?') }
+            .filterNot { isAllowedGitHubBioUrl(it) }
+            .distinct()
+            .toList()
     }
 
     fun extractAllowedGitHubLinks(bio: String): List<String> {
@@ -104,5 +114,34 @@ object BioLinkSanitizer {
             segments += BioSegment(text = bio.substring(cursor))
         }
         return segments
+    }
+}
+
+/**
+ * Pre-upload guardrail for Photo Story captions:
+ * 1. Blocks any API key / token detected via [AdminDiagnosticsHelper.redactSensitiveTokens]
+ *    and [StorySecretGuard].
+ * 2. Enforces the `https://github.com`-only URL policy.
+ * 3. Enforces the 180-character caption limit.
+ */
+object StoryCaptionGuard {
+
+    const val MAX_PHOTO_CAPTION_LENGTH = 180
+    const val DISALLOWED_URL_WARNING = "Only https://github.com links are allowed in story captions."
+    const val CAPTION_TOO_LONG_WARNING = "Caption must be 180 characters or fewer."
+
+    fun inspect(caption: String): SecretGuardResult {
+        val trimmed = caption.trim()
+        if (trimmed.isEmpty()) return SecretGuardResult.Safe
+        if (trimmed.length > MAX_PHOTO_CAPTION_LENGTH) {
+            return SecretGuardResult.Blocked(CAPTION_TOO_LONG_WARNING)
+        }
+        if (StorySecretGuard.containsSensitiveSecret(trimmed)) {
+            return SecretGuardResult.Blocked(StorySecretGuard.WARNING_MESSAGE)
+        }
+        if (BioLinkSanitizer.findDisallowedUrls(trimmed).isNotEmpty()) {
+            return SecretGuardResult.Blocked(DISALLOWED_URL_WARNING)
+        }
+        return SecretGuardResult.Safe
     }
 }

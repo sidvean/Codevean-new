@@ -146,6 +146,7 @@ import com.sidvean.codevean.feature.tools.ToolsViewModel
 import com.sidvean.codevean.feature.weave.WeaveScreen
 import com.sidvean.codevean.feature.weave.WeaveViewModel
 import kotlinx.coroutines.launch
+import okhttp3.OkHttpClient
 import java.io.File
 import kotlin.math.PI
 import kotlin.math.abs
@@ -668,6 +669,7 @@ fun CodeveanAppShell(
                             socialUiState = socialUiState,
                             updateUiState = updateUiState,
                             appUpdateManager = appUpdateManager,
+                            storyMediaHttpClient = appContainer.baseHttpClient,
                             isDockHidden = isImmersiveDockHidden,
                             isCoreDrawerOpen = isCoreDrawerOpen,
                             onCoreDrawerOpenChanged = { isCoreDrawerOpen = it },
@@ -750,6 +752,7 @@ private fun CodeveanNavHost(
     socialUiState: SocialUiState,
     updateUiState: UpdateUiState,
     appUpdateManager: AppUpdateManager,
+    storyMediaHttpClient: OkHttpClient,
     isDockHidden: Boolean,
     isCoreDrawerOpen: Boolean = false,
     onCoreDrawerOpenChanged: (Boolean) -> Unit = {},
@@ -1898,6 +1901,15 @@ private fun CodeveanNavHost(
                         onCreated = { isCreateStorySheetVisible = false }
                     )
                 },
+                onSubmitPhotoStory = { imageFile, caption, repoSlug, allowClone ->
+                    socialViewModel.createPhotoStory(
+                        imageFile = imageFile,
+                        caption = caption,
+                        repoSlug = repoSlug,
+                        allowClone = allowClone,
+                        onCreated = { isCreateStorySheetVisible = false }
+                    )
+                },
                 onDismiss = { isCreateStorySheetVisible = false }
             )
         }
@@ -1909,6 +1921,7 @@ private fun CodeveanNavHost(
                 initialRingIndex = viewerIndex,
                 ownGithubLogin = projectsUiState.account.effectiveGitHubUsername,
                 isFounderAccount = projectsUiState.account.isFounderAccount,
+                okHttpClient = storyMediaHttpClient,
                 onMarkStoryViewed = socialViewModel::markStoryViewed,
                 onOpenAuthorProfile = { handle ->
                     activeStoryRingIndex = null
