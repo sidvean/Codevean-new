@@ -1,13 +1,23 @@
 package com.sidvean.codevean.feature.social
 
 import android.app.Application
+import com.sidvean.codevean.core.data.local.SocialStoryCacheEntity
 import com.sidvean.codevean.core.data.preferences.SettingsRepository
+import com.sidvean.codevean.core.data.remote.GitHubApiClient
 import com.sidvean.codevean.core.data.social.CreateStoryRequest
 import com.sidvean.codevean.core.data.social.STORY_AUDIENCE_FOLLOWERS
 import com.sidvean.codevean.core.data.social.STORY_AUDIENCE_MUTUALS
 import com.sidvean.codevean.core.data.social.SocialApiClient
+import com.sidvean.codevean.core.data.social.SocialRepository
+import com.sidvean.codevean.core.data.social.SocialStory
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.test.setMain
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Protocol
@@ -23,6 +33,9 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 import java.io.File
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [36], application = Application::class)
@@ -357,5 +370,174 @@ class SocialPrivacyAndActivityTest {
 
         repo.setHasSeenStarHint(true)
         assertTrue(repo.settingsFlow.first().hasSeenStarHint)
+    }
+
+    @Test
+    fun `admin reports parser accepts reporter_id fallback key`() = runTest {
+        val api = buildApi {
+            200 to """
+                {
+                  "reports": [
+                    {
+                      "id": "rep_fallback_1",
+                      "reporter_id": 424242,
+                      "reporterHandle": "dev_reporter",
+                      "targetType": "user",
+                      "targetId": "999",
+                      "targetHandle": "spam_dev",
+                      "reason": "spam",
+                      "status": "open",
+                      "createdAt": 1700000000000
+                    }
+                  ]
+                }
+            """.trimIndent()
+        }
+
+        val reports = api.getAdminReports(limit = 10).getOrThrow()
+        assertEquals(1, reports.size)
+        assertEquals(424242L, reports.first().reporterGithubId)
+    }
+
+    @Test
+    fun `signed-out guards hide story star, story report, and public profile moderation actions`() {
+        assertFalse(canShowStoryStarAction(isOwnStory = false, isGitHubConnected = false))
+        assertFalse(canShowStoryStarAction(isOwnStory = true, isGitHubConnected = true))
+        assertTrue(canShowStoryStarAction(isOwnStory = false, isGitHubConnected = true))
+
+        assertFalse(canShowStoryReportAction(isOwnStory = false, isGitHubConnected = false))
+        assertFalse(canShowStoryReportAction(isOwnStory = true, isGitHubConnected = true))
+        assertTrue(canShowStoryReportAction(isOwnStory = false, isGitHubConnected = true))
+
+        assertFalse(canShowPublicProfileModerationActions(isSelf = false, isGitHubConnected = false))
+        assertFalse(canShowPublicProfileModerationActions(isSelf = true, isGitHubConnected = true))
+        assertTrue(canShowPublicProfileModerationActions(isSelf = false, isGitHubConnected = true))
+    }
+
+    @Test
+    fun `toggleStarStory locks per story against double-taps and only invokes onStarredSuccess after server confirmation`() {
+        val now = 1_750_000_000_000L
+        val storyId = "st_lock_test"
+        val sampleStory = SocialStory(
+            id = storyId,
+            authorGithubId = 101L,
+            authorHandle = "otherdev",
+            authorLogin = "otherdev",
+            authorDisplayName = "Other Dev",
+            authorAvatarUrl = "",
+            authorIsFounder = false,
+            code = "println(1)",
+            language = "Kotlin",
+            caption = "hello",
+            repoSlug = null,
+            allowClone = false,
+            viewCount = 0,
+            hasViewed = false,
+            isStarred = false,
+            createdAtEpochMs = now - 5_000L,
+            expiresAtEpochMs = now + 3_600_000L
+        )
+        val cachedEntity = SocialStoryCacheEntity(
+            id = storyId,
+            authorGithubId = 101L,
+            authorHandle = "otherdev",
+            authorLogin = "otherdev",
+            authorDisplayName = "Other Dev",
+            authorAvatarUrl = "",
+            authorIsFounder = false,
+            code = "println(1)",
+            language = "Kotlin",
+            caption = "hello",
+            repoSlug = null,
+            allowClone = false,
+            viewCount = 0,
+            hasViewed = false,
+            isStarred = false,
+            createdAtMs = now - 5_000L,
+            expiresAtMs = now + 3_600_000L,
+            cachedAtMs = now - 5_000L
+        )
+
+        // 1. Concurrent double-tap lock + success callback
+        val requestStarted = CountDownLatch(1)
+        val allowResponse = CountDownLatch(1)
+        val networkCalls = AtomicInteger(0)
+        val successApi = buildApi {
+            networkCalls.incrementAndGet()
+            requestStarted.countDown()
+            allowResponse.await(5, TimeUnit.SECONDS)
+            200 to """{"ok":true}"""
+        }
+        val dao = InMemorySocialCacheDao()
+        runBlocking { dao.upsertStory(cachedEntity) }
+        val repo = SocialRepository(apiClient = successApi, cacheDao = dao, clockMs = { now })
+
+        val mainDispatcher = StandardTestDispatcher()
+        Dispatchers.setMain(mainDispatcher)
+        try {
+            val viewModel = SocialViewModel(
+                socialRepository = repo,
+                gitHubApiClient = GitHubApiClient(secretVault = null)
+            )
+            var confirmedCallbacks = 0
+            val doneSignal = CompletableDeferred<Unit>()
+
+            viewModel.toggleStarStory(sampleStory) {
+                confirmedCallbacks += 1
+                doneSignal.complete(Unit)
+            }
+            mainDispatcher.scheduler.runCurrent()
+            assertTrue(storyId in viewModel.uiState.value.busyStarStoryIds)
+            assertTrue(requestStarted.await(3, TimeUnit.SECONDS))
+
+            // Second rapid tap while in flight must be ignored
+            viewModel.toggleStarStory(sampleStory.copy(isStarred = true)) {
+                confirmedCallbacks += 1
+            }
+            mainDispatcher.scheduler.runCurrent()
+            assertEquals(1, networkCalls.get())
+
+            allowResponse.countDown()
+            runBlocking {
+                val deadline = System.currentTimeMillis() + 3_000L
+                while (storyId in viewModel.uiState.value.busyStarStoryIds && System.currentTimeMillis() < deadline) {
+                    mainDispatcher.scheduler.runCurrent()
+                    Thread.sleep(10L)
+                }
+            }
+            mainDispatcher.scheduler.runCurrent()
+
+            assertFalse(storyId in viewModel.uiState.value.busyStarStoryIds)
+            assertEquals(1, networkCalls.get())
+            assertEquals(1, confirmedCallbacks)
+            assertTrue(doneSignal.isCompleted)
+
+            // 2. Server 401 failure rolls back and NEVER fires onStarredSuccess
+            val failingApi = buildApi { 401 to """{"error":"Unauthorized"}""" }
+            val failingDao = InMemorySocialCacheDao()
+            runBlocking { failingDao.upsertStory(cachedEntity) }
+            val failingVm = SocialViewModel(
+                socialRepository = SocialRepository(apiClient = failingApi, cacheDao = failingDao, clockMs = { now }),
+                gitHubApiClient = GitHubApiClient(secretVault = null)
+            )
+            var failedCallbackCount = 0
+            failingVm.toggleStarStory(sampleStory) {
+                failedCallbackCount += 1
+            }
+            runBlocking {
+                val deadline = System.currentTimeMillis() + 3_000L
+                while (storyId in failingVm.uiState.value.busyStarStoryIds && System.currentTimeMillis() < deadline) {
+                    mainDispatcher.scheduler.runCurrent()
+                    Thread.sleep(10L)
+                }
+                mainDispatcher.scheduler.runCurrent()
+            }
+            assertFalse(storyId in failingVm.uiState.value.busyStarStoryIds)
+            assertEquals(0, failedCallbackCount)
+            val persisted = runBlocking { failingDao.observeActiveStories(now).first().first() }
+            assertFalse("Failed 401 star must roll back cached state", persisted.isStarred)
+        } finally {
+            Dispatchers.resetMain()
+        }
     }
 }

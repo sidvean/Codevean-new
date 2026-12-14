@@ -17,6 +17,9 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.map
 import java.io.IOException
+import java.nio.charset.StandardCharsets
+import java.security.MessageDigest
+import java.security.SecureRandom
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneOffset
@@ -213,6 +216,8 @@ class SettingsRepository(context: Context) {
         val HAS_SEEN_STAR_HINT = booleanPreferencesKey("has_seen_star_hint")
         val HAS_SEEN_WORKSPACE_SPOTLIGHT = booleanPreferencesKey("has_seen_workspace_spotlight")
         val HAS_SEEN_SOCIAL_SPOTLIGHT = booleanPreferencesKey("has_seen_social_spotlight")
+        val COPILOT_AUTH_STATE_NONCE = stringPreferencesKey("copilot_auth_state_nonce")
+        val COPILOT_AUTH_STATE_EXPIRES_AT_MS = longPreferencesKey("copilot_auth_state_expires_at_ms")
     }
 
     val settingsFlow: Flow<CodeveanSettings> = dataStore.data
@@ -759,6 +764,76 @@ class SettingsRepository(context: Context) {
                 hours >= 1L -> "resets in ${hours}h"
                 else -> "resets in ${minutes}m"
             }
+        }
+        internal const val COPILOT_AUTH_STATE_TTL_MS: Long = 10L * 60L * 1000L
+
+        internal fun generateCopilotAuthStateNonce(random: SecureRandom = SecureRandom()): String {
+            val bytes = ByteArray(16)
+            random.nextBytes(bytes)
+            val hex = StringBuilder(32)
+            bytes.forEach { b ->
+                val v = b.toInt() and 0xFF
+                hex.append("0123456789abcdef"[v ushr 4])
+                hex.append("0123456789abcdef"[v and 0x0F])
+            }
+            return hex.toString()
+        }
+
+        internal fun constantTimeEquals(a: String, b: String): Boolean {
+            if (a.isEmpty() || b.isEmpty()) return false
+            return MessageDigest.isEqual(
+                a.toByteArray(StandardCharsets.UTF_8),
+                b.toByteArray(StandardCharsets.UTF_8)
+            )
+        }
+    }
+
+    suspend fun issueCopilotAuthStateNonce(
+        nowEpochMs: Long = System.currentTimeMillis()
+    ): String {
+        val nonce = generateCopilotAuthStateNonce()
+        val expiresAt = nowEpochMs + COPILOT_AUTH_STATE_TTL_MS
+        dataStore.edit { prefs ->
+            prefs[Keys.COPILOT_AUTH_STATE_NONCE] = nonce
+            prefs[Keys.COPILOT_AUTH_STATE_EXPIRES_AT_MS] = expiresAt
+        }
+        return nonce
+    }
+
+    /**
+     * Atomically verifies an incoming Copilot OAuth callback `state` parameter against the
+     * stored 32-char hex nonce and its 10-minute expiry. Consumes (clears) the nonce on a
+     * valid match or expiry, while silently rejecting mismatched/missing states without
+     * clobbering an active in-flight legitimate nonce.
+     */
+    suspend fun verifyAndConsumeCopilotAuthState(
+        incomingState: String?,
+        nowEpochMs: Long = System.currentTimeMillis()
+    ): Boolean {
+        val candidate = incomingState?.trim().orEmpty()
+        var matched = false
+        dataStore.edit { prefs ->
+            val storedNonce = prefs[Keys.COPILOT_AUTH_STATE_NONCE]?.trim().orEmpty()
+            val expiresAt = prefs[Keys.COPILOT_AUTH_STATE_EXPIRES_AT_MS] ?: 0L
+            if (storedNonce.isEmpty() || expiresAt <= 0L || nowEpochMs > expiresAt) {
+                prefs.remove(Keys.COPILOT_AUTH_STATE_NONCE)
+                prefs.remove(Keys.COPILOT_AUTH_STATE_EXPIRES_AT_MS)
+                matched = false
+            } else if (constantTimeEquals(storedNonce, candidate)) {
+                prefs.remove(Keys.COPILOT_AUTH_STATE_NONCE)
+                prefs.remove(Keys.COPILOT_AUTH_STATE_EXPIRES_AT_MS)
+                matched = true
+            } else {
+                matched = false
+            }
+        }
+        return matched
+    }
+
+    suspend fun clearCopilotAuthStateNonce() {
+        dataStore.edit { prefs ->
+            prefs.remove(Keys.COPILOT_AUTH_STATE_NONCE)
+            prefs.remove(Keys.COPILOT_AUTH_STATE_EXPIRES_AT_MS)
         }
     }
 

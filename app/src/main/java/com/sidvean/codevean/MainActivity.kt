@@ -127,11 +127,27 @@ class MainActivity : ComponentActivity() {
         }
         // Clear URI immediately so configuration changes do not re-process the OAuth callback.
         intent.data = null
-        val result = parseCopilotAuthCallbackUri(dataUri.toString()) ?: return
+        val rawUri = dataUri.toString()
+        val incomingState = extractCopilotAuthStateParam(rawUri)
+        if (incomingState.isNullOrBlank()) {
+            // Silently ignore/reject deep links missing a state parameter.
+            return
+        }
         val appContainer = (application as CodeveanApplication).appContainer
-        when (result) {
-            is CopilotAuthCallbackResult.Success -> {
-                lifecycleScope.launch(Dispatchers.IO) {
+        lifecycleScope.launch(Dispatchers.IO) {
+            val isValidState = appContainer.settingsRepository.verifyAndConsumeCopilotAuthState(
+                incomingState = incomingState
+            )
+            if (!isValidState) {
+                // Silently ignore/reject deep links without a matching active non-expired nonce.
+                return@launch
+            }
+            val result = parseCopilotAuthCallbackUri(
+                rawUri = rawUri,
+                expectedState = incomingState
+            ) ?: return@launch
+            when (result) {
+                is CopilotAuthCallbackResult.Success -> {
                     runCatching {
                         appContainer.secretVault.saveCopilotBridgeToken(result.token)
                         appContainer.settingsRepository.setSelectedAiProvider(
@@ -150,12 +166,12 @@ class MainActivity : ComponentActivity() {
                         )
                     }
                 }
-            }
-            is CopilotAuthCallbackResult.Error -> {
-                pendingCopilotAuthMessage.value = getString(
-                    R.string.tools_copilot_auth_error_snackbar,
-                    result.message
-                )
+                is CopilotAuthCallbackResult.Error -> {
+                    pendingCopilotAuthMessage.value = getString(
+                        R.string.tools_copilot_auth_error_snackbar,
+                        result.message
+                    )
+                }
             }
         }
     }
@@ -215,11 +231,37 @@ class MainActivity : ComponentActivity() {
         private const val MAX_COPILOT_ERROR_LENGTH = 160
         private val TOKEN_REDACTION_REGEX = Regex("(?:cvb1|gh[pousr]_|github_pat_)[0-9A-Za-z._-]{8,}")
 
+        internal fun buildCopilotAuthLaunchUrl(
+            baseUrl: String,
+            stateNonce: String
+        ): String {
+            val separator = if (baseUrl.contains('?')) '&' else '?'
+            return "$baseUrl${separator}state=$stateNonce"
+        }
+
+        internal fun extractCopilotAuthStateParam(rawUri: String?): String? {
+            val cleanedUri = rawUri?.trim().orEmpty()
+            if (cleanedUri.isEmpty()) return null
+            val parsed = runCatching { URI(cleanedUri) }.getOrNull() ?: return null
+            if (!parsed.scheme.equals(COPILOT_AUTH_SCHEME, ignoreCase = true) ||
+                !parsed.host.equals(COPILOT_AUTH_HOST, ignoreCase = true)
+            ) {
+                return null
+            }
+            return parseQueryParams(parsed.rawQuery)["state"]?.trim()?.takeIf { it.isNotEmpty() }
+        }
+
         /**
-         * Pure-JVM parser for `codevean://copilot-auth?token=...` or `?error=...` callbacks.
-         * Returns null for unrelated URIs. Never logs sensitive token values.
+         * Pure-JVM parser for `codevean://copilot-auth?token=...&state=...` or `?error=...&state=...`
+         * callbacks. Requires a matching, non-expired CSRF `state` nonce; returns null for unrelated
+         * URIs or any callback without a matching active state nonce. Never logs sensitive tokens.
          */
-        internal fun parseCopilotAuthCallbackUri(rawUri: String?): CopilotAuthCallbackResult? {
+        internal fun parseCopilotAuthCallbackUri(
+            rawUri: String?,
+            expectedState: String?,
+            stateExpiresAtEpochMs: Long? = null,
+            nowEpochMs: Long = System.currentTimeMillis()
+        ): CopilotAuthCallbackResult? {
             val cleanedUri = rawUri?.trim().orEmpty()
             if (cleanedUri.isEmpty()) return null
             val parsed = runCatching { URI(cleanedUri) }.getOrNull() ?: return null
@@ -229,7 +271,16 @@ class MainActivity : ComponentActivity() {
                 return null
             }
 
+            val expected = expectedState?.trim().orEmpty()
+            if (expected.isEmpty()) return null
+            if (stateExpiresAtEpochMs != null && nowEpochMs > stateExpiresAtEpochMs) return null
+
             val queryParams = parseQueryParams(parsed.rawQuery)
+            val incomingState = queryParams["state"]?.trim().orEmpty()
+            if (!com.sidvean.codevean.core.data.preferences.SettingsRepository.constantTimeEquals(expected, incomingState)) {
+                return null
+            }
+
             val rawError = queryParams["error"]?.trim().orEmpty()
             val rawErrorDescription = queryParams["error_description"]?.trim().orEmpty()
             if (rawError.isNotEmpty() || rawErrorDescription.isNotEmpty()) {

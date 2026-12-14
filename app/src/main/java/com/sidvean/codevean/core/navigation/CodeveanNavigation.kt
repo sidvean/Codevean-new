@@ -206,6 +206,32 @@ enum class WorkspaceTab(
     }
 }
 
+internal fun canShowSocialFeatureSpotlight(
+    hasCompletedOnboarding: Boolean?,
+    hasSeenSocialSpotlight: Boolean?,
+    hasEvaluatedOnboardingGate: Boolean,
+    isGitHubConnected: Boolean,
+    isProjectsRoute: Boolean,
+    isProjectsContentLoaded: Boolean,
+    isSearchActive: Boolean,
+    hasActiveSheet: Boolean,
+    hasPendingDialog: Boolean,
+    hasVisibleAnnouncement: Boolean,
+    showUpdateSheet: Boolean,
+    isAnySocialOverlayOpen: Boolean
+): Boolean = hasCompletedOnboarding == true &&
+    hasSeenSocialSpotlight == false &&
+    hasEvaluatedOnboardingGate &&
+    isGitHubConnected &&
+    isProjectsRoute &&
+    isProjectsContentLoaded &&
+    !isSearchActive &&
+    !hasActiveSheet &&
+    !hasPendingDialog &&
+    !hasVisibleAnnouncement &&
+    !showUpdateSheet &&
+    !isAnySocialOverlayOpen
+
 @Composable
 fun CodeveanAppShell(
     appContainer: AppContainer,
@@ -705,18 +731,21 @@ fun CodeveanAppShell(
 
         val isProjectsContentLoaded = projectsUiState.loadState is ProjectsLoadState.Empty ||
             projectsUiState.loadState is ProjectsLoadState.Content
-        val canShowSocialSpotlight = hasCompletedOnboarding == true &&
-            hasSeenSocialSpotlight == false &&
-            hasEvaluatedOnboardingGate &&
-            currentRoute == ROUTE_PROJECTS_HOME &&
-            isProjectsContentLoaded &&
-            !projectsUiState.isSearchActive &&
-            projectsUiState.activeSheet == com.sidvean.codevean.feature.projects.ProjectsSheetState.None &&
-            projectsUiState.pendingDeleteProject == null &&
-            projectsUiState.pendingPublishProject == null &&
-            visibleAnnouncement == null &&
-            !showUpdateSheet &&
-            !isAnySocialOverlayOpen
+        val canShowSocialSpotlight = canShowSocialFeatureSpotlight(
+            hasCompletedOnboarding = hasCompletedOnboarding,
+            hasSeenSocialSpotlight = hasSeenSocialSpotlight,
+            hasEvaluatedOnboardingGate = hasEvaluatedOnboardingGate,
+            isGitHubConnected = projectsUiState.account.isGitHubConnected,
+            isProjectsRoute = currentRoute == ROUTE_PROJECTS_HOME,
+            isProjectsContentLoaded = isProjectsContentLoaded,
+            isSearchActive = projectsUiState.isSearchActive,
+            hasActiveSheet = projectsUiState.activeSheet != com.sidvean.codevean.feature.projects.ProjectsSheetState.None,
+            hasPendingDialog = projectsUiState.pendingDeleteProject != null ||
+                projectsUiState.pendingPublishProject != null,
+            hasVisibleAnnouncement = visibleAnnouncement != null,
+            showUpdateSheet = showUpdateSheet,
+            isAnySocialOverlayOpen = isAnySocialOverlayOpen
+        )
 
         LaunchedEffect(canShowSocialSpotlight) {
             if (!canShowSocialSpotlight) {
@@ -812,6 +841,19 @@ fun CodeveanAppShell(
                             },
                             onRequestForceOpenUpdatePopup = {
                                 forceOpenUpdatePopup = true
+                            },
+                            onLaunchCopilotAuth = {
+                                coroutineScope.launch {
+                                    val stateNonce = appContainer.settingsRepository.issueCopilotAuthStateNonce()
+                                    val authUrl = com.sidvean.codevean.MainActivity.buildCopilotAuthLaunchUrl(
+                                        baseUrl = AiProvider.COPILOT_BRIDGE_AUTH_URL,
+                                        stateNonce = stateNonce
+                                    )
+                                    launchChromeCustomTabOrFallback(
+                                        context = shellContext,
+                                        url = authUrl
+                                    )
+                                }
                             },
                             onWorkspaceRunButtonBoundsChanged = { workspaceRunButtonBounds = it },
                             onSocialStoryStripBoundsChanged = { socialStoryStripBounds = it },
@@ -988,6 +1030,7 @@ private fun CodeveanNavHost(
     onMarkOnboardingCompleted: () -> Unit = {},
     onResetOnboarding: () -> Unit = {},
     onRequestForceOpenUpdatePopup: () -> Unit = {},
+    onLaunchCopilotAuth: () -> Unit = {},
     onWorkspaceRunButtonBoundsChanged: (Rect) -> Unit = {},
     onSocialStoryStripBoundsChanged: (Rect?) -> Unit = {},
     onSocialProfileButtonBoundsChanged: (Rect) -> Unit = {},
@@ -1707,12 +1750,7 @@ private fun CodeveanNavHost(
                                         onNavigateToTab(WorkspaceTab.GITHUB)
                                     }
                                 },
-                                onSignInWithCopilot = {
-                                    launchChromeCustomTabOrFallback(
-                                        context = context,
-                                        url = AiProvider.COPILOT_BRIDGE_AUTH_URL
-                                    )
-                                },
+                                onSignInWithCopilot = onLaunchCopilotAuth,
                                 onRemoveAttachment = coreViewModel::removePendingAttachment,
                                 onAttachmentStatus = coreViewModel::reportAttachmentStatus,
                                 onOpenCheckpointsSheet = coreViewModel::openCheckpointsSheet,
@@ -1889,12 +1927,7 @@ private fun CodeveanNavHost(
                         projectsViewModel.reportAuthError("Unable to launch GitHub sign-in from this window.")
                     }
                 },
-                onSignInWithCopilot = {
-                    launchChromeCustomTabOrFallback(
-                        context = context,
-                        url = AiProvider.COPILOT_BRIDGE_AUTH_URL
-                    )
-                },
+                onSignInWithCopilot = onLaunchCopilotAuth,
                 onDisconnectCopilot = toolsViewModel::disconnectCopilotBridge,
                 onRefreshCopilotUsage = toolsViewModel::fetchCopilotUsage,
                 onOpenCoreMemory = {
@@ -2209,6 +2242,14 @@ private fun CodeveanNavHost(
                     activeProfile.githubId in socialUiState.privacySettings.busyHiddenUserIds,
                 onToggleHideStories = {
                     activeProfile?.let(socialViewModel::toggleHideStoriesFromProfile)
+                },
+                onConnectGitHub = {
+                    val activity = context.findActivity()
+                    if (activity != null) {
+                        projectsViewModel.signInWithGitHub(activity)
+                    } else {
+                        projectsViewModel.reportAuthError("Unable to launch GitHub sign-in from this window.")
+                    }
                 }
             )
         }
@@ -2447,12 +2488,19 @@ private fun CodeveanNavHost(
                     socialViewModel.dismissStoryViewers()
                     activeStoryRingIndex = null
                 },
+                isGitHubConnected = projectsUiState.account.isGitHubConnected,
+                busyStarStoryIds = socialUiState.busyStarStoryIds,
                 storyViewersState = socialUiState.storyViewers,
                 hasSeenStarHint = toolsUiState.settings.hasSeenStarHint,
                 onOpenStoryViewers = socialViewModel::openStoryViewers,
                 onRetryStoryViewers = socialViewModel::retryStoryViewers,
                 onDismissStoryViewers = socialViewModel::dismissStoryViewers,
-                onToggleStarStory = socialViewModel::toggleStarStory,
+                onToggleStarStory = { story, onStarredSuccess ->
+                    socialViewModel.toggleStarStory(
+                        story = story,
+                        onStarredSuccess = onStarredSuccess
+                    )
+                },
                 onStarHintShown = { toolsViewModel.setHasSeenStarHint(true) }
             )
         }

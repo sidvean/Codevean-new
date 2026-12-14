@@ -118,6 +118,7 @@ data class SocialUiState(
     val storyCreateError: String? = null,
     val localSnippets: List<LocalSnippetCandidate> = emptyList(),
     val isLoadingLocalSnippets: Boolean = false,
+    val busyStarStoryIds: Set<String> = emptySet(),
     val statusMessage: String? = null
 ) {
     fun buildStoryRings(ownHandle: String?, ownGithubLogin: String?): List<StoryAuthorRing> =
@@ -738,19 +739,26 @@ class SocialViewModel(
         story: SocialStory,
         onStarredSuccess: () -> Unit = {}
     ) {
+        val storyId = story.id.trim()
+        if (storyId.isEmpty() || storyId in _uiState.value.busyStarStoryIds) return
         val nextStarred = !story.isStarred
+        _uiState.update { it.copy(busyStarStoryIds = it.busyStarStoryIds + storyId) }
         viewModelScope.launch {
-            socialRepository.setStoryStarred(story.id, nextStarred)
-                .onSuccess {
-                    if (nextStarred) {
-                        onStarredSuccess()
+            try {
+                socialRepository.setStoryStarred(storyId, nextStarred)
+                    .onSuccess {
+                        if (nextStarred) {
+                            onStarredSuccess()
+                        }
                     }
-                }
-                .onFailure { err ->
-                    _uiState.update {
-                        it.copy(statusMessage = err.message ?: "Unable to update star.")
+                    .onFailure { err ->
+                        _uiState.update {
+                            it.copy(statusMessage = err.message ?: "Unable to update star.")
+                        }
                     }
-                }
+            } finally {
+                _uiState.update { it.copy(busyStarStoryIds = it.busyStarStoryIds - storyId) }
+            }
         }
     }
 

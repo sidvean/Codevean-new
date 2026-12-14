@@ -396,9 +396,16 @@ class CopilotBridgeTest {
     }
 
     @Test
-    fun parseCopilotAuthCallbackUriValidatesSchemeHostTokenAndSanitizesErrors() {
+    fun parseCopilotAuthCallbackUriValidatesSchemeHostTokenStateAndSanitizesErrors() {
+        val validState = "0123456789abcdef0123456789abcdef"
+        val nowMs = 1_750_000_000_000L
+        val validExpiryMs = nowMs + 60_000L
+
         val success = MainActivity.parseCopilotAuthCallbackUri(
-            "codevean://copilot-auth?token=cvb1_sample_bridge_token_001"
+            rawUri = "codevean://copilot-auth?token=cvb1_sample_bridge_token_001&state=$validState",
+            expectedState = validState,
+            stateExpiresAtEpochMs = validExpiryMs,
+            nowEpochMs = nowMs
         )
         assertEquals(
             CopilotAuthCallbackResult.Success("cvb1_sample_bridge_token_001"),
@@ -406,7 +413,10 @@ class CopilotBridgeTest {
         )
 
         val oauthError = MainActivity.parseCopilotAuthCallbackUri(
-            "codevean://copilot-auth?error=access_denied&error_description=User%20cancelled%20sign-in"
+            rawUri = "codevean://copilot-auth?error=access_denied&error_description=User%20cancelled%20sign-in&state=$validState",
+            expectedState = validState,
+            stateExpiresAtEpochMs = validExpiryMs,
+            nowEpochMs = nowMs
         )
         assertEquals(
             CopilotAuthCallbackResult.Error("User cancelled sign-in"),
@@ -414,22 +424,84 @@ class CopilotBridgeTest {
         )
 
         val leakedTokenError = MainActivity.parseCopilotAuthCallbackUri(
-            "codevean://copilot-auth?error=bad_session_cvb1_secret_leak_9999"
+            rawUri = "codevean://copilot-auth?error=bad_session_cvb1_secret_leak_9999&state=$validState",
+            expectedState = validState,
+            stateExpiresAtEpochMs = validExpiryMs,
+            nowEpochMs = nowMs
         ) as CopilotAuthCallbackResult.Error
         assertFalse(leakedTokenError.message.contains("cvb1_secret_leak_9999"))
         assertTrue(leakedTokenError.message.contains("[REDACTED]"))
 
-        val missingToken = MainActivity.parseCopilotAuthCallbackUri("codevean://copilot-auth")
+        val missingToken = MainActivity.parseCopilotAuthCallbackUri(
+            rawUri = "codevean://copilot-auth?state=$validState",
+            expectedState = validState,
+            stateExpiresAtEpochMs = validExpiryMs,
+            nowEpochMs = nowMs
+        )
         assertTrue(missingToken is CopilotAuthCallbackResult.Error)
 
         val whitespaceToken = MainActivity.parseCopilotAuthCallbackUri(
-            "codevean://copilot-auth?token=bad%20token%0Avalue"
+            rawUri = "codevean://copilot-auth?token=bad%20token%0Avalue&state=$validState",
+            expectedState = validState,
+            stateExpiresAtEpochMs = validExpiryMs,
+            nowEpochMs = nowMs
         )
         assertTrue(whitespaceToken is CopilotAuthCallbackResult.Error)
 
-        assertNull(MainActivity.parseCopilotAuthCallbackUri("https://65-52-164-114.sslip.io/auth/github"))
-        assertNull(MainActivity.parseCopilotAuthCallbackUri("codevean://other-host?token=cvb1_abc"))
-        assertNull(MainActivity.parseCopilotAuthCallbackUri(null))
+        // CSRF rejections: missing state, mismatched state, expired state, or no active expected state
+        assertNull(
+            MainActivity.parseCopilotAuthCallbackUri(
+                rawUri = "codevean://copilot-auth?token=cvb1_sample_bridge_token_001",
+                expectedState = validState,
+                stateExpiresAtEpochMs = validExpiryMs,
+                nowEpochMs = nowMs
+            )
+        )
+        assertNull(
+            MainActivity.parseCopilotAuthCallbackUri(
+                rawUri = "codevean://copilot-auth?token=cvb1_sample_bridge_token_001&state=fedcba9876543210fedcba9876543210",
+                expectedState = validState,
+                stateExpiresAtEpochMs = validExpiryMs,
+                nowEpochMs = nowMs
+            )
+        )
+        assertNull(
+            MainActivity.parseCopilotAuthCallbackUri(
+                rawUri = "codevean://copilot-auth?token=cvb1_sample_bridge_token_001&state=$validState",
+                expectedState = validState,
+                stateExpiresAtEpochMs = nowMs - 1L,
+                nowEpochMs = nowMs
+            )
+        )
+        assertNull(
+            MainActivity.parseCopilotAuthCallbackUri(
+                rawUri = "codevean://copilot-auth?token=cvb1_sample_bridge_token_001&state=$validState",
+                expectedState = null,
+                stateExpiresAtEpochMs = validExpiryMs,
+                nowEpochMs = nowMs
+            )
+        )
+
+        assertNull(MainActivity.parseCopilotAuthCallbackUri("https://65-52-164-114.sslip.io/auth/github", validState))
+        assertNull(MainActivity.parseCopilotAuthCallbackUri("codevean://other-host?token=cvb1_abc&state=$validState", validState))
+        assertNull(MainActivity.parseCopilotAuthCallbackUri(null, validState))
+    }
+
+    @Test
+    fun buildCopilotAuthLaunchUrlAppendsStateQueryParamCleanly() {
+        val nonce = "0123456789abcdef0123456789abcdef"
+        assertEquals(
+            "https://65-52-164-114.sslip.io/auth/github?state=$nonce",
+            MainActivity.buildCopilotAuthLaunchUrl("https://65-52-164-114.sslip.io/auth/github", nonce)
+        )
+        assertEquals(
+            "https://65-52-164-114.sslip.io/auth/github?client=android&state=$nonce",
+            MainActivity.buildCopilotAuthLaunchUrl("https://65-52-164-114.sslip.io/auth/github?client=android", nonce)
+        )
+        assertEquals(
+            nonce,
+            MainActivity.extractCopilotAuthStateParam("codevean://copilot-auth?token=cvb1_abc&state=$nonce")
+        )
     }
 
     @Test

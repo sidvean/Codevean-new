@@ -4,6 +4,8 @@ import com.sidvean.codevean.core.data.auth.GitHubConnectionHealth
 import com.sidvean.codevean.feature.projects.AccountConnectionsState
 import com.sidvean.codevean.feature.tools.AdminDiagnosticsHelper
 import com.sidvean.codevean.feature.tools.AdminEndpointPingStatus
+import com.sidvean.codevean.feature.tools.advanceAdminToolsVersionTap
+import com.sidvean.codevean.feature.tools.canShowAdminToolsModal
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -276,4 +278,56 @@ class ProfileAndAdminToolsTest {
                 serverThread.join(1000)
             }
         }
+
+    @Test
+    fun adminToolsSheet_isStrictlyLockedToSignedInFounderAccount() {
+        val signedOutSpoofed = AccountConnectionsState(
+            isGitHubConnected = false,
+            isSignedIn = false,
+            customHandle = "sidvean",
+            gitHubHandle = "Not connected"
+        )
+        val signedInNonFounder = AccountConnectionsState(
+            isGitHubConnected = true,
+            isSignedIn = true,
+            signedInGitHubUsername = "octocat",
+            gitHubHandle = "@octocat",
+            customHandle = "sidvean",
+            gitHubHealth = GitHubConnectionHealth.VALID
+        )
+        val signedInFounder = AccountConnectionsState(
+            isGitHubConnected = true,
+            isSignedIn = true,
+            signedInGitHubUsername = "Sidvean",
+            gitHubHandle = "@Sidvean",
+            gitHubHealth = GitHubConnectionHealth.VALID
+        )
+
+        // Null, signed-out, and non-founder states must never advance tap count or open AdminToolsModalSheet
+        for (blockedAccount in listOf(null, signedOutSpoofed, signedInNonFounder)) {
+            var tapCount = 0
+            repeat(10) {
+                val step = advanceAdminToolsVersionTap(tapCount, blockedAccount)
+                tapCount = step.nextTapCount
+                assertEquals(0, tapCount)
+                assertFalse(step.shouldOpenAdminTools)
+            }
+            assertFalse(canShowAdminToolsModal(showAdminToolsSheet = true, accountState = blockedAccount))
+            assertFalse(canShowAdminToolsModal(showAdminToolsSheet = false, accountState = blockedAccount))
+        }
+
+        // Signed-in Founder opens strictly on the 7th tap and resets tap count to 0
+        var founderTaps = 0
+        repeat(6) { index ->
+            val step = advanceAdminToolsVersionTap(founderTaps, signedInFounder)
+            founderTaps = step.nextTapCount
+            assertEquals(index + 1, founderTaps)
+            assertFalse(step.shouldOpenAdminTools)
+        }
+        val seventhStep = advanceAdminToolsVersionTap(founderTaps, signedInFounder)
+        assertEquals(0, seventhStep.nextTapCount)
+        assertTrue(seventhStep.shouldOpenAdminTools)
+        assertTrue(canShowAdminToolsModal(showAdminToolsSheet = true, accountState = signedInFounder))
+        assertFalse(canShowAdminToolsModal(showAdminToolsSheet = false, accountState = signedInFounder))
+    }
 }

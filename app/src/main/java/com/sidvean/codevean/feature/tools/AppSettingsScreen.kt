@@ -104,6 +104,31 @@ private enum class SettingsCategoryFilter(val label: String) {
     SYSTEM("System")
 }
 
+internal data class AdminToolsTapStep(
+    val nextTapCount: Int,
+    val shouldOpenAdminTools: Boolean
+)
+
+internal fun advanceAdminToolsVersionTap(
+    currentTapCount: Int,
+    accountState: AccountConnectionsState?
+): AdminToolsTapStep {
+    if (accountState?.isFounderAccount != true) {
+        return AdminToolsTapStep(nextTapCount = 0, shouldOpenAdminTools = false)
+    }
+    val next = currentTapCount + 1
+    return if (next >= 7) {
+        AdminToolsTapStep(nextTapCount = 0, shouldOpenAdminTools = true)
+    } else {
+        AdminToolsTapStep(nextTapCount = next, shouldOpenAdminTools = false)
+    }
+}
+
+internal fun canShowAdminToolsModal(
+    showAdminToolsSheet: Boolean,
+    accountState: AccountConnectionsState?
+): Boolean = showAdminToolsSheet && accountState?.isFounderAccount == true
+
 /**
  * Screen 19 — App settings.
  * Grouped Surface Cards live-wired to [SettingsRepository] with immediate persistence,
@@ -183,20 +208,30 @@ fun AppSettingsScreen(
     var selectedCategory by rememberSaveable { mutableStateOf(SettingsCategoryFilter.ALL) }
 
     val isGitHubConnected = accountState?.isGitHubConnected == true
+    val isFounderAccount = accountState?.isFounderAccount == true
     LaunchedEffect(isGitHubConnected) {
         if (isGitHubConnected) {
             onLoadPrivacySettings()
         }
     }
+    LaunchedEffect(accountState?.isFounderAccount) {
+        if (accountState?.isFounderAccount != true) {
+            showAdminToolsSheet = false
+            versionTapCount = 0
+        }
+    }
 
     val onVersionTap: () -> Unit = {
-        val next = versionTapCount + 1
-        if (next >= 7) {
-            versionTapCount = 0
-            haptics.navTick()
-            showAdminToolsSheet = true
-        } else {
-            versionTapCount = next
+        if (isFounderAccount) {
+            val step = advanceAdminToolsVersionTap(
+                currentTapCount = versionTapCount,
+                accountState = accountState
+            )
+            versionTapCount = step.nextTapCount
+            if (step.shouldOpenAdminTools) {
+                haptics.navTick()
+                showAdminToolsSheet = true
+            }
         }
     }
 
@@ -1467,13 +1502,13 @@ fun AppSettingsScreen(
         )
     }
 
-    if (showAdminToolsSheet) {
+    if (canShowAdminToolsModal(showAdminToolsSheet = showAdminToolsSheet, accountState = accountState)) {
         AdminToolsModalSheet(
             uiState = uiState,
             updateUiState = updateUiState,
             projectsCount = projectsCount,
             activeThemeSummary = activeThemeSummary,
-            isFounderAccount = accountState?.isFounderAccount == true,
+            isFounderAccount = true,
             onDismiss = { showAdminToolsSheet = false },
             onReplayOnboarding = {
                 showAdminToolsSheet = false

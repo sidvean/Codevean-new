@@ -97,6 +97,11 @@ import java.util.Locale
 
 private val SocialRedDot = Color(0xFFFF2A3C)
 
+internal fun canShowPublicProfileModerationActions(
+    isSelf: Boolean,
+    isGitHubConnected: Boolean
+): Boolean = !isSelf && isGitHubConnected
+
 /**
  * Public developer profile screen (`public_profile/{handle}`).
  *
@@ -125,6 +130,7 @@ fun PublicProfileScreen(
     isStoriesHiddenFromUser: Boolean = false,
     isStoryHideBusy: Boolean = false,
     onToggleHideStories: () -> Unit = {},
+    onConnectGitHub: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val colors = LocalCodeveanColors.current
@@ -239,43 +245,41 @@ fun PublicProfileScreen(
                                 },
                                 modifier = Modifier.testTag("public_profile_menu_share_qr")
                             )
-                            if (!isSelf) {
-                                if (isGitHubConnected) {
-                                    DropdownMenuItem(
-                                        leadingIcon = {
-                                            Icon(
-                                                imageVector = if (isStoriesHiddenFromUser) {
-                                                    Icons.Outlined.Visibility
+                            if (canShowPublicProfileModerationActions(isSelf = isSelf, isGitHubConnected = isGitHubConnected)) {
+                                DropdownMenuItem(
+                                    leadingIcon = {
+                                        Icon(
+                                            imageVector = if (isStoriesHiddenFromUser) {
+                                                Icons.Outlined.Visibility
+                                            } else {
+                                                Icons.Outlined.VisibilityOff
+                                            },
+                                            contentDescription = null,
+                                            tint = colors.textPrimary,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    },
+                                    text = {
+                                        Text(
+                                            text = stringResource(
+                                                if (isStoriesHiddenFromUser) {
+                                                    R.string.social_menu_unhide_stories_from
                                                 } else {
-                                                    Icons.Outlined.VisibilityOff
+                                                    R.string.social_menu_hide_stories_from
                                                 },
-                                                contentDescription = null,
-                                                tint = colors.textPrimary,
-                                                modifier = Modifier.size(18.dp)
-                                            )
-                                        },
-                                        text = {
-                                            Text(
-                                                text = stringResource(
-                                                    if (isStoriesHiddenFromUser) {
-                                                        R.string.social_menu_unhide_stories_from
-                                                    } else {
-                                                        R.string.social_menu_hide_stories_from
-                                                    },
-                                                    profile.normalizedHandle
-                                                ),
-                                                color = colors.textPrimary
-                                            )
-                                        },
-                                        enabled = !isStoryHideBusy,
-                                        onClick = {
-                                            menuExpanded = false
-                                            haptics.navTick()
-                                            onToggleHideStories()
-                                        },
-                                        modifier = Modifier.testTag("public_profile_menu_hide_stories")
-                                    )
-                                }
+                                                profile.normalizedHandle
+                                            ),
+                                            color = colors.textPrimary
+                                        )
+                                    },
+                                    enabled = !isStoryHideBusy,
+                                    onClick = {
+                                        menuExpanded = false
+                                        haptics.navTick()
+                                        onToggleHideStories()
+                                    },
+                                    modifier = Modifier.testTag("public_profile_menu_hide_stories")
+                                )
                                 DropdownMenuItem(
                                     leadingIcon = {
                                         Icon(
@@ -416,6 +420,10 @@ fun PublicProfileScreen(
                                             context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
                                         }
                                     }
+                                },
+                                onConnectGitHub = {
+                                    haptics.navTick()
+                                    onConnectGitHub()
                                 }
                             )
                         }
@@ -562,7 +570,8 @@ private fun PublicProfileHeroCard(
     onToggleFollow: () -> Unit,
     onFollowersClick: () -> Unit,
     onFollowingClick: () -> Unit,
-    onOpenGitHubLink: (String) -> Unit
+    onOpenGitHubLink: (String) -> Unit,
+    onConnectGitHub: () -> Unit = {}
 ) {
     val colors = LocalCodeveanColors.current
     Column(
@@ -982,6 +991,36 @@ private fun PublicProfileHeroCard(
                         )
                     }
                 }
+            }
+        } else if (!isSelf && !isGitHubConnected) {
+            Spacer(modifier = Modifier.height(10.dp))
+            Row(
+                modifier = Modifier
+                    .defaultMinSize(minHeight = 48.dp)
+                    .clip(colors.pillShape)
+                    .background(colors.canvas)
+                    .border(1.dp, colors.hairlineStrong, colors.pillShape)
+                    .clickable(role = Role.Button, onClick = onConnectGitHub)
+                    .padding(horizontal = 16.dp, vertical = 10.dp)
+                    .testTag("public_profile_connect_github_pill"),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Icon(
+                    imageVector = CodeveanIcons.GitBranch,
+                    contentDescription = null,
+                    tint = SocialRedDot,
+                    modifier = Modifier.size(15.dp)
+                )
+                Text(
+                    text = stringResource(R.string.social_connect_github_to_follow_or_star),
+                    style = TextStyle(
+                        fontFamily = InterFontFamily,
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.Medium
+                    ),
+                    color = colors.textSecondary
+                )
             }
         }
     }

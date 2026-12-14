@@ -1086,4 +1086,5 @@
     <string name="settings_replay_feature_tour_title">Replay Feature Tour</string>
     <string name="settings_replay_feature_tour_pill">Tour</string>
     <string name="settings_replay_feature_tour_snackbar">Feature spotlights will show again on your next visit.</string>
+    <string name="social_connect_github_to_follow_or_star">Connect GitHub to follow or star stories</string>
 </resources>

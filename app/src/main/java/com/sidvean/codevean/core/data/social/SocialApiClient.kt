@@ -1214,7 +1214,7 @@ class SocialApiClient internal constructor(
                 val explicitStoryId = readStringField(obj, "storyId", "story_id").takeIf { it.isNotEmpty() }
                 AdminReportItem(
                     id = id,
-                    reporterGithubId = readLongField(obj, "reporterGithubId", "reporter_github_id"),
+                    reporterGithubId = readLongField(obj, "reporterGithubId", "reporter_github_id", "reporter_id"),
                     reporterHandle = readStringField(
                         obj,
                         "reporterHandle",

@@ -118,4 +118,40 @@ class FeatureSpotlightTest {
         assertTrue(aboveBottom >= topInset + margin)
         assertTrue(aboveBottom + tooltipHeight <= containerHeight - bottomInset - margin)
     }
+
+    @Test
+    fun canShowSocialFeatureSpotlight_requiresGitHubSignIn() {
+        assertFalse(
+            com.sidvean.codevean.core.navigation.canShowSocialFeatureSpotlight(
+                hasCompletedOnboarding = true,
+                hasSeenSocialSpotlight = false,
+                hasEvaluatedOnboardingGate = true,
+                isGitHubConnected = false,
+                isProjectsRoute = true,
+                isProjectsContentLoaded = true,
+                isSearchActive = false,
+                hasActiveSheet = false,
+                hasPendingDialog = false,
+                hasVisibleAnnouncement = false,
+                showUpdateSheet = false,
+                isAnySocialOverlayOpen = false
+            )
+        )
+        assertTrue(
+            com.sidvean.codevean.core.navigation.canShowSocialFeatureSpotlight(
+                hasCompletedOnboarding = true,
+                hasSeenSocialSpotlight = false,
+                hasEvaluatedOnboardingGate = true,
+                isGitHubConnected = true,
+                isProjectsRoute = true,
+                isProjectsContentLoaded = true,
+                isSearchActive = false,
+                hasActiveSheet = false,
+                hasPendingDialog = false,
+                hasVisibleAnnouncement = false,
+                showUpdateSheet = false,
+                isAnySocialOverlayOpen = false
+            )
+        )
+    }
 }

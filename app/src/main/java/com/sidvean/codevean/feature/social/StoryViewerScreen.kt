@@ -104,6 +104,16 @@ private val ViewerBorder = Color(0xFF232323)
 private val ViewerRedDot = Color(0xFFFF2A3C)
 private const val STORY_DURATION_MS = 8_000L
 
+internal fun canShowStoryStarAction(
+    isOwnStory: Boolean,
+    isGitHubConnected: Boolean
+): Boolean = !isOwnStory && isGitHubConnected
+
+internal fun canShowStoryReportAction(
+    isOwnStory: Boolean,
+    isGitHubConnected: Boolean
+): Boolean = !isOwnStory && isGitHubConnected
+
 /**
  * Full-screen 24h Code Card & Photo Story Viewer.
  *
@@ -133,12 +143,14 @@ fun StoryViewerScreen(
     onDeleteStory: (storyId: String, isFounderAdminDelete: Boolean) -> Unit,
     onReportStory: (storyId: String, reason: String) -> Unit,
     onClose: () -> Unit,
+    isGitHubConnected: Boolean = true,
+    busyStarStoryIds: Set<String> = emptySet(),
     storyViewersState: StoryViewersUiState = StoryViewersUiState(),
     hasSeenStarHint: Boolean = true,
     onOpenStoryViewers: (String) -> Unit = {},
     onRetryStoryViewers: () -> Unit = {},
     onDismissStoryViewers: () -> Unit = {},
-    onToggleStarStory: (SocialStory) -> Unit = {},
+    onToggleStarStory: (story: SocialStory, onStarredSuccess: () -> Unit) -> Unit = { _, _ -> },
     onStarHintShown: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
@@ -530,68 +542,31 @@ fun StoryViewerScreen(
                     }
                 }
 
-                Box {
-                    IconButton(
-                        onClick = { menuExpanded = true },
-                        modifier = Modifier.testTag("story_viewer_more_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.MoreVert,
-                            contentDescription = stringResource(R.string.workspace_more_actions_cd),
-                            tint = Color(0xFFE0E0E0)
-                        )
-                    }
-                    DropdownMenu(
-                        expanded = menuExpanded,
-                        onDismissRequest = { menuExpanded = false },
-                        modifier = Modifier.background(Color(0xFF141414))
-                    ) {
-                        if (isOwnStory) {
-                            DropdownMenuItem(
-                                leadingIcon = {
-                                    Icon(
-                                        imageVector = Icons.Outlined.DeleteOutline,
-                                        contentDescription = null,
-                                        tint = ViewerRedDot,
-                                        modifier = Modifier.size(18.dp)
-                                    )
-                                },
-                                text = {
-                                    Text(
-                                        text = stringResource(R.string.social_story_delete),
-                                        color = ViewerRedDot
-                                    )
-                                },
-                                onClick = {
-                                    menuExpanded = false
-                                    onDeleteStory(currentStory.id, false)
-                                },
-                                modifier = Modifier.testTag("story_viewer_delete_own")
+                val canShowReport = canShowStoryReportAction(
+                    isOwnStory = isOwnStory,
+                    isGitHubConnected = isGitHubConnected
+                )
+                val canShowFounderDelete = !isOwnStory && isGitHubConnected && isFounderAccount
+                val hasOverflowMenuActions = isOwnStory || canShowReport || canShowFounderDelete
+
+                if (hasOverflowMenuActions) {
+                    Box {
+                        IconButton(
+                            onClick = { menuExpanded = true },
+                            modifier = Modifier.testTag("story_viewer_more_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.MoreVert,
+                                contentDescription = stringResource(R.string.workspace_more_actions_cd),
+                                tint = Color(0xFFE0E0E0)
                             )
-                        } else {
-                            DropdownMenuItem(
-                                leadingIcon = {
-                                    Icon(
-                                        imageVector = Icons.Outlined.Flag,
-                                        contentDescription = null,
-                                        tint = Color(0xFFF4F4F4),
-                                        modifier = Modifier.size(18.dp)
-                                    )
-                                },
-                                text = {
-                                    Text(
-                                        text = stringResource(R.string.social_menu_report),
-                                        color = Color(0xFFF4F4F4)
-                                    )
-                                },
-                                onClick = {
-                                    menuExpanded = false
-                                    reportReason = ""
-                                    showReportDialog = true
-                                },
-                                modifier = Modifier.testTag("story_viewer_report")
-                            )
-                            if (isFounderAccount) {
+                        }
+                        DropdownMenu(
+                            expanded = menuExpanded,
+                            onDismissRequest = { menuExpanded = false },
+                            modifier = Modifier.background(Color(0xFF141414))
+                        ) {
+                            if (isOwnStory) {
                                 DropdownMenuItem(
                                     leadingIcon = {
                                         Icon(
@@ -603,16 +578,64 @@ fun StoryViewerScreen(
                                     },
                                     text = {
                                         Text(
-                                            text = stringResource(R.string.social_story_founder_delete),
+                                            text = stringResource(R.string.social_story_delete),
                                             color = ViewerRedDot
                                         )
                                     },
                                     onClick = {
                                         menuExpanded = false
-                                        onDeleteStory(currentStory.id, true)
+                                        onDeleteStory(currentStory.id, false)
                                     },
-                                    modifier = Modifier.testTag("story_viewer_founder_delete")
+                                    modifier = Modifier.testTag("story_viewer_delete_own")
                                 )
+                            } else {
+                                if (canShowReport) {
+                                    DropdownMenuItem(
+                                        leadingIcon = {
+                                            Icon(
+                                                imageVector = Icons.Outlined.Flag,
+                                                contentDescription = null,
+                                                tint = Color(0xFFF4F4F4),
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                        },
+                                        text = {
+                                            Text(
+                                                text = stringResource(R.string.social_menu_report),
+                                                color = Color(0xFFF4F4F4)
+                                            )
+                                        },
+                                        onClick = {
+                                            menuExpanded = false
+                                            reportReason = ""
+                                            showReportDialog = true
+                                        },
+                                        modifier = Modifier.testTag("story_viewer_report")
+                                    )
+                                }
+                                if (canShowFounderDelete) {
+                                    DropdownMenuItem(
+                                        leadingIcon = {
+                                            Icon(
+                                                imageVector = Icons.Outlined.DeleteOutline,
+                                                contentDescription = null,
+                                                tint = ViewerRedDot,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                        },
+                                        text = {
+                                            Text(
+                                                text = stringResource(R.string.social_story_founder_delete),
+                                                color = ViewerRedDot
+                                            )
+                                        },
+                                        onClick = {
+                                            menuExpanded = false
+                                            onDeleteStory(currentStory.id, true)
+                                        },
+                                        modifier = Modifier.testTag("story_viewer_founder_delete")
+                                    )
+                                }
                             }
                         }
                     }
@@ -885,12 +908,14 @@ fun StoryViewerScreen(
                         }
                     }
 
-                    // Private Star button — ONLY on other users' stories, NEVER showing public star counts
-                    if (!isOwnStory) {
+                    // Private Star button — ONLY on other users' stories when signed in, NEVER showing public star counts
+                    if (canShowStoryStarAction(isOwnStory = isOwnStory, isGitHubConnected = isGitHubConnected)) {
                         val isStarred = currentStory.isStarred
+                        val isStarBusy = currentStory.id in busyStarStoryIds
                         Row(
                             modifier = Modifier
                                 .defaultMinSize(minHeight = 48.dp)
+                                .alpha(if (isStarBusy) 0.6f else 1f)
                                 .clip(CircleShape)
                                 .background(
                                     if (isStarred) ViewerRedDot.copy(alpha = 0.18f)
@@ -902,16 +927,19 @@ fun StoryViewerScreen(
                                     else Color.White.copy(alpha = 0.22f),
                                     shape = CircleShape
                                 )
-                                .clickable(role = Role.Button) {
+                                .clickable(enabled = !isStarBusy, role = Role.Button) {
                                     haptics.navTick()
-                                    if (!isStarred && !hasSeenStarHint) {
-                                        firstStarHintMessage = context.getString(
-                                            R.string.social_story_star_first_hint,
-                                            currentStory.normalizedAuthorHandle
-                                        )
-                                        onStarHintShown()
+                                    val shouldShowFirstStarHint = !isStarred && !hasSeenStarHint
+                                    val authorHandle = currentStory.normalizedAuthorHandle
+                                    onToggleStarStory(currentStory) {
+                                        if (shouldShowFirstStarHint) {
+                                            firstStarHintMessage = context.getString(
+                                                R.string.social_story_star_first_hint,
+                                                authorHandle
+                                            )
+                                            onStarHintShown()
+                                        }
                                     }
-                                    onToggleStarStory(currentStory)
                                 }
                                 .padding(horizontal = 14.dp, vertical = 10.dp)
                                 .testTag("story_viewer_star_button"),

@@ -315,7 +315,7 @@ class SocialLayerTest {
     }
 }
 
-private class InMemorySocialCacheDao : SocialCacheDao {
+internal class InMemorySocialCacheDao : SocialCacheDao {
     private val profiles = MutableStateFlow<Map<String, SocialProfileCacheEntity>>(emptyMap())
     private val stories = MutableStateFlow<Map<String, SocialStoryCacheEntity>>(emptyMap())
 
