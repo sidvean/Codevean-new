@@ -51,6 +51,8 @@ import kotlinx.coroutines.suspendCancellableCoroutine
 data class UpdateManifestDto(
     val versionCode: Int = 0,
     val versionName: String = "",
+    val whatsNew: List<String> = emptyList(),
+    val whatsFixed: List<String> = emptyList(),
     val changelog: String = "",
     val releaseNotes: String = "",
     val apkFileName: String = "",
@@ -144,7 +146,10 @@ data class AppUpdateInfo(
     val remoteCommitSha: String = "",
     val publishedAtEpochMs: Long = 0L,
     val expectedSha256: String? = null,
-    val remoteBuildNumber: Int = 0
+    val remoteBuildNumber: Int = 0,
+    val whatsNew: List<String> = emptyList(),
+    val whatsFixed: List<String> = emptyList(),
+    val isOfficialRelease: Boolean = true
 )
 
 sealed interface UpdateUiState {
@@ -200,7 +205,9 @@ class AppUpdateManager(
     private val installedPackageUpdateTimeMsProvider: (() -> Long)? = null,
     private val apkValidator: ((Context, File) -> String?)? = null,
     private val preferRelease: Boolean = !BuildConfig.DEBUG,
-    private val includeNightlyBuildsProvider: suspend () -> Boolean = { false }
+    private val includeNightlyBuildsProvider: suspend () -> Boolean = { false },
+    private val lastNotifiedVersionCodeProvider: suspend () -> Int = { 0 },
+    private val onNotifyNewRelease: suspend (AppUpdateInfo) -> Boolean = { false }
 ) {
     private val appContext: Context = context.applicationContext
     private val prefs: SharedPreferences by lazy {
@@ -267,6 +274,19 @@ class AppUpdateManager(
                                 info = remoteInfo,
                                 isDismissed = false
                             )
+                        }
+                        val lastNotified = suspendRunCatching {
+                            lastNotifiedVersionCodeProvider()
+                        }.getOrDefault(0)
+                        if (shouldPostUpdateNotification(
+                                info = remoteInfo,
+                                currentVersionCode = currentVersionCode,
+                                lastNotifiedVersionCode = lastNotified
+                            )
+                        ) {
+                            suspendRunCatching {
+                                onNotifyNewRelease(remoteInfo)
+                            }
                         }
                     } else {
                         _uiState.value = UpdateUiState.UpToDate(checkedAtMs = clockMs())
@@ -563,10 +583,15 @@ class AppUpdateManager(
                 acceptHeader = "application/vnd.github+json",
                 token = token
             )
-            if (!latestBody.isNullOrBlank()) {
+            val parsedLatest = if (!latestBody.isNullOrBlank()) {
                 suspendRunCatching {
                     json.decodeFromString(GitHubReleaseDto.serializer(), latestBody)
-                }.getOrNull()
+                }.getOrNull()?.takeIf { !it.draft && !it.prerelease && it.assets.isNotEmpty() }
+            } else {
+                null
+            }
+            if (parsedLatest != null) {
+                parsedLatest
             } else {
                 val listUrl = "$baseUrl/repos/$repoSlug/releases?per_page=5"
                 val listBody = suspendRunCatching {
@@ -579,7 +604,7 @@ class AppUpdateManager(
                 if (!listBody.isNullOrBlank()) {
                     suspendRunCatching {
                         json.decodeFromString(ListSerializer(GitHubReleaseDto.serializer()), listBody)
-                            .firstOrNull { !it.draft && it.assets.isNotEmpty() }
+                            .firstOrNull { !it.draft && !it.prerelease && it.assets.isNotEmpty() }
                     }.getOrNull()
                 } else {
                     null
@@ -626,11 +651,14 @@ class AppUpdateManager(
 
         if (resolvedVersionCode <= 0) return null
 
-        val resolvedChangelog = manifest?.changelog
-            ?.trim()
-            ?.takeIf { it.isNotEmpty() }
-            ?: manifest?.releaseNotes?.trim()?.takeIf { it.isNotEmpty() }
-            ?: release.body.trim().ifEmpty { "Latest Codevean release ($resolvedVersionName)." }
+        val structuredNotes = resolveStructuredOtaNotes(
+            manifestWhatsNew = manifest?.whatsNew.orEmpty(),
+            manifestWhatsFixed = manifest?.whatsFixed.orEmpty(),
+            manifestChangelog = manifest?.changelog,
+            manifestReleaseNotes = manifest?.releaseNotes,
+            releaseBody = release.body,
+            fallbackSummary = "Latest Codevean release ($resolvedVersionName)."
+        )
 
         val publishedIso = manifest?.publishedAt?.takeIf { it.isNotBlank() }
             ?: release.published_at.ifBlank { release.created_at }
@@ -643,7 +671,7 @@ class AppUpdateManager(
             currentVersionName = currentVersionName,
             remoteVersionCode = resolvedVersionCode,
             remoteVersionName = resolvedVersionName,
-            changelog = resolvedChangelog,
+            changelog = structuredNotes.combinedChangelog,
             apkFileName = apkAsset.name,
             apkBrowserDownloadUrl = apkAsset.browser_download_url,
             apkApiAssetUrl = apkAsset.url,
@@ -651,7 +679,10 @@ class AppUpdateManager(
             remoteRunId = manifest?.runId ?: 0L,
             remoteCommitSha = manifest?.commitSha.orEmpty(),
             publishedAtEpochMs = publishedMs,
-            expectedSha256 = resolvedExpectedSha256
+            expectedSha256 = resolvedExpectedSha256,
+            whatsNew = structuredNotes.whatsNew,
+            whatsFixed = structuredNotes.whatsFixed,
+            isOfficialRelease = true
         )
     }
 
@@ -738,7 +769,10 @@ class AppUpdateManager(
                 remoteRunId = run.id,
                 remoteCommitSha = run.head_sha,
                 publishedAtEpochMs = updatedMs,
-                remoteBuildNumber = runNum
+                remoteBuildNumber = runNum,
+                whatsNew = listOfNotNull(sanitizeOtaNoteLine(changelog)),
+                whatsFixed = emptyList(),
+                isOfficialRelease = false
             )
         }
         return null
@@ -1053,6 +1087,158 @@ class AppUpdateManager(
         private const val PROGRESS_REPORT_STEP_BYTES = 64 * 1024L
         internal const val MAX_EXTRACTED_APK_BYTES = 150L * 1024L * 1024L
         internal const val CHECK_THROTTLE_MS = 30L * 60L * 1000L
+
+        internal data class ResolvedOtaNotes(
+            val whatsNew: List<String>,
+            val whatsFixed: List<String>,
+            val combinedChangelog: String
+        )
+
+        private val OTA_TRAILING_HASH_REGEX = Regex("""\s*\(([0-9a-f]{7,40})\)\s*""", RegexOption.IGNORE_CASE)
+        private val OTA_COMMIT_HASH_REGEX = Regex("""\b[0-9a-f]{7,40}\b""", RegexOption.IGNORE_CASE)
+        private val OTA_WORKFLOW_REGEX = Regex("""(?i)\b[\w.-]*\.ya?ml\b|\.github/workflows/?[\w./-]*""")
+
+        internal fun sanitizeOtaNoteLine(raw: String): String? {
+            var line = raw.trim()
+                .removePrefix("-")
+                .removePrefix("*")
+                .removePrefix("•")
+                .trim()
+            if (line.isEmpty()) return null
+            val lower = line.lowercase(Locale.US)
+            if (lower.startsWith("sha-256:") ||
+                lower.startsWith("sha256:") ||
+                lower.startsWith("### codevean") ||
+                lower.startsWith("## what's new") ||
+                lower.startsWith("## what's fixed") ||
+                lower.startsWith("what's new") ||
+                lower.startsWith("what's fixed") ||
+                lower.startsWith("what’s new") ||
+                lower.startsWith("what’s fixed") ||
+                lower.startsWith("install `") ||
+                lower.startsWith("direct apk")
+            ) {
+                return null
+            }
+            line = line
+                .replace(OTA_TRAILING_HASH_REGEX, " ")
+                .replace(OTA_COMMIT_HASH_REGEX, "")
+                .replace(OTA_WORKFLOW_REGEX, "")
+                .replace(Regex("""\s{2,}"""), " ")
+                .trim()
+                .trimEnd(':', ';')
+                .trim()
+            if (line.length < 3) return null
+            return line
+        }
+
+        internal fun resolveStructuredOtaNotes(
+            manifestWhatsNew: List<String>,
+            manifestWhatsFixed: List<String>,
+            manifestChangelog: String?,
+            manifestReleaseNotes: String?,
+            releaseBody: String?,
+            fallbackSummary: String
+        ): ResolvedOtaNotes {
+            val cleanNew = manifestWhatsNew.mapNotNull(::sanitizeOtaNoteLine).distinct()
+            val cleanFixed = manifestWhatsFixed.mapNotNull(::sanitizeOtaNoteLine).distinct()
+
+            val rawFallbackText = manifestChangelog?.trim()?.takeIf { it.isNotEmpty() }
+                ?: manifestReleaseNotes?.trim()?.takeIf { it.isNotEmpty() }
+                ?: releaseBody?.trim()?.takeIf { it.isNotEmpty() }
+                ?: fallbackSummary
+
+            val sanitizedRawLines = rawFallbackText.lineSequence()
+                .mapNotNull { line ->
+                    val trimmed = line.trim()
+                    if (trimmed.isEmpty()) return@mapNotNull null
+                    val lower = trimmed.lowercase(Locale.US)
+                    if (lower.startsWith("sha-256:") || lower.startsWith("sha256:")) return@mapNotNull null
+                    trimmed
+                        .replace(OTA_TRAILING_HASH_REGEX, "")
+                        .replace(OTA_COMMIT_HASH_REGEX, "")
+                        .replace(OTA_WORKFLOW_REGEX, "")
+                        .replace(Regex("""\s{2,}"""), " ")
+                        .trim()
+                        .takeIf { it.isNotEmpty() }
+                }
+                .toList()
+
+            val combined = if (cleanNew.isNotEmpty() || cleanFixed.isNotEmpty()) {
+                val explicitClean = manifestChangelog?.trim()?.takeIf { it.isNotEmpty() }
+                if (explicitClean != null && sanitizedRawLines.isNotEmpty()) {
+                    sanitizedRawLines.joinToString("\n")
+                } else {
+                    buildList {
+                        cleanNew.forEach { add("- $it") }
+                        cleanFixed.forEach { add("- $it") }
+                    }.joinToString("\n")
+                }
+            } else {
+                sanitizedRawLines.joinToString("\n").ifBlank { fallbackSummary }
+            }
+
+            if (cleanNew.isNotEmpty() || cleanFixed.isNotEmpty()) {
+                return ResolvedOtaNotes(
+                    whatsNew = cleanNew,
+                    whatsFixed = cleanFixed,
+                    combinedChangelog = combined
+                )
+            }
+
+            val parsedFromBody = parseSectionsFromText(rawFallbackText)
+            return ResolvedOtaNotes(
+                whatsNew = parsedFromBody.first,
+                whatsFixed = parsedFromBody.second,
+                combinedChangelog = combined
+            )
+        }
+
+        private fun parseSectionsFromText(raw: String): Pair<List<String>, List<String>> {
+            val whatsNew = mutableListOf<String>()
+            val whatsFixed = mutableListOf<String>()
+            var mode = 0 // 0 = neutral/whatsNew, 1 = whatsNew, 2 = whatsFixed
+            raw.lineSequence().forEach { rawLine ->
+                val lower = rawLine.trim().lowercase(Locale.US)
+                when {
+                    lower.contains("what's new") || lower.contains("what’s new") -> mode = 1
+                    lower.contains("what's fixed") || lower.contains("what’s fixed") -> mode = 2
+                    else -> {
+                        val clean = sanitizeOtaNoteLine(rawLine) ?: return@forEach
+                        val looksLikeFix = mode == 2 || (
+                            mode == 0 && (
+                                clean.lowercase(Locale.US).startsWith("fix") ||
+                                    clean.lowercase(Locale.US).startsWith("fixed ")
+                                )
+                            )
+                        if (looksLikeFix) {
+                            whatsFixed.add(clean)
+                        } else {
+                            whatsNew.add(clean)
+                        }
+                    }
+                }
+            }
+            return whatsNew.distinct() to whatsFixed.distinct()
+        }
+
+        internal fun shouldAutoShowMainPagePopup(
+            info: AppUpdateInfo,
+            currentVersionCode: Int,
+            dismissedUpdateVersionCode: Int
+        ): Boolean =
+            info.isOfficialRelease &&
+                info.remoteVersionCode > currentVersionCode &&
+                info.remoteVersionCode != dismissedUpdateVersionCode
+
+        internal fun shouldPostUpdateNotification(
+            info: AppUpdateInfo,
+            currentVersionCode: Int,
+            lastNotifiedVersionCode: Int
+        ): Boolean =
+            info.isOfficialRelease &&
+                info.remoteVersionCode > currentVersionCode &&
+                info.remoteVersionCode > lastNotifiedVersionCode
 
         internal fun formatCommitChangelogBullets(commits: List<GitHubCommitListItemDto>): String? {
             val bullets = commits

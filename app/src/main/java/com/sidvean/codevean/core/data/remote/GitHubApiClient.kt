@@ -137,6 +137,23 @@ data class GitHubWorkflowRunDto(
     val htmlUrl: String = ""
 )
 
+@Serializable
+data class GitHubRepoCommitSummary(
+    val sha: String = "",
+    val message: String = ""
+)
+
+@Serializable
+private data class GitHubCommitSummaryResponseDto(
+    val sha: String = "",
+    val commit: GitHubCommitSummaryInnerDto = GitHubCommitSummaryInnerDto()
+)
+
+@Serializable
+private data class GitHubCommitSummaryInnerDto(
+    val message: String = ""
+)
+
 data class FailedJobLogSummary(
     val jobId: Long,
     val jobName: String,
@@ -297,7 +314,8 @@ private data class UpdateRefRequest(
 
 @Serializable
 private data class WorkflowDispatchRequest(
-    val ref: String
+    val ref: String,
+    val inputs: Map<String, String>? = null
 )
 
 @Serializable
@@ -1778,21 +1796,90 @@ class GitHubApiClient(
         }
     }
 
+    suspend fun listRecentCommits(
+        owner: String,
+        repo: String,
+        perPage: Int = 10
+    ): Result<List<GitHubRepoCommitSummary>> = withContext(Dispatchers.IO) {
+        com.sidvean.codevean.core.util.suspendRunCatching {
+            val token = resolveOptionalToken()
+            val count = perPage.coerceIn(1, 50)
+            val body = executeJsonRequest(
+                method = "GET",
+                path = "/repos/${encodeSegment(owner)}/${encodeSegment(repo)}/commits?per_page=$count",
+                token = token
+            )
+            json.decodeFromString<List<GitHubCommitSummaryResponseDto>>(body)
+                .map { dto ->
+                    GitHubRepoCommitSummary(
+                        sha = dto.sha.trim(),
+                        message = dto.commit.message.trim()
+                    )
+                }
+        }
+    }
+
     suspend fun triggerWorkflowDispatch(
         owner: String,
         repo: String,
         workflowId: String,
-        ref: String
+        ref: String,
+        inputs: Map<String, String> = emptyMap()
     ): Result<Unit> = withContext(Dispatchers.IO) {
         com.sidvean.codevean.core.util.suspendRunCatching {
             val token = requireToken()
-            val payload = json.encodeToString(WorkflowDispatchRequest(ref = ref.ifBlank { "main" }))
-            executeJsonRequest(
-                method = "POST",
-                path = "/repos/${encodeSegment(owner)}/${encodeSegment(repo)}/actions/workflows/${encodeSegment(workflowId)}/dispatches",
-                token = token,
-                jsonBody = payload
+            val cleanInputs = inputs.entries
+                .mapNotNull { (k, v) ->
+                    val cleanKey = k.trim()
+                    if (cleanKey.isEmpty()) null else cleanKey to v
+                }
+                .toMap()
+                .takeIf { it.isNotEmpty() }
+            val payload = json.encodeToString(
+                WorkflowDispatchRequest(
+                    ref = ref.ifBlank { "main" },
+                    inputs = cleanInputs
+                )
             )
+            val url = (API_BASE + "/repos/${encodeSegment(owner)}/${encodeSegment(repo)}/actions/workflows/${encodeSegment(workflowId)}/dispatches")
+                .toHttpUrl()
+            val request = Request.Builder()
+                .url(url)
+                .header("Accept", GITHUB_ACCEPT)
+                .header("X-GitHub-Api-Version", GITHUB_API_VERSION)
+                .header("User-Agent", USER_AGENT)
+                .header("Authorization", "Bearer $token")
+                .post(payload.toRequestBody(JSON_MEDIA_TYPE))
+                .build()
+
+            val response = try {
+                okHttpClient.newCall(request).execute()
+            } catch (io: IOException) {
+                throw GitHubApiException.NetworkFailure(io.message ?: "Connection failed.")
+            }
+
+            response.use { res ->
+                val responseText = res.body?.string().orEmpty()
+                if (!res.isSuccessful) {
+                    if (res.code in setOf(401, 403, 404)) {
+                        val scopes = parseOAuthScopesHeader(res.header("X-OAuth-Scopes"))
+                        val lacksWorkflowScope = scopes.isNotEmpty() &&
+                            scopes.none { it.equals("workflow", ignoreCase = true) }
+                        if (lacksWorkflowScope || res.code == 403 || res.code == 404) {
+                            val scopeHint = if (lacksWorkflowScope) {
+                                "Your GitHub token is missing the 'workflow' scope."
+                            } else {
+                                "Check that your GitHub token includes the 'workflow' scope (and Actions write permission for fine-grained PATs)."
+                            }
+                            throw GitHubApiException.Unauthorized(
+                                httpCode = res.code,
+                                detail = "Unable to trigger OTA release workflow (HTTP ${res.code}). $scopeHint"
+                            )
+                        }
+                    }
+                    throw mapHttpError(res, responseText)
+                }
+            }
             Unit
         }
     }
@@ -2613,6 +2700,37 @@ class GitHubApiClient(
             }
             val sortClause = if (safeSort.isNotEmpty()) "&sort=$safeSort&order=desc" else ""
             return "/search/repositories?q=$encodedQuery$sortClause&per_page=$safePerPage&page=$safePage"
+        }
+
+        private val COMMIT_HASH_REGEX = Regex("""\b[0-9a-f]{7,40}\b""", RegexOption.IGNORE_CASE)
+        private val TRAILING_PARENS_HASH_REGEX = Regex("""\s*\(([0-9a-f]{7,40})\)\s*$""", RegexOption.IGNORE_CASE)
+
+        internal fun filterUserFacingCommitMessages(messages: List<String>): List<String> {
+            return messages.mapNotNull { raw ->
+                val title = raw.lineSequence()
+                    .firstOrNull()
+                    ?.trim()
+                    ?.replace(TRAILING_PARENS_HASH_REGEX, "")
+                    ?.replace(COMMIT_HASH_REGEX, "")
+                    ?.replace(Regex("""\s{2,}"""), " ")
+                    ?.trim()
+                    .orEmpty()
+                if (title.isBlank()) return@mapNotNull null
+                val lower = title.lowercase(java.util.Locale.US)
+                val isMergeOrCi = lower.startsWith("merge pull request") ||
+                    lower.startsWith("merge branch") ||
+                    lower.startsWith("merge ") ||
+                    lower.contains("release-apk.yml") ||
+                    lower.contains(".github/workflows") ||
+                    lower.startsWith("ci:") ||
+                    lower.startsWith("ci(") ||
+                    lower.startsWith("chore(ci)") ||
+                    lower.startsWith("chore(release)") ||
+                    lower.startsWith("workflow:") ||
+                    lower.startsWith("bump version") ||
+                    lower.startsWith("update workflow")
+                if (isMergeOrCi) null else title
+            }.distinct()
         }
 
         private fun defaultOkHttpClient(): OkHttpClient = OkHttpClient.Builder()

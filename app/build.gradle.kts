@@ -49,6 +49,11 @@ android {
       "DEFAULT_SOCIAL_API_URL",
       "\"https://social.65-52-164-114.sslip.io\""
     )
+    buildConfigField(
+      "String",
+      "DEFAULT_COPILOT_BRIDGE_URL",
+      "\"https://65-52-164-114.sslip.io\""
+    )
   }
 
   // Do not remove or modify these signingConfigs. They are necessary for building, installing,

@@ -73,7 +73,9 @@ data class CodeveanSettings(
     val profileBio: String = "",
     val profileLanguages: Set<String> = emptySet(),
     val profilePinnedRepos: Set<String> = emptySet(),
-    val receiveNightlyCiBuilds: Boolean = false
+    val receiveNightlyCiBuilds: Boolean = false,
+    val dismissedUpdateVersionCode: Int = 0,
+    val lastNotifiedVersionCode: Int = 0
 ) {
     companion object {
         const val DEFAULT_FONT_SIZE_SP = 14
@@ -203,6 +205,8 @@ class SettingsRepository(context: Context) {
         val PROFILE_LANGUAGES = stringSetPreferencesKey("profile_languages")
         val PROFILE_PINNED_REPOS = stringSetPreferencesKey("profile_pinned_repos")
         val RECEIVE_NIGHTLY_CI_BUILDS = booleanPreferencesKey("receive_nightly_ci_builds")
+        val DISMISSED_UPDATE_VERSION_CODE = intPreferencesKey("dismissed_update_version_code")
+        val LAST_NOTIFIED_VERSION_CODE = intPreferencesKey("last_notified_version_code")
     }
 
     val settingsFlow: Flow<CodeveanSettings> = dataStore.data
@@ -260,7 +264,9 @@ class SettingsRepository(context: Context) {
                 profileBio = prefs[Keys.PROFILE_BIO]?.trim().orEmpty(),
                 profileLanguages = prefs[Keys.PROFILE_LANGUAGES].orEmpty(),
                 profilePinnedRepos = prefs[Keys.PROFILE_PINNED_REPOS].orEmpty(),
-                receiveNightlyCiBuilds = prefs[Keys.RECEIVE_NIGHTLY_CI_BUILDS] ?: false
+                receiveNightlyCiBuilds = prefs[Keys.RECEIVE_NIGHTLY_CI_BUILDS] ?: false,
+                dismissedUpdateVersionCode = (prefs[Keys.DISMISSED_UPDATE_VERSION_CODE] ?: 0).coerceAtLeast(0),
+                lastNotifiedVersionCode = (prefs[Keys.LAST_NOTIFIED_VERSION_CODE] ?: 0).coerceAtLeast(0)
             )
         }
 
@@ -894,6 +900,18 @@ class SettingsRepository(context: Context) {
     suspend fun setReceiveNightlyCiBuilds(enabled: Boolean) {
         dataStore.edit { prefs ->
             prefs[Keys.RECEIVE_NIGHTLY_CI_BUILDS] = enabled
+        }
+    }
+
+    suspend fun setDismissedUpdateVersionCode(versionCode: Int) {
+        dataStore.edit { prefs ->
+            prefs[Keys.DISMISSED_UPDATE_VERSION_CODE] = versionCode.coerceAtLeast(0)
+        }
+    }
+
+    suspend fun setLastNotifiedVersionCode(versionCode: Int) {
+        dataStore.edit { prefs ->
+            prefs[Keys.LAST_NOTIFIED_VERSION_CODE] = versionCode.coerceAtLeast(0)
         }
     }
 }

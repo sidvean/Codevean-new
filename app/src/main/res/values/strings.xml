@@ -695,9 +695,11 @@
     <string name="settings_updates_downloading">Downloading update… %1$d%%</string>
     <string name="settings_updates_downloading_indeterminate">Downloading update…</string>
     <string name="settings_updates_ready">Update ready to install</string>
-    <string name="update_sheet_badge">UPDATE AVAILABLE</string>
+    <string name="update_sheet_badge">UPDATE READY</string>
     <string name="update_sheet_title">New Codevean build ready</string>
     <string name="update_sheet_changelog_label">WHAT\u2019S NEW</string>
+    <string name="update_sheet_whats_fixed_label">WHAT\u2019S FIXED</string>
+    <string name="update_sheet_notes_fallback">General performance and stability improvements.</string>
     <string name="update_sheet_later_cta">Later</string>
     <string name="update_sheet_update_now_cta">Update Now</string>
     <string name="update_sheet_retry_cta">Retry</string>
@@ -705,6 +707,9 @@
     <string name="update_sheet_downloading_label">Downloading app update…</string>
     <string name="update_sheet_permission_hint">Enable \u2018Install unknown apps\u2019 for Codevean in Settings, then tap Install Now.</string>
     <string name="update_sheet_ready_hint">Update downloaded and verified. Tap Install Now to upgrade.</string>
+    <string name="update_notification_channel_name">App Updates</string>
+    <string name="update_notification_channel_description">Alerts when a new Codevean release is ready to install</string>
+    <string name="update_notification_fallback_body">Tap to view what\u2019s new and update.</string>
     <string name="weave_filter_symbols">Symbols</string>
 
     <!-- Core Chat Flagship UI Polish -->
@@ -863,6 +868,21 @@
     <string name="settings_admin_copy_diagnostics_title">Copy Diagnostics</string>
     <string name="settings_admin_copy_cta">Copy</string>
     <string name="settings_admin_copied_cta">Copied</string>
+    <string name="settings_admin_ota_title">Send OTA Update</string>
+    <string name="settings_admin_ota_version_label">Version Tag</string>
+    <string name="settings_admin_ota_version_placeholder">v1.6.0</string>
+    <string name="settings_admin_ota_draft_copilot_cta">Draft with Copilot</string>
+    <string name="settings_admin_ota_drafting_cta">Drafting…</string>
+    <string name="settings_admin_ota_whats_new_label">What\u2019s New</string>
+    <string name="settings_admin_ota_whats_new_placeholder">One user-facing improvement per line</string>
+    <string name="settings_admin_ota_whats_fixed_label">What\u2019s Fixed</string>
+    <string name="settings_admin_ota_whats_fixed_placeholder">One bug fix per line</string>
+    <string name="settings_admin_ota_publish_cta">Publish Update Now</string>
+    <string name="settings_admin_ota_publishing_cta">Queueing Release…</string>
+    <string name="settings_admin_ota_confirm_title">Publish OTA Update?</string>
+    <string name="settings_admin_ota_confirm_body">This builds and publishes Codevean %1$s live to all users with an update notification and Main Page popup.</string>
+    <string name="settings_admin_ota_confirm_cancel">Cancel</string>
+    <string name="settings_admin_ota_confirm_send">Publish Now</string>
 
     <!-- Veanter Local Offline Runner Bridge -->
     <string name="run_sheet_veanter_local_pty_badge">Veanter Local PTY</string>

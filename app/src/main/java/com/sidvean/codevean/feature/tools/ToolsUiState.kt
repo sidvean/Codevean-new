@@ -1,5 +1,6 @@
 package com.sidvean.codevean.feature.tools
 
+import com.sidvean.codevean.BuildConfig
 import com.sidvean.codevean.core.data.memory.UserMemoryProfile
 import com.sidvean.codevean.core.data.preferences.CodeveanSettings
 import com.sidvean.codevean.core.data.remote.AiProvider
@@ -261,6 +262,7 @@ data class ToolsUiState(
 
     // Local Admin Tools diagnostics state
     val adminAzurePing: AdminAzurePingState = AdminAzurePingState(),
+    val founderOta: FounderOtaPublisherState = FounderOtaPublisherState(),
 
     val statusMessage: String? = null
 ) {
@@ -311,5 +313,68 @@ data class ToolsUiState(
 
     companion object {
         const val DEFAULT_MILESTONE_TITLE = "Debug build ready"
+    }
+}
+
+data class FounderOtaPublisherState(
+    val versionTag: String = suggestNextVersionTag(BuildConfig.VERSION_NAME),
+    val whatsNewText: String = "",
+    val whatsFixedText: String = "",
+    val isDraftingWithCopilot: Boolean = false,
+    val isPublishing: Boolean = false,
+    val isPublishConfirmVisible: Boolean = false,
+    val statusMessage: String? = null,
+    val isError: Boolean = false
+) {
+    val parsedWhatsNewItems: List<String>
+        get() = parseNotesLines(whatsNewText)
+
+    val parsedWhatsFixedItems: List<String>
+        get() = parseNotesLines(whatsFixedText)
+
+    companion object {
+        fun suggestNextVersionTag(currentVersionName: String): String {
+            val clean = currentVersionName.trim().removePrefix("v").removePrefix("V")
+            val parts = clean.split('.', '-', '_').mapNotNull { it.toIntOrNull() }
+            return when {
+                parts.size >= 3 -> {
+                    val major = parts[0]
+                    val minor = parts[1]
+                    val patch = parts[2]
+                    if (patch == 0) {
+                        "v$major.${minor + 1}.0"
+                    } else {
+                        "v$major.$minor.${patch + 1}"
+                    }
+                }
+                parts.size == 2 -> "v${parts[0]}.${parts[1] + 1}.0"
+                parts.size == 1 -> "v${parts[0] + 1}.0.0"
+                else -> "v1.6.0"
+            }
+        }
+
+        fun normalizeVersionTag(rawTag: String, fallbackVersionName: String): String {
+            val trimmed = rawTag.trim()
+            if (trimmed.isEmpty()) return suggestNextVersionTag(fallbackVersionName)
+            val withoutPrefix = trimmed.removePrefix("v").removePrefix("V").trim()
+            return if (withoutPrefix.isEmpty()) {
+                suggestNextVersionTag(fallbackVersionName)
+            } else {
+                "v$withoutPrefix"
+            }
+        }
+
+        fun parseNotesLines(raw: String): List<String> =
+            raw.lineSequence()
+                .map { line ->
+                    line.trim()
+                        .removePrefix("-")
+                        .removePrefix("*")
+                        .removePrefix("•")
+                        .trim()
+                }
+                .filter { it.isNotEmpty() }
+                .distinct()
+                .toList()
     }
 }

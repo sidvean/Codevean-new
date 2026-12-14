@@ -9,12 +9,21 @@ on:
       - "v*"
   workflow_dispatch:
     inputs:
+      publish_ota:
+        description: "Publish live OTA GitHub Release to users"
+        required: false
+        default: true
+        type: boolean
       release_tag:
-        description: "Release tag (e.g. v1.2.0)"
+        description: "Release tag (e.g. v1.6.0)"
         required: false
         type: string
-      release_notes:
-        description: "Optional changelog notes for the in-app OTA update card"
+      whats_new:
+        description: "Newline-separated What's New items (Copilot-written)"
+        required: false
+        type: string
+      whats_fixed:
+        description: "Newline-separated What's Fixed items (Copilot-written)"
         required: false
         type: string
 
@@ -313,7 +322,8 @@ jobs:
           RELEASE_TAG: ${{ steps.version.outputs.release_tag }}
           VERSION_NAME: ${{ steps.version.outputs.version_name }}
           VERSION_CODE: ${{ steps.version.outputs.version_code }}
-          CUSTOM_NOTES: ${{ inputs.release_notes }}
+          WHATS_NEW_INPUT: ${{ inputs.whats_new }}
+          WHATS_FIXED_INPUT: ${{ inputs.whats_fixed }}
         run: |
           set -euo pipefail
           APK_PATH=$(find app/build/outputs/apk/release -maxdepth 3 -name "*arm64-v8a*release*.apk" ! -name "*unsigned*" | head -n 1)
@@ -339,40 +349,83 @@ jobs:
           APK_SHA256=$(sha256sum "${OUT_APK}" | awk '{print $1}')
           echo "Computed Release APK SHA-256: ${APK_SHA256}"
 
-          if [ -n "${CUSTOM_NOTES}" ]; then
-            NOTES="${CUSTOM_NOTES}"
-          else
-            NOTES=$(git log -n 5 --pretty=format:"• %s (%h)" || echo "Release APK update for Codevean.")
-          fi
-
           DOWNLOAD_URL="https://github.com/${GITHUB_REPOSITORY}/releases/download/${RELEASE_TAG}/${ASSET_NAME}"
-          PublishedAt=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
+          PUBLISHED_AT=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
 
-          jq -n \
-            --arg versionName "${VERSION_NAME}" \
-            --argjson versionCode "${VERSION_CODE}" \
-            --arg tagName "${RELEASE_TAG}" \
-            --arg apkFileName "${ASSET_NAME}" \
-            --arg apkUrl "${DOWNLOAD_URL}" \
-            --arg apkSha256 "${APK_SHA256}" \
-            --arg changelog "${NOTES}" \
-            --arg releaseNotes "${NOTES}" \
-            --arg publishedAt "${PublishedAt}" \
-            --argjson runId "${GITHUB_RUN_ID:-0}" \
-            --arg commitSha "${GITHUB_SHA:-}" \
-            '{
-              versionName: $versionName,
-              versionCode: $versionCode,
-              tagName: $tagName,
-              apkFileName: $apkFileName,
-              apkUrl: $apkUrl,
-              apkSha256: $apkSha256,
-              changelog: $changelog,
-              releaseNotes: $releaseNotes,
-              publishedAt: $publishedAt,
-              runId: $runId,
-              commitSha: $commitSha
-            }' > release-assets/update.json
+          export ASSET_NAME DOWNLOAD_URL PUBLISHED_AT APK_SHA256
+          python3 - <<'PY'
+          import json, os, re
+
+          HASH_SUFFIX_RE = re.compile(r"\s*[\(\[][0-9a-fA-F]{7,40}[\)\]]\s*$")
+          WORKFLOW_NOISE_RE = re.compile(r"(release-apk\.yml|\.github/workflows|build-and-release)", re.IGNORECASE)
+          MERGE_RE = re.compile(r"^merge\s+(pull\s+request|branch|remote-tracking)\b", re.IGNORECASE)
+
+          def parse_items(raw: str):
+              items = []
+              seen = set()
+              for line in (raw or "").splitlines():
+                  cleaned = re.sub(r"^\s*(?:[•\-\*]|\d+[\.\)])\s*", "", line).strip()
+                  cleaned = HASH_SUFFIX_RE.sub("", cleaned).strip()
+                  if not cleaned:
+                      continue
+                  if MERGE_RE.match(cleaned) or WORKFLOW_NOISE_RE.search(cleaned):
+                      continue
+                  key = cleaned.lower()
+                  if key not in seen:
+                      seen.add(key)
+                      items.append(cleaned)
+              return items
+
+          whats_new = parse_items(os.environ.get("WHATS_NEW_INPUT", ""))
+          whats_fixed = parse_items(os.environ.get("WHATS_FIXED_INPUT", ""))
+
+          if not whats_new and not whats_fixed:
+              fallback = "General performance and stability improvements."
+              whats_new = [fallback]
+              combined_notes = fallback
+          else:
+              sections = []
+              if whats_new:
+                  sections.append("What's New:\n" + "\n".join(f"• {item}" for item in whats_new))
+              if whats_fixed:
+                  sections.append("What's Fixed:\n" + "\n".join(f"• {item}" for item in whats_fixed))
+              combined_notes = "\n\n".join(sections)
+
+          manifest = {
+              "versionName": os.environ["VERSION_NAME"],
+              "versionCode": int(os.environ["VERSION_CODE"]),
+              "tagName": os.environ["RELEASE_TAG"],
+              "apkFileName": os.environ["ASSET_NAME"],
+              "apkUrl": os.environ["DOWNLOAD_URL"],
+              "apkSha256": os.environ["APK_SHA256"],
+              "whatsNew": whats_new,
+              "whatsFixed": whats_fixed,
+              "changelog": combined_notes,
+              "releaseNotes": combined_notes,
+              "publishedAt": os.environ["PUBLISHED_AT"],
+              "runId": int(os.environ.get("GITHUB_RUN_ID") or "0"),
+              "commitSha": os.environ.get("GITHUB_SHA", "")
+          }
+          with open("release-assets/update.json", "w", encoding="utf-8") as f:
+              json.dump(manifest, f, indent=2, ensure_ascii=False)
+              f.write("\n")
+
+          body_lines = [
+              f"### Codevean {os.environ['RELEASE_TAG']} (Build {os.environ['VERSION_CODE']})",
+              "",
+          ]
+          if whats_new:
+              body_lines.append("**What's New**")
+              body_lines.extend(f"- {item}" for item in whats_new)
+              body_lines.append("")
+          if whats_fixed:
+              body_lines.append("**What's Fixed**")
+              body_lines.extend(f"- {item}" for item in whats_fixed)
+              body_lines.append("")
+          body_lines.append(f"SHA-256: `{os.environ['APK_SHA256']}`")
+          with open("release-assets/release-body.md", "w", encoding="utf-8") as f:
+              f.write("\n".join(body_lines) + "\n")
+          PY
 
           cat release-assets/update.json
           echo "apk_file=${OUT_APK}" >> "$GITHUB_OUTPUT"
@@ -390,15 +443,12 @@ jobs:
           retention-days: 14
 
       - name: Publish GitHub Release (Release APK + update.json)
+        if: (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) || (github.event_name == 'workflow_dispatch' && inputs.publish_ota == true)
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ steps.version.outputs.release_tag }}
           name: "Codevean ${{ steps.version.outputs.release_tag }}"
-          body: |
-            ### Codevean ${{ steps.version.outputs.release_tag }} (Build ${{ steps.version.outputs.version_code }})
-            Install `${{ steps.package.outputs.asset_name }}` directly or update in-app via **Tools → App settings → App Updates**.
-
-            SHA-256: `${{ steps.package.outputs.apk_sha256 }}`
+          body_path: release-assets/release-body.md
           draft: false
           prerelease: false
           make_latest: "true"

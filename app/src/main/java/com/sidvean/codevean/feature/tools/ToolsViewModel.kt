@@ -5,6 +5,7 @@ import android.content.Context
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
+import com.sidvean.codevean.BuildConfig
 import com.sidvean.codevean.core.data.auth.AuthMode
 import com.sidvean.codevean.core.data.auth.AuthOutcome
 import com.sidvean.codevean.core.data.auth.AuthProvider
@@ -109,6 +110,8 @@ class ToolsViewModel(
     private var codespaceStartupJob: Job? = null
     private var customRunnerHealthJob: Job? = null
     private var adminAzurePingJob: Job? = null
+    private var draftFounderOtaJob: Job? = null
+    private var publishFounderOtaJob: Job? = null
     private var backgroundJobsRefreshJob: Job? = null
     private var workflowPollingJob: Job? = null
     private var workflowFailureFetchJob: Job? = null
@@ -4714,6 +4717,260 @@ class ToolsViewModel(
         }
     }
 
+    fun onFounderOtaVersionTagChanged(tag: String) {
+        _uiState.update { state ->
+            state.copy(
+                founderOta = state.founderOta.copy(
+                    versionTag = tag.take(32),
+                    statusMessage = null,
+                    isError = false
+                )
+            )
+        }
+    }
+
+    fun onFounderOtaWhatsNewChanged(text: String) {
+        _uiState.update { state ->
+            state.copy(
+                founderOta = state.founderOta.copy(
+                    whatsNewText = text.take(1_500),
+                    statusMessage = null,
+                    isError = false
+                )
+            )
+        }
+    }
+
+    fun onFounderOtaWhatsFixedChanged(text: String) {
+        _uiState.update { state ->
+            state.copy(
+                founderOta = state.founderOta.copy(
+                    whatsFixedText = text.take(1_500),
+                    statusMessage = null,
+                    isError = false
+                )
+            )
+        }
+    }
+
+    fun requestConfirmPublishFounderOta() {
+        val signedIn = authRepository.authState.value.gitHubUsername
+        if (!com.sidvean.codevean.feature.profile.ProfileIdentityPolicy.isFounderAccount(signedIn)) {
+            return
+        }
+        val state = _uiState.value.founderOta
+        if (state.isPublishing || state.isDraftingWithCopilot) return
+        _uiState.update {
+            it.copy(
+                founderOta = it.founderOta.copy(
+                    isPublishConfirmVisible = true,
+                    statusMessage = null,
+                    isError = false
+                )
+            )
+        }
+    }
+
+    fun dismissConfirmPublishFounderOta() {
+        _uiState.update {
+            it.copy(founderOta = it.founderOta.copy(isPublishConfirmVisible = false))
+        }
+    }
+
+    fun draftFounderOtaWithCopilot() {
+        val signedIn = authRepository.authState.value.gitHubUsername
+        if (!com.sidvean.codevean.feature.profile.ProfileIdentityPolicy.isFounderAccount(signedIn)) {
+            return
+        }
+        val slug = BuildConfig.UPDATE_REPO.trim().trim('/')
+        val owner = slug.substringBefore('/', "").trim()
+        val repo = slug.substringAfter('/', "").trim()
+        if (owner.isEmpty() || repo.isEmpty()) {
+            _uiState.update {
+                it.copy(
+                    founderOta = it.founderOta.copy(
+                        statusMessage = "Update repository is not configured.",
+                        isError = true
+                    )
+                )
+            }
+            return
+        }
+        val normalizedTag = FounderOtaPublisherState.normalizeVersionTag(
+            rawTag = _uiState.value.founderOta.versionTag,
+            fallbackVersionName = BuildConfig.VERSION_NAME
+        )
+
+        draftFounderOtaJob?.cancel()
+        draftFounderOtaJob = viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    founderOta = it.founderOta.copy(
+                        versionTag = normalizedTag,
+                        isDraftingWithCopilot = true,
+                        statusMessage = null,
+                        isError = false
+                    )
+                )
+            }
+
+            val commitsResult = gitHubApiClient.listRecentCommits(
+                owner = owner,
+                repo = repo,
+                perPage = 10
+            )
+            val commits = commitsResult.getOrElse { err ->
+                _uiState.update {
+                    it.copy(
+                        founderOta = it.founderOta.copy(
+                            isDraftingWithCopilot = false,
+                            statusMessage = err.message ?: "Unable to fetch recent commits.",
+                            isError = true
+                        )
+                    )
+                }
+                return@launch
+            }
+
+            val filteredMessages = GitHubApiClient.filterUserFacingCommitMessages(
+                commits.map { it.message }
+            )
+            if (filteredMessages.isEmpty()) {
+                _uiState.update {
+                    it.copy(
+                        founderOta = it.founderOta.copy(
+                            isDraftingWithCopilot = false,
+                            whatsFixedText = it.founderOta.whatsFixedText.ifBlank {
+                                "General performance and stability improvements."
+                            },
+                            statusMessage = "No feature commits found — added default stability summary.",
+                            isError = false
+                        )
+                    )
+                }
+                return@launch
+            }
+
+            val copilotResult = multiProviderAiClient.draftReleaseNotesWithCopilot(
+                commitMessages = filteredMessages,
+                versionTag = normalizedTag,
+                bridgeBaseUrl = BuildConfig.DEFAULT_COPILOT_BRIDGE_URL
+            )
+            copilotResult.fold(
+                onSuccess = { drafted ->
+                    _uiState.update {
+                        it.copy(
+                            founderOta = it.founderOta.copy(
+                                isDraftingWithCopilot = false,
+                                whatsNewText = drafted.whatsNew.joinToString("\n"),
+                                whatsFixedText = drafted.whatsFixed.joinToString("\n"),
+                                statusMessage = "Copilot drafted release notes — review & edit before publishing.",
+                                isError = false
+                            )
+                        )
+                    }
+                },
+                onFailure = { err ->
+                    _uiState.update {
+                        it.copy(
+                            founderOta = it.founderOta.copy(
+                                isDraftingWithCopilot = false,
+                                statusMessage = err.message ?: "Unable to draft release notes with Copilot.",
+                                isError = true
+                            )
+                        )
+                    }
+                }
+            )
+        }
+    }
+
+    fun publishFounderOtaUpdate() {
+        val signedIn = authRepository.authState.value.gitHubUsername
+        if (!com.sidvean.codevean.feature.profile.ProfileIdentityPolicy.isFounderAccount(signedIn)) {
+            return
+        }
+        val slug = BuildConfig.UPDATE_REPO.trim().trim('/')
+        val owner = slug.substringBefore('/', "").trim()
+        val repo = slug.substringAfter('/', "").trim()
+        if (owner.isEmpty() || repo.isEmpty()) {
+            _uiState.update {
+                it.copy(
+                    founderOta = it.founderOta.copy(
+                        isPublishConfirmVisible = false,
+                        statusMessage = "Update repository is not configured.",
+                        isError = true
+                    )
+                )
+            }
+            return
+        }
+
+        val currentOta = _uiState.value.founderOta
+        val normalizedTag = FounderOtaPublisherState.normalizeVersionTag(
+            rawTag = currentOta.versionTag,
+            fallbackVersionName = BuildConfig.VERSION_NAME
+        )
+        val whatsNewItems = currentOta.parsedWhatsNewItems
+        val whatsFixedItems = currentOta.parsedWhatsFixedItems.ifEmpty {
+            if (whatsNewItems.isEmpty()) listOf("General performance and stability improvements.") else emptyList()
+        }
+
+        publishFounderOtaJob?.cancel()
+        publishFounderOtaJob = viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    founderOta = it.founderOta.copy(
+                        versionTag = normalizedTag,
+                        isPublishConfirmVisible = false,
+                        isPublishing = true,
+                        statusMessage = null,
+                        isError = false
+                    )
+                )
+            }
+
+            val dispatchInputs = buildMap {
+                put("publish_ota", "true")
+                put("release_tag", normalizedTag)
+                put("whats_new", whatsNewItems.joinToString("\n"))
+                put("whats_fixed", whatsFixedItems.joinToString("\n"))
+            }
+
+            val result = gitHubApiClient.triggerWorkflowDispatch(
+                owner = owner,
+                repo = repo,
+                workflowId = FOUNDER_OTA_WORKFLOW_FILE,
+                ref = "main",
+                inputs = dispatchInputs
+            )
+            result.fold(
+                onSuccess = {
+                    _uiState.update {
+                        it.copy(
+                            founderOta = it.founderOta.copy(
+                                isPublishing = false,
+                                statusMessage = "Update $normalizedTag queued — will go live in ~3 min",
+                                isError = false
+                            )
+                        )
+                    }
+                },
+                onFailure = { err ->
+                    _uiState.update {
+                        it.copy(
+                            founderOta = it.founderOta.copy(
+                                isPublishing = false,
+                                statusMessage = err.message ?: "Unable to queue OTA release.",
+                                isError = true
+                            )
+                        )
+                    }
+                }
+            )
+        }
+    }
+
     fun refreshNotificationPermissionState() {
         viewModelScope.launch {
             val granted = withContext(Dispatchers.IO) {
@@ -4947,6 +5204,7 @@ class ToolsViewModel(
 
     companion object {
         private const val WORKSPACE_FILE_SCAN_DEBOUNCE_MS = 160L
+        private const val FOUNDER_OTA_WORKFLOW_FILE = "release-apk.yml"
 
         internal fun parseFileReferenceFromIssueBody(body: String?): Pair<String?, Int?> {
             if (body.isNullOrBlank()) return null to null

@@ -14,6 +14,7 @@ import androidx.lifecycle.lifecycleScope
 import com.sidvean.codevean.core.data.preferences.CodeveanSettings
 import com.sidvean.codevean.core.data.preferences.ThemeSurfaceMode
 import com.sidvean.codevean.core.data.remote.AiProvider
+import com.sidvean.codevean.core.data.runtime.AppUpdateNotificationHelper
 import com.sidvean.codevean.core.designsystem.CodeveanTheme
 import com.sidvean.codevean.core.navigation.CodeveanAppShell
 import com.sidvean.codevean.core.notifications.CodeveanMessagingService
@@ -36,6 +37,7 @@ class MainActivity : ComponentActivity() {
     private val pendingWorkflowRunId = MutableStateFlow<Long?>(null)
     private val pendingCopilotAuthMessage = MutableStateFlow<String?>(null)
     private val pendingPublicProfileHandle = MutableStateFlow<String?>(null)
+    private val pendingOpenUpdatePopup = MutableStateFlow(false)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -45,9 +47,11 @@ class MainActivity : ComponentActivity() {
         )
         lifecycleScope.launch(Dispatchers.IO) {
             CodeveanMessagingService.ensureNotificationChannel(applicationContext)
+            AppUpdateNotificationHelper.ensureNotificationChannel(applicationContext)
         }
         extractBackgroundJobId(intent)
         extractWorkflowRunId(intent)
+        extractOpenUpdatePopup(intent)
         handleCopilotAuthDeepLink(intent)
         handlePublicProfileDeepLink(intent)
         val appContainer = (application as CodeveanApplication).appContainer
@@ -74,6 +78,7 @@ class MainActivity : ComponentActivity() {
             val activeWorkflowRunId by pendingWorkflowRunId.collectAsStateWithLifecycle()
             val activeCopilotAuthMessage by pendingCopilotAuthMessage.collectAsStateWithLifecycle()
             val activePublicProfileHandle by pendingPublicProfileHandle.collectAsStateWithLifecycle()
+            val activeOpenUpdatePopup by pendingOpenUpdatePopup.collectAsStateWithLifecycle()
             CodeveanTheme(
                 themeFamily = settings.themeFamily,
                 themeSurfaceMode = settings.themeSurfaceMode
@@ -87,7 +92,9 @@ class MainActivity : ComponentActivity() {
                     pendingCopilotAuthMessage = activeCopilotAuthMessage,
                     onConsumePendingCopilotAuthMessage = { pendingCopilotAuthMessage.value = null },
                     pendingPublicProfileHandle = activePublicProfileHandle,
-                    onConsumePendingPublicProfileHandle = { pendingPublicProfileHandle.value = null }
+                    onConsumePendingPublicProfileHandle = { pendingPublicProfileHandle.value = null },
+                    pendingOpenUpdatePopup = activeOpenUpdatePopup,
+                    onConsumePendingOpenUpdatePopup = { pendingOpenUpdatePopup.value = false }
                 )
             }
         }
@@ -98,6 +105,7 @@ class MainActivity : ComponentActivity() {
         setIntent(intent)
         extractBackgroundJobId(intent)
         extractWorkflowRunId(intent)
+        extractOpenUpdatePopup(intent)
         handleCopilotAuthDeepLink(intent)
         handlePublicProfileDeepLink(intent)
     }
@@ -189,6 +197,14 @@ class MainActivity : ComponentActivity() {
         if (runId != null) {
             pendingWorkflowRunId.value = runId
             intent.removeExtra(CodeveanMessagingService.EXTRA_WORKFLOW_RUN_ID)
+        }
+    }
+
+    private fun extractOpenUpdatePopup(intent: Intent?) {
+        if (intent == null) return
+        if (intent.getBooleanExtra(AppUpdateNotificationHelper.EXTRA_OPEN_UPDATE_POPUP, false)) {
+            pendingOpenUpdatePopup.value = true
+            intent.removeExtra(AppUpdateNotificationHelper.EXTRA_OPEN_UPDATE_POPUP)
         }
     }
 

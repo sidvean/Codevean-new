@@ -29,6 +29,7 @@ import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -36,6 +37,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
@@ -1205,7 +1207,14 @@ internal fun AdminToolsModalSheet(
     onPingAzureServices: () -> Unit,
     onForceOtaCheck: () -> Unit,
     onOpenUpdatePrompt: () -> Unit,
-    onReceiveNightlyCiBuildsChanged: (Boolean) -> Unit = {}
+    onReceiveNightlyCiBuildsChanged: (Boolean) -> Unit = {},
+    onFounderOtaVersionTagChanged: (String) -> Unit = {},
+    onFounderOtaWhatsNewChanged: (String) -> Unit = {},
+    onFounderOtaWhatsFixedChanged: (String) -> Unit = {},
+    onDraftFounderOtaWithCopilot: () -> Unit = {},
+    onRequestPublishFounderOta: () -> Unit = {},
+    onConfirmPublishFounderOta: () -> Unit = {},
+    onDismissConfirmPublishFounderOta: () -> Unit = {}
 ) {
     val colors = LocalCodeveanColors.current
     val context = LocalContext.current
@@ -1589,6 +1598,296 @@ internal fun AdminToolsModalSheet(
                     testTag = "admin_copy_diagnostics_row"
                 )
             }
+
+            if (isFounderAccount) {
+                FounderSendOtaCard(
+                    state = uiState.founderOta,
+                    onVersionTagChanged = onFounderOtaVersionTagChanged,
+                    onWhatsNewChanged = onFounderOtaWhatsNewChanged,
+                    onWhatsFixedChanged = onFounderOtaWhatsFixedChanged,
+                    onDraftWithCopilot = {
+                        haptics.navTick()
+                        onDraftFounderOtaWithCopilot()
+                    },
+                    onRequestPublish = {
+                        haptics.navTick()
+                        onRequestPublishFounderOta()
+                    },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("admin_send_ota_card")
+                )
+            }
+        }
+    }
+
+    if (isFounderAccount && uiState.founderOta.isPublishConfirmVisible) {
+        val targetTag = FounderOtaPublisherState.normalizeVersionTag(
+            rawTag = uiState.founderOta.versionTag,
+            fallbackVersionName = BuildConfig.VERSION_NAME
+        )
+        AlertDialog(
+            onDismissRequest = onDismissConfirmPublishFounderOta,
+            containerColor = colors.surface,
+            titleContentColor = colors.textPrimary,
+            textContentColor = colors.textSecondary,
+            title = {
+                Text(
+                    text = stringResource(R.string.settings_admin_ota_confirm_title),
+                    style = MaterialTheme.typography.titleMedium
+                )
+            },
+            text = {
+                Text(
+                    text = stringResource(R.string.settings_admin_ota_confirm_body, targetTag),
+                    style = MaterialTheme.typography.bodySmall
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = onConfirmPublishFounderOta,
+                    modifier = Modifier.testTag("admin_ota_confirm_publish_button")
+                ) {
+                    Text(
+                        text = stringResource(R.string.settings_admin_ota_confirm_send),
+                        color = colors.accent,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = onDismissConfirmPublishFounderOta) {
+                    Text(
+                        text = stringResource(R.string.settings_admin_ota_confirm_cancel),
+                        color = colors.textSecondary
+                    )
+                }
+            },
+            modifier = Modifier.testTag("admin_ota_confirm_dialog")
+        )
+    }
+}
+
+@Composable
+private fun FounderSendOtaCard(
+    state: FounderOtaPublisherState,
+    onVersionTagChanged: (String) -> Unit,
+    onWhatsNewChanged: (String) -> Unit,
+    onWhatsFixedChanged: (String) -> Unit,
+    onDraftWithCopilot: () -> Unit,
+    onRequestPublish: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val colors = LocalCodeveanColors.current
+    val isBusy = state.isDraftingWithCopilot || state.isPublishing
+
+    Column(
+        modifier = modifier
+            .clip(colors.cardShape)
+            .background(colors.canvas)
+            .border(1.dp, colors.hairline, colors.cardShape)
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.weight(1f)
+            ) {
+                Text(
+                    text = stringResource(R.string.settings_admin_ota_title),
+                    style = MaterialTheme.typography.titleSmall,
+                    color = colors.textPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                AdminPillBadge(
+                    label = stringResource(R.string.settings_admin_runner_telemetry_founder_pill),
+                    dotColor = colors.redDot,
+                    textColor = colors.textPrimary
+                )
+            }
+        }
+
+        // Version Tag + Draft with Copilot button
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.Bottom,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(5.dp)
+            ) {
+                Text(
+                    text = stringResource(R.string.settings_admin_ota_version_label),
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontFamily = JetBrainsMonoFontFamily,
+                        fontSize = 10.5.sp
+                    ),
+                    color = colors.textMuted
+                )
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .defaultMinSize(minHeight = 44.dp)
+                        .clip(colors.inputShape)
+                        .background(colors.surface)
+                        .border(1.dp, colors.hairline, colors.inputShape)
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    contentAlignment = Alignment.CenterStart
+                ) {
+                    if (state.versionTag.isEmpty()) {
+                        Text(
+                            text = stringResource(R.string.settings_admin_ota_version_placeholder),
+                            style = MaterialTheme.typography.bodySmall.copy(
+                                fontFamily = JetBrainsMonoFontFamily
+                            ),
+                            color = colors.textDim
+                        )
+                    }
+                    BasicTextField(
+                        value = state.versionTag,
+                        onValueChange = onVersionTagChanged,
+                        enabled = !isBusy,
+                        singleLine = true,
+                        textStyle = MaterialTheme.typography.bodySmall.copy(
+                            color = colors.textPrimary,
+                            fontFamily = JetBrainsMonoFontFamily,
+                            fontWeight = FontWeight.Medium
+                        ),
+                        cursorBrush = SolidColor(colors.accent),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("admin_ota_version_tag_input")
+                    )
+                }
+            }
+
+            SecondaryPillButton(
+                text = stringResource(
+                    if (state.isDraftingWithCopilot) {
+                        R.string.settings_admin_ota_drafting_cta
+                    } else {
+                        R.string.settings_admin_ota_draft_copilot_cta
+                    }
+                ),
+                onClick = onDraftWithCopilot,
+                enabled = !isBusy,
+                minHeight = 44.dp,
+                testTag = "admin_ota_draft_copilot_button"
+            )
+        }
+
+        FounderOtaNotesField(
+            label = stringResource(R.string.settings_admin_ota_whats_new_label),
+            placeholder = stringResource(R.string.settings_admin_ota_whats_new_placeholder),
+            value = state.whatsNewText,
+            onValueChange = onWhatsNewChanged,
+            enabled = !isBusy,
+            testTag = "admin_ota_whats_new_input"
+        )
+
+        FounderOtaNotesField(
+            label = stringResource(R.string.settings_admin_ota_whats_fixed_label),
+            placeholder = stringResource(R.string.settings_admin_ota_whats_fixed_placeholder),
+            value = state.whatsFixedText,
+            onValueChange = onWhatsFixedChanged,
+            enabled = !isBusy,
+            testTag = "admin_ota_whats_fixed_input"
+        )
+
+        if (!state.statusMessage.isNullOrBlank()) {
+            val statusColor = if (state.isError) colors.error else colors.success
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(colors.innerCardShape)
+                    .background(colors.surface)
+                    .border(1.dp, statusColor.copy(alpha = 0.45f), colors.innerCardShape)
+                    .padding(horizontal = 12.dp, vertical = 9.dp)
+                    .testTag("admin_ota_status_message")
+            ) {
+                Text(
+                    text = state.statusMessage,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = statusColor
+                )
+            }
+        }
+
+        PrimaryPillButton(
+            text = stringResource(
+                if (state.isPublishing) {
+                    R.string.settings_admin_ota_publishing_cta
+                } else {
+                    R.string.settings_admin_ota_publish_cta
+                }
+            ),
+            onClick = onRequestPublish,
+            enabled = !isBusy,
+            minHeight = 48.dp,
+            modifier = Modifier.fillMaxWidth(),
+            testTag = "admin_ota_publish_button"
+        )
+    }
+}
+
+@Composable
+private fun FounderOtaNotesField(
+    label: String,
+    placeholder: String,
+    value: String,
+    onValueChange: (String) -> Unit,
+    enabled: Boolean,
+    testTag: String
+) {
+    val colors = LocalCodeveanColors.current
+    Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall.copy(
+                fontFamily = JetBrainsMonoFontFamily,
+                fontSize = 10.5.sp
+            ),
+            color = colors.textMuted
+        )
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .defaultMinSize(minHeight = 76.dp)
+                .clip(colors.inputShape)
+                .background(colors.surface)
+                .border(1.dp, colors.hairline, colors.inputShape)
+                .padding(horizontal = 12.dp, vertical = 10.dp)
+        ) {
+            if (value.isEmpty()) {
+                Text(
+                    text = placeholder,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.textDim
+                )
+            }
+            BasicTextField(
+                value = value,
+                onValueChange = onValueChange,
+                enabled = enabled,
+                minLines = 3,
+                maxLines = 6,
+                textStyle = MaterialTheme.typography.bodySmall.copy(
+                    color = colors.textPrimary,
+                    lineHeight = 19.sp
+                ),
+                cursorBrush = SolidColor(colors.accent),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag(testTag)
+            )
         }
     }
 }

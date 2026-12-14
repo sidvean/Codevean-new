@@ -133,6 +133,13 @@ fun AppSettingsScreen(
     onPingAzureServices: () -> Unit = {},
     onAdminReplayOnboarding: () -> Unit = onReplayIntro,
     onReceiveNightlyCiBuildsChanged: (Boolean) -> Unit = {},
+    onFounderOtaVersionTagChanged: (String) -> Unit = {},
+    onFounderOtaWhatsNewChanged: (String) -> Unit = {},
+    onFounderOtaWhatsFixedChanged: (String) -> Unit = {},
+    onDraftFounderOtaWithCopilot: () -> Unit = {},
+    onRequestPublishFounderOta: () -> Unit = {},
+    onConfirmPublishFounderOta: () -> Unit = {},
+    onDismissConfirmPublishFounderOta: () -> Unit = {},
     accountState: AccountConnectionsState? = null,
     onOpenAccountProfile: () -> Unit = {},
     modifier: Modifier = Modifier
@@ -1306,7 +1313,14 @@ fun AppSettingsScreen(
                 showAdminToolsSheet = false
                 onOpenUpdatePrompt()
             },
-            onReceiveNightlyCiBuildsChanged = onReceiveNightlyCiBuildsChanged
+            onReceiveNightlyCiBuildsChanged = onReceiveNightlyCiBuildsChanged,
+            onFounderOtaVersionTagChanged = onFounderOtaVersionTagChanged,
+            onFounderOtaWhatsNewChanged = onFounderOtaWhatsNewChanged,
+            onFounderOtaWhatsFixedChanged = onFounderOtaWhatsFixedChanged,
+            onDraftFounderOtaWithCopilot = onDraftFounderOtaWithCopilot,
+            onRequestPublishFounderOta = onRequestPublishFounderOta,
+            onConfirmPublishFounderOta = onConfirmPublishFounderOta,
+            onDismissConfirmPublishFounderOta = onDismissConfirmPublishFounderOta
         )
     }
 }

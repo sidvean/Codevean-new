@@ -95,6 +95,7 @@ import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
+import com.sidvean.codevean.BuildConfig
 import com.sidvean.codevean.R
 import com.sidvean.codevean.core.data.auth.findActivity
 import com.sidvean.codevean.core.data.remote.AiProvider
@@ -208,7 +209,9 @@ fun CodeveanAppShell(
     pendingCopilotAuthMessage: String? = null,
     onConsumePendingCopilotAuthMessage: () -> Unit = {},
     pendingPublicProfileHandle: String? = null,
-    onConsumePendingPublicProfileHandle: () -> Unit = {}
+    onConsumePendingPublicProfileHandle: () -> Unit = {},
+    pendingOpenUpdatePopup: Boolean = false,
+    onConsumePendingOpenUpdatePopup: () -> Unit = {}
 ) {
     val navController = rememberNavController()
     val projectsFactory = remember(appContainer) { appContainer.provideProjectsViewModelFactory() }
@@ -228,15 +231,26 @@ fun CodeveanAppShell(
     val socialUiState by socialViewModel.uiState.collectAsStateWithLifecycle()
     val appUpdateManager = appContainer.appUpdateManager
     val updateUiState by appUpdateManager.uiState.collectAsStateWithLifecycle()
+    val persistedSettings by appContainer.settingsRepository.settingsFlow
+        .collectAsStateWithLifecycle(initialValue = null)
     val snackbarHostState = remember { SnackbarHostState() }
     val coroutineScope = rememberCoroutineScope()
     val colors = LocalCodeveanColors.current
     val shellContext = androidx.compose.ui.platform.LocalContext.current
 
-    // Trigger silent background OTA update check after the initial frame settles (30-minute throttle)
-    LaunchedEffect(appUpdateManager) {
-        kotlinx.coroutines.delay(1_200L)
-        appUpdateManager.checkForUpdate(force = false)
+    var forceOpenUpdatePopup by rememberSaveable { mutableStateOf(false) }
+
+    LaunchedEffect(pendingOpenUpdatePopup) {
+        if (!pendingOpenUpdatePopup) return@LaunchedEffect
+        onConsumePendingOpenUpdatePopup()
+        forceOpenUpdatePopup = true
+        appUpdateManager.reopenUpdatePrompt()
+        if (updateUiState !is UpdateUiState.UpdateAvailable &&
+            updateUiState !is UpdateUiState.ReadyToInstall &&
+            updateUiState !is UpdateUiState.Downloading
+        ) {
+            appUpdateManager.checkForUpdate(force = true)
+        }
     }
 
     val pagerState = rememberPagerState(initialPage = WorkspaceTab.CODE.ordinal) {
@@ -405,6 +419,13 @@ fun CodeveanAppShell(
             navController.navigate(ROUTE_ONBOARDING) { launchSingleTop = true }
         }
         hasEvaluatedOnboardingGate = true
+    }
+
+    LaunchedEffect(hasEvaluatedOnboardingGate, currentRoute) {
+        if (hasEvaluatedOnboardingGate && currentRoute == ROUTE_PROJECTS_HOME) {
+            kotlinx.coroutines.delay(900L)
+            appUpdateManager.checkForUpdate(force = false)
+        }
     }
 
     val navigateToWorkspaceTab: (WorkspaceTab) -> Unit = remember(
@@ -578,10 +599,24 @@ fun CodeveanAppShell(
         val isImeVisible = WindowInsets.ime.getBottom(density) > 0
         val canUseFloatingDock = isWorkspaceRoute && !useNavigationRail && !isFullScreenDiffRoute
         val showUpdateSheet = !isOnboardingRoute && when (val state = updateUiState) {
-            is UpdateUiState.UpdateAvailable -> !state.isDismissed
+            is UpdateUiState.UpdateAvailable -> {
+                val settingsSnapshot = persistedSettings
+                if (settingsSnapshot == null || state.isDismissed) {
+                    false
+                } else if (forceOpenUpdatePopup) {
+                    true
+                } else {
+                    currentRoute == ROUTE_PROJECTS_HOME &&
+                        AppUpdateManager.shouldAutoShowMainPagePopup(
+                            info = state.info,
+                            currentVersionCode = BuildConfig.VERSION_CODE,
+                            dismissedUpdateVersionCode = settingsSnapshot.dismissedUpdateVersionCode
+                        )
+                }
+            }
             is UpdateUiState.Downloading -> true
             is UpdateUiState.ReadyToInstall -> true
-            is UpdateUiState.Error -> state.info != null
+            is UpdateUiState.Error -> state.info != null && (forceOpenUpdatePopup || currentRoute == ROUTE_PROJECTS_HOME)
             else -> false
         }
         val isWeaveOverlayOpen = weaveUiState.commandsVisible ||
@@ -698,6 +733,9 @@ fun CodeveanAppShell(
                                     appContainer.settingsRepository.setOnboardingCompleted(false)
                                 }
                             },
+                            onRequestForceOpenUpdatePopup = {
+                                forceOpenUpdatePopup = true
+                            },
                             modifier = Modifier.fillMaxSize()
                         )
 
@@ -721,7 +759,21 @@ fun CodeveanAppShell(
         if (showUpdateSheet) {
             AppUpdateSheet(
                 state = updateUiState,
-                onDismiss = appUpdateManager::dismissUpdatePrompt,
+                onDismiss = {
+                    val dismissedVersionCode = when (val st = updateUiState) {
+                        is UpdateUiState.UpdateAvailable -> st.info.remoteVersionCode
+                        is UpdateUiState.ReadyToInstall -> st.info.remoteVersionCode
+                        is UpdateUiState.Error -> st.info?.remoteVersionCode ?: 0
+                        else -> 0
+                    }
+                    forceOpenUpdatePopup = false
+                    appUpdateManager.dismissUpdatePrompt()
+                    if (dismissedVersionCode > 0) {
+                        coroutineScope.launch {
+                            appContainer.settingsRepository.setDismissedUpdateVersionCode(dismissedVersionCode)
+                        }
+                    }
+                },
                 onStartUpdate = {
                     appUpdateManager.startDownloadAndInstallUpdate(shellContext.findActivity() ?: shellContext)
                 },
@@ -773,6 +825,7 @@ private fun CodeveanNavHost(
     onSetDockHidden: (Boolean) -> Unit = {},
     onMarkOnboardingCompleted: () -> Unit = {},
     onResetOnboarding: () -> Unit = {},
+    onRequestForceOpenUpdatePopup: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = androidx.compose.ui.platform.LocalContext.current
@@ -1715,6 +1768,7 @@ private fun CodeveanNavHost(
                     }
                 },
                 onOpenUpdatePrompt = {
+                    onRequestForceOpenUpdatePopup()
                     if (updateUiState is UpdateUiState.ReadyToInstall) {
                         appUpdateManager.installDownloadedUpdate(context.findActivity() ?: context)
                     } else {
@@ -1727,6 +1781,13 @@ private fun CodeveanNavHost(
                 projectsCount = workspacesCount,
                 onPingAzureServices = toolsViewModel::pingAzureServices,
                 onReceiveNightlyCiBuildsChanged = toolsViewModel::setReceiveNightlyCiBuilds,
+                onFounderOtaVersionTagChanged = toolsViewModel::onFounderOtaVersionTagChanged,
+                onFounderOtaWhatsNewChanged = toolsViewModel::onFounderOtaWhatsNewChanged,
+                onFounderOtaWhatsFixedChanged = toolsViewModel::onFounderOtaWhatsFixedChanged,
+                onDraftFounderOtaWithCopilot = toolsViewModel::draftFounderOtaWithCopilot,
+                onRequestPublishFounderOta = toolsViewModel::requestConfirmPublishFounderOta,
+                onConfirmPublishFounderOta = toolsViewModel::publishFounderOtaUpdate,
+                onDismissConfirmPublishFounderOta = toolsViewModel::dismissConfirmPublishFounderOta,
                 onAdminReplayOnboarding = {
                     onResetOnboarding()
                     navController.navigate(ROUTE_ONBOARDING) { launchSingleTop = true }

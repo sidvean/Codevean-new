@@ -10,6 +10,7 @@ import com.sidvean.codevean.core.data.remote.GeminiApiClient
 import com.sidvean.codevean.core.data.remote.GitHubApiClient
 import com.sidvean.codevean.core.data.remote.MultiProviderAiClient
 import com.sidvean.codevean.core.data.runtime.AppUpdateManager
+import com.sidvean.codevean.core.data.runtime.AppUpdateNotificationHelper
 import com.sidvean.codevean.core.data.runtime.BackgroundJobClient
 import com.sidvean.codevean.core.data.runtime.ExecutionRuntimeManager
 import com.sidvean.codevean.core.data.security.SecretVault
@@ -222,7 +223,15 @@ class AppContainer(context: Context) {
             context = appContext,
             okHttpClient = otaHttpClient,
             secretVault = secretVault,
-            includeNightlyBuildsProvider = { settingsRepository.settingsFlow.first().receiveNightlyCiBuilds }
+            includeNightlyBuildsProvider = { settingsRepository.settingsFlow.first().receiveNightlyCiBuilds },
+            lastNotifiedVersionCodeProvider = { settingsRepository.settingsFlow.first().lastNotifiedVersionCode },
+            onNotifyNewRelease = { info ->
+                val posted = AppUpdateNotificationHelper.showUpdateReadyNotification(appContext, info)
+                if (posted) {
+                    settingsRepository.setLastNotifiedVersionCode(info.remoteVersionCode)
+                }
+                posted
+            }
         )
     }
 
