@@ -216,6 +216,7 @@ fun CoreScreen(
     onLoadGitHubRepos: () -> Unit = {},
     onSelectGitHubRepo: (GitHubRepoDto) -> Unit = {},
     onConnectGitHub: () -> Unit = {},
+    onReconnectGitHub: () -> Unit = {},
     onSignInWithCopilot: () -> Unit = {},
     onRemoveAttachment: (String) -> Unit = {},
     onAttachmentStatus: (String) -> Unit = {},
@@ -331,8 +332,10 @@ fun CoreScreen(
                     )
                     is CoreScreenState.Error -> CoreErrorRecoveryState(
                         error = state,
+                        isReconnectingGitHub = uiState.isReconnectingGitHub,
                         onRetry = onRetryAfterError,
-                        onCheckKey = onOpenModelSheet
+                        onCheckKey = onOpenModelSheet,
+                        onReconnectGitHub = onReconnectGitHub
                     )
                     is CoreScreenState.Content -> key(uiState.activeThreadId) {
                         CoreConversationFeed(
@@ -391,8 +394,10 @@ fun CoreScreen(
                     uiState.inlineError?.let { inlineError ->
                         CoreInlineErrorBar(
                             error = inlineError,
+                            isReconnectingGitHub = uiState.isReconnectingGitHub,
                             onRetry = onRetryAfterError,
                             onCheckKey = onOpenModelSheet,
+                            onReconnectGitHub = onReconnectGitHub,
                             onDismiss = onDismissInlineError,
                             modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)
                         )
@@ -482,8 +487,10 @@ fun CoreScreen(
 @Composable
 private fun CoreInlineErrorBar(
     error: CoreInlineError,
+    isReconnectingGitHub: Boolean,
     onRetry: () -> Unit,
     onCheckKey: () -> Unit,
+    onReconnectGitHub: () -> Unit,
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -532,21 +539,46 @@ private fun CoreInlineErrorBar(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            PrimaryPillButton(
-                text = stringResource(R.string.core_error_retry),
-                onClick = onRetry,
-                minHeight = 38.dp,
-                modifier = Modifier.weight(1f),
-                testTag = "core_inline_error_retry"
-            )
-            if (error.isKeyIssue) {
-                SecondaryPillButton(
-                    text = stringResource(R.string.core_error_check_key),
-                    onClick = onCheckKey,
-                    minHeight = 38.dp,
-                    modifier = Modifier.weight(1f),
-                    testTag = "core_inline_error_check_key"
+            if (error.requiresGitHubReconnect) {
+                PrimaryPillButton(
+                    text = stringResource(
+                        if (isReconnectingGitHub) {
+                            R.string.core_error_reconnecting_github
+                        } else {
+                            R.string.core_error_reconnect_github
+                        }
+                    ),
+                    onClick = onReconnectGitHub,
+                    enabled = !isReconnectingGitHub,
+                    minHeight = 40.dp,
+                    modifier = Modifier.weight(1.35f),
+                    testTag = "core_inline_error_reconnect_github"
                 )
+                SecondaryPillButton(
+                    text = stringResource(R.string.core_error_retry),
+                    onClick = onRetry,
+                    enabled = !isReconnectingGitHub,
+                    minHeight = 40.dp,
+                    modifier = Modifier.weight(0.85f),
+                    testTag = "core_inline_error_retry"
+                )
+            } else {
+                PrimaryPillButton(
+                    text = stringResource(R.string.core_error_retry),
+                    onClick = onRetry,
+                    minHeight = 40.dp,
+                    modifier = Modifier.weight(1f),
+                    testTag = "core_inline_error_retry"
+                )
+                if (error.isKeyIssue) {
+                    SecondaryPillButton(
+                        text = stringResource(R.string.core_error_check_key),
+                        onClick = onCheckKey,
+                        minHeight = 40.dp,
+                        modifier = Modifier.weight(1f),
+                        testTag = "core_inline_error_check_key"
+                    )
+                }
             }
         }
     }
@@ -957,8 +989,10 @@ private fun QuickHintChip(
 @Composable
 private fun CoreErrorRecoveryState(
     error: CoreScreenState.Error,
+    isReconnectingGitHub: Boolean,
     onRetry: () -> Unit,
-    onCheckKey: () -> Unit
+    onCheckKey: () -> Unit,
+    onReconnectGitHub: () -> Unit
 ) {
     val colors = LocalCodeveanColors.current
     Box(
@@ -999,20 +1033,47 @@ private fun CoreErrorRecoveryState(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                PrimaryPillButton(
-                    text = stringResource(R.string.core_error_retry),
-                    onClick = onRetry,
-                    minHeight = 44.dp,
-                    modifier = Modifier.weight(1f),
-                    testTag = "core_error_retry_button"
-                )
-                SecondaryPillButton(
-                    text = stringResource(R.string.core_error_check_key),
-                    onClick = onCheckKey,
-                    minHeight = 44.dp,
-                    modifier = Modifier.weight(1f),
-                    testTag = "core_error_check_key_button"
-                )
+                if (error.requiresGitHubReconnect) {
+                    PrimaryPillButton(
+                        text = stringResource(
+                            if (isReconnectingGitHub) {
+                                R.string.core_error_reconnecting_github
+                            } else {
+                                R.string.core_error_reconnect_github
+                            }
+                        ),
+                        onClick = onReconnectGitHub,
+                        enabled = !isReconnectingGitHub,
+                        minHeight = 48.dp,
+                        modifier = Modifier.weight(1.35f),
+                        testTag = "core_error_reconnect_github_button"
+                    )
+                    SecondaryPillButton(
+                        text = stringResource(R.string.core_error_retry),
+                        onClick = onRetry,
+                        enabled = !isReconnectingGitHub,
+                        minHeight = 48.dp,
+                        modifier = Modifier.weight(0.85f),
+                        testTag = "core_error_retry_button"
+                    )
+                } else {
+                    PrimaryPillButton(
+                        text = stringResource(R.string.core_error_retry),
+                        onClick = onRetry,
+                        minHeight = 48.dp,
+                        modifier = Modifier.weight(1f),
+                        testTag = "core_error_retry_button"
+                    )
+                    if (error.isKeyIssue) {
+                        SecondaryPillButton(
+                            text = stringResource(R.string.core_error_check_key),
+                            onClick = onCheckKey,
+                            minHeight = 48.dp,
+                            modifier = Modifier.weight(1f),
+                            testTag = "core_error_check_key_button"
+                        )
+                    }
+                }
             }
         }
     }

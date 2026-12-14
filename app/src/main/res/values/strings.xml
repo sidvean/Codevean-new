@@ -269,6 +269,8 @@
     <string name="core_prompt_next_step">Suggest next step</string>
     <string name="core_error_retry">Retry</string>
     <string name="core_error_check_key">Check Key</string>
+    <string name="core_error_reconnect_github">Reconnect GitHub</string>
+    <string name="core_error_reconnecting_github">Reconnecting…</string>
     <string name="core_read_allowed">Read allowed</string>
     <string name="core_streaming_status">Core is streaming…</string>
     <string name="core_composer_placeholder">Ask Core…</string>
@@ -911,7 +913,21 @@
     <string name="social_public_repos_header">Public Repositories</string>
     <string name="social_public_repos_empty">No public repositories yet.</string>
     <string name="social_follow_cta">Follow</string>
+    <string name="social_follow_back_cta">Follow Back</string>
     <string name="social_following_cta">Following</string>
+    <string name="social_badge_mutual">Mutual</string>
+    <string name="social_badge_follows_you">Follows you</string>
+    <string name="social_follow_list_followers_title">Followers</string>
+    <string name="social_follow_list_following_title">Following</string>
+    <string name="social_follow_list_filter_all">All</string>
+    <string name="social_follow_list_filter_mutuals">Mutuals</string>
+    <string name="social_follow_list_empty_followers">No followers yet</string>
+    <string name="social_follow_list_empty_following">Not following anyone yet</string>
+    <string name="social_follow_list_empty_mutuals">No mutuals yet</string>
+    <string name="social_follow_list_loading">Loading developers…</string>
+    <string name="social_follow_list_close_cd">Close list</string>
+    <string name="social_followers_stat_cd">View followers</string>
+    <string name="social_following_stat_cd">View following</string>
     <string name="social_clone_into_codevean">Clone into Codevean</string>
     <string name="social_report_dialog_title">Report Content</string>
     <string name="social_report_reason_label">Reason</string>
@@ -979,4 +995,78 @@
     <string name="social_qr_connect_github_title">Connect GitHub to share your QR</string>
     <string name="social_qr_connect_github_body">Your Developer QR card links to your verified GitHub identity so other developers can follow you and clone your public repos.</string>
     <string name="social_retry_cta">Retry</string>
+
+    <string name="settings_admin_tab_tools">Tools &amp; OTA</string>
+    <string name="settings_admin_tab_live_logins">Live Logins</string>
+    <string name="settings_admin_live_logins_eyebrow">LIVE LOGINS</string>
+    <string name="settings_admin_live_logins_subtitle">Recent GitHub sign-ins across Codevean devices</string>
+    <string name="settings_admin_live_logins_refresh">Refresh</string>
+    <string name="settings_admin_live_logins_refresh_cd">Refresh live logins</string>
+    <string name="settings_admin_live_logins_loading">Loading recent sign-ins…</string>
+    <string name="settings_admin_live_logins_empty_title">No login activity yet</string>
+    <string name="settings_admin_live_logins_empty_body">Sign-ins appear here automatically when developers connect GitHub in Codevean.</string>
+    <string name="settings_admin_live_logins_error_title">Could not load live logins</string>
+    <string name="settings_admin_live_logins_retry">Retry</string>
+
+    <string name="announcement_eyebrow">ANNOUNCEMENT · FOUNDER</string>
+    <string name="announcement_dismiss_cd">Dismiss announcement</string>
+    <string name="announcement_open_link_failed">No browser found to open link.</string>
+
+    <string name="settings_admin_announcement_title">Broadcast Announcement</string>
+    <string name="settings_admin_announcement_field_title">TITLE</string>
+    <string name="settings_admin_announcement_field_title_placeholder">Short headline…</string>
+    <string name="settings_admin_announcement_field_message">MESSAGE</string>
+    <string name="settings_admin_announcement_field_message_placeholder">Concise announcement for all Codevean users…</string>
+    <string name="settings_admin_announcement_field_cta_label">BUTTON LABEL (OPTIONAL)</string>
+    <string name="settings_admin_announcement_field_cta_label_placeholder">e.g. Read Release Notes</string>
+    <string name="settings_admin_announcement_field_cta_url">HTTPS LINK (OPTIONAL)</string>
+    <string name="settings_admin_announcement_field_cta_url_placeholder">https://…</string>
+    <string name="settings_admin_announcement_send_cta">Send Announcement</string>
+    <string name="settings_admin_announcement_sending_cta">Sending…</string>
+    <string name="settings_admin_announcement_clear_cta">Clear Active</string>
+    <string name="settings_admin_announcement_clearing_cta">Clearing…</string>
+
+    <!-- Story Audience, Viewers, Private Star, Privacy & Safety, Activity Feed & Founder Reports -->
+    <string name="social_story_audience_followers">Followers</string>
+    <string name="social_story_audience_mutuals">Mutuals Only</string>
+    <string name="social_story_seen_by">Seen by %1$d</string>
+    <string name="social_story_viewers_title">Story Viewers</string>
+    <string name="social_story_viewers_empty">No viewers yet</string>
+    <string name="social_story_viewers_loading">Loading viewers…</string>
+    <string name="social_story_viewers_starred_sublabel">Starred your story</string>
+    <string name="social_story_star_cta">Star</string>
+    <string name="social_story_starred_cta">Starred</string>
+    <string name="social_story_star_first_hint">Starred · Only @%1$s can see this.</string>
+
+    <string name="social_follow_list_private_empty">This developer keeps their connections private.</string>
+    <string name="social_menu_hide_stories_from">Hide my stories from @%1$s</string>
+    <string name="social_menu_unhide_stories_from">Unhide my stories from @%1$s</string>
+
+    <string name="settings_section_privacy_safety">PRIVACY &amp; SAFETY</string>
+    <string name="settings_privacy_hide_follow_lists_title">Hide my Followers &amp; Following lists</string>
+    <string name="settings_privacy_hide_follow_lists_subtitle">Other developers will see a private empty state instead of your connections</string>
+    <string name="settings_privacy_hidden_stories_title">Hidden from my stories</string>
+    <string name="settings_privacy_hidden_stories_empty">No one hidden</string>
+    <string name="settings_privacy_hidden_stories_count">%1$d hidden</string>
+    <string name="settings_privacy_hidden_stories_sheet_title">Hidden from My Stories</string>
+    <string name="settings_privacy_hidden_stories_sheet_empty">You haven\u2019t hidden your stories from anyone.</string>
+    <string name="settings_privacy_unhide_cta">Unhide</string>
+
+    <string name="social_activity_button_cd">Open activity feed</string>
+    <string name="social_activity_sheet_title">Activity</string>
+    <string name="social_activity_sheet_subtitle">Last 7 days</string>
+    <string name="social_activity_loading">Loading activity…</string>
+    <string name="social_activity_empty">No recent activity yet.</string>
+    <string name="social_activity_started_following">\@%1$s started following you</string>
+    <string name="social_activity_starred_story">\@%1$s starred your story</string>
+
+    <string name="settings_admin_tab_reports">Reports</string>
+    <string name="settings_admin_reports_eyebrow">MODERATION INBOX</string>
+    <string name="settings_admin_reports_subtitle">User and story reports submitted in Codevean</string>
+    <string name="settings_admin_reports_loading">Loading reports…</string>
+    <string name="settings_admin_reports_empty_title">All clear</string>
+    <string name="settings_admin_reports_empty_body">No reports waiting for review.</string>
+    <string name="settings_admin_reports_error_title">Could not load reports</string>
+    <string name="settings_admin_reports_dismiss_cta">Dismiss</string>
+    <string name="settings_admin_reports_delete_resolve_cta">Delete Story &amp; Resolve</string>
 </resources>

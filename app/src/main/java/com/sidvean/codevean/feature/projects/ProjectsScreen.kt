@@ -37,6 +37,7 @@ import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.Folder
+import androidx.compose.material.icons.outlined.Notifications
 import androidx.compose.material.icons.outlined.Person
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Close
@@ -72,6 +73,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.sidvean.codevean.R
+import com.sidvean.codevean.core.data.social.SocialAnnouncement
 import com.sidvean.codevean.core.data.social.StoryAuthorRing
 import com.sidvean.codevean.core.designsystem.CodeveanIcons
 import com.sidvean.codevean.core.designsystem.CodeveanIndexHeader
@@ -151,6 +153,11 @@ fun ProjectsScreen(
     onRequestPublishToProfile: (WorkspaceProject) -> Unit = {},
     onCancelPublishToProfile: () -> Unit = {},
     onConfirmPublishToProfile: (WorkspaceProject, Boolean) -> Unit = { _, _ -> },
+    announcement: SocialAnnouncement? = null,
+    onDismissAnnouncement: (String) -> Unit = {},
+    onOpenAnnouncementUrl: (String) -> Unit = {},
+    activityUnreadCount: Int = 0,
+    onOpenActivityFeed: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val colors = LocalCodeveanColors.current
@@ -182,8 +189,10 @@ fun ProjectsScreen(
                 searchScope = uiState.searchScope,
                 isSearchingGitHub = uiState.isSearchingHomeGitHub,
                 accountState = uiState.account,
+                activityUnreadCount = activityUnreadCount,
                 onToggleSearch = onToggleSearch,
                 onSearchQueryChanged = onSearchQueryChanged,
+                onOpenActivityFeed = onOpenActivityFeed,
                 onAccountClick = onOpenAccountSheet
             )
             if (uiState.isSearchActive) {
@@ -238,6 +247,15 @@ fun ProjectsScreen(
                             ),
                             verticalArrangement = Arrangement.spacedBy(14.dp)
                         ) {
+                            if (announcement != null) {
+                                item(key = "empty_founder_announcement_${announcement.id}") {
+                                    FounderAnnouncementBanner(
+                                        announcement = announcement,
+                                        onDismiss = { onDismissAnnouncement(announcement.id) },
+                                        onOpenActionUrl = onOpenAnnouncementUrl
+                                    )
+                                }
+                            }
                             if (uiState.account.isGitHubConnected) {
                                 item(key = "empty_story_ring") {
                                     ProjectsStoryRingRow(
@@ -312,6 +330,15 @@ fun ProjectsScreen(
                             ),
                             verticalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
+                            if (!isFiltering && announcement != null) {
+                                item(key = "projects_founder_announcement_${announcement.id}") {
+                                    FounderAnnouncementBanner(
+                                        announcement = announcement,
+                                        onDismiss = { onDismissAnnouncement(announcement.id) },
+                                        onOpenActionUrl = onOpenAnnouncementUrl
+                                    )
+                                }
+                            }
                             if (!isFiltering && uiState.account.isGitHubConnected) {
                                 item(key = "projects_story_ring") {
                                     ProjectsStoryRingRow(
@@ -762,8 +789,10 @@ private fun ProjectsTopBar(
     searchScope: ProjectsSearchScope,
     isSearchingGitHub: Boolean,
     accountState: AccountConnectionsState,
+    activityUnreadCount: Int,
     onToggleSearch: (Boolean) -> Unit,
     onSearchQueryChanged: (String) -> Unit,
+    onOpenActivityFeed: () -> Unit,
     onAccountClick: () -> Unit
 ) {
     val colors = LocalCodeveanColors.current
@@ -876,6 +905,33 @@ private fun ProjectsTopBar(
                     tint = colors.textPrimary,
                     modifier = Modifier.size(22.dp)
                 )
+            }
+
+            if (accountState.isGitHubConnected) {
+                IconButton(
+                    onClick = onOpenActivityFeed,
+                    modifier = Modifier.testTag("projects_activity_button")
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.Outlined.Notifications,
+                            contentDescription = stringResource(R.string.social_activity_button_cd),
+                            tint = colors.textPrimary,
+                            modifier = Modifier.size(22.dp)
+                        )
+                        if (activityUnreadCount > 0) {
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.TopEnd)
+                                    .size(7.dp)
+                                    .clip(CircleShape)
+                                    .background(colors.redDot)
+                                    .border(1.dp, colors.canvas, CircleShape)
+                                    .testTag("projects_activity_unread_dot")
+                            )
+                        }
+                    }
+                }
             }
         }
 

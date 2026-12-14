@@ -28,7 +28,11 @@ data class SocialProfileDto(
     @SerialName("followingCount")
     val followingCount: Int = 0,
     @SerialName("isFollowing")
-    val isFollowing: Boolean = false
+    val isFollowing: Boolean = false,
+    @SerialName("followsYou")
+    val followsYou: Boolean = false,
+    @SerialName("isMutual")
+    val isMutual: Boolean = false
 )
 
 @Serializable
@@ -43,6 +47,15 @@ data class UpdateMyProfileRequest(
 
 const val STORY_TYPE_CODE = "code"
 const val STORY_TYPE_PHOTO = "photo"
+const val STORY_AUDIENCE_FOLLOWERS = "followers"
+const val STORY_AUDIENCE_MUTUALS = "mutuals"
+
+fun normalizeStoryAudience(raw: String?): String =
+    if (raw?.trim().equals(STORY_AUDIENCE_MUTUALS, ignoreCase = true)) {
+        STORY_AUDIENCE_MUTUALS
+    } else {
+        STORY_AUDIENCE_FOLLOWERS
+    }
 
 @Serializable
 data class SocialStoryDto(
@@ -74,10 +87,16 @@ data class SocialStoryDto(
     val repoSlug: String? = null,
     @SerialName("allowClone")
     val allowClone: Boolean = false,
+    @SerialName("audience")
+    val audience: String = STORY_AUDIENCE_FOLLOWERS,
     @SerialName("viewCount")
     val viewCount: Int = 0,
     @SerialName("hasViewed")
     val hasViewed: Boolean = false,
+    @SerialName("isStarred")
+    val isStarred: Boolean = false,
+    @SerialName("starCount")
+    val starCount: Int = 0,
     @SerialName("createdAtEpochMs")
     val createdAtEpochMs: Long = 0L,
     @SerialName("expiresAtEpochMs")
@@ -112,8 +131,15 @@ internal data class SocialErrorEnvelope(
 @Serializable
 internal data class SocialUsersEnvelope(
     val users: List<SocialProfileDto> = emptyList(),
+    val followers: List<SocialProfileDto> = emptyList(),
     val following: List<SocialProfileDto> = emptyList(),
-    val items: List<SocialProfileDto> = emptyList()
+    val items: List<SocialProfileDto> = emptyList(),
+    val hidden: Boolean = false
+)
+
+data class SocialFollowListResult(
+    val users: List<SocialProfile> = emptyList(),
+    val hidden: Boolean = false
 )
 
 @Serializable
@@ -127,6 +153,84 @@ internal data class SocialStoriesEnvelope(
 internal data class SocialProfileEnvelope(
     val profile: SocialProfileDto? = null,
     val user: SocialProfileDto? = null
+)
+
+@Serializable
+data class LoginEventRequest(
+    val appVersion: String,
+    val versionCode: Int,
+    val deviceModel: String,
+    val androidApi: Int
+)
+
+@Serializable
+data class AdminLoginEvent(
+    val id: String = "",
+    val githubId: Long = 0L,
+    val githubLogin: String = "",
+    val handle: String = "",
+    val displayName: String = "",
+    val avatarUrl: String = "",
+    val appVersion: String = "",
+    val versionCode: Int = 0,
+    val deviceModel: String = "",
+    val androidApi: Int = 0,
+    val createdAtEpochMs: Long = 0L
+) {
+    val normalizedHandle: String
+        get() = handle.trim().removePrefix("@").ifEmpty { githubLogin.trim().removePrefix("@") }
+
+    val displayHandle: String
+        get() = if (normalizedHandle.isNotEmpty()) "@$normalizedHandle" else "@unknown"
+
+    val resolvedDisplayName: String
+        get() = displayName.trim()
+            .ifEmpty { githubLogin.trim() }
+            .ifEmpty { normalizedHandle.ifEmpty { "Developer" } }
+}
+
+@Serializable
+data class SocialAnnouncement(
+    val id: String = "",
+    val title: String = "",
+    val message: String = "",
+    val ctaLabel: String = "",
+    val ctaUrl: String = "",
+    val createdAtEpochMs: Long = 0L
+) {
+    val safeCtaUrl: String?
+        get() = sanitizeSafeHttpsUrl(ctaUrl)
+
+    val hasActionButton: Boolean
+        get() = ctaLabel.trim().isNotEmpty() && safeCtaUrl != null
+
+    val isDisplayable: Boolean
+        get() = id.trim().isNotEmpty() && (title.trim().isNotEmpty() || message.trim().isNotEmpty())
+
+    companion object {
+        /**
+         * Strictly validates that an announcement CTA URL uses `https://` with a non-blank host
+         * and contains no control characters or unsafe schemes (`http`, `javascript`, `file`, `intent`).
+         */
+        fun sanitizeSafeHttpsUrl(rawUrl: String?): String? {
+            val cleaned = rawUrl?.trim().orEmpty()
+            if (cleaned.isEmpty()) return null
+            if (cleaned.any { it.isISOControl() || it.isWhitespace() }) return null
+            val uri = runCatching { java.net.URI(cleaned) }.getOrNull() ?: return null
+            if (!uri.scheme.equals("https", ignoreCase = true)) return null
+            val host = uri.host?.trim().orEmpty()
+            if (host.isEmpty()) return null
+            return cleaned
+        }
+    }
+}
+
+@Serializable
+data class PublishAnnouncementRequest(
+    val title: String,
+    val message: String,
+    val ctaLabel: String = "",
+    val ctaUrl: String = ""
 )
 
 @Serializable
@@ -146,8 +250,13 @@ data class SocialProfile(
     val isFounder: Boolean,
     val followersCount: Int,
     val followingCount: Int,
-    val isFollowing: Boolean
+    val isFollowing: Boolean,
+    val followsYou: Boolean = false,
+    val isMutual: Boolean = false
 ) {
+    val resolvedIsMutual: Boolean
+        get() = isMutual || (isFollowing && followsYou)
+
     val normalizedHandle: String
         get() = handle.trim().removePrefix("@")
 
@@ -173,19 +282,134 @@ data class SocialStory(
     val caption: String,
     val repoSlug: String?,
     val allowClone: Boolean,
+    val audience: String = STORY_AUDIENCE_FOLLOWERS,
     val viewCount: Int,
     val hasViewed: Boolean,
+    val isStarred: Boolean = false,
+    val starCount: Int = 0,
     val createdAtEpochMs: Long,
     val expiresAtEpochMs: Long
 ) {
     val isPhotoStory: Boolean
         get() = type.equals(STORY_TYPE_PHOTO, ignoreCase = true) && !imageUrl.isNullOrBlank()
 
+    val isMutualsOnly: Boolean
+        get() = audience.equals(STORY_AUDIENCE_MUTUALS, ignoreCase = true)
+
     val normalizedAuthorHandle: String
         get() = authorHandle.trim().removePrefix("@").ifEmpty { authorLogin }
 
     fun isExpired(nowMs: Long = System.currentTimeMillis()): Boolean =
         expiresAtEpochMs in 1L..nowMs
+}
+
+typealias StoryItem = SocialStory
+
+@Serializable
+data class StoryViewerItem(
+    val githubId: Long = 0L,
+    val handle: String = "",
+    val displayName: String = "",
+    val avatarUrl: String = "",
+    val viewedAt: Long = 0L,
+    val hasStarred: Boolean = false
+) {
+    val normalizedHandle: String
+        get() = handle.trim().removePrefix("@")
+
+    val resolvedDisplayName: String
+        get() = displayName.trim().ifEmpty { normalizedHandle.ifEmpty { "Developer" } }
+}
+
+@Serializable
+data class StoryViewersResponse(
+    val viewers: List<StoryViewerItem> = emptyList(),
+    val viewCount: Int = 0,
+    val starCount: Int = 0
+) {
+    val sortedViewers: List<StoryViewerItem>
+        get() = viewers.sortedWith(
+            compareByDescending<StoryViewerItem> { it.hasStarred }
+                .thenByDescending { it.viewedAt }
+        )
+}
+
+@Serializable
+data class SocialUserSummary(
+    val githubId: Long = 0L,
+    val handle: String = "",
+    val displayName: String = "",
+    val avatarUrl: String = "",
+    val githubLogin: String = ""
+) {
+    val normalizedHandle: String
+        get() = handle.trim().removePrefix("@").ifEmpty { githubLogin.trim().removePrefix("@") }
+
+    val resolvedDisplayName: String
+        get() = displayName.trim().ifEmpty { normalizedHandle.ifEmpty { "Developer" } }
+}
+
+@Serializable
+data class PrivacySettingsDto(
+    val hideFollowLists: Boolean = false,
+    val hiddenStoryUsers: List<SocialUserSummary> = emptyList()
+)
+
+@Serializable
+data class UpdatePrivacyRequest(
+    val hideFollowLists: Boolean
+)
+
+@Serializable
+data class ActivityEventItem(
+    val id: String = "",
+    val type: String = "",
+    val actorGithubId: Long = 0L,
+    val actorHandle: String = "",
+    val actorDisplayName: String = "",
+    val actorAvatarUrl: String = "",
+    val storyId: String? = null,
+    val isMutual: Boolean = false,
+    val isRead: Boolean = false,
+    val createdAtEpochMs: Long = 0L
+) {
+    val normalizedActorHandle: String
+        get() = actorHandle.trim().removePrefix("@")
+
+    val resolvedActorDisplayName: String
+        get() = actorDisplayName.trim().ifEmpty { normalizedActorHandle.ifEmpty { "Developer" } }
+}
+
+@Serializable
+data class ActivityFeedResponse(
+    val items: List<ActivityEventItem> = emptyList(),
+    val unreadCount: Int = 0
+)
+
+@Serializable
+data class AdminReportItem(
+    val id: String = "",
+    val reporterGithubId: Long = 0L,
+    val reporterHandle: String = "",
+    val targetType: String = "",
+    val targetId: String = "",
+    val targetHandle: String = "",
+    val storyId: String? = null,
+    val reason: String = "",
+    val status: String = "open",
+    val createdAtEpochMs: Long = 0L
+) {
+    val isResolved: Boolean
+        get() = status.equals("resolved", ignoreCase = true) ||
+            status.equals("dismissed", ignoreCase = true)
+
+    val effectiveStoryId: String?
+        get() = storyId?.trim()?.takeIf { it.isNotEmpty() }
+            ?: if (targetType.equals("story", ignoreCase = true)) {
+                targetId.trim().takeIf { it.isNotEmpty() }
+            } else {
+                null
+            }
 }
 
 data class StoryAuthorRing(
@@ -227,7 +451,9 @@ internal fun SocialProfileDto.toDomain(): SocialProfile {
         isFounder = isFounder,
         followersCount = followersCount.coerceAtLeast(0),
         followingCount = followingCount.coerceAtLeast(0),
-        isFollowing = isFollowing
+        isFollowing = isFollowing,
+        followsYou = followsYou,
+        isMutual = isMutual || (isFollowing && followsYou)
     )
 }
 
@@ -260,8 +486,11 @@ internal fun SocialStoryDto.toDomain(): SocialStory {
         caption = caption.trim(),
         repoSlug = repoSlug?.trim()?.takeIf { it.isNotEmpty() },
         allowClone = allowClone,
+        audience = normalizeStoryAudience(audience),
         viewCount = viewCount.coerceAtLeast(0),
         hasViewed = hasViewed,
+        isStarred = isStarred,
+        starCount = starCount.coerceAtLeast(0),
         createdAtEpochMs = created,
         expiresAtEpochMs = expires
     )

@@ -17,11 +17,22 @@ import androidx.credentials.exceptions.GetCredentialProviderConfigurationExcepti
 import androidx.credentials.exceptions.NoCredentialException
 import com.sidvean.codevean.BuildConfig
 import com.sidvean.codevean.core.data.memory.UserMemoryStore
+import com.sidvean.codevean.core.data.remote.AiProvider
 import com.sidvean.codevean.core.data.remote.GitHubApiClient
 import com.sidvean.codevean.core.data.remote.GitHubApiException
 import com.sidvean.codevean.core.data.remote.GitHubUserDto
 import com.sidvean.codevean.core.data.security.SecretVault
 import com.sidvean.codevean.core.util.suspendRunCatching
+import kotlinx.coroutines.Dispatchers
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
 import com.google.android.gms.tasks.Task
 import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
@@ -106,6 +117,10 @@ internal interface GitHubTokenStore {
     suspend fun clearGitHubToken()
     fun hasGitHubToken(): Boolean
     fun getGitHubTokenSource(): GitHubTokenSource
+    suspend fun getGitHubToken(): String? = null
+    suspend fun getCopilotBridgeToken(): String? = null
+    suspend fun saveCopilotBridgeToken(token: String) {}
+    suspend fun clearCopilotBridgeToken() {}
 }
 
 private class SecretVaultGitHubTokenStore(
@@ -122,6 +137,18 @@ private class SecretVaultGitHubTokenStore(
     override fun hasGitHubToken(): Boolean = secretVault.hasGitHubToken()
 
     override fun getGitHubTokenSource(): GitHubTokenSource = secretVault.getGitHubTokenSource()
+
+    override suspend fun getGitHubToken(): String? = secretVault.getGitHubToken()
+
+    override suspend fun getCopilotBridgeToken(): String? = secretVault.getCopilotBridgeToken()
+
+    override suspend fun saveCopilotBridgeToken(token: String) {
+        secretVault.saveCopilotBridgeToken(token)
+    }
+
+    override suspend fun clearCopilotBridgeToken() {
+        secretVault.clearCopilotBridgeToken()
+    }
 }
 
 /**
@@ -185,6 +212,7 @@ class AuthRepository internal constructor(
     )
 
     private val oAuthMutex = Mutex()
+    private val silentRefreshMutex = Mutex()
 
     @Volatile
     private var isGitHubOAuthInFlight: Boolean = false
@@ -825,6 +853,160 @@ class AuthRepository internal constructor(
                 )
             }
         }
+    }
+
+    /**
+     * Attempts ONE silent session recovery for [AiProvider.CODEVEAN_CLOUD] or
+     * [AiProvider.GITHUB_COPILOT] after an HTTP 401 before surfacing an auth error to the UI:
+     * 1. Consumes any pending Firebase GitHub OAuth result and refreshes the Firebase ID token.
+     * 2. Verifies the stored GitHub OAuth token against `api.github.com/user`.
+     *    If GitHub itself returns 401/403 (revoked/expired), marks auth expired and returns `false`.
+     * 3. For GitHub Copilot, tries a silent token re-exchange at the trusted Copilot Bridge origin
+     *    using the verified GitHub OAuth token; if unavailable and a stale dedicated bridge token
+     *    was masking the valid GitHub OAuth token, clears the stale bridge token so requests fall
+     *    back cleanly to the verified GitHub OAuth token.
+     * 4. For Codevean Cloud, returns `true` when the GitHub OAuth token is verified live so the
+     *    client can retry the request once silently.
+     */
+    suspend fun silentlyRefreshCloudOrCopilotSession(
+        provider: AiProvider,
+        httpClient: OkHttpClient? = null,
+        copilotBridgeBaseUrl: String = BuildConfig.DEFAULT_COPILOT_BRIDGE_URL
+    ): Boolean {
+        if (provider != AiProvider.CODEVEAN_CLOUD && provider != AiProvider.GITHUB_COPILOT) {
+            return false
+        }
+        return silentRefreshMutex.withLock {
+            val tokenBefore = suspendRunCatching { tokenStore.getGitHubToken()?.trim().orEmpty() }
+                .getOrDefault("")
+
+            // Best-effort pickup of any pending Firebase GitHub OAuth result + ID token refresh.
+            suspendRunCatching { consumePendingAuthResult() }
+            suspendRunCatching { firebaseAuth?.currentUser?.getIdToken(true)?.awaitResult() }
+
+            val gitHubToken = suspendRunCatching { tokenStore.getGitHubToken()?.trim().orEmpty() }
+                .getOrDefault("")
+            if (gitHubToken.isEmpty()) {
+                if (_authState.value.isGitHubConnected) {
+                    reportGitHubAuthExpired()
+                }
+                return@withLock false
+            }
+
+            val tokenUpdatedByPendingResult = gitHubToken != tokenBefore
+
+            // Verify whether the stored GitHub OAuth token itself is still valid.
+            val userResult = suspendRunCatching { fetchGitHubUser() }.getOrElse { Result.failure(it) }
+            val ghUser = userResult.getOrNull()
+            if (ghUser == null) {
+                val err = userResult.exceptionOrNull()
+                if (err is GitHubApiException.Unauthorized && (err.httpCode == 401 || err.httpCode == 403)) {
+                    reportGitHubAuthExpired()
+                }
+                return@withLock false
+            }
+
+            // GitHub OAuth token is valid — sync healthy state immediately.
+            suspendRunCatching {
+                syncGitHubConnectionState(
+                    usernameHint = ghUser.login,
+                    health = GitHubConnectionHealth.VALID,
+                    scopes = ghUser.scopes
+                )
+            }
+
+            when (provider) {
+                AiProvider.GITHUB_COPILOT -> {
+                    val staleBridgeToken = suspendRunCatching {
+                        tokenStore.getCopilotBridgeToken()?.trim().orEmpty()
+                    }.getOrDefault("")
+
+                    // Try silent re-exchange with the trusted Copilot Bridge origin first.
+                    val exchangedToken = if (httpClient != null) {
+                        exchangeGitHubTokenForCopilotBridge(
+                            httpClient = httpClient,
+                            gitHubToken = gitHubToken,
+                            copilotBridgeBaseUrl = copilotBridgeBaseUrl
+                        )
+                    } else {
+                        null
+                    }
+                    if (!exchangedToken.isNullOrBlank()) {
+                        suspendRunCatching { tokenStore.saveCopilotBridgeToken(exchangedToken) }
+                        return@withLock true
+                    }
+
+                    // If a stale dedicated bridge token was masking a live GitHub OAuth token,
+                    // clear the expired bridge token so Copilot falls back to the verified GitHub token.
+                    if (staleBridgeToken.isNotEmpty() && staleBridgeToken != gitHubToken) {
+                        suspendRunCatching { tokenStore.clearCopilotBridgeToken() }
+                        return@withLock true
+                    }
+
+                    // Allow retry if a fresh GitHub token was recovered during this refresh.
+                    tokenUpdatedByPendingResult
+                }
+
+                AiProvider.CODEVEAN_CLOUD -> {
+                    // Stored GitHub OAuth token is confirmed valid by api.github.com;
+                    // allow one automatic retry against Codevean Cloud.
+                    true
+                }
+
+                else -> false
+            }
+        }
+    }
+
+    private suspend fun exchangeGitHubTokenForCopilotBridge(
+        httpClient: OkHttpClient,
+        gitHubToken: String,
+        copilotBridgeBaseUrl: String
+    ): String? = withContext(Dispatchers.IO) {
+        val rawOrigin = copilotBridgeBaseUrl.trim().trimEnd('/').removeSuffix("/v1")
+        val parsedOrigin = rawOrigin.toHttpUrlOrNull() ?: return@withContext null
+        val isTrusted = parsedOrigin.scheme.equals("https", ignoreCase = true) ||
+            parsedOrigin.host == "127.0.0.1" ||
+            parsedOrigin.host.equals("localhost", ignoreCase = true)
+        if (!isTrusted) return@withContext null
+
+        val exchangePaths = listOf("/auth/exchange", "/auth/refresh")
+        val jsonParser = Json { ignoreUnknownKeys = true; isLenient = true }
+        val jsonMediaType = "application/json; charset=utf-8".toMediaType()
+        val emptyBody = "{}".toRequestBody(jsonMediaType)
+
+        for (path in exchangePaths) {
+            val targetUrl = "$rawOrigin$path"
+            val parsedTarget = targetUrl.toHttpUrlOrNull() ?: continue
+            if (!parsedTarget.scheme.equals(parsedOrigin.scheme, ignoreCase = true) ||
+                !parsedTarget.host.equals(parsedOrigin.host, ignoreCase = true) ||
+                parsedTarget.port != parsedOrigin.port
+            ) {
+                continue
+            }
+            val request = Request.Builder()
+                .url(parsedTarget)
+                .header("Accept", "application/json")
+                .header("Authorization", "Bearer $gitHubToken")
+                .post(emptyBody)
+                .build()
+            val refreshed = suspendRunCatching {
+                httpClient.newCall(request).execute().use { response ->
+                    if (!response.isSuccessful) return@use null
+                    val bodyText = response.body?.string().orEmpty()
+                    if (bodyText.isBlank()) return@use null
+                    val obj = jsonParser.parseToJsonElement(bodyText) as? JsonObject ?: return@use null
+                    listOf("token", "bridge_token", "bridgeToken", "access_token", "accessToken")
+                        .firstNotNullOfOrNull { key ->
+                            (obj[key] as? JsonPrimitive)?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
+                        }
+                }
+            }.getOrNull()
+            if (!refreshed.isNullOrBlank()) {
+                return@withContext refreshed
+            }
+        }
+        null
     }
 
     /**

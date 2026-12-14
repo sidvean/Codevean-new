@@ -41,6 +41,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -1194,6 +1195,12 @@ internal fun TermuxRunnerModalSheet(
  * Hidden 7-tap local Admin Tools sheet (UI/diagnostics only; no hardcoded secrets or server bypasses).
  * Houses Replay Onboarding, live Azure /health latency checks, Force OTA Update Check, and Copy Diagnostics.
  */
+private enum class AdminToolsTab {
+    TOOLS,
+    LIVE_LOGINS,
+    REPORTS
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun AdminToolsModalSheet(
@@ -1214,13 +1221,40 @@ internal fun AdminToolsModalSheet(
     onDraftFounderOtaWithCopilot: () -> Unit = {},
     onRequestPublishFounderOta: () -> Unit = {},
     onConfirmPublishFounderOta: () -> Unit = {},
-    onDismissConfirmPublishFounderOta: () -> Unit = {}
+    onDismissConfirmPublishFounderOta: () -> Unit = {},
+    onRefreshAdminLiveLogins: () -> Unit = {},
+    onRefreshAdminReports: () -> Unit = {},
+    onDismissAdminReport: (String) -> Unit = {},
+    onDeleteStoryAndResolveReport: (reportId: String, storyId: String) -> Unit = { _, _ -> },
+    onAdminAnnouncementTitleChanged: (String) -> Unit = {},
+    onAdminAnnouncementMessageChanged: (String) -> Unit = {},
+    onAdminAnnouncementCtaLabelChanged: (String) -> Unit = {},
+    onAdminAnnouncementCtaUrlChanged: (String) -> Unit = {},
+    onSendAdminAnnouncement: () -> Unit = {},
+    onClearAdminAnnouncement: () -> Unit = {}
 ) {
     val colors = LocalCodeveanColors.current
     val context = LocalContext.current
     val haptics = rememberCodeveanHaptics()
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var diagnosticsCopied by rememberSaveable { mutableStateOf(false) }
+    var selectedTab by rememberSaveable { mutableStateOf(AdminToolsTab.TOOLS) }
+    val activeTab = if (isFounderAccount) selectedTab else AdminToolsTab.TOOLS
+
+    LaunchedEffect(activeTab, isFounderAccount) {
+        if (isFounderAccount && activeTab == AdminToolsTab.LIVE_LOGINS &&
+            !uiState.adminLiveLogins.hasLoadedOnce &&
+            !uiState.adminLiveLogins.isLoading
+        ) {
+            onRefreshAdminLiveLogins()
+        }
+        if (isFounderAccount && activeTab == AdminToolsTab.REPORTS &&
+            !uiState.adminReports.hasLoadedOnce &&
+            !uiState.adminReports.isLoading
+        ) {
+            onRefreshAdminReports()
+        }
+    }
 
     val pingState = uiState.adminAzurePing
     val otaStatus: Pair<String, Color> = when (updateUiState) {
@@ -1301,6 +1335,151 @@ internal fun AdminToolsModalSheet(
                 }
             }
 
+            if (isFounderAccount) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(colors.pillShape)
+                        .background(colors.canvas)
+                        .border(1.dp, colors.hairline, colors.pillShape)
+                        .padding(4.dp)
+                        .testTag("admin_tools_tab_bar"),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    val toolsSelected = activeTab == AdminToolsTab.TOOLS
+                    val loginsSelected = activeTab == AdminToolsTab.LIVE_LOGINS
+                    val reportsSelected = activeTab == AdminToolsTab.REPORTS
+                    val openReportsCount = uiState.adminReports.reports.count { !it.isResolved }
+
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .defaultMinSize(minHeight = 40.dp)
+                            .clip(colors.pillShape)
+                            .background(if (toolsSelected) colors.surface else Color.Transparent)
+                            .border(
+                                width = if (toolsSelected) 1.dp else 0.dp,
+                                color = if (toolsSelected) colors.hairlineStrong else Color.Transparent,
+                                shape = colors.pillShape
+                            )
+                            .clickable(role = Role.Tab) {
+                                haptics.navTick()
+                                selectedTab = AdminToolsTab.TOOLS
+                            }
+                            .padding(horizontal = 8.dp, vertical = 8.dp)
+                            .testTag("admin_tools_tab_general"),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = stringResource(R.string.settings_admin_tab_tools),
+                            style = MaterialTheme.typography.labelMedium.copy(
+                                fontWeight = if (toolsSelected) FontWeight.SemiBold else FontWeight.Medium
+                            ),
+                            color = if (toolsSelected) colors.textPrimary else colors.textSecondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+
+                    Row(
+                        modifier = Modifier
+                            .weight(1f)
+                            .defaultMinSize(minHeight = 40.dp)
+                            .clip(colors.pillShape)
+                            .background(if (loginsSelected) colors.surface else Color.Transparent)
+                            .border(
+                                width = if (loginsSelected) 1.dp else 0.dp,
+                                color = if (loginsSelected) colors.hairlineStrong else Color.Transparent,
+                                shape = colors.pillShape
+                            )
+                            .clickable(role = Role.Tab) {
+                                haptics.navTick()
+                                selectedTab = AdminToolsTab.LIVE_LOGINS
+                            }
+                            .padding(horizontal = 8.dp, vertical = 8.dp)
+                            .testTag("admin_tools_tab_live_logins"),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp, Alignment.CenterHorizontally)
+                    ) {
+                        RedDotIndicator(size = 5.dp)
+                        Text(
+                            text = stringResource(R.string.settings_admin_tab_live_logins),
+                            style = MaterialTheme.typography.labelMedium.copy(
+                                fontWeight = if (loginsSelected) FontWeight.SemiBold else FontWeight.Medium
+                            ),
+                            color = if (loginsSelected) colors.textPrimary else colors.textSecondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+
+                    Row(
+                        modifier = Modifier
+                            .weight(1f)
+                            .defaultMinSize(minHeight = 40.dp)
+                            .clip(colors.pillShape)
+                            .background(if (reportsSelected) colors.surface else Color.Transparent)
+                            .border(
+                                width = if (reportsSelected) 1.dp else 0.dp,
+                                color = if (reportsSelected) colors.hairlineStrong else Color.Transparent,
+                                shape = colors.pillShape
+                            )
+                            .clickable(role = Role.Tab) {
+                                haptics.navTick()
+                                selectedTab = AdminToolsTab.REPORTS
+                            }
+                            .padding(horizontal = 8.dp, vertical = 8.dp)
+                            .testTag("admin_tools_tab_reports"),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp, Alignment.CenterHorizontally)
+                    ) {
+                        if (openReportsCount > 0) {
+                            RedDotIndicator(size = 5.dp)
+                        }
+                        Text(
+                            text = if (openReportsCount > 0) {
+                                "${stringResource(R.string.settings_admin_tab_reports)} ($openReportsCount)"
+                            } else {
+                                stringResource(R.string.settings_admin_tab_reports)
+                            },
+                            style = MaterialTheme.typography.labelMedium.copy(
+                                fontWeight = if (reportsSelected) FontWeight.SemiBold else FontWeight.Medium
+                            ),
+                            color = if (reportsSelected) colors.textPrimary else colors.textSecondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
+
+            if (isFounderAccount && activeTab == AdminToolsTab.LIVE_LOGINS) {
+                FounderLiveLoginsPanel(
+                    state = uiState.adminLiveLogins,
+                    onRefresh = {
+                        haptics.navTick()
+                        onRefreshAdminLiveLogins()
+                    },
+                    modifier = Modifier.testTag("admin_live_logins_panel")
+                )
+            } else if (isFounderAccount && activeTab == AdminToolsTab.REPORTS) {
+                FounderReportsPanel(
+                    state = uiState.adminReports,
+                    onRefresh = {
+                        haptics.navTick()
+                        onRefreshAdminReports()
+                    },
+                    onDismissReport = { reportId ->
+                        haptics.navTick()
+                        onDismissAdminReport(reportId)
+                    },
+                    onDeleteStoryAndResolve = { reportId, storyId ->
+                        haptics.navTick()
+                        onDeleteStoryAndResolveReport(reportId, storyId)
+                    },
+                    modifier = Modifier.testTag("admin_reports_panel")
+                )
+            } else {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1600,6 +1779,25 @@ internal fun AdminToolsModalSheet(
             }
 
             if (isFounderAccount) {
+                FounderBroadcastAnnouncementCard(
+                    state = uiState.adminAnnouncement,
+                    onTitleChanged = onAdminAnnouncementTitleChanged,
+                    onMessageChanged = onAdminAnnouncementMessageChanged,
+                    onCtaLabelChanged = onAdminAnnouncementCtaLabelChanged,
+                    onCtaUrlChanged = onAdminAnnouncementCtaUrlChanged,
+                    onSendAnnouncement = {
+                        haptics.navTick()
+                        onSendAdminAnnouncement()
+                    },
+                    onClearAnnouncement = {
+                        haptics.navTick()
+                        onClearAdminAnnouncement()
+                    },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("admin_broadcast_announcement_card")
+                )
+
                 FounderSendOtaCard(
                     state = uiState.founderOta,
                     onVersionTagChanged = onFounderOtaVersionTagChanged,
@@ -1617,6 +1815,7 @@ internal fun AdminToolsModalSheet(
                         .fillMaxWidth()
                         .testTag("admin_send_ota_card")
                 )
+            }
             }
         }
     }

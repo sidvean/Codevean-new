@@ -18,7 +18,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         SocialProfileCacheEntity::class,
         SocialStoryCacheEntity::class
     ],
-    version = 5,
+    version = 6,
     exportSchema = true
 )
 abstract class CodeveanDatabase : RoomDatabase() {
@@ -243,13 +243,21 @@ abstract class CodeveanDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_5_6: Migration = object : Migration(5, 6) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `social_stories_cache` ADD COLUMN `audience` TEXT NOT NULL DEFAULT 'followers'")
+                db.execSQL("ALTER TABLE `social_stories_cache` ADD COLUMN `is_starred` INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE `social_stories_cache` ADD COLUMN `star_count` INTEGER NOT NULL DEFAULT 0")
+            }
+        }
+
         fun create(context: Context): CodeveanDatabase =
             Room.databaseBuilder(
                 context.applicationContext,
                 CodeveanDatabase::class.java,
                 DATABASE_NAME
             )
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
                 .build()
     }
 }

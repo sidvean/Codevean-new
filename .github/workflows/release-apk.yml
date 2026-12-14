@@ -301,7 +301,7 @@ jobs:
       - name: Ensure Gradle wrapper is executable
         run: chmod +x ./gradlew
 
-      - name: Build Signed Release APK (arm64-v8a)
+      - name: Build Signed Universal Release APK (arm64-v8a + armeabi-v7a)
         env:
           KEYSTORE_PATH: ${{ github.workspace }}/my-upload-key.jks
           STORE_PASSWORD: ${{ secrets.RELEASE_KEYSTORE_PASSWORD || secrets.STORE_PASSWORD }}
@@ -311,7 +311,7 @@ jobs:
           VERSION_NAME: ${{ steps.version.outputs.version_name }}
         run: |
           ./gradlew assembleRelease \
-            -Pcodevean.abiSplit=true \
+            -Pcodevean.abiSplit=false \
             -PcodeveanVersionCode="${VERSION_CODE}" \
             -PcodeveanVersionName="${VERSION_NAME}" \
             --stacktrace
@@ -326,21 +326,29 @@ jobs:
           WHATS_FIXED_INPUT: ${{ inputs.whats_fixed }}
         run: |
           set -euo pipefail
-          APK_PATH=$(find app/build/outputs/apk/release -maxdepth 3 -name "*arm64-v8a*release*.apk" ! -name "*unsigned*" | head -n 1)
-          if [ -z "${APK_PATH}" ]; then
+          APK_PATH="app/build/outputs/apk/release/app-release.apk"
+          if [ ! -f "${APK_PATH}" ]; then
             APK_PATH=$(find app/build/outputs/apk/release -maxdepth 3 -name "*release*.apk" ! -name "*unsigned*" ! -name "*androidTest*" | head -n 1)
           fi
           if [ -z "${APK_PATH}" ] || [ ! -f "${APK_PATH}" ]; then
-            echo "::error::No signed release APK found under app/build/outputs/apk/release/"
+            echo "::error::No signed universal release APK found under app/build/outputs/apk/release/"
             ls -la app/build/outputs/apk/release || true
             exit 1
           fi
+          echo "Selected signed universal release APK: ${APK_PATH}"
 
           APKSIGNER_BIN=$(find "${ANDROID_HOME:-$ANDROID_SDK_ROOT}/build-tools" -name "apksigner" | sort -V | tail -n 1)
-          if [ -n "${APKSIGNER_BIN}" ]; then
-            echo "Verifying APK v2/v3 signature with ${APKSIGNER_BIN}..."
-            "${APKSIGNER_BIN}" verify --verbose --print-certs "${APK_PATH}"
+          if [ -z "${APKSIGNER_BIN}" ]; then
+            echo "::error::apksigner not found in Android SDK build-tools."
+            exit 1
           fi
+          echo "Verifying APK v2/v3 signature with ${APKSIGNER_BIN}..."
+          "${APKSIGNER_BIN}" verify --verbose --print-certs "${APK_PATH}" | tee apksigner-verify.log
+          if ! grep -Eq "Verified using v2 scheme \(APK Signature Scheme v2\): true" apksigner-verify.log; then
+            echo "::error::APK failed v2 signature verification."
+            exit 1
+          fi
+          rm -f apksigner-verify.log
 
           mkdir -p release-assets
           ASSET_NAME="Codevean-${RELEASE_TAG}-release.apk"

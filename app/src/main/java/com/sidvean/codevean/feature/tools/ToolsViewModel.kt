@@ -87,7 +87,8 @@ class ToolsViewModel(
     private val workspaceCheckpointManager: WorkspaceCheckpointManager,
     private val workspaceFileChanges: MutableSharedFlow<WorkspaceFileChangeEvent>,
     private val appUpdateManager: AppUpdateManager? = null,
-    private val userMemoryStore: UserMemoryStore? = null
+    private val userMemoryStore: UserMemoryStore? = null,
+    private val socialApiClient: com.sidvean.codevean.core.data.social.SocialApiClient? = null
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(ToolsUiState(screenState = ToolsScreenState.Loading))
@@ -112,6 +113,9 @@ class ToolsViewModel(
     private var adminAzurePingJob: Job? = null
     private var draftFounderOtaJob: Job? = null
     private var publishFounderOtaJob: Job? = null
+    private var adminLiveLoginsJob: Job? = null
+    private var adminReportsJob: Job? = null
+    private var adminAnnouncementJob: Job? = null
     private var backgroundJobsRefreshJob: Job? = null
     private var workflowPollingJob: Job? = null
     private var workflowFailureFetchJob: Job? = null
@@ -4971,6 +4975,556 @@ class ToolsViewModel(
         }
     }
 
+    /**
+     * Founder-only loader for `GET /admin/logins?limit=50`.
+     * Strictly checks [ProfileIdentityPolicy.isFounderAccount] before dispatching any request.
+     */
+    fun refreshAdminLiveLogins(limit: Int = 50) {
+        val signedIn = authRepository.authState.value.gitHubUsername
+        val isFounder = com.sidvean.codevean.feature.profile.ProfileIdentityPolicy.isFounderAccount(signedIn)
+        if (!isFounder) {
+            _uiState.update {
+                it.copy(
+                    adminLiveLogins = AdminLiveLoginsUiState(
+                        isLoading = false,
+                        hasLoadedOnce = true,
+                        events = emptyList(),
+                        errorMessage = "Live Logins are restricted to the Founder account."
+                    )
+                )
+            }
+            return
+        }
+
+        val client = socialApiClient
+        if (client == null) {
+            _uiState.update {
+                it.copy(
+                    adminLiveLogins = it.adminLiveLogins.copy(
+                        isLoading = false,
+                        hasLoadedOnce = true,
+                        errorMessage = "Social API client is unavailable."
+                    )
+                )
+            }
+            return
+        }
+
+        adminLiveLoginsJob?.cancel()
+        adminLiveLoginsJob = viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    adminLiveLogins = it.adminLiveLogins.copy(
+                        isLoading = true,
+                        errorMessage = null
+                    )
+                )
+            }
+            val result = client.getAdminLoginEvents(limit = limit)
+            result.fold(
+                onSuccess = { events ->
+                    val sorted = events.sortedByDescending { it.createdAtEpochMs }
+                    _uiState.update {
+                        it.copy(
+                            adminLiveLogins = AdminLiveLoginsUiState(
+                                isLoading = false,
+                                hasLoadedOnce = true,
+                                events = sorted,
+                                errorMessage = null,
+                                lastRefreshedEpochMs = System.currentTimeMillis()
+                            )
+                        )
+                    }
+                },
+                onFailure = { err ->
+                    val safeMessage = AdminDiagnosticsHelper.redactSensitiveTokens(
+                        err.message?.takeIf { it.isNotBlank() } ?: "Unable to load live login activity."
+                    )
+                    _uiState.update {
+                        it.copy(
+                            adminLiveLogins = it.adminLiveLogins.copy(
+                                isLoading = false,
+                                hasLoadedOnce = true,
+                                errorMessage = safeMessage
+                            )
+                        )
+                    }
+                }
+            )
+        }
+    }
+
+    fun setHasSeenStarHint(seen: Boolean = true) {
+        viewModelScope.launch {
+            settingsRepository.setHasSeenStarHint(seen)
+        }
+    }
+
+    /**
+     * Founder-only loader for `GET /admin/reports?limit=50`.
+     */
+    fun refreshAdminReports(limit: Int = 50) {
+        val signedIn = authRepository.authState.value.gitHubUsername
+        val isFounder = com.sidvean.codevean.feature.profile.ProfileIdentityPolicy.isFounderAccount(signedIn)
+        if (!isFounder) {
+            _uiState.update {
+                it.copy(
+                    adminReports = AdminReportsUiState(
+                        isLoading = false,
+                        hasLoadedOnce = true,
+                        reports = emptyList(),
+                        errorMessage = "Reports inbox is restricted to the Founder account."
+                    )
+                )
+            }
+            return
+        }
+        val client = socialApiClient
+        if (client == null) {
+            _uiState.update {
+                it.copy(
+                    adminReports = it.adminReports.copy(
+                        isLoading = false,
+                        hasLoadedOnce = true,
+                        errorMessage = "Social API client is unavailable."
+                    )
+                )
+            }
+            return
+        }
+
+        adminReportsJob?.cancel()
+        adminReportsJob = viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    adminReports = it.adminReports.copy(
+                        isLoading = true,
+                        errorMessage = null,
+                        statusMessage = null
+                    )
+                )
+            }
+            client.getAdminReports(limit = limit).fold(
+                onSuccess = { reports ->
+                    val sorted = reports.sortedWith(
+                        compareBy<com.sidvean.codevean.core.data.social.AdminReportItem> { it.isResolved }
+                            .thenByDescending { it.createdAtEpochMs }
+                    )
+                    _uiState.update {
+                        it.copy(
+                            adminReports = AdminReportsUiState(
+                                isLoading = false,
+                                hasLoadedOnce = true,
+                                reports = sorted,
+                                errorMessage = null,
+                                lastRefreshedEpochMs = System.currentTimeMillis()
+                            )
+                        )
+                    }
+                },
+                onFailure = { err ->
+                    val safeMessage = AdminDiagnosticsHelper.redactSensitiveTokens(
+                        err.message?.takeIf { it.isNotBlank() } ?: "Unable to load moderation reports."
+                    )
+                    _uiState.update {
+                        it.copy(
+                            adminReports = it.adminReports.copy(
+                                isLoading = false,
+                                hasLoadedOnce = true,
+                                errorMessage = safeMessage
+                            )
+                        )
+                    }
+                }
+            )
+        }
+    }
+
+    fun dismissAdminReport(reportId: String) {
+        val signedIn = authRepository.authState.value.gitHubUsername
+        if (!com.sidvean.codevean.feature.profile.ProfileIdentityPolicy.isFounderAccount(signedIn)) return
+        val client = socialApiClient ?: return
+        val cleanId = reportId.trim()
+        if (cleanId.isEmpty() || cleanId in _uiState.value.adminReports.busyReportIds) return
+
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    adminReports = it.adminReports.copy(
+                        busyReportIds = it.adminReports.busyReportIds + cleanId,
+                        errorMessage = null,
+                        statusMessage = null
+                    )
+                )
+            }
+            client.resolveAdminReport(cleanId).fold(
+                onSuccess = {
+                    _uiState.update { state ->
+                        val updated = state.adminReports.reports.map { report ->
+                            if (report.id == cleanId) report.copy(status = "resolved") else report
+                        }
+                        state.copy(
+                            adminReports = state.adminReports.copy(
+                                reports = updated,
+                                busyReportIds = state.adminReports.busyReportIds - cleanId,
+                                statusMessage = "Report dismissed."
+                            )
+                        )
+                    }
+                },
+                onFailure = { err ->
+                    val safeMessage = AdminDiagnosticsHelper.redactSensitiveTokens(
+                        err.message?.takeIf { it.isNotBlank() } ?: "Unable to resolve report."
+                    )
+                    _uiState.update { state ->
+                        state.copy(
+                            adminReports = state.adminReports.copy(
+                                busyReportIds = state.adminReports.busyReportIds - cleanId,
+                                errorMessage = safeMessage
+                            )
+                        )
+                    }
+                }
+            )
+        }
+    }
+
+    fun deleteStoryAndResolveAdminReport(reportId: String, storyId: String) {
+        val signedIn = authRepository.authState.value.gitHubUsername
+        if (!com.sidvean.codevean.feature.profile.ProfileIdentityPolicy.isFounderAccount(signedIn)) return
+        val client = socialApiClient ?: return
+        val cleanReportId = reportId.trim()
+        val cleanStoryId = storyId.trim()
+        if (cleanReportId.isEmpty() || cleanStoryId.isEmpty()) return
+        if (cleanReportId in _uiState.value.adminReports.busyReportIds) return
+
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    adminReports = it.adminReports.copy(
+                        busyReportIds = it.adminReports.busyReportIds + cleanReportId,
+                        errorMessage = null,
+                        statusMessage = null
+                    )
+                )
+            }
+            val deleteResult = client.adminDeleteStory(cleanStoryId)
+            val deleteErr = deleteResult.exceptionOrNull()
+            // Proceed to resolve if story deleted OR already gone (404).
+            val isDeletedOrGone = deleteResult.isSuccess ||
+                (deleteErr as? com.sidvean.codevean.core.data.social.SocialApiException)?.isNotFound404 == true
+            if (!isDeletedOrGone) {
+                val safeMessage = AdminDiagnosticsHelper.redactSensitiveTokens(
+                    deleteErr?.message?.takeIf { it.isNotBlank() } ?: "Unable to delete reported story."
+                )
+                _uiState.update { state ->
+                    state.copy(
+                        adminReports = state.adminReports.copy(
+                            busyReportIds = state.adminReports.busyReportIds - cleanReportId,
+                            errorMessage = safeMessage
+                        )
+                    )
+                }
+                return@launch
+            }
+            client.resolveAdminReport(cleanReportId).fold(
+                onSuccess = {
+                    _uiState.update { state ->
+                        val updated = state.adminReports.reports.map { report ->
+                            if (report.id == cleanReportId) report.copy(status = "resolved") else report
+                        }
+                        state.copy(
+                            adminReports = state.adminReports.copy(
+                                reports = updated,
+                                busyReportIds = state.adminReports.busyReportIds - cleanReportId,
+                                statusMessage = "Story deleted and report resolved."
+                            )
+                        )
+                    }
+                },
+                onFailure = { err ->
+                    val safeMessage = AdminDiagnosticsHelper.redactSensitiveTokens(
+                        err.message?.takeIf { it.isNotBlank() } ?: "Story deleted, but resolving report failed."
+                    )
+                    _uiState.update { state ->
+                        state.copy(
+                            adminReports = state.adminReports.copy(
+                                busyReportIds = state.adminReports.busyReportIds - cleanReportId,
+                                errorMessage = safeMessage
+                            )
+                        )
+                    }
+                }
+            )
+        }
+    }
+
+    fun onAdminAnnouncementTitleChanged(value: String) {
+        _uiState.update {
+            it.copy(
+                adminAnnouncement = it.adminAnnouncement.copy(
+                    title = value.take(80),
+                    statusMessage = null,
+                    isError = false
+                )
+            )
+        }
+    }
+
+    fun onAdminAnnouncementMessageChanged(value: String) {
+        _uiState.update {
+            it.copy(
+                adminAnnouncement = it.adminAnnouncement.copy(
+                    message = value.take(280),
+                    statusMessage = null,
+                    isError = false
+                )
+            )
+        }
+    }
+
+    fun onAdminAnnouncementCtaLabelChanged(value: String) {
+        _uiState.update {
+            it.copy(
+                adminAnnouncement = it.adminAnnouncement.copy(
+                    ctaLabel = value.take(36),
+                    statusMessage = null,
+                    isError = false
+                )
+            )
+        }
+    }
+
+    fun onAdminAnnouncementCtaUrlChanged(value: String) {
+        _uiState.update {
+            it.copy(
+                adminAnnouncement = it.adminAnnouncement.copy(
+                    ctaUrl = value.take(256),
+                    statusMessage = null,
+                    isError = false
+                )
+            )
+        }
+    }
+
+    /**
+     * Founder-only broadcast of a new Main Page announcement (`POST /admin/announcements`).
+     * Strictly checks [ProfileIdentityPolicy.isFounderAccount] and validates optional `https://` CTA URL.
+     */
+    fun publishFounderAnnouncement(onPublished: () -> Unit = {}) {
+        val signedIn = authRepository.authState.value.gitHubUsername
+        val isFounder = com.sidvean.codevean.feature.profile.ProfileIdentityPolicy.isFounderAccount(signedIn)
+        if (!isFounder) {
+            _uiState.update {
+                it.copy(
+                    adminAnnouncement = it.adminAnnouncement.copy(
+                        isPublishing = false,
+                        statusMessage = "Announcements are restricted to the Founder account.",
+                        isError = true
+                    )
+                )
+            }
+            return
+        }
+
+        val draft = _uiState.value.adminAnnouncement
+        if (draft.isBusy) return
+        val cleanTitle = draft.title.trim()
+        val cleanMessage = draft.message.trim()
+        val cleanCtaLabel = draft.ctaLabel.trim()
+        val rawCtaUrl = draft.ctaUrl.trim()
+
+        if (cleanTitle.isEmpty()) {
+            _uiState.update {
+                it.copy(
+                    adminAnnouncement = it.adminAnnouncement.copy(
+                        statusMessage = "Enter a headline before broadcasting.",
+                        isError = true
+                    )
+                )
+            }
+            return
+        }
+        if (cleanMessage.isEmpty()) {
+            _uiState.update {
+                it.copy(
+                    adminAnnouncement = it.adminAnnouncement.copy(
+                        statusMessage = "Enter a message before broadcasting.",
+                        isError = true
+                    )
+                )
+            }
+            return
+        }
+        val safeCtaUrl = if (rawCtaUrl.isEmpty()) {
+            ""
+        } else {
+            com.sidvean.codevean.core.data.social.SocialAnnouncement.sanitizeSafeHttpsUrl(rawCtaUrl)
+                ?: run {
+                    _uiState.update {
+                        it.copy(
+                            adminAnnouncement = it.adminAnnouncement.copy(
+                                statusMessage = "Action link must start with https://",
+                                isError = true
+                            )
+                        )
+                    }
+                    return
+                }
+        }
+        if (cleanCtaLabel.isNotEmpty() && safeCtaUrl.isEmpty()) {
+            _uiState.update {
+                it.copy(
+                    adminAnnouncement = it.adminAnnouncement.copy(
+                        statusMessage = "Add an https:// link for the action button or clear the label.",
+                        isError = true
+                    )
+                )
+            }
+            return
+        }
+        val effectiveCtaLabel = if (safeCtaUrl.isNotEmpty() && cleanCtaLabel.isEmpty()) {
+            "Open"
+        } else {
+            cleanCtaLabel
+        }
+
+        val client = socialApiClient
+        if (client == null) {
+            _uiState.update {
+                it.copy(
+                    adminAnnouncement = it.adminAnnouncement.copy(
+                        statusMessage = "Social API client is unavailable.",
+                        isError = true
+                    )
+                )
+            }
+            return
+        }
+
+        adminAnnouncementJob?.cancel()
+        adminAnnouncementJob = viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    adminAnnouncement = it.adminAnnouncement.copy(
+                        isPublishing = true,
+                        statusMessage = null,
+                        isError = false
+                    )
+                )
+            }
+            val result = client.publishAnnouncement(
+                title = cleanTitle,
+                message = cleanMessage,
+                ctaLabel = effectiveCtaLabel,
+                ctaUrl = safeCtaUrl
+            )
+            result.fold(
+                onSuccess = {
+                    _uiState.update {
+                        it.copy(
+                            adminAnnouncement = AdminAnnouncementUiState(
+                                statusMessage = "Announcement live on Main Page.",
+                                isError = false
+                            )
+                        )
+                    }
+                    onPublished()
+                },
+                onFailure = { err ->
+                    val safeMsg = AdminDiagnosticsHelper.redactSensitiveTokens(
+                        err.message?.takeIf { it.isNotBlank() } ?: "Unable to broadcast announcement."
+                    )
+                    _uiState.update {
+                        it.copy(
+                            adminAnnouncement = it.adminAnnouncement.copy(
+                                isPublishing = false,
+                                statusMessage = safeMsg,
+                                isError = true
+                            )
+                        )
+                    }
+                }
+            )
+        }
+    }
+
+    /**
+     * Founder-only clear of the currently active announcement (`DELETE /admin/announcements/latest`).
+     */
+    fun clearFounderAnnouncement(onCleared: () -> Unit = {}) {
+        val signedIn = authRepository.authState.value.gitHubUsername
+        val isFounder = com.sidvean.codevean.feature.profile.ProfileIdentityPolicy.isFounderAccount(signedIn)
+        if (!isFounder) {
+            _uiState.update {
+                it.copy(
+                    adminAnnouncement = it.adminAnnouncement.copy(
+                        isClearing = false,
+                        statusMessage = "Announcements are restricted to the Founder account.",
+                        isError = true
+                    )
+                )
+            }
+            return
+        }
+        if (_uiState.value.adminAnnouncement.isBusy) return
+
+        val client = socialApiClient
+        if (client == null) {
+            _uiState.update {
+                it.copy(
+                    adminAnnouncement = it.adminAnnouncement.copy(
+                        statusMessage = "Social API client is unavailable.",
+                        isError = true
+                    )
+                )
+            }
+            return
+        }
+
+        adminAnnouncementJob?.cancel()
+        adminAnnouncementJob = viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    adminAnnouncement = it.adminAnnouncement.copy(
+                        isClearing = true,
+                        statusMessage = null,
+                        isError = false
+                    )
+                )
+            }
+            val result = client.clearAnnouncement()
+            result.fold(
+                onSuccess = {
+                    _uiState.update {
+                        it.copy(
+                            adminAnnouncement = it.adminAnnouncement.copy(
+                                isClearing = false,
+                                statusMessage = "Active announcement cleared.",
+                                isError = false
+                            )
+                        )
+                    }
+                    onCleared()
+                },
+                onFailure = { err ->
+                    val safeMsg = AdminDiagnosticsHelper.redactSensitiveTokens(
+                        err.message?.takeIf { it.isNotBlank() } ?: "Unable to clear active announcement."
+                    )
+                    _uiState.update {
+                        it.copy(
+                            adminAnnouncement = it.adminAnnouncement.copy(
+                                isClearing = false,
+                                statusMessage = safeMsg,
+                                isError = true
+                            )
+                        )
+                    }
+                }
+            )
+        }
+    }
+
     fun refreshNotificationPermissionState() {
         viewModelScope.launch {
             val granted = withContext(Dispatchers.IO) {
@@ -5238,7 +5792,8 @@ class ToolsViewModel(
         private val workspaceCheckpointManager: WorkspaceCheckpointManager,
         private val workspaceFileChanges: MutableSharedFlow<WorkspaceFileChangeEvent>,
         private val appUpdateManager: AppUpdateManager? = null,
-        private val userMemoryStore: UserMemoryStore? = null
+        private val userMemoryStore: UserMemoryStore? = null,
+        private val socialApiClient: com.sidvean.codevean.core.data.social.SocialApiClient? = null
     ) : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")
         override fun <T : ViewModel> create(modelClass: Class<T>): T {
@@ -5257,7 +5812,8 @@ class ToolsViewModel(
                 workspaceCheckpointManager = workspaceCheckpointManager,
                 workspaceFileChanges = workspaceFileChanges,
                 appUpdateManager = appUpdateManager,
-                userMemoryStore = userMemoryStore
+                userMemoryStore = userMemoryStore,
+                socialApiClient = socialApiClient
             ) as T
         }
     }

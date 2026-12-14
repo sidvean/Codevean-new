@@ -57,8 +57,14 @@ interface SocialCacheDao {
     @Query("DELETE FROM social_stories_cache WHERE author_github_id = :githubId")
     suspend fun deleteStoriesByAuthor(githubId: Long)
 
+    @Query("DELETE FROM social_profiles_cache WHERE github_id = :githubId")
+    suspend fun deleteProfileByGithubId(githubId: Long)
+
     @Query("UPDATE social_stories_cache SET has_viewed = 1 WHERE id = :storyId")
     suspend fun markStoryViewed(storyId: String)
+
+    @Query("UPDATE social_stories_cache SET is_starred = :isStarred WHERE id = :storyId")
+    suspend fun updateStoryStarred(storyId: String, isStarred: Boolean)
 
     @Query("DELETE FROM social_stories_cache WHERE expires_at_ms <= :nowMs")
     suspend fun pruneExpiredStories(nowMs: Long)

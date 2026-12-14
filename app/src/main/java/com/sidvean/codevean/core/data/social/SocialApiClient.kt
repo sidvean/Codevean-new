@@ -1,5 +1,6 @@
 package com.sidvean.codevean.core.data.social
 
+import android.os.Build
 import com.sidvean.codevean.BuildConfig
 import com.sidvean.codevean.core.data.security.SecretVault
 import com.sidvean.codevean.core.util.suspendRunCatching
@@ -10,7 +11,14 @@ import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.longOrNull
+import java.time.Instant
+import java.time.OffsetDateTime
 import com.sidvean.codevean.feature.social.StoryPhotoProcessor
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
@@ -141,7 +149,38 @@ class SocialApiClient internal constructor(
             }
         }
 
-    suspend fun createStory(request: CreateStoryRequest): Result<SocialStory> =
+    suspend fun getFollowers(handle: String): Result<SocialFollowListResult> =
+        withContext(Dispatchers.IO) {
+            suspendRunCatching {
+                val clean = handle.trim().removePrefix("@").lowercase(java.util.Locale.US)
+                require(clean.isNotEmpty()) { "Handle cannot be empty." }
+                val body = executeJson(
+                    method = "GET",
+                    path = "/users/${encodeSegment(clean)}/followers",
+                    requireAuth = false
+                )
+                parseFollowListResponse(body)
+            }
+        }
+
+    suspend fun getFollowingForUser(handle: String): Result<SocialFollowListResult> =
+        withContext(Dispatchers.IO) {
+            suspendRunCatching {
+                val clean = handle.trim().removePrefix("@").lowercase(java.util.Locale.US)
+                require(clean.isNotEmpty()) { "Handle cannot be empty." }
+                val body = executeJson(
+                    method = "GET",
+                    path = "/users/${encodeSegment(clean)}/following",
+                    requireAuth = false
+                )
+                parseFollowListResponse(body)
+            }
+        }
+
+    suspend fun createStory(
+        request: CreateStoryRequest,
+        audience: String = STORY_AUDIENCE_FOLLOWERS
+    ): Result<SocialStory> =
         withContext(Dispatchers.IO) {
             suspendRunCatching {
                 when (val guard = StorySecretGuard.inspect(request.code, request.caption)) {
@@ -151,12 +190,14 @@ class SocialApiClient internal constructor(
                     )
                     SecretGuardResult.Safe -> Unit
                 }
+                val normalizedAudience = normalizeStoryAudience(audience)
                 val payload = json.encodeToString(request)
                 val body = executeJson(
                     method = "POST",
                     path = "/stories",
                     jsonBody = payload,
-                    requireAuth = true
+                    requireAuth = true,
+                    extraHeaders = mapOf(HEADER_STORY_AUDIENCE to normalizedAudience)
                 )
                 parseStoryResponse(body)
             }
@@ -166,7 +207,8 @@ class SocialApiClient internal constructor(
         imageFile: File,
         caption: String = "",
         repoSlug: String? = null,
-        allowClone: Boolean = false
+        allowClone: Boolean = false,
+        audience: String = STORY_AUDIENCE_FOLLOWERS
     ): Result<SocialStory> =
         withContext(Dispatchers.IO) {
             suspendRunCatching {
@@ -191,6 +233,7 @@ class SocialApiClient internal constructor(
                     )
                 }
 
+                val normalizedAudience = normalizeStoryAudience(audience)
                 val multipartBuilder = MultipartBody.Builder()
                     .setType(MultipartBody.FORM)
                     .addFormDataPart(
@@ -209,7 +252,8 @@ class SocialApiClient internal constructor(
 
                 val body = executeMultipartPost(
                     path = "/stories/photo",
-                    multipartBody = multipartBuilder.build()
+                    multipartBody = multipartBuilder.build(),
+                    extraHeaders = mapOf(HEADER_STORY_AUDIENCE to normalizedAudience)
                 )
                 parseStoryResponse(body)
             }
@@ -235,6 +279,160 @@ class SocialApiClient internal constructor(
                 executeJson(
                     method = "POST",
                     path = "/stories/${encodeSegment(clean)}/view",
+                    jsonBody = "{}",
+                    requireAuth = true
+                )
+                Unit
+            }
+        }
+
+    suspend fun getStoryViewers(storyId: String): Result<StoryViewersResponse> =
+        withContext(Dispatchers.IO) {
+            suspendRunCatching {
+                val clean = storyId.trim()
+                require(clean.isNotEmpty()) { "Story ID cannot be empty." }
+                val body = executeJson(
+                    method = "GET",
+                    path = "/stories/${encodeSegment(clean)}/viewers",
+                    requireAuth = true
+                )
+                parseStoryViewersResponse(body)
+            }
+        }
+
+    suspend fun starStory(storyId: String): Result<Unit> =
+        withContext(Dispatchers.IO) {
+            suspendRunCatching {
+                val clean = storyId.trim()
+                require(clean.isNotEmpty()) { "Story ID cannot be empty." }
+                executeJson(
+                    method = "POST",
+                    path = "/stories/${encodeSegment(clean)}/star",
+                    jsonBody = "{}",
+                    requireAuth = true
+                )
+                Unit
+            }
+        }
+
+    suspend fun unstarStory(storyId: String): Result<Unit> =
+        withContext(Dispatchers.IO) {
+            suspendRunCatching {
+                val clean = storyId.trim()
+                require(clean.isNotEmpty()) { "Story ID cannot be empty." }
+                executeJson(
+                    method = "DELETE",
+                    path = "/stories/${encodeSegment(clean)}/star",
+                    requireAuth = true
+                )
+                Unit
+            }
+        }
+
+    suspend fun getPrivacySettings(): Result<PrivacySettingsDto> =
+        withContext(Dispatchers.IO) {
+            suspendRunCatching {
+                val body = executeJson(
+                    method = "GET",
+                    path = "/me/privacy",
+                    requireAuth = true
+                )
+                parsePrivacySettingsResponse(body)
+            }
+        }
+
+    suspend fun updatePrivacySettings(hideFollowLists: Boolean): Result<PrivacySettingsDto> =
+        withContext(Dispatchers.IO) {
+            suspendRunCatching {
+                val payload = json.encodeToString(UpdatePrivacyRequest(hideFollowLists = hideFollowLists))
+                val body = executeJson(
+                    method = "PUT",
+                    path = "/me/privacy",
+                    jsonBody = payload,
+                    requireAuth = true
+                )
+                if (body.isBlank()) {
+                    PrivacySettingsDto(hideFollowLists = hideFollowLists)
+                } else {
+                    parsePrivacySettingsResponse(body, fallbackHideFollowLists = hideFollowLists)
+                }
+            }
+        }
+
+    suspend fun hideStoriesFromUser(githubId: Long): Result<Unit> =
+        withContext(Dispatchers.IO) {
+            suspendRunCatching {
+                require(githubId > 0L) { "Invalid GitHub user ID." }
+                executeJson(
+                    method = "POST",
+                    path = "/me/story-hidden/$githubId",
+                    jsonBody = "{}",
+                    requireAuth = true
+                )
+                Unit
+            }
+        }
+
+    suspend fun unhideStoriesFromUser(githubId: Long): Result<Unit> =
+        withContext(Dispatchers.IO) {
+            suspendRunCatching {
+                require(githubId > 0L) { "Invalid GitHub user ID." }
+                executeJson(
+                    method = "DELETE",
+                    path = "/me/story-hidden/$githubId",
+                    requireAuth = true
+                )
+                Unit
+            }
+        }
+
+    suspend fun getActivityFeed(limit: Int = 50): Result<ActivityFeedResponse> =
+        withContext(Dispatchers.IO) {
+            suspendRunCatching {
+                val safeLimit = limit.coerceIn(1, 100)
+                val body = executeJson(
+                    method = "GET",
+                    path = "/me/activity?limit=$safeLimit",
+                    requireAuth = true
+                )
+                parseActivityFeedResponse(body)
+            }
+        }
+
+    suspend fun markActivityRead(): Result<Unit> =
+        withContext(Dispatchers.IO) {
+            suspendRunCatching {
+                executeJson(
+                    method = "POST",
+                    path = "/me/activity/read",
+                    jsonBody = "{}",
+                    requireAuth = true
+                )
+                Unit
+            }
+        }
+
+    suspend fun getAdminReports(limit: Int = 50): Result<List<AdminReportItem>> =
+        withContext(Dispatchers.IO) {
+            suspendRunCatching {
+                val safeLimit = limit.coerceIn(1, 200)
+                val body = executeJson(
+                    method = "GET",
+                    path = "/admin/reports?limit=$safeLimit",
+                    requireAuth = true
+                )
+                parseAdminReportsResponse(body)
+            }
+        }
+
+    suspend fun resolveAdminReport(reportId: String): Result<Unit> =
+        withContext(Dispatchers.IO) {
+            suspendRunCatching {
+                val clean = reportId.trim()
+                require(clean.isNotEmpty()) { "Report ID cannot be empty." }
+                executeJson(
+                    method = "POST",
+                    path = "/admin/reports/${encodeSegment(clean)}/resolve",
                     jsonBody = "{}",
                     requireAuth = true
                 )
@@ -311,21 +509,150 @@ class SocialApiClient internal constructor(
             }
         }
 
+    suspend fun postLoginEvent(
+        request: LoginEventRequest = LoginEventRequest(
+            appVersion = BuildConfig.VERSION_NAME,
+            versionCode = BuildConfig.VERSION_CODE,
+            deviceModel = Build.MODEL.orEmpty().trim().ifEmpty { "Android" },
+            androidApi = Build.VERSION.SDK_INT
+        )
+    ): Result<Unit> =
+        withContext(Dispatchers.IO) {
+            suspendRunCatching {
+                val payload = json.encodeToString(request)
+                executeJson(
+                    method = "POST",
+                    path = "/me/login-event",
+                    jsonBody = payload,
+                    requireAuth = true
+                )
+                Unit
+            }
+        }
+
+    suspend fun getAdminLoginEvents(limit: Int = 50): Result<List<AdminLoginEvent>> =
+        withContext(Dispatchers.IO) {
+            suspendRunCatching {
+                val safeLimit = limit.coerceIn(1, 200)
+                val body = executeJson(
+                    method = "GET",
+                    path = "/admin/logins?limit=$safeLimit",
+                    requireAuth = true
+                )
+                parseAdminLoginEventsResponse(body)
+            }
+        }
+
+    suspend fun getLatestAnnouncement(): Result<SocialAnnouncement?> =
+        withContext(Dispatchers.IO) {
+            suspendRunCatching {
+                try {
+                    val body = executeJson(
+                        method = "GET",
+                        path = "/announcements/latest",
+                        requireAuth = false,
+                        attachAuthIfPresent = false
+                    )
+                    parseLatestAnnouncementResponse(body)
+                } catch (err: SocialApiException) {
+                    if (err.isNotFound404) {
+                        null
+                    } else {
+                        throw err
+                    }
+                }
+            }
+        }
+
+    suspend fun publishAnnouncement(
+        title: String,
+        message: String,
+        ctaLabel: String = "",
+        ctaUrl: String = ""
+    ): Result<Unit> =
+        withContext(Dispatchers.IO) {
+            suspendRunCatching {
+                val cleanTitle = title.trim()
+                val cleanMessage = message.trim()
+                val cleanCtaLabel = ctaLabel.trim()
+                val rawCtaUrl = ctaUrl.trim()
+                if (cleanTitle.isEmpty()) {
+                    throw SocialApiException(statusCode = 400, message = "Announcement title is required.")
+                }
+                if (cleanMessage.isEmpty()) {
+                    throw SocialApiException(statusCode = 400, message = "Announcement message is required.")
+                }
+                val safeCtaUrl = if (rawCtaUrl.isEmpty()) {
+                    ""
+                } else {
+                    SocialAnnouncement.sanitizeSafeHttpsUrl(rawCtaUrl)
+                        ?: throw SocialApiException(
+                            statusCode = 400,
+                            message = "Action link must be a valid https:// URL."
+                        )
+                }
+                val payload = json.encodeToString(
+                    PublishAnnouncementRequest(
+                        title = cleanTitle,
+                        message = cleanMessage,
+                        ctaLabel = cleanCtaLabel,
+                        ctaUrl = safeCtaUrl
+                    )
+                )
+                executeJson(
+                    method = "POST",
+                    path = "/admin/announcements",
+                    jsonBody = payload,
+                    requireAuth = true
+                )
+                Unit
+            }
+        }
+
+    suspend fun clearAnnouncement(): Result<Unit> =
+        withContext(Dispatchers.IO) {
+            suspendRunCatching {
+                try {
+                    executeJson(
+                        method = "DELETE",
+                        path = "/admin/announcements/latest",
+                        requireAuth = true
+                    )
+                } catch (err: SocialApiException) {
+                    if (!err.isNotFound404) throw err
+                }
+                Unit
+            }
+        }
+
     private suspend fun executeJson(
         method: String,
         path: String,
         jsonBody: String? = null,
-        requireAuth: Boolean
+        requireAuth: Boolean,
+        attachAuthIfPresent: Boolean = true,
+        extraHeaders: Map<String, String> = emptyMap()
     ): String {
         val cleanBase = baseUrl.trim().trimEnd('/')
         val fullUrl = "$cleanBase$path".toHttpUrlOrNull()
             ?: throw SocialApiException(statusCode = 0, message = "Invalid Social API URL.")
 
-        val token = tokenProvider()?.trim().orEmpty()
+        val token = if (requireAuth || attachAuthIfPresent) {
+            tokenProvider()?.trim().orEmpty()
+        } else {
+            ""
+        }
         if (requireAuth && token.isEmpty()) {
             throw SocialApiException(
                 statusCode = 401,
                 message = "Connect GitHub to use social features."
+            )
+        }
+        val trustedOrigin = isTrustedSocialOrigin(fullUrl, trustedBaseUrl)
+        if (requireAuth && !trustedOrigin) {
+            throw SocialApiException(
+                statusCode = 403,
+                message = "Untrusted social API origin."
             )
         }
 
@@ -333,7 +660,13 @@ class SocialApiClient internal constructor(
             .url(fullUrl)
             .header("Accept", "application/json")
 
-        if (token.isNotEmpty() && isTrustedSocialOrigin(fullUrl, trustedBaseUrl)) {
+        extraHeaders.forEach { (key, value) ->
+            if (key.isNotBlank() && value.isNotBlank()) {
+                requestBuilder.header(key, value)
+            }
+        }
+
+        if (token.isNotEmpty() && trustedOrigin && (requireAuth || attachAuthIfPresent)) {
             requestBuilder.header("Authorization", "Bearer $token")
         }
 
@@ -385,7 +718,8 @@ class SocialApiClient internal constructor(
 
     private suspend fun executeMultipartPost(
         path: String,
-        multipartBody: RequestBody
+        multipartBody: RequestBody,
+        extraHeaders: Map<String, String> = emptyMap()
     ): String {
         val cleanBase = baseUrl.trim().trimEnd('/')
         val fullUrl = "$cleanBase$path".toHttpUrlOrNull()
@@ -405,12 +739,18 @@ class SocialApiClient internal constructor(
             )
         }
 
-        val request = Request.Builder()
+        val requestBuilder = Request.Builder()
             .url(fullUrl)
             .header("Accept", "application/json")
             .header("Authorization", "Bearer $token")
             .post(multipartBody)
-            .build()
+
+        extraHeaders.forEach { (key, value) ->
+            if (key.isNotBlank() && value.isNotBlank()) {
+                requestBuilder.header(key, value)
+            }
+        }
+        val request = requestBuilder.build()
 
         val response = try {
             okHttpClient.newCall(request).execute()
@@ -472,19 +812,29 @@ class SocialApiClient internal constructor(
         return json.decodeFromString<SocialProfileDto>(rawBody).toDomain()
     }
 
-    private fun parseProfilesListResponse(rawBody: String): List<SocialProfile> {
-        if (rawBody.isBlank()) return emptyList()
+    private fun parseProfilesListResponse(rawBody: String): List<SocialProfile> =
+        parseFollowListResponse(rawBody).users
+
+    private fun parseFollowListResponse(rawBody: String): SocialFollowListResult {
+        if (rawBody.isBlank()) return SocialFollowListResult()
         val element = json.parseToJsonElement(rawBody)
         if (element is JsonArray) {
-            return json.decodeFromString<List<SocialProfileDto>>(rawBody).map { it.toDomain() }
+            return SocialFollowListResult(
+                users = json.decodeFromString<List<SocialProfileDto>>(rawBody).map { it.toDomain() },
+                hidden = false
+            )
         }
         val env = json.decodeFromString<SocialUsersEnvelope>(rawBody)
         val combined = when {
             env.users.isNotEmpty() -> env.users
+            env.followers.isNotEmpty() -> env.followers
             env.following.isNotEmpty() -> env.following
             else -> env.items
         }
-        return combined.map { it.toDomain() }
+        return SocialFollowListResult(
+            users = combined.map { it.toDomain() },
+            hidden = env.hidden
+        )
     }
 
     private fun parseStoryResponse(rawBody: String): SocialStory {
@@ -515,9 +865,388 @@ class SocialApiClient internal constructor(
         URLEncoder.encode(segment, StandardCharsets.UTF_8.name()).replace("+", "%20")
 
     companion object {
+        const val HEADER_STORY_AUDIENCE = "X-Story-Audience"
         private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
         private val WEBP_MEDIA_TYPE = "image/webp".toMediaType()
         private val EMPTY_JSON_BODY = "{}".toRequestBody(JSON_MEDIA_TYPE)
+
+        private val parserJson = Json {
+            ignoreUnknownKeys = true
+            coerceInputValues = true
+            isLenient = true
+        }
+
+        internal fun parseAdminLoginEventsResponse(rawBody: String): List<AdminLoginEvent> {
+            if (rawBody.isBlank()) return emptyList()
+            val root = parserJson.parseToJsonElement(rawBody)
+            val array: JsonArray = when (root) {
+                is JsonArray -> root
+                is JsonObject -> {
+                    val candidate = root["logins"]
+                        ?: root["events"]
+                        ?: root["items"]
+                        ?: root["data"]
+                    candidate as? JsonArray ?: return emptyList()
+                }
+                else -> return emptyList()
+            }
+            return array.mapNotNull { elem ->
+                val obj = elem as? JsonObject ?: return@mapNotNull null
+                parseAdminLoginEventObject(obj)
+            }
+        }
+
+        private fun parseAdminLoginEventObject(obj: JsonObject): AdminLoginEvent {
+            fun str(vararg keys: String): String {
+                for (key in keys) {
+                    val prim = obj[key] as? JsonPrimitive ?: continue
+                    val value = prim.contentOrNull?.trim().orEmpty()
+                    if (value.isNotEmpty()) return value
+                }
+                return ""
+            }
+            fun lng(vararg keys: String): Long {
+                for (key in keys) {
+                    val prim = obj[key] as? JsonPrimitive ?: continue
+                    prim.longOrNull?.let { return it }
+                    prim.contentOrNull?.trim()?.toLongOrNull()?.let { return it }
+                }
+                return 0L
+            }
+            fun integer(vararg keys: String): Int {
+                for (key in keys) {
+                    val prim = obj[key] as? JsonPrimitive ?: continue
+                    prim.intOrNull?.let { return it }
+                    prim.contentOrNull?.trim()?.toIntOrNull()?.let { return it }
+                }
+                return 0
+            }
+
+            val rawEpochMs = lng("createdAtEpochMs", "created_at_epoch_ms", "timestampMs", "timestamp_ms")
+            val resolvedEpochMs = if (rawEpochMs > 0L) {
+                rawEpochMs
+            } else {
+                val iso = str("createdAt", "created_at", "loggedInAt", "logged_in_at")
+                if (iso.isNotEmpty()) {
+                    runCatching { Instant.parse(iso).toEpochMilli() }
+                        .recoverCatching { OffsetDateTime.parse(iso).toInstant().toEpochMilli() }
+                        .getOrDefault(0L)
+                } else {
+                    0L
+                }
+            }
+
+            val login = str("githubLogin", "github_login", "login").removePrefix("@")
+            val handle = str("handle").removePrefix("@").ifEmpty { login }
+            val displayName = str("displayName", "display_name", "name").ifEmpty { login.ifEmpty { handle } }
+
+            return AdminLoginEvent(
+                id = str("id", "eventId", "event_id"),
+                githubId = lng("githubId", "github_id"),
+                githubLogin = login,
+                handle = handle,
+                displayName = displayName,
+                avatarUrl = str("avatarUrl", "avatar_url"),
+                appVersion = str("appVersion", "app_version", "versionName", "version_name"),
+                versionCode = integer("versionCode", "version_code"),
+                deviceModel = str("deviceModel", "device_model", "device"),
+                androidApi = integer("androidApi", "android_api", "sdkInt", "sdk_int"),
+                createdAtEpochMs = resolvedEpochMs.coerceAtLeast(0L)
+            )
+        }
+
+        internal fun parseLatestAnnouncementResponse(rawBody: String): SocialAnnouncement? {
+            if (rawBody.isBlank()) return null
+            val root = runCatching { parserJson.parseToJsonElement(rawBody) }.getOrNull() ?: return null
+            val obj: JsonObject = when (root) {
+                is JsonObject -> {
+                    val wrapped = root["announcement"] ?: root["data"] ?: root["item"]
+                    when {
+                        wrapped is JsonObject -> wrapped
+                        root.containsKey("announcement") && wrapped !is JsonObject -> return null
+                        root.containsKey("data") && wrapped !is JsonObject && !root.containsKey("title") -> return null
+                        else -> root
+                    }
+                }
+                else -> return null
+            }
+
+            fun str(vararg keys: String): String {
+                for (key in keys) {
+                    val prim = obj[key] as? JsonPrimitive ?: continue
+                    val value = prim.contentOrNull?.trim().orEmpty()
+                    if (value.isNotEmpty()) return value
+                }
+                return ""
+            }
+            fun lng(vararg keys: String): Long {
+                for (key in keys) {
+                    val prim = obj[key] as? JsonPrimitive ?: continue
+                    prim.longOrNull?.let { return it }
+                    prim.contentOrNull?.trim()?.toLongOrNull()?.let { return it }
+                }
+                return 0L
+            }
+
+            val id = str("id", "announcementId", "announcement_id")
+            val title = str("title", "headline")
+            val message = str("message", "body", "text")
+            if (id.isEmpty() || (title.isEmpty() && message.isEmpty())) return null
+
+            val rawEpochMs = lng("createdAtEpochMs", "created_at_epoch_ms", "timestampMs", "timestamp_ms")
+            val resolvedEpochMs = if (rawEpochMs > 0L) {
+                rawEpochMs
+            } else {
+                val iso = str("createdAt", "created_at", "publishedAt", "published_at")
+                if (iso.isNotEmpty()) {
+                    runCatching { Instant.parse(iso).toEpochMilli() }
+                        .recoverCatching { OffsetDateTime.parse(iso).toInstant().toEpochMilli() }
+                        .getOrDefault(0L)
+                } else {
+                    0L
+                }
+            }
+
+            return SocialAnnouncement(
+                id = id,
+                title = title,
+                message = message,
+                ctaLabel = str("ctaLabel", "cta_label", "actionLabel", "action_label", "buttonLabel", "button_label"),
+                ctaUrl = str("ctaUrl", "cta_url", "actionUrl", "action_url", "buttonUrl", "button_url", "url"),
+                createdAtEpochMs = resolvedEpochMs.coerceAtLeast(0L)
+            )
+        }
+
+        private fun parseEpochMsField(obj: JsonObject, numericKeys: List<String>, isoKeys: List<String>): Long {
+            for (key in numericKeys) {
+                val prim = obj[key] as? JsonPrimitive ?: continue
+                prim.longOrNull?.let { if (it > 0L) return it }
+                prim.contentOrNull?.trim()?.toLongOrNull()?.let { if (it > 0L) return it }
+            }
+            for (key in isoKeys) {
+                val prim = obj[key] as? JsonPrimitive ?: continue
+                val iso = prim.contentOrNull?.trim().orEmpty()
+                if (iso.isEmpty()) continue
+                iso.toLongOrNull()?.let { if (it > 0L) return it }
+                val parsed = runCatching { Instant.parse(iso).toEpochMilli() }
+                    .recoverCatching { OffsetDateTime.parse(iso).toInstant().toEpochMilli() }
+                    .getOrNull()
+                if (parsed != null && parsed > 0L) return parsed
+            }
+            return 0L
+        }
+
+        private fun readStringField(obj: JsonObject, vararg keys: String): String {
+            for (key in keys) {
+                val prim = obj[key] as? JsonPrimitive ?: continue
+                val value = prim.contentOrNull?.trim().orEmpty()
+                if (value.isNotEmpty()) return value
+            }
+            return ""
+        }
+
+        private fun readLongField(obj: JsonObject, vararg keys: String): Long {
+            for (key in keys) {
+                val prim = obj[key] as? JsonPrimitive ?: continue
+                prim.longOrNull?.let { return it }
+                prim.contentOrNull?.trim()?.toLongOrNull()?.let { return it }
+            }
+            return 0L
+        }
+
+        private fun readIntField(obj: JsonObject, vararg keys: String): Int {
+            for (key in keys) {
+                val prim = obj[key] as? JsonPrimitive ?: continue
+                prim.intOrNull?.let { return it }
+                prim.contentOrNull?.trim()?.toIntOrNull()?.let { return it }
+            }
+            return 0
+        }
+
+        private fun readBooleanField(obj: JsonObject, vararg keys: String, default: Boolean = false): Boolean {
+            for (key in keys) {
+                val prim = obj[key] as? JsonPrimitive ?: continue
+                val content = prim.contentOrNull?.trim()?.lowercase(java.util.Locale.US) ?: continue
+                when (content) {
+                    "true", "1" -> return true
+                    "false", "0" -> return false
+                }
+            }
+            return default
+        }
+
+        internal fun parseStoryViewersResponse(rawBody: String): StoryViewersResponse {
+            if (rawBody.isBlank()) return StoryViewersResponse()
+            val root = runCatching { parserJson.parseToJsonElement(rawBody) }.getOrNull()
+                ?: return StoryViewersResponse()
+            val obj = root as? JsonObject ?: return StoryViewersResponse()
+            val viewersArray = (obj["viewers"] ?: obj["items"] ?: obj["users"]) as? JsonArray
+            val viewers = viewersArray?.mapNotNull { elem ->
+                val vObj = elem as? JsonObject ?: return@mapNotNull null
+                val login = readStringField(vObj, "githubLogin", "github_login", "login").removePrefix("@")
+                val handle = readStringField(vObj, "handle").removePrefix("@").ifEmpty { login }
+                val displayName = readStringField(vObj, "displayName", "display_name", "name").ifEmpty { handle }
+                StoryViewerItem(
+                    githubId = readLongField(vObj, "githubId", "github_id"),
+                    handle = handle,
+                    displayName = displayName,
+                    avatarUrl = readStringField(vObj, "avatarUrl", "avatar_url"),
+                    viewedAt = parseEpochMsField(
+                        vObj,
+                        numericKeys = listOf("viewedAt", "viewed_at", "viewedAtEpochMs", "viewed_at_epoch_ms"),
+                        isoKeys = listOf("viewedAt", "viewed_at", "createdAt", "created_at")
+                    ),
+                    hasStarred = readBooleanField(vObj, "hasStarred", "has_starred", "starred", "isStarred")
+                )
+            }.orEmpty()
+            val rawViewCount = readIntField(obj, "viewCount", "view_count")
+            val rawStarCount = readIntField(obj, "starCount", "star_count")
+            return StoryViewersResponse(
+                viewers = viewers,
+                viewCount = maxOf(rawViewCount, viewers.size).coerceAtLeast(0),
+                starCount = maxOf(rawStarCount, viewers.count { it.hasStarred }).coerceAtLeast(0)
+            )
+        }
+
+        internal fun parsePrivacySettingsResponse(
+            rawBody: String,
+            fallbackHideFollowLists: Boolean = false
+        ): PrivacySettingsDto {
+            if (rawBody.isBlank()) return PrivacySettingsDto(hideFollowLists = fallbackHideFollowLists)
+            val root = runCatching { parserJson.parseToJsonElement(rawBody) }.getOrNull() as? JsonObject
+                ?: return PrivacySettingsDto(hideFollowLists = fallbackHideFollowLists)
+            val obj = (root["privacy"] as? JsonObject) ?: root
+            val hideFollowLists = readBooleanField(
+                obj,
+                "hideFollowLists",
+                "hide_follow_lists",
+                default = fallbackHideFollowLists
+            )
+            val hiddenArray = (obj["hiddenStoryUsers"] ?: obj["hidden_story_users"] ?: obj["hiddenUsers"]) as? JsonArray
+            val hiddenUsers = hiddenArray?.mapNotNull { elem ->
+                val uObj = elem as? JsonObject ?: return@mapNotNull null
+                val login = readStringField(uObj, "githubLogin", "github_login", "login").removePrefix("@")
+                val handle = readStringField(uObj, "handle").removePrefix("@").ifEmpty { login }
+                SocialUserSummary(
+                    githubId = readLongField(uObj, "githubId", "github_id"),
+                    handle = handle,
+                    displayName = readStringField(uObj, "displayName", "display_name", "name").ifEmpty { handle },
+                    avatarUrl = readStringField(uObj, "avatarUrl", "avatar_url"),
+                    githubLogin = login
+                )
+            }.orEmpty()
+            return PrivacySettingsDto(
+                hideFollowLists = hideFollowLists,
+                hiddenStoryUsers = hiddenUsers
+            )
+        }
+
+        internal fun parseActivityFeedResponse(rawBody: String): ActivityFeedResponse {
+            if (rawBody.isBlank()) return ActivityFeedResponse()
+            val root = runCatching { parserJson.parseToJsonElement(rawBody) }.getOrNull()
+                ?: return ActivityFeedResponse()
+            val obj = root as? JsonObject
+            val array = when (root) {
+                is JsonArray -> root
+                is JsonObject -> (root["items"] ?: root["events"] ?: root["activity"]) as? JsonArray
+                else -> null
+            }
+            val items = array?.mapNotNull { elem ->
+                val itemObj = elem as? JsonObject ?: return@mapNotNull null
+                val actorObj = itemObj["actor"] as? JsonObject
+                val actorHandle = readStringField(itemObj, "actorHandle", "actor_handle", "handle")
+                    .ifEmpty { actorObj?.let { readStringField(it, "handle", "githubLogin", "login") }.orEmpty() }
+                    .removePrefix("@")
+                val actorDisplayName = readStringField(itemObj, "actorDisplayName", "actor_display_name", "displayName")
+                    .ifEmpty { actorObj?.let { readStringField(it, "displayName", "display_name", "name") }.orEmpty() }
+                    .ifEmpty { actorHandle }
+                val actorAvatarUrl = readStringField(itemObj, "actorAvatarUrl", "actor_avatar_url", "avatarUrl")
+                    .ifEmpty { actorObj?.let { readStringField(it, "avatarUrl", "avatar_url") }.orEmpty() }
+                val actorGithubId = readLongField(itemObj, "actorGithubId", "actor_github_id", "githubId")
+                    .takeIf { it > 0L }
+                    ?: actorObj?.let { readLongField(it, "githubId", "github_id") }
+                    ?: 0L
+                val storyId = readStringField(itemObj, "storyId", "story_id").takeIf { it.isNotEmpty() }
+                val eventType = readStringField(itemObj, "type", "eventType", "event_type")
+                    .lowercase(java.util.Locale.US)
+                if (eventType.isEmpty()) return@mapNotNull null
+                ActivityEventItem(
+                    id = readStringField(itemObj, "id", "eventId", "event_id")
+                        .ifEmpty { "${eventType}_${actorGithubId}_${storyId.orEmpty()}_${parseEpochMsField(itemObj, listOf("createdAtEpochMs", "created_at_epoch_ms", "createdAt"), listOf("createdAt", "created_at"))}" },
+                    type = eventType,
+                    actorGithubId = actorGithubId,
+                    actorHandle = actorHandle,
+                    actorDisplayName = actorDisplayName,
+                    actorAvatarUrl = actorAvatarUrl,
+                    storyId = storyId,
+                    isMutual = readBooleanField(itemObj, "isMutual", "is_mutual"),
+                    isRead = readBooleanField(itemObj, "isRead", "is_read", "read"),
+                    createdAtEpochMs = parseEpochMsField(
+                        itemObj,
+                        numericKeys = listOf("createdAtEpochMs", "created_at_epoch_ms", "timestampMs", "timestamp_ms", "createdAt"),
+                        isoKeys = listOf("createdAt", "created_at", "timestamp")
+                    )
+                )
+            }.orEmpty()
+            val unreadCount = obj?.let { readIntField(it, "unreadCount", "unread_count") }
+                ?: items.count { !it.isRead }
+            return ActivityFeedResponse(
+                items = items,
+                unreadCount = unreadCount.coerceAtLeast(0)
+            )
+        }
+
+        internal fun parseAdminReportsResponse(rawBody: String): List<AdminReportItem> {
+            if (rawBody.isBlank()) return emptyList()
+            val root = runCatching { parserJson.parseToJsonElement(rawBody) }.getOrNull() ?: return emptyList()
+            val array = when (root) {
+                is JsonArray -> root
+                is JsonObject -> (root["reports"] ?: root["items"] ?: root["data"]) as? JsonArray
+                else -> null
+            } ?: return emptyList()
+
+            return array.mapNotNull { elem ->
+                val obj = elem as? JsonObject ?: return@mapNotNull null
+                val id = readStringField(obj, "id", "reportId", "report_id")
+                if (id.isEmpty()) return@mapNotNull null
+                val targetType = readStringField(obj, "targetType", "target_type")
+                val targetId = readStringField(obj, "targetId", "target_id")
+                val explicitStoryId = readStringField(obj, "storyId", "story_id").takeIf { it.isNotEmpty() }
+                AdminReportItem(
+                    id = id,
+                    reporterGithubId = readLongField(obj, "reporterGithubId", "reporter_github_id"),
+                    reporterHandle = readStringField(
+                        obj,
+                        "reporterHandle",
+                        "reporter_handle",
+                        "reporterLogin",
+                        "reporter_login",
+                        "reporter"
+                    ).removePrefix("@"),
+                    targetType = targetType,
+                    targetId = targetId,
+                    targetHandle = readStringField(
+                        obj,
+                        "targetHandle",
+                        "target_handle",
+                        "targetLogin",
+                        "target_login"
+                    ).removePrefix("@"),
+                    storyId = explicitStoryId ?: if (targetType.equals("story", ignoreCase = true)) {
+                        targetId.takeIf { it.isNotEmpty() }
+                    } else {
+                        null
+                    },
+                    reason = readStringField(obj, "reason", "details", "message"),
+                    status = readStringField(obj, "status").ifEmpty { "open" },
+                    createdAtEpochMs = parseEpochMsField(
+                        obj,
+                        numericKeys = listOf("createdAtEpochMs", "created_at_epoch_ms", "createdAt"),
+                        isoKeys = listOf("createdAt", "created_at")
+                    )
+                )
+            }
+        }
 
         /**
          * Ensures GitHub Bearer tokens are strictly sent ONLY to the trusted Codevean Social API origin

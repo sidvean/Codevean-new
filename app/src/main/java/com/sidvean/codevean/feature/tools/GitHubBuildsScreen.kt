@@ -77,6 +77,7 @@ import androidx.compose.ui.unit.sp
 import com.sidvean.codevean.R
 import com.sidvean.codevean.core.data.remote.GitHubRepoDto
 import com.sidvean.codevean.core.data.runtime.BackgroundJobRecord
+import com.sidvean.codevean.core.ui.SecureWindowEffect
 import com.sidvean.codevean.core.designsystem.CodeveanFieldCard
 import com.sidvean.codevean.core.designsystem.CodeveanIcons
 import com.sidvean.codevean.core.designsystem.CodeveanSectionLabel
@@ -166,6 +167,7 @@ fun GitHubBuildsScreen(
 ) {
     val colors = LocalCodeveanColors.current
     val github = uiState.github
+    SecureWindowEffect(enabled = github.isTokenEditorVisible)
     val build = github.latestBuild
     val downloadedApkFile by produceState<File?>(
         initialValue = null,

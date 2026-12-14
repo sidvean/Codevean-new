@@ -33,6 +33,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.outlined.Block
 import androidx.compose.material.icons.outlined.Flag
+import androidx.compose.material.icons.outlined.Visibility
+import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.MoreVert
@@ -65,6 +67,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
@@ -116,6 +120,11 @@ fun PublicProfileScreen(
     onUnblockUser: () -> Unit,
     onReportUser: (reason: String) -> Unit,
     onCloneRepo: (GitHubRepoDto) -> Unit,
+    onFollowersClick: (String) -> Unit = {},
+    onFollowingClick: (String) -> Unit = {},
+    isStoriesHiddenFromUser: Boolean = false,
+    isStoryHideBusy: Boolean = false,
+    onToggleHideStories: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val colors = LocalCodeveanColors.current
@@ -231,6 +240,42 @@ fun PublicProfileScreen(
                                 modifier = Modifier.testTag("public_profile_menu_share_qr")
                             )
                             if (!isSelf) {
+                                if (isGitHubConnected) {
+                                    DropdownMenuItem(
+                                        leadingIcon = {
+                                            Icon(
+                                                imageVector = if (isStoriesHiddenFromUser) {
+                                                    Icons.Outlined.Visibility
+                                                } else {
+                                                    Icons.Outlined.VisibilityOff
+                                                },
+                                                contentDescription = null,
+                                                tint = colors.textPrimary,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                        },
+                                        text = {
+                                            Text(
+                                                text = stringResource(
+                                                    if (isStoriesHiddenFromUser) {
+                                                        R.string.social_menu_unhide_stories_from
+                                                    } else {
+                                                        R.string.social_menu_hide_stories_from
+                                                    },
+                                                    profile.normalizedHandle
+                                                ),
+                                                color = colors.textPrimary
+                                            )
+                                        },
+                                        enabled = !isStoryHideBusy,
+                                        onClick = {
+                                            menuExpanded = false
+                                            haptics.navTick()
+                                            onToggleHideStories()
+                                        },
+                                        modifier = Modifier.testTag("public_profile_menu_hide_stories")
+                                    )
+                                }
                                 DropdownMenuItem(
                                     leadingIcon = {
                                         Icon(
@@ -356,6 +401,14 @@ fun PublicProfileScreen(
                                 onToggleFollow = {
                                     haptics.navTick()
                                     onToggleFollow()
+                                },
+                                onFollowersClick = {
+                                    haptics.navTick()
+                                    onFollowersClick(profile.normalizedHandle)
+                                },
+                                onFollowingClick = {
+                                    haptics.navTick()
+                                    onFollowingClick(profile.normalizedHandle)
                                 },
                                 onOpenGitHubLink = { url ->
                                     if (BioLinkSanitizer.isAllowedGitHubUrl(url)) {
@@ -507,6 +560,8 @@ private fun PublicProfileHeroCard(
     isGitHubConnected: Boolean,
     cardShape: RoundedCornerShape,
     onToggleFollow: () -> Unit,
+    onFollowersClick: () -> Unit,
+    onFollowingClick: () -> Unit,
     onOpenGitHubLink: (String) -> Unit
 ) {
     val colors = LocalCodeveanColors.current
@@ -550,9 +605,10 @@ private fun PublicProfileHeroCard(
 
         Spacer(modifier = Modifier.height(4.dp))
 
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+            verticalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterVertically),
+            modifier = Modifier.fillMaxWidth()
         ) {
             Text(
                 text = "@${profile.normalizedHandle}",
@@ -562,12 +618,15 @@ private fun PublicProfileHeroCard(
                     fontWeight = FontWeight.SemiBold
                 ),
                 color = colors.textSecondary,
-                modifier = Modifier.testTag("public_profile_handle")
+                modifier = Modifier
+                    .align(Alignment.CenterVertically)
+                    .testTag("public_profile_handle")
             )
             // Server-verified Founder badge ONLY
             if (profile.isFounder) {
                 Row(
                     modifier = Modifier
+                        .align(Alignment.CenterVertically)
                         .clip(CircleShape)
                         .background(SocialRedDot.copy(alpha = 0.14f))
                         .border(1.dp, SocialRedDot.copy(alpha = 0.45f), CircleShape)
@@ -592,6 +651,59 @@ private fun PublicProfileHeroCard(
                         ),
                         color = SocialRedDot
                     )
+                }
+            }
+            if (!isSelf) {
+                if (profile.resolvedIsMutual) {
+                    Row(
+                        modifier = Modifier
+                            .align(Alignment.CenterVertically)
+                            .clip(CircleShape)
+                            .background(colors.surfaceElevated)
+                            .border(1.dp, colors.hairlineStrong, CircleShape)
+                            .padding(horizontal = 8.dp, vertical = 3.dp)
+                            .testTag("public_profile_mutual_badge"),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(5.dp)
+                                .clip(CircleShape)
+                                .background(SocialRedDot)
+                        )
+                        Text(
+                            text = stringResource(R.string.social_badge_mutual),
+                            style = TextStyle(
+                                fontFamily = JetBrainsMonoFontFamily,
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                letterSpacing = 0.3.sp
+                            ),
+                            color = colors.textPrimary
+                        )
+                    }
+                } else if (profile.followsYou) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.CenterVertically)
+                            .clip(CircleShape)
+                            .background(colors.canvas)
+                            .border(1.dp, colors.hairline, CircleShape)
+                            .padding(horizontal = 8.dp, vertical = 3.dp)
+                            .testTag("public_profile_follows_you_badge")
+                    ) {
+                        Text(
+                            text = stringResource(R.string.social_badge_follows_you),
+                            style = TextStyle(
+                                fontFamily = JetBrainsMonoFontFamily,
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Medium,
+                                letterSpacing = 0.2.sp
+                            ),
+                            color = colors.textMuted
+                        )
+                    }
                 }
             }
         }
@@ -703,34 +815,94 @@ private fun PublicProfileHeroCard(
             }
         }
 
-        Spacer(modifier = Modifier.height(14.dp))
+        Spacer(modifier = Modifier.height(6.dp))
 
-        // Followers / Following compact counts + cached indicator
+        // Tappable Followers / Following compact counts + cached indicator
+        val followersStatCd = stringResource(R.string.social_followers_stat_cd)
+        val followingStatCd = stringResource(R.string.social_following_stat_cd)
         Row(
-            horizontalArrangement = Arrangement.spacedBy(16.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
+            Box(
+                modifier = Modifier
+                    .defaultMinSize(minHeight = 48.dp)
+                    .clip(CircleShape)
+                    .clickable(role = Role.Button, onClick = onFollowersClick)
+                    .semantics { contentDescription = "$followersStatCd: ${profile.followersCount}" }
+                    .padding(horizontal = 10.dp, vertical = 12.dp)
+                    .testTag("public_profile_followers_stat"),
+                contentAlignment = Alignment.Center
+            ) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "${profile.followersCount}",
+                        style = TextStyle(
+                            fontFamily = JetBrainsMonoFontFamily,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold
+                        ),
+                        color = colors.textPrimary
+                    )
+                    Text(
+                        text = "followers",
+                        style = TextStyle(
+                            fontFamily = JetBrainsMonoFontFamily,
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.Medium
+                        ),
+                        color = colors.textMuted
+                    )
+                }
+            }
             Text(
-                text = "${profile.followersCount} followers",
+                text = "·",
                 style = TextStyle(
                     fontFamily = JetBrainsMonoFontFamily,
-                    fontSize = 11.5.sp,
-                    fontWeight = FontWeight.Medium
+                    fontSize = 12.sp
                 ),
-                color = colors.textMuted
+                color = colors.textDim
             )
-            Text(
-                text = "${profile.followingCount} following",
-                style = TextStyle(
-                    fontFamily = JetBrainsMonoFontFamily,
-                    fontSize = 11.5.sp,
-                    fontWeight = FontWeight.Medium
-                ),
-                color = colors.textMuted
-            )
+            Box(
+                modifier = Modifier
+                    .defaultMinSize(minHeight = 48.dp)
+                    .clip(CircleShape)
+                    .clickable(role = Role.Button, onClick = onFollowingClick)
+                    .semantics { contentDescription = "$followingStatCd: ${profile.followingCount}" }
+                    .padding(horizontal = 10.dp, vertical = 12.dp)
+                    .testTag("public_profile_following_stat"),
+                contentAlignment = Alignment.Center
+            ) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "${profile.followingCount}",
+                        style = TextStyle(
+                            fontFamily = JetBrainsMonoFontFamily,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold
+                        ),
+                        color = colors.textPrimary
+                    )
+                    Text(
+                        text = "following",
+                        style = TextStyle(
+                            fontFamily = JetBrainsMonoFontFamily,
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.Medium
+                        ),
+                        color = colors.textMuted
+                    )
+                }
+            }
             if (isFromCache) {
                 Text(
-                    text = "Cached",
+                    text = "· Cached",
                     style = TextStyle(
                         fontFamily = JetBrainsMonoFontFamily,
                         fontSize = 10.5.sp
@@ -741,7 +913,7 @@ private fun PublicProfileHeroCard(
         }
 
         if (!isSelf && isGitHubConnected && !isBlocked) {
-            Spacer(modifier = Modifier.height(16.dp))
+            Spacer(modifier = Modifier.height(10.dp))
             if (profile.isFollowing) {
                 OutlinedButton(
                     onClick = onToggleFollow,
@@ -753,7 +925,7 @@ private fun PublicProfileHeroCard(
                         contentColor = colors.textPrimary
                     ),
                     modifier = Modifier
-                        .defaultMinSize(minWidth = 148.dp, minHeight = 44.dp)
+                        .defaultMinSize(minWidth = 148.dp, minHeight = 48.dp)
                         .testTag("public_profile_follow_button")
                 ) {
                     if (isFollowBusy) {
@@ -785,7 +957,7 @@ private fun PublicProfileHeroCard(
                         contentColor = Color.White
                     ),
                     modifier = Modifier
-                        .defaultMinSize(minWidth = 148.dp, minHeight = 44.dp)
+                        .defaultMinSize(minWidth = 148.dp, minHeight = 48.dp)
                         .testTag("public_profile_follow_button")
                 ) {
                     if (isFollowBusy) {
@@ -802,7 +974,10 @@ private fun PublicProfileHeroCard(
                         )
                         Spacer(modifier = Modifier.width(6.dp))
                         Text(
-                            text = stringResource(R.string.social_follow_cta),
+                            text = stringResource(
+                                if (profile.followsYou) R.string.social_follow_back_cta
+                                else R.string.social_follow_cta
+                            ),
                             fontWeight = FontWeight.SemiBold
                         )
                     }

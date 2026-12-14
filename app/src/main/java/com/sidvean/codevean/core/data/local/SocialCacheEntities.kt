@@ -92,5 +92,11 @@ data class SocialStoryCacheEntity(
     @ColumnInfo(name = "story_type", defaultValue = "code")
     val storyType: String = "code",
     @ColumnInfo(name = "image_url")
-    val imageUrl: String? = null
+    val imageUrl: String? = null,
+    @ColumnInfo(name = "audience", defaultValue = "followers")
+    val audience: String = "followers",
+    @ColumnInfo(name = "is_starred", defaultValue = "0")
+    val isStarred: Boolean = false,
+    @ColumnInfo(name = "star_count", defaultValue = "0")
+    val starCount: Int = 0
 )

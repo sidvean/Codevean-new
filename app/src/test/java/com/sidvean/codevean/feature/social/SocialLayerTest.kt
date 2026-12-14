@@ -355,6 +355,10 @@ private class InMemorySocialCacheDao : SocialCacheDao {
         }
     }
 
+    override suspend fun deleteProfileByGithubId(githubId: Long) {
+        profiles.value = profiles.value.filterValues { it.githubId != githubId }
+    }
+
     override fun observeActiveStories(nowMs: Long): Flow<List<SocialStoryCacheEntity>> =
         stories.map { map -> map.values.filter { it.expiresAtMs > nowMs } }
 
@@ -369,6 +373,11 @@ private class InMemorySocialCacheDao : SocialCacheDao {
     override suspend fun markStoryViewed(storyId: String) {
         val existing = stories.value[storyId] ?: return
         stories.value = stories.value + (storyId to existing.copy(hasViewed = true))
+    }
+
+    override suspend fun updateStoryStarred(storyId: String, isStarred: Boolean) {
+        val existing = stories.value[storyId] ?: return
+        stories.value = stories.value + (storyId to existing.copy(isStarred = isStarred))
     }
 
     override suspend fun deleteStoryById(storyId: String) {

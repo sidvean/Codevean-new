@@ -37,12 +37,20 @@ import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Remove
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.lazy.items
+import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -80,8 +88,11 @@ import com.sidvean.codevean.core.designsystem.chipShape
 import com.sidvean.codevean.core.designsystem.inputShape
 import com.sidvean.codevean.core.designsystem.pillShape
 import com.sidvean.codevean.core.designsystem.rememberCodeveanHaptics
+import com.sidvean.codevean.core.designsystem.sheetTopShape
 import com.sidvean.codevean.feature.projects.AccountConnectionsState
+import com.sidvean.codevean.feature.projects.CodeveanSheetDragHandle
 import com.sidvean.codevean.feature.projects.RemoteAvatarImage
+import com.sidvean.codevean.feature.social.PrivacySettingsUiState
 import java.net.URI
 import java.util.Locale
 
@@ -140,6 +151,20 @@ fun AppSettingsScreen(
     onRequestPublishFounderOta: () -> Unit = {},
     onConfirmPublishFounderOta: () -> Unit = {},
     onDismissConfirmPublishFounderOta: () -> Unit = {},
+    onRefreshAdminLiveLogins: () -> Unit = {},
+    onRefreshAdminReports: () -> Unit = {},
+    onDismissAdminReport: (String) -> Unit = {},
+    onDeleteStoryAndResolveReport: (reportId: String, storyId: String) -> Unit = { _, _ -> },
+    onAdminAnnouncementTitleChanged: (String) -> Unit = {},
+    onAdminAnnouncementMessageChanged: (String) -> Unit = {},
+    onAdminAnnouncementCtaLabelChanged: (String) -> Unit = {},
+    onAdminAnnouncementCtaUrlChanged: (String) -> Unit = {},
+    onSendAdminAnnouncement: () -> Unit = {},
+    onClearAdminAnnouncement: () -> Unit = {},
+    privacySettings: PrivacySettingsUiState = PrivacySettingsUiState(),
+    onLoadPrivacySettings: () -> Unit = {},
+    onToggleHideFollowLists: (Boolean) -> Unit = {},
+    onUnhideStoryUser: (githubId: Long, handle: String) -> Unit = { _, _ -> },
     accountState: AccountConnectionsState? = null,
     onOpenAccountProfile: () -> Unit = {},
     modifier: Modifier = Modifier
@@ -151,9 +176,17 @@ fun AppSettingsScreen(
     var showCustomRunnerSheet by rememberSaveable { mutableStateOf(false) }
     var showTermuxSheet by rememberSaveable { mutableStateOf(false) }
     var showAdminToolsSheet by rememberSaveable { mutableStateOf(false) }
+    var showHiddenStoryUsersSheet by rememberSaveable { mutableStateOf(false) }
     var versionTapCount by remember { mutableIntStateOf(0) }
     var searchQuery by rememberSaveable { mutableStateOf("") }
     var selectedCategory by rememberSaveable { mutableStateOf(SettingsCategoryFilter.ALL) }
+
+    val isGitHubConnected = accountState?.isGitHubConnected == true
+    LaunchedEffect(isGitHubConnected) {
+        if (isGitHubConnected) {
+            onLoadPrivacySettings()
+        }
+    }
 
     val onVersionTap: () -> Unit = {
         val next = versionTapCount + 1
@@ -203,6 +236,13 @@ fun AppSettingsScreen(
         selectedCategory == SettingsCategoryFilter.AI_RUNTIME) &&
         matchesAny(
             "execution", "runner", "custom runner", "cloud", "termux", "python", "c", "endpoint", "local"
+        )
+
+    val showPrivacySection = isGitHubConnected &&
+        (selectedCategory == SettingsCategoryFilter.ALL ||
+            selectedCategory == SettingsCategoryFilter.SYSTEM) &&
+        matchesAny(
+            "privacy", "safety", "followers", "following", "lists", "hide", "hidden", "stories", "social", "unhide"
         )
 
     val showSystemSection = (selectedCategory == SettingsCategoryFilter.ALL ||
@@ -912,14 +952,120 @@ fun AppSettingsScreen(
                     }
                 }
 
-                // 05 / SUPPORT & ABOUT
+                // 05 / PRIVACY & SAFETY
+                if (showPrivacySection) {
+                    item(key = "section_privacy_safety") {
+                        val hiddenCount = privacySettings.hiddenStoryUsers.size
+                        val hiddenPillLabel = if (hiddenCount == 0) {
+                            stringResource(R.string.settings_privacy_hidden_stories_empty)
+                        } else {
+                            stringResource(R.string.settings_privacy_hidden_stories_count, hiddenCount)
+                        }
+                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            CarbonSettingsSectionHeader(
+                                index = "05",
+                                title = stringResource(R.string.settings_section_privacy_safety)
+                            )
+                            CarbonSettingsCard {
+                                // Hide Followers & Following lists toggle
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .defaultMinSize(minHeight = 64.dp)
+                                        .clickable(
+                                            enabled = !privacySettings.isUpdatingToggle,
+                                            role = Role.Switch
+                                        ) {
+                                            haptics.navTick()
+                                            onToggleHideFollowLists(!privacySettings.hideFollowLists)
+                                        }
+                                        .padding(horizontal = 16.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Column(
+                                        modifier = Modifier.weight(1f),
+                                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                                    ) {
+                                        Text(
+                                            text = stringResource(R.string.settings_privacy_hide_follow_lists_title),
+                                            style = MaterialTheme.typography.titleSmall,
+                                            color = colors.textPrimary
+                                        )
+                                        Text(
+                                            text = stringResource(R.string.settings_privacy_hide_follow_lists_subtitle),
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = colors.textMuted
+                                        )
+                                    }
+                                    Spacer(modifier = Modifier.width(12.dp))
+                                    CarbonWhiteSwitch(
+                                        checked = privacySettings.hideFollowLists,
+                                        onCheckedChange = { enabled ->
+                                            haptics.navTick()
+                                            onToggleHideFollowLists(enabled)
+                                        },
+                                        modifier = Modifier.testTag("settings_privacy_hide_follow_lists_switch")
+                                    )
+                                }
+
+                                HairlineDivider(modifier = Modifier.padding(horizontal = 16.dp))
+
+                                // Hidden from my stories row -> opens HiddenStoryUsersModalSheet
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .defaultMinSize(minHeight = 58.dp)
+                                        .clickable(role = Role.Button) {
+                                            haptics.navTick()
+                                            onLoadPrivacySettings()
+                                            showHiddenStoryUsersSheet = true
+                                        }
+                                        .padding(horizontal = 16.dp, vertical = 10.dp)
+                                        .testTag("settings_privacy_hidden_stories_row"),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Text(
+                                        text = stringResource(R.string.settings_privacy_hidden_stories_title),
+                                        style = MaterialTheme.typography.titleSmall,
+                                        color = colors.textPrimary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        SettingsStatePill(
+                                            label = hiddenPillLabel,
+                                            dotColor = if (hiddenCount > 0) colors.redDot else null,
+                                            textColor = if (hiddenCount > 0) colors.textPrimary else colors.textMuted,
+                                            modifier = Modifier.testTag("settings_privacy_hidden_stories_count_pill")
+                                        )
+                                        Icon(
+                                            imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                                            contentDescription = null,
+                                            tint = colors.textSubtle,
+                                            modifier = Modifier.size(20.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // 06 / SUPPORT & ABOUT
                 if (showSystemSection) {
                     item(key = "section_support_about") {
                         val isBusy = updateUiState is UpdateUiState.Checking ||
                             updateUiState is UpdateUiState.Downloading
                         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                             CarbonSettingsSectionHeader(
-                                index = "05",
+                                index = if (isGitHubConnected) "06" else "05",
                                 title = stringResource(R.string.settings_section_support_about),
                                 trailingSummary = "v${BuildConfig.VERSION_NAME}"
                             )
@@ -1238,6 +1384,7 @@ fun AppSettingsScreen(
                     !showEditorSection &&
                     !showCoreMemorySection &&
                     !showRunnerSection &&
+                    !showPrivacySection &&
                     !showSystemSection
                 ) {
                     item(key = "settings_search_empty") {
@@ -1295,6 +1442,17 @@ fun AppSettingsScreen(
         )
     }
 
+    if (showHiddenStoryUsersSheet) {
+        HiddenStoryUsersModalSheet(
+            state = privacySettings,
+            onUnhide = { user ->
+                haptics.navTick()
+                onUnhideStoryUser(user.githubId, user.normalizedHandle)
+            },
+            onDismiss = { showHiddenStoryUsersSheet = false }
+        )
+    }
+
     if (showAdminToolsSheet) {
         AdminToolsModalSheet(
             uiState = uiState,
@@ -1320,8 +1478,181 @@ fun AppSettingsScreen(
             onDraftFounderOtaWithCopilot = onDraftFounderOtaWithCopilot,
             onRequestPublishFounderOta = onRequestPublishFounderOta,
             onConfirmPublishFounderOta = onConfirmPublishFounderOta,
-            onDismissConfirmPublishFounderOta = onDismissConfirmPublishFounderOta
+            onDismissConfirmPublishFounderOta = onDismissConfirmPublishFounderOta,
+            onRefreshAdminLiveLogins = onRefreshAdminLiveLogins,
+            onRefreshAdminReports = onRefreshAdminReports,
+            onDismissAdminReport = onDismissAdminReport,
+            onDeleteStoryAndResolveReport = onDeleteStoryAndResolveReport,
+            onAdminAnnouncementTitleChanged = onAdminAnnouncementTitleChanged,
+            onAdminAnnouncementMessageChanged = onAdminAnnouncementMessageChanged,
+            onAdminAnnouncementCtaLabelChanged = onAdminAnnouncementCtaLabelChanged,
+            onAdminAnnouncementCtaUrlChanged = onAdminAnnouncementCtaUrlChanged,
+            onSendAdminAnnouncement = onSendAdminAnnouncement,
+            onClearAdminAnnouncement = onClearAdminAnnouncement
         )
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun HiddenStoryUsersModalSheet(
+    state: PrivacySettingsUiState,
+    onUnhide: (com.sidvean.codevean.core.data.social.SocialUserSummary) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val colors = LocalCodeveanColors.current
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = colors.surface,
+        contentColor = colors.textPrimary,
+        scrimColor = Color.Black.copy(alpha = if (colors.isLightSurface) 0.36f else 0.72f),
+        shape = colors.sheetTopShape,
+        dragHandle = { CodeveanSheetDragHandle() },
+        modifier = Modifier.testTag("settings_hidden_story_users_sheet")
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .padding(horizontal = 20.dp)
+                .padding(bottom = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(
+                    text = stringResource(R.string.settings_privacy_hidden_stories_sheet_title),
+                    style = MaterialTheme.typography.headlineMedium,
+                    color = colors.textPrimary,
+                    modifier = Modifier.weight(1f)
+                )
+                IconButton(
+                    onClick = onDismiss,
+                    modifier = Modifier.testTag("settings_hidden_story_users_close")
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Close,
+                        contentDescription = stringResource(R.string.sheet_close_cd),
+                        tint = colors.textPrimary
+                    )
+                }
+            }
+            HairlineDivider()
+
+            when {
+                state.isLoading && state.hiddenStoryUsers.isEmpty() -> {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 32.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        CircularProgressIndicator(
+                            color = colors.redDot,
+                            strokeWidth = 2.dp,
+                            modifier = Modifier.size(24.dp)
+                        )
+                    }
+                }
+
+                state.hiddenStoryUsers.isEmpty() -> {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 32.dp, horizontal = 12.dp)
+                            .testTag("settings_hidden_story_users_empty"),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.VisibilityOff,
+                            contentDescription = null,
+                            tint = colors.textDim,
+                            modifier = Modifier.size(26.dp)
+                        )
+                        Text(
+                            text = stringResource(R.string.settings_privacy_hidden_stories_sheet_empty),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = colors.textMuted,
+                            textAlign = TextAlign.Center
+                        )
+                    }
+                }
+
+                else -> {
+                    LazyColumn(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 360.dp)
+                            .testTag("settings_hidden_story_users_list"),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        items(
+                            items = state.hiddenStoryUsers,
+                            key = { "${it.githubId}_${it.normalizedHandle}" }
+                        ) { user ->
+                            val isBusy = user.githubId in state.busyHiddenUserIds
+                            val rowShape = colors.inputShape
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .defaultMinSize(minHeight = 60.dp)
+                                    .clip(rowShape)
+                                    .background(colors.canvas)
+                                    .border(1.dp, colors.hairline, rowShape)
+                                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                RemoteAvatarImage(
+                                    avatarUrl = user.avatarUrl,
+                                    customAvatarPath = null,
+                                    avatarCacheVersion = 0L,
+                                    fallbackLabel = user.resolvedDisplayName,
+                                    forceCircular = true,
+                                    contentDescription = user.resolvedDisplayName,
+                                    modifier = Modifier
+                                        .size(38.dp)
+                                        .border(1.dp, colors.hairlineStrong, CircleShape)
+                                )
+                                Column(
+                                    modifier = Modifier.weight(1f),
+                                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                                ) {
+                                    Text(
+                                        text = user.resolvedDisplayName,
+                                        style = MaterialTheme.typography.titleSmall,
+                                        color = colors.textPrimary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = "@${user.normalizedHandle}",
+                                        style = MaterialTheme.typography.labelSmall.copy(
+                                            fontFamily = JetBrainsMonoFontFamily
+                                        ),
+                                        color = colors.textMuted,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                SettingsCompactActionPill(
+                                    label = stringResource(R.string.settings_privacy_unhide_cta),
+                                    enabled = !isBusy,
+                                    onClick = { onUnhide(user) },
+                                    testTag = "settings_privacy_unhide_${user.githubId}"
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 

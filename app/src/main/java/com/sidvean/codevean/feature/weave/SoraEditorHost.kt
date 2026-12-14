@@ -7,7 +7,11 @@ import android.graphics.Paint
 import android.graphics.RectF
 import android.graphics.Typeface
 import android.os.Bundle
+import android.view.KeyEvent
 import android.view.MotionEvent
+import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputConnection
+import android.view.inputmethod.InputConnectionWrapper
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -577,6 +581,13 @@ fun SoraEditorHost(
                 nonPrintablePaintingFlags = 0
                 setLineSpacing(2f, 1.25f)
                 props.autoCompletionOnComposing = true
+                // Enable soft-keyboard Enter-to-accept on Sora versions exposing DirectAccessProps.selectCompletionItemOnEnterForSoftKbd;
+                // CodeveanCodeEditor.onCreateInputConnection enforces the same behavior on Sora 0.23.x.
+                runCatching {
+                    props.javaClass
+                        .getField("selectCompletionItemOnEnterForSoftKbd")
+                        .setBoolean(props, true)
+                }
 
                 runCatching {
                     val autoCompletion = getComponent(EditorAutoCompletion::class.java)
@@ -584,7 +595,7 @@ fun SoraEditorHost(
                     val adapter = WeaveCompletionAdapter(settings.themeFamily, settings.themeSurfaceMode)
                     controller.completionAdapter = adapter
                     autoCompletion.setAdapter(adapter)
-                    autoCompletion.setMaxHeight((220 * context.resources.displayMetrics.density).toInt())
+                    autoCompletion.setMaxHeight((176 * context.resources.displayMetrics.density).toInt())
                 }
 
                 subscribeEvent(ContentChangeEvent::class.java) { _, _ ->
@@ -778,6 +789,23 @@ internal class CodeveanCodeEditor(context: Context) : CodeEditor(context) {
         return super.dispatchTouchEvent(event)
     }
 
+    override fun onCreateInputConnection(outAttrs: EditorInfo): InputConnection? {
+        val base = super.onCreateInputConnection(outAttrs) ?: return null
+        return CompletionEnterInputConnection(
+            target = base,
+            isCompletionShowing = {
+                runCatching { getComponent(EditorAutoCompletion::class.java).isShowing }
+                    .getOrDefault(false)
+            },
+            selectCompletion = {
+                runCatching {
+                    val completion = getComponent(EditorAutoCompletion::class.java)
+                    completion.select() || completion.select(0)
+                }.getOrDefault(false)
+            }
+        )
+    }
+
     fun setGhostSuggestion(suggestion: GhostTextSuggestion?) {
         val nextText = suggestion?.text?.takeIf { it.isNotEmpty() }
         val nextLine = suggestion?.let { (it.line - 1).coerceAtLeast(0) } ?: -1
@@ -851,6 +879,53 @@ internal class CodeveanCodeEditor(context: Context) : CodeEditor(context) {
         canvas.restore()
     }
 
+}
+
+/**
+ * Wraps Sora's [InputConnection] so soft keyboards (Samsung Keyboard, Gboard, etc.) that commit
+ * `"\n"` or dispatch `KEYCODE_ENTER` (`ACTION_DOWN`) while [EditorAutoCompletion] is showing
+ * reliably accept the currently selected suggestion instead of inserting a newline.
+ */
+internal class CompletionEnterInputConnection(
+    target: InputConnection,
+    private val isCompletionShowing: () -> Boolean,
+    private val selectCompletion: () -> Boolean
+) : InputConnectionWrapper(target, true) {
+
+    private var consumedCompletionEnterDown: Boolean = false
+
+    override fun commitText(text: CharSequence?, newCursorPosition: Int): Boolean {
+        if (text != null &&
+            (text.contentEquals("\n") || text.contentEquals("\r\n")) &&
+            isCompletionShowing() &&
+            selectCompletion()
+        ) {
+            return true
+        }
+        return super.commitText(text, newCursorPosition)
+    }
+
+    override fun sendKeyEvent(event: KeyEvent?): Boolean {
+        if (event != null &&
+            (event.keyCode == KeyEvent.KEYCODE_ENTER || event.keyCode == KeyEvent.KEYCODE_NUMPAD_ENTER)
+        ) {
+            when (event.action) {
+                KeyEvent.ACTION_DOWN -> {
+                    if (isCompletionShowing() && selectCompletion()) {
+                        consumedCompletionEnterDown = true
+                        return true
+                    }
+                }
+                KeyEvent.ACTION_UP -> {
+                    if (consumedCompletionEnterDown) {
+                        consumedCompletionEnterDown = false
+                        return true
+                    }
+                }
+            }
+        }
+        return super.sendKeyEvent(event)
+    }
 }
 
 /**

@@ -104,6 +104,48 @@ class SocialRepository(
     }
 
     /**
+     * Silently posts a session login ping to `POST /me/login-event`.
+     * Never blocks sign-in or app startup when offline or if the backend returns 404/5xx.
+     */
+    suspend fun recordLoginEventSilently(): Result<Unit> =
+        apiClient.postLoginEvent()
+
+    /**
+     * Founder-only fetch of recent live login events (`GET /admin/logins`).
+     */
+    suspend fun getAdminLoginEvents(limit: Int = 50): Result<List<AdminLoginEvent>> =
+        apiClient.getAdminLoginEvents(limit = limit)
+
+    /**
+     * Public fetch of the latest Founder announcement (`GET /announcements/latest`).
+     * No auth required; callers handle failures silently when offline.
+     */
+    suspend fun getLatestAnnouncement(): Result<SocialAnnouncement?> =
+        apiClient.getLatestAnnouncement()
+
+    /**
+     * Founder-only broadcast of a new announcement (`POST /admin/announcements`).
+     */
+    suspend fun publishAnnouncement(
+        title: String,
+        message: String,
+        ctaLabel: String = "",
+        ctaUrl: String = ""
+    ): Result<Unit> =
+        apiClient.publishAnnouncement(
+            title = title,
+            message = message,
+            ctaLabel = ctaLabel,
+            ctaUrl = ctaUrl
+        )
+
+    /**
+     * Founder-only removal of the active announcement (`DELETE /admin/announcements/latest`).
+     */
+    suspend fun clearAnnouncement(): Result<Unit> =
+        apiClient.clearAnnouncement()
+
+    /**
      * Fetches a developer's public profile, caching successful responses in Room and falling back
      * gracefully to the cached Room profile when offline or unreachable.
      */
@@ -157,12 +199,29 @@ class SocialRepository(
         return result
     }
 
+    suspend fun getFollowers(handle: String): Result<SocialFollowListResult> {
+        val clean = normalizeHandleKey(handle)
+        if (clean.isEmpty()) {
+            return Result.failure(SocialApiException(statusCode = 400, message = "Invalid developer handle."))
+        }
+        return apiClient.getFollowers(clean)
+    }
+
+    suspend fun getFollowingForUser(handle: String): Result<SocialFollowListResult> {
+        val clean = normalizeHandleKey(handle)
+        if (clean.isEmpty()) {
+            return Result.failure(SocialApiException(statusCode = 400, message = "Invalid developer handle."))
+        }
+        return apiClient.getFollowingForUser(clean)
+    }
+
     suspend fun followUser(profile: SocialProfile): Result<Unit> {
         val result = apiClient.followUser(profile.githubId)
         result.onSuccess {
             upsertDeduplicatedProfile(
                 profile.copy(
                     isFollowing = true,
+                    isMutual = profile.followsYou,
                     followersCount = profile.followersCount + 1
                 ).toEntity(cacheJson, clockMs())
             )
@@ -176,6 +235,7 @@ class SocialRepository(
             upsertDeduplicatedProfile(
                 profile.copy(
                     isFollowing = false,
+                    isMutual = false,
                     followersCount = (profile.followersCount - 1).coerceAtLeast(0)
                 ).toEntity(cacheJson, clockMs())
             )
@@ -189,7 +249,8 @@ class SocialRepository(
         language: String,
         caption: String,
         repoSlug: String?,
-        allowClone: Boolean
+        allowClone: Boolean,
+        audience: String = STORY_AUDIENCE_FOLLOWERS
     ): Result<SocialStory> {
         when (val guard = StorySecretGuard.inspect(code, caption)) {
             is SecretGuardResult.Blocked -> {
@@ -203,13 +264,14 @@ class SocialRepository(
             SecretGuardResult.Safe -> Unit
         }
         val result = apiClient.createStory(
-            CreateStoryRequest(
+            request = CreateStoryRequest(
                 code = code,
                 language = language.trim().ifEmpty { "Text" },
                 caption = caption.trim(),
                 repoSlug = repoSlug?.trim()?.takeIf { it.isNotEmpty() },
                 allowClone = allowClone
-            )
+            ),
+            audience = normalizeStoryAudience(audience)
         )
         result.onSuccess { story ->
             cacheDao.upsertStory(story.toEntity(clockMs()))
@@ -225,7 +287,8 @@ class SocialRepository(
         imageFile: File,
         caption: String,
         repoSlug: String?,
-        allowClone: Boolean
+        allowClone: Boolean,
+        audience: String = STORY_AUDIENCE_FOLLOWERS
     ): Result<SocialStory> = try {
         val cleanCaption = caption.trim()
         when (val guard = StoryCaptionGuard.inspect(cleanCaption)) {
@@ -240,7 +303,8 @@ class SocialRepository(
                     imageFile = imageFile,
                     caption = cleanCaption,
                     repoSlug = repoSlug?.trim()?.takeIf { it.isNotEmpty() },
-                    allowClone = allowClone
+                    allowClone = allowClone,
+                    audience = normalizeStoryAudience(audience)
                 )
                 result.onSuccess { story ->
                     cacheDao.upsertStory(story.toEntity(clockMs()))
@@ -256,6 +320,46 @@ class SocialRepository(
         cacheDao.markStoryViewed(storyId)
         apiClient.markStoryViewed(storyId)
     }
+
+    suspend fun getStoryViewers(storyId: String): Result<StoryViewersResponse> =
+        apiClient.getStoryViewers(storyId)
+
+    suspend fun setStoryStarred(storyId: String, starred: Boolean): Result<Unit> {
+        cacheDao.updateStoryStarred(storyId, starred)
+        val result = if (starred) {
+            apiClient.starStory(storyId)
+        } else {
+            apiClient.unstarStory(storyId)
+        }
+        result.onFailure {
+            cacheDao.updateStoryStarred(storyId, !starred)
+        }
+        return result
+    }
+
+    suspend fun getPrivacySettings(): Result<PrivacySettingsDto> =
+        apiClient.getPrivacySettings()
+
+    suspend fun updatePrivacySettings(hideFollowLists: Boolean): Result<PrivacySettingsDto> =
+        apiClient.updatePrivacySettings(hideFollowLists)
+
+    suspend fun hideStoriesFromUser(githubId: Long): Result<Unit> =
+        apiClient.hideStoriesFromUser(githubId)
+
+    suspend fun unhideStoriesFromUser(githubId: Long): Result<Unit> =
+        apiClient.unhideStoriesFromUser(githubId)
+
+    suspend fun getActivityFeed(limit: Int = 50): Result<ActivityFeedResponse> =
+        apiClient.getActivityFeed(limit = limit)
+
+    suspend fun markActivityRead(): Result<Unit> =
+        apiClient.markActivityRead()
+
+    suspend fun getAdminReports(limit: Int = 50): Result<List<AdminReportItem>> =
+        apiClient.getAdminReports(limit = limit)
+
+    suspend fun resolveAdminReport(reportId: String): Result<Unit> =
+        apiClient.resolveAdminReport(reportId)
 
     suspend fun deleteStory(storyId: String): Result<Unit> {
         val result = apiClient.deleteStory(storyId)
@@ -276,8 +380,9 @@ class SocialRepository(
     suspend fun blockUser(githubId: Long): Result<Unit> {
         val result = apiClient.blockUser(githubId)
         result.onSuccess {
-            cacheDao.updateBlockedByGithubId(githubId, isBlocked = true)
+            // Strict 2-way block: immediately purge blocked user from local Room profile/following/stories caches.
             cacheDao.deleteStoriesByAuthor(githubId)
+            cacheDao.deleteProfileByGithubId(githubId)
         }
         return result
     }
@@ -403,7 +508,10 @@ private fun SocialStory.toEntity(nowMs: Long): SocialStoryCacheEntity =
         expiresAtMs = expiresAtEpochMs,
         cachedAtMs = nowMs,
         storyType = type,
-        imageUrl = imageUrl
+        imageUrl = imageUrl,
+        audience = normalizeStoryAudience(audience),
+        isStarred = isStarred,
+        starCount = starCount
     )
 
 private fun SocialStoryCacheEntity.toDomain(): SocialStory =
@@ -422,8 +530,11 @@ private fun SocialStoryCacheEntity.toDomain(): SocialStory =
         caption = caption,
         repoSlug = repoSlug,
         allowClone = allowClone,
+        audience = normalizeStoryAudience(audience),
         viewCount = viewCount,
         hasViewed = hasViewed,
+        isStarred = isStarred,
+        starCount = starCount,
         createdAtEpochMs = createdAtMs,
         expiresAtEpochMs = expiresAtMs
     )

@@ -312,11 +312,13 @@ private class NoOpPhotoSocialCacheDao : SocialCacheDao {
     override suspend fun clearAllFollowingFlags() = Unit
     override suspend fun updateFollowingByGithubId(githubId: Long, isFollowing: Boolean) = Unit
     override suspend fun updateBlockedByGithubId(githubId: Long, isBlocked: Boolean) = Unit
+    override suspend fun deleteProfileByGithubId(githubId: Long) = Unit
     override fun observeActiveStories(nowMs: Long): Flow<List<SocialStoryCacheEntity>> =
         stories.map { list -> list.filter { it.expiresAtMs > nowMs } }
     override suspend fun upsertStory(entity: SocialStoryCacheEntity) = Unit
     override suspend fun upsertStories(entities: List<SocialStoryCacheEntity>) = Unit
     override suspend fun markStoryViewed(storyId: String) = Unit
+    override suspend fun updateStoryStarred(storyId: String, isStarred: Boolean) = Unit
     override suspend fun deleteStoryById(storyId: String) = Unit
     override suspend fun deleteStoriesByAuthor(githubId: Long) = Unit
     override suspend fun pruneExpiredStories(nowMs: Long) = Unit

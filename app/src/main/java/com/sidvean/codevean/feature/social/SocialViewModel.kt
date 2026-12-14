@@ -5,15 +5,21 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.sidvean.codevean.core.data.remote.GitHubApiClient
 import com.sidvean.codevean.core.data.remote.GitHubRepoDto
+import com.sidvean.codevean.core.data.social.ActivityEventItem
+import com.sidvean.codevean.core.data.social.STORY_AUDIENCE_FOLLOWERS
 import com.sidvean.codevean.core.data.social.SecretGuardResult
+import com.sidvean.codevean.core.data.social.SocialAnnouncement
 import com.sidvean.codevean.core.data.social.SocialApiException
 import com.sidvean.codevean.core.data.social.SocialProfile
 import com.sidvean.codevean.core.data.social.SocialRepository
 import com.sidvean.codevean.core.data.social.SocialStory
+import com.sidvean.codevean.core.data.social.SocialUserSummary
 import com.sidvean.codevean.core.data.social.StoryAuthorRing
 import com.sidvean.codevean.core.data.social.StoryCaptionGuard
 import com.sidvean.codevean.core.data.social.StorySecretGuard
+import com.sidvean.codevean.core.data.social.StoryViewerItem
 import com.sidvean.codevean.core.data.social.UpdateMyProfileRequest
+import com.sidvean.codevean.core.data.social.normalizeStoryAudience
 import com.sidvean.codevean.core.util.suspendRunCatching
 import com.sidvean.codevean.feature.projects.WorkspaceProject
 import kotlinx.coroutines.Dispatchers
@@ -53,9 +59,55 @@ data class PublicProfileUiState(
     val isBlocked: Boolean = false
 )
 
+data class FollowListUiState(
+    val isVisible: Boolean = false,
+    val handle: String = "",
+    val isFollowers: Boolean = true,
+    val title: String = "Followers",
+    val users: List<SocialProfile> = emptyList(),
+    val isHidden: Boolean = false,
+    val isLoading: Boolean = false,
+    val errorMessage: String? = null
+)
+
+data class StoryViewersUiState(
+    val isVisible: Boolean = false,
+    val storyId: String = "",
+    val viewers: List<StoryViewerItem> = emptyList(),
+    val viewCount: Int = 0,
+    val starCount: Int = 0,
+    val isLoading: Boolean = false,
+    val errorMessage: String? = null
+)
+
+data class PrivacySettingsUiState(
+    val hideFollowLists: Boolean = false,
+    val hiddenStoryUsers: List<SocialUserSummary> = emptyList(),
+    val isLoading: Boolean = false,
+    val isUpdatingToggle: Boolean = false,
+    val busyHiddenUserIds: Set<Long> = emptySet(),
+    val hasLoadedOnce: Boolean = false,
+    val errorMessage: String? = null
+)
+
+data class ActivityFeedUiState(
+    val isVisible: Boolean = false,
+    val items: List<ActivityEventItem> = emptyList(),
+    val unreadCount: Int = 0,
+    val isLoading: Boolean = false,
+    val errorMessage: String? = null,
+    val busyFollowBackUserIds: Set<Long> = emptySet()
+)
+
 data class SocialUiState(
     val stories: List<SocialStory> = emptyList(),
     val following: List<SocialProfile> = emptyList(),
+    val ownSocialProfile: SocialProfile? = null,
+    val followListState: FollowListUiState = FollowListUiState(),
+    val storyViewers: StoryViewersUiState = StoryViewersUiState(),
+    val privacySettings: PrivacySettingsUiState = PrivacySettingsUiState(),
+    val activityFeed: ActivityFeedUiState = ActivityFeedUiState(),
+    val latestAnnouncement: SocialAnnouncement? = null,
     val publicProfile: PublicProfileUiState = PublicProfileUiState(),
     val findQuery: String = "",
     val findResults: List<SocialProfile> = emptyList(),
@@ -74,6 +126,9 @@ data class SocialUiState(
             ownHandle = ownHandle,
             ownGithubLogin = ownGithubLogin
         )
+
+    fun isStoriesHiddenFrom(githubId: Long): Boolean =
+        githubId > 0L && privacySettings.hiddenStoryUsers.any { it.githubId == githubId }
 }
 
 class SocialViewModel(
@@ -86,7 +141,14 @@ class SocialViewModel(
 
     private var searchJob: Job? = null
     private var profileLoadJob: Job? = null
+    private var ownProfileLoadJob: Job? = null
+    private var followListJob: Job? = null
+    private var storyViewersJob: Job? = null
+    private var privacyLoadJob: Job? = null
+    private var activityFeedJob: Job? = null
     private var lastQuietRefreshMs: Long = 0L
+    private var lastAnnouncementRefreshMs: Long = 0L
+    private var hasPingedLoginEventForSession: Boolean = false
 
     init {
         viewModelScope.launch {
@@ -102,17 +164,106 @@ class SocialViewModel(
     }
 
     /**
-     * Quietly refreshes active 24h stories and following list into Room without blocking or
-     * showing noisy error banners when offline or when the social server is unreachable.
+     * Quietly refreshes the public Founder announcement (no auth required) and, when GitHub is
+     * connected, active 24h stories and following list into Room without blocking or showing noisy
+     * error banners when offline or when the social server is unreachable.
      */
     fun refreshQuietly(isGitHubConnected: Boolean, force: Boolean = false) {
-        if (!isGitHubConnected) return
         val now = System.currentTimeMillis()
+        val shouldRefreshAnnouncement = force || now - lastAnnouncementRefreshMs >= QUIET_REFRESH_THROTTLE_MS
+        if (shouldRefreshAnnouncement) {
+            lastAnnouncementRefreshMs = now
+            viewModelScope.launch {
+                suspendRunCatching { socialRepository.getLatestAnnouncement() }
+                    .getOrNull()
+                    ?.onSuccess { announcement ->
+                        _uiState.update {
+                            it.copy(
+                                latestAnnouncement = announcement?.takeIf { item -> item.isDisplayable }
+                            )
+                        }
+                    }
+            }
+        }
+        if (!isGitHubConnected) {
+            _uiState.update {
+                it.copy(
+                    activityFeed = ActivityFeedUiState(),
+                    privacySettings = PrivacySettingsUiState()
+                )
+            }
+            return
+        }
         if (!force && now - lastQuietRefreshMs < QUIET_REFRESH_THROTTLE_MS) return
         lastQuietRefreshMs = now
         viewModelScope.launch {
             suspendRunCatching { socialRepository.refreshStoriesFeedSilently() }
             suspendRunCatching { socialRepository.refreshFollowingSilently() }
+            suspendRunCatching { socialRepository.getActivityFeed(limit = 50) }
+                .getOrNull()
+                ?.onSuccess { feed ->
+                    _uiState.update { state ->
+                        state.copy(
+                            activityFeed = state.activityFeed.copy(
+                                items = feed.items,
+                                unreadCount = feed.unreadCount
+                            )
+                        )
+                    }
+                }
+            if (!_uiState.value.privacySettings.hasLoadedOnce) {
+                suspendRunCatching { socialRepository.getPrivacySettings() }
+                    .getOrNull()
+                    ?.onSuccess { privacy ->
+                        _uiState.update { state ->
+                            state.copy(
+                                privacySettings = state.privacySettings.copy(
+                                    hideFollowLists = privacy.hideFollowLists,
+                                    hiddenStoryUsers = privacy.hiddenStoryUsers,
+                                    hasLoadedOnce = true,
+                                    errorMessage = null
+                                )
+                            )
+                        }
+                    }
+            }
+        }
+    }
+
+    /**
+     * Quietly refreshes only the latest Founder announcement (`GET /announcements/latest`).
+     * Used after Founder publish/clear actions so the Main Page banner updates immediately.
+     */
+    fun refreshAnnouncementQuietly(force: Boolean = true) {
+        val now = System.currentTimeMillis()
+        if (!force && now - lastAnnouncementRefreshMs < QUIET_REFRESH_THROTTLE_MS) return
+        lastAnnouncementRefreshMs = now
+        viewModelScope.launch {
+            suspendRunCatching { socialRepository.getLatestAnnouncement() }
+                .getOrNull()
+                ?.onSuccess { announcement ->
+                    _uiState.update {
+                        it.copy(
+                            latestAnnouncement = announcement?.takeIf { item -> item.isDisplayable }
+                        )
+                    }
+                }
+        }
+    }
+
+    /**
+     * Fires `POST /me/login-event` silently at most once per app session when GitHub is connected.
+     * Fails silently on offline / 404 / 5xx so startup and sign-in are never blocked.
+     */
+    fun pingSessionLoginEventSilently(isGitHubConnected: Boolean) {
+        if (!isGitHubConnected) {
+            hasPingedLoginEventForSession = false
+            return
+        }
+        if (hasPingedLoginEventForSession) return
+        hasPingedLoginEventForSession = true
+        viewModelScope.launch {
+            suspendRunCatching { socialRepository.recordLoginEventSilently() }
         }
     }
 
@@ -154,8 +305,13 @@ class SocialViewModel(
                     avatarUrl = avatarUrl?.trim().orEmpty()
                 )
             )
-            result.onSuccess {
-                _uiState.update { it.copy(profileSyncError = null) }
+            result.onSuccess { synced ->
+                _uiState.update {
+                    it.copy(
+                        ownSocialProfile = synced,
+                        profileSyncError = null
+                    )
+                }
                 onResult(ProfileSyncOutcome.Synced)
             }.onFailure { err ->
                 val apiErr = err as? SocialApiException
@@ -188,6 +344,133 @@ class SocialViewModel(
 
     fun clearProfileSyncError() {
         _uiState.update { it.copy(profileSyncError = null) }
+    }
+
+    /**
+     * Quietly loads the signed-in user's own public social profile so ProfileScreen can display
+     * up-to-date followers / following counts without blocking or showing noisy offline errors.
+     */
+    fun loadOwnSocialProfile(rawHandle: String?, isGitHubConnected: Boolean) {
+        ownProfileLoadJob?.cancel()
+        if (!isGitHubConnected) {
+            _uiState.update { it.copy(ownSocialProfile = null) }
+            return
+        }
+        val cleanHandle = rawHandle?.let {
+            SocialQrCodec.parseProfileHandle(it) ?: it.trim().removePrefix("@").lowercase(Locale.US)
+        }.orEmpty()
+        if (cleanHandle.isEmpty()) return
+
+        ownProfileLoadJob = viewModelScope.launch {
+            val fetch = suspendRunCatching { socialRepository.loadPublicProfile(cleanHandle) }
+                .getOrNull()
+                ?: return@launch
+            val fetchedProfile = fetch.profile ?: return@launch
+            _uiState.update { it.copy(ownSocialProfile = fetchedProfile) }
+        }
+    }
+
+    /**
+     * Opens the Followers or Following sheet for [rawHandle] and fetches the list from the social API.
+     */
+    fun loadFollowList(rawHandle: String, isFollowers: Boolean) {
+        val cleanHandle = SocialQrCodec.parseProfileHandle(rawHandle)
+            ?: rawHandle.trim().removePrefix("@").lowercase(Locale.US)
+        val title = if (isFollowers) "Followers" else "Following"
+        followListJob?.cancel()
+
+        if (cleanHandle.isEmpty()) {
+            _uiState.update {
+                it.copy(
+                    followListState = FollowListUiState(
+                        isVisible = true,
+                        handle = rawHandle,
+                        isFollowers = isFollowers,
+                        title = title,
+                        isLoading = false,
+                        errorMessage = "Invalid developer handle."
+                    )
+                )
+            }
+            return
+        }
+
+        _uiState.update {
+            it.copy(
+                followListState = FollowListUiState(
+                    isVisible = true,
+                    handle = cleanHandle,
+                    isFollowers = isFollowers,
+                    title = title,
+                    users = emptyList(),
+                    isHidden = false,
+                    isLoading = true,
+                    errorMessage = null
+                )
+            )
+        }
+
+        followListJob = viewModelScope.launch {
+            val result = if (isFollowers) {
+                socialRepository.getFollowers(cleanHandle)
+            } else {
+                socialRepository.getFollowingForUser(cleanHandle)
+            }
+            result.onSuccess { listResult ->
+                _uiState.update { state ->
+                    if (!state.followListState.isVisible ||
+                        !state.followListState.handle.equals(cleanHandle, ignoreCase = true) ||
+                        state.followListState.isFollowers != isFollowers
+                    ) {
+                        state
+                    } else {
+                        state.copy(
+                            followListState = state.followListState.copy(
+                                users = listResult.users,
+                                isHidden = listResult.hidden,
+                                isLoading = false,
+                                errorMessage = null
+                            )
+                        )
+                    }
+                }
+            }.onFailure { err ->
+                _uiState.update { state ->
+                    if (!state.followListState.isVisible ||
+                        !state.followListState.handle.equals(cleanHandle, ignoreCase = true) ||
+                        state.followListState.isFollowers != isFollowers
+                    ) {
+                        state
+                    } else {
+                        state.copy(
+                            followListState = state.followListState.copy(
+                                isLoading = false,
+                                errorMessage = err.message ?: "Unable to load ${title.lowercase(Locale.US)}."
+                            )
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    fun retryFollowList() {
+        val current = _uiState.value.followListState
+        if (current.handle.isNotBlank()) {
+            loadFollowList(current.handle, current.isFollowers)
+        }
+    }
+
+    fun dismissFollowList() {
+        followListJob?.cancel()
+        _uiState.update {
+            it.copy(
+                followListState = it.followListState.copy(
+                    isVisible = false,
+                    isLoading = false
+                )
+            )
+        }
     }
 
     fun loadPublicProfile(rawHandle: String) {
@@ -261,17 +544,44 @@ class SocialViewModel(
                 socialRepository.followUser(active)
             }
             result.onSuccess {
+                val nowFollowing = !active.isFollowing
                 val updated = active.copy(
-                    isFollowing = !active.isFollowing,
+                    isFollowing = nowFollowing,
+                    isMutual = if (nowFollowing) active.followsYou else false,
                     followersCount = if (active.isFollowing) {
                         (active.followersCount - 1).coerceAtLeast(0)
                     } else {
                         active.followersCount + 1
                     }
                 )
-                _uiState.update {
-                    it.copy(
-                        publicProfile = it.publicProfile.copy(
+                _uiState.update { state ->
+                    val updatedOwn = state.ownSocialProfile?.let { own ->
+                        own.copy(
+                            followingCount = if (nowFollowing) {
+                                own.followingCount + 1
+                            } else {
+                                (own.followingCount - 1).coerceAtLeast(0)
+                            }
+                        )
+                    }
+                    val updatedFollowListUsers = if (state.followListState.users.isNotEmpty()) {
+                        state.followListState.users.map { item ->
+                            if (item.normalizedHandle.equals(updated.normalizedHandle, ignoreCase = true)) {
+                                item.copy(
+                                    isFollowing = nowFollowing,
+                                    isMutual = if (nowFollowing) item.followsYou else false
+                                )
+                            } else {
+                                item
+                            }
+                        }
+                    } else {
+                        state.followListState.users
+                    }
+                    state.copy(
+                        ownSocialProfile = updatedOwn,
+                        followListState = state.followListState.copy(users = updatedFollowListUsers),
+                        publicProfile = state.publicProfile.copy(
                             profile = updated,
                             isFollowBusy = false
                         ),
@@ -295,17 +605,36 @@ class SocialViewModel(
         }
     }
 
-    fun blockActiveProfile() {
+    fun blockActiveProfile(onBlocked: () -> Unit = {}) {
         val active = _uiState.value.publicProfile.profile ?: return
         viewModelScope.launch {
             socialRepository.blockUser(active.githubId)
                 .onSuccess {
-                    _uiState.update {
-                        it.copy(
-                            publicProfile = it.publicProfile.copy(isBlocked = true),
-                            statusMessage = "Blocked @${active.normalizedHandle}"
+                    val blockedId = active.githubId
+                    val blockedHandle = active.normalizedHandle
+                    _uiState.update { state ->
+                        state.copy(
+                            publicProfile = state.publicProfile.copy(isBlocked = true),
+                            followListState = state.followListState.copy(
+                                users = state.followListState.users.filterNot {
+                                    it.githubId == blockedId || it.normalizedHandle.equals(blockedHandle, ignoreCase = true)
+                                }
+                            ),
+                            activityFeed = state.activityFeed.copy(
+                                items = state.activityFeed.items.filterNot {
+                                    it.actorGithubId == blockedId || it.normalizedActorHandle.equals(blockedHandle, ignoreCase = true)
+                                }
+                            ),
+                            findResults = state.findResults.filterNot {
+                                it.githubId == blockedId || it.normalizedHandle.equals(blockedHandle, ignoreCase = true)
+                            },
+                            privacySettings = state.privacySettings.copy(
+                                hiddenStoryUsers = state.privacySettings.hiddenStoryUsers.filterNot { it.githubId == blockedId }
+                            ),
+                            statusMessage = "Blocked @$blockedHandle"
                         )
                     }
+                    onBlocked()
                 }
                 .onFailure { err ->
                     _uiState.update {
@@ -330,6 +659,407 @@ class SocialViewModel(
                 .onFailure { err ->
                     _uiState.update {
                         it.copy(statusMessage = err.message ?: "Unable to unblock user right now.")
+                    }
+                }
+        }
+    }
+
+    // --- Story Viewers & Private Star ---
+
+    fun openStoryViewers(storyId: String) {
+        val cleanId = storyId.trim()
+        if (cleanId.isEmpty()) return
+        storyViewersJob?.cancel()
+        _uiState.update {
+            it.copy(
+                storyViewers = StoryViewersUiState(
+                    isVisible = true,
+                    storyId = cleanId,
+                    isLoading = true
+                )
+            )
+        }
+        storyViewersJob = viewModelScope.launch {
+            socialRepository.getStoryViewers(cleanId)
+                .onSuccess { response ->
+                    _uiState.update { state ->
+                        if (!state.storyViewers.isVisible || state.storyViewers.storyId != cleanId) {
+                            state
+                        } else {
+                            state.copy(
+                                storyViewers = state.storyViewers.copy(
+                                    viewers = response.sortedViewers,
+                                    viewCount = response.viewCount,
+                                    starCount = response.starCount,
+                                    isLoading = false,
+                                    errorMessage = null
+                                )
+                            )
+                        }
+                    }
+                }
+                .onFailure { err ->
+                    _uiState.update { state ->
+                        if (!state.storyViewers.isVisible || state.storyViewers.storyId != cleanId) {
+                            state
+                        } else {
+                            state.copy(
+                                storyViewers = state.storyViewers.copy(
+                                    isLoading = false,
+                                    errorMessage = err.message ?: "Unable to load story viewers."
+                                )
+                            )
+                        }
+                    }
+                }
+        }
+    }
+
+    fun retryStoryViewers() {
+        val storyId = _uiState.value.storyViewers.storyId
+        if (storyId.isNotBlank()) {
+            openStoryViewers(storyId)
+        }
+    }
+
+    fun dismissStoryViewers() {
+        storyViewersJob?.cancel()
+        _uiState.update {
+            it.copy(
+                storyViewers = it.storyViewers.copy(
+                    isVisible = false,
+                    isLoading = false
+                )
+            )
+        }
+    }
+
+    fun toggleStarStory(
+        story: SocialStory,
+        onStarredSuccess: () -> Unit = {}
+    ) {
+        val nextStarred = !story.isStarred
+        viewModelScope.launch {
+            socialRepository.setStoryStarred(story.id, nextStarred)
+                .onSuccess {
+                    if (nextStarred) {
+                        onStarredSuccess()
+                    }
+                }
+                .onFailure { err ->
+                    _uiState.update {
+                        it.copy(statusMessage = err.message ?: "Unable to update star.")
+                    }
+                }
+        }
+    }
+
+    // --- Social Privacy Controls ---
+
+    fun loadPrivacySettings(isGitHubConnected: Boolean, force: Boolean = false) {
+        if (!isGitHubConnected) {
+            privacyLoadJob?.cancel()
+            _uiState.update { it.copy(privacySettings = PrivacySettingsUiState()) }
+            return
+        }
+        val current = _uiState.value.privacySettings
+        if (!force && (current.isLoading || current.hasLoadedOnce)) return
+
+        privacyLoadJob?.cancel()
+        privacyLoadJob = viewModelScope.launch {
+            _uiState.update {
+                it.copy(privacySettings = it.privacySettings.copy(isLoading = true, errorMessage = null))
+            }
+            socialRepository.getPrivacySettings()
+                .onSuccess { dto ->
+                    _uiState.update {
+                        it.copy(
+                            privacySettings = it.privacySettings.copy(
+                                hideFollowLists = dto.hideFollowLists,
+                                hiddenStoryUsers = dto.hiddenStoryUsers,
+                                isLoading = false,
+                                hasLoadedOnce = true,
+                                errorMessage = null
+                            )
+                        )
+                    }
+                }
+                .onFailure { err ->
+                    _uiState.update {
+                        it.copy(
+                            privacySettings = it.privacySettings.copy(
+                                isLoading = false,
+                                hasLoadedOnce = true,
+                                errorMessage = err.message ?: "Unable to load privacy settings."
+                            )
+                        )
+                    }
+                }
+        }
+    }
+
+    fun setHideFollowLists(hide: Boolean) {
+        val previous = _uiState.value.privacySettings.hideFollowLists
+        if (_uiState.value.privacySettings.isUpdatingToggle) return
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    privacySettings = it.privacySettings.copy(
+                        hideFollowLists = hide,
+                        isUpdatingToggle = true,
+                        errorMessage = null
+                    )
+                )
+            }
+            socialRepository.updatePrivacySettings(hide)
+                .onSuccess { updated ->
+                    _uiState.update {
+                        it.copy(
+                            privacySettings = it.privacySettings.copy(
+                                hideFollowLists = updated.hideFollowLists,
+                                hiddenStoryUsers = if (updated.hiddenStoryUsers.isNotEmpty() || it.privacySettings.hiddenStoryUsers.isEmpty()) {
+                                    updated.hiddenStoryUsers
+                                } else {
+                                    it.privacySettings.hiddenStoryUsers
+                                },
+                                isUpdatingToggle = false,
+                                hasLoadedOnce = true
+                            ),
+                            statusMessage = if (updated.hideFollowLists) {
+                                "Followers & Following lists are now private"
+                            } else {
+                                "Followers & Following lists are visible"
+                            }
+                        )
+                    }
+                }
+                .onFailure { err ->
+                    _uiState.update {
+                        it.copy(
+                            privacySettings = it.privacySettings.copy(
+                                hideFollowLists = previous,
+                                isUpdatingToggle = false,
+                                errorMessage = err.message ?: "Unable to update privacy setting."
+                            ),
+                            statusMessage = err.message ?: "Unable to update privacy setting."
+                        )
+                    }
+                }
+        }
+    }
+
+    fun toggleHideStoriesFromProfile(profile: SocialProfile) {
+        if (profile.githubId <= 0L) return
+        val currentlyHidden = _uiState.value.isStoriesHiddenFrom(profile.githubId)
+        if (currentlyHidden) {
+            unhideStoriesFromUser(profile.githubId, profile.normalizedHandle)
+        } else {
+            hideStoriesFromUser(profile)
+        }
+    }
+
+    fun hideStoriesFromUser(profile: SocialProfile) {
+        if (profile.githubId <= 0L) return
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    privacySettings = it.privacySettings.copy(
+                        busyHiddenUserIds = it.privacySettings.busyHiddenUserIds + profile.githubId
+                    )
+                )
+            }
+            socialRepository.hideStoriesFromUser(profile.githubId)
+                .onSuccess {
+                    val summary = SocialUserSummary(
+                        githubId = profile.githubId,
+                        handle = profile.normalizedHandle,
+                        displayName = profile.resolvedDisplayName,
+                        avatarUrl = profile.avatarUrl,
+                        githubLogin = profile.githubLogin
+                    )
+                    _uiState.update { state ->
+                        val updatedList = (state.privacySettings.hiddenStoryUsers
+                            .filterNot { it.githubId == profile.githubId } + summary)
+                            .sortedBy { it.normalizedHandle.lowercase(Locale.US) }
+                        state.copy(
+                            privacySettings = state.privacySettings.copy(
+                                hiddenStoryUsers = updatedList,
+                                busyHiddenUserIds = state.privacySettings.busyHiddenUserIds - profile.githubId,
+                                hasLoadedOnce = true
+                            ),
+                            statusMessage = "Hidden your stories from @${profile.normalizedHandle}"
+                        )
+                    }
+                }
+                .onFailure { err ->
+                    _uiState.update { state ->
+                        state.copy(
+                            privacySettings = state.privacySettings.copy(
+                                busyHiddenUserIds = state.privacySettings.busyHiddenUserIds - profile.githubId
+                            ),
+                            statusMessage = err.message ?: "Unable to hide stories from @${profile.normalizedHandle}."
+                        )
+                    }
+                }
+        }
+    }
+
+    fun unhideStoriesFromUser(githubId: Long, handle: String) {
+        if (githubId <= 0L) return
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    privacySettings = it.privacySettings.copy(
+                        busyHiddenUserIds = it.privacySettings.busyHiddenUserIds + githubId
+                    )
+                )
+            }
+            socialRepository.unhideStoriesFromUser(githubId)
+                .onSuccess {
+                    _uiState.update { state ->
+                        state.copy(
+                            privacySettings = state.privacySettings.copy(
+                                hiddenStoryUsers = state.privacySettings.hiddenStoryUsers.filterNot {
+                                    it.githubId == githubId
+                                },
+                                busyHiddenUserIds = state.privacySettings.busyHiddenUserIds - githubId
+                            ),
+                            statusMessage = "Unhid your stories for @${handle.removePrefix("@")}"
+                        )
+                    }
+                }
+                .onFailure { err ->
+                    _uiState.update { state ->
+                        state.copy(
+                            privacySettings = state.privacySettings.copy(
+                                busyHiddenUserIds = state.privacySettings.busyHiddenUserIds - githubId
+                            ),
+                            statusMessage = err.message ?: "Unable to unhide stories right now."
+                        )
+                    }
+                }
+        }
+    }
+
+    // --- Pull-Only In-App Activity Feed ---
+
+    fun openActivityFeed() {
+        activityFeedJob?.cancel()
+        _uiState.update {
+            it.copy(
+                activityFeed = it.activityFeed.copy(
+                    isVisible = true,
+                    isLoading = true,
+                    errorMessage = null
+                )
+            )
+        }
+        activityFeedJob = viewModelScope.launch {
+            socialRepository.getActivityFeed(limit = 50)
+                .onSuccess { feed ->
+                    _uiState.update { state ->
+                        state.copy(
+                            activityFeed = state.activityFeed.copy(
+                                items = feed.items,
+                                unreadCount = 0,
+                                isLoading = false,
+                                errorMessage = null
+                            )
+                        )
+                    }
+                    // Mark read once opened so unread dot clears cleanly.
+                    suspendRunCatching { socialRepository.markActivityRead() }
+                }
+                .onFailure { err ->
+                    _uiState.update { state ->
+                        state.copy(
+                            activityFeed = state.activityFeed.copy(
+                                isLoading = false,
+                                errorMessage = err.message ?: "Unable to load recent activity."
+                            )
+                        )
+                    }
+                }
+        }
+    }
+
+    fun retryActivityFeed() {
+        openActivityFeed()
+    }
+
+    fun dismissActivityFeed() {
+        activityFeedJob?.cancel()
+        _uiState.update {
+            it.copy(
+                activityFeed = it.activityFeed.copy(
+                    isVisible = false,
+                    isLoading = false
+                )
+            )
+        }
+    }
+
+    fun followBackFromActivity(event: ActivityEventItem) {
+        if (event.actorGithubId <= 0L) return
+        if (event.actorGithubId in _uiState.value.activityFeed.busyFollowBackUserIds) return
+        viewModelScope.launch {
+            _uiState.update { state ->
+                state.copy(
+                    activityFeed = state.activityFeed.copy(
+                        busyFollowBackUserIds = state.activityFeed.busyFollowBackUserIds + event.actorGithubId
+                    )
+                )
+            }
+            val syntheticProfile = SocialProfile(
+                githubId = event.actorGithubId,
+                githubLogin = event.normalizedActorHandle,
+                handle = event.normalizedActorHandle,
+                displayName = event.resolvedActorDisplayName,
+                bio = "",
+                avatarUrl = event.actorAvatarUrl,
+                languages = emptyList(),
+                pinnedRepos = emptyList(),
+                isFounder = false,
+                followersCount = 0,
+                followingCount = 0,
+                isFollowing = false,
+                followsYou = true,
+                isMutual = false
+            )
+            socialRepository.followUser(syntheticProfile)
+                .onSuccess {
+                    _uiState.update { state ->
+                        val updatedItems = state.activityFeed.items.map { item ->
+                            if (item.actorGithubId == event.actorGithubId &&
+                                item.type.equals("follow", ignoreCase = true)
+                            ) {
+                                item.copy(isMutual = true)
+                            } else {
+                                item
+                            }
+                        }
+                        val updatedOwn = state.ownSocialProfile?.let { own ->
+                            own.copy(followingCount = own.followingCount + 1)
+                        }
+                        state.copy(
+                            ownSocialProfile = updatedOwn,
+                            activityFeed = state.activityFeed.copy(
+                                items = updatedItems,
+                                busyFollowBackUserIds = state.activityFeed.busyFollowBackUserIds - event.actorGithubId
+                            ),
+                            statusMessage = "Following @${event.normalizedActorHandle}"
+                        )
+                    }
+                    suspendRunCatching { socialRepository.refreshStoriesFeedSilently() }
+                }
+                .onFailure { err ->
+                    _uiState.update { state ->
+                        state.copy(
+                            activityFeed = state.activityFeed.copy(
+                                busyFollowBackUserIds = state.activityFeed.busyFollowBackUserIds - event.actorGithubId
+                            ),
+                            statusMessage = err.message ?: "Unable to follow back right now."
+                        )
                     }
                 }
         }
@@ -401,6 +1131,7 @@ class SocialViewModel(
         caption: String,
         repoSlug: String?,
         allowClone: Boolean,
+        audience: String = STORY_AUDIENCE_FOLLOWERS,
         onCreated: () -> Unit
     ) {
         if (_uiState.value.isCreatingStory) return
@@ -423,7 +1154,8 @@ class SocialViewModel(
                 language = language,
                 caption = caption.trim(),
                 repoSlug = repoSlug?.trim()?.takeIf { it.isNotEmpty() },
-                allowClone = allowClone
+                allowClone = allowClone,
+                audience = normalizeStoryAudience(audience)
             ).onSuccess {
                 _uiState.update {
                     it.copy(
@@ -449,6 +1181,7 @@ class SocialViewModel(
         caption: String,
         repoSlug: String?,
         allowClone: Boolean,
+        audience: String = STORY_AUDIENCE_FOLLOWERS,
         onCreated: () -> Unit
     ) {
         if (_uiState.value.isCreatingStory) return
@@ -466,7 +1199,8 @@ class SocialViewModel(
                 imageFile = imageFile,
                 caption = trimmedCaption,
                 repoSlug = repoSlug?.trim()?.takeIf { it.isNotEmpty() },
-                allowClone = allowClone
+                allowClone = allowClone,
+                audience = normalizeStoryAudience(audience)
             ).onSuccess {
                 _uiState.update {
                     it.copy(

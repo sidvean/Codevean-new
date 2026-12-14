@@ -126,9 +126,11 @@ import com.sidvean.codevean.feature.projects.ProjectsLoadState
 import com.sidvean.codevean.feature.projects.ProjectsScreen
 import com.sidvean.codevean.feature.projects.ProjectsViewModel
 import com.sidvean.codevean.core.data.social.SocialProfile
+import com.sidvean.codevean.feature.social.ActivityFeedSheet
 import com.sidvean.codevean.feature.social.CreateStoryMode
 import com.sidvean.codevean.feature.social.CreateStorySheet
 import com.sidvean.codevean.feature.social.FindDeveloperSheet
+import com.sidvean.codevean.feature.social.FollowListSheet
 import com.sidvean.codevean.feature.social.ProfileQrSheet
 import com.sidvean.codevean.feature.social.ProfileSyncOutcome
 import com.sidvean.codevean.feature.social.PublicProfileScreen
@@ -304,11 +306,11 @@ fun CodeveanAppShell(
         snackbarHostState.showSnackbar(message)
     }
 
-    // Quiet offline-first Social refresh whenever GitHub is connected
+    // Quiet offline-first Social + public Founder announcement refresh & once-per-session login ping
     LaunchedEffect(projectsUiState.account.isGitHubConnected) {
-        if (projectsUiState.account.isGitHubConnected) {
-            socialViewModel.refreshQuietly(isGitHubConnected = true)
-        }
+        val connected = projectsUiState.account.isGitHubConnected
+        socialViewModel.pingSessionLoginEventSilently(isGitHubConnected = connected)
+        socialViewModel.refreshQuietly(isGitHubConnected = connected)
     }
 
     // Handle codevean://u/{handle} deep links directly into PublicProfileScreen
@@ -698,6 +700,11 @@ fun CodeveanAppShell(
                             .padding(innerPadding)
                             .consumeWindowInsets(innerPadding)
                     ) {
+                        val visibleAnnouncement = persistedSettings?.let { settings ->
+                            socialUiState.latestAnnouncement?.takeIf { item ->
+                                item.isDisplayable && item.id != settings.dismissedAnnouncementId
+                            }
+                        }
                         CodeveanNavHost(
                             navController = navController,
                             pagerState = pagerState,
@@ -711,6 +718,12 @@ fun CodeveanAppShell(
                             coreUiState = coreUiState,
                             toolsUiState = toolsUiState,
                             socialUiState = socialUiState,
+                            visibleAnnouncement = visibleAnnouncement,
+                            onDismissAnnouncement = { announcementId ->
+                                coroutineScope.launch {
+                                    appContainer.settingsRepository.setDismissedAnnouncementId(announcementId)
+                                }
+                            },
                             updateUiState = updateUiState,
                             appUpdateManager = appUpdateManager,
                             storyMediaHttpClient = appContainer.baseHttpClient,
@@ -811,6 +824,8 @@ private fun CodeveanNavHost(
     coreUiState: com.sidvean.codevean.feature.core.CoreUiState,
     toolsUiState: ToolsUiState,
     socialUiState: SocialUiState,
+    visibleAnnouncement: com.sidvean.codevean.core.data.social.SocialAnnouncement? = null,
+    onDismissAnnouncement: (String) -> Unit = {},
     updateUiState: UpdateUiState,
     appUpdateManager: AppUpdateManager,
     storyMediaHttpClient: OkHttpClient,
@@ -1261,7 +1276,25 @@ private fun CodeveanNavHost(
                             ) {}
                         }
                     )
-                }
+                },
+                announcement = visibleAnnouncement,
+                onDismissAnnouncement = onDismissAnnouncement,
+                onOpenAnnouncementUrl = { rawUrl ->
+                    val safeUrl = com.sidvean.codevean.core.data.social.SocialAnnouncement.sanitizeSafeHttpsUrl(rawUrl)
+                    if (safeUrl != null) {
+                        val intent = android.content.Intent(
+                            android.content.Intent.ACTION_VIEW,
+                            android.net.Uri.parse(safeUrl)
+                        )
+                        try {
+                            context.startActivity(intent)
+                        } catch (_: android.content.ActivityNotFoundException) {
+                            onShowSnackbar(context.getString(R.string.announcement_open_link_failed))
+                        }
+                    }
+                },
+                activityUnreadCount = socialUiState.activityFeed.unreadCount,
+                onOpenActivityFeed = socialViewModel::openActivityFeed
             )
         }
 
@@ -1498,6 +1531,15 @@ private fun CodeveanNavHost(
                                 onConnectGitHub = {
                                     toolsViewModel.refreshGitHubTokenState()
                                     onNavigateToTab(WorkspaceTab.GITHUB)
+                                },
+                                onReconnectGitHub = {
+                                    val activity = context.findActivity()
+                                    if (activity != null) {
+                                        coreViewModel.reconnectGitHubAndRetry(activity)
+                                    } else {
+                                        toolsViewModel.refreshGitHubTokenState()
+                                        onNavigateToTab(WorkspaceTab.GITHUB)
+                                    }
                                 },
                                 onSignInWithCopilot = {
                                     launchChromeCustomTabOrFallback(
@@ -1788,6 +1830,30 @@ private fun CodeveanNavHost(
                 onRequestPublishFounderOta = toolsViewModel::requestConfirmPublishFounderOta,
                 onConfirmPublishFounderOta = toolsViewModel::publishFounderOtaUpdate,
                 onDismissConfirmPublishFounderOta = toolsViewModel::dismissConfirmPublishFounderOta,
+                onRefreshAdminLiveLogins = toolsViewModel::refreshAdminLiveLogins,
+                onRefreshAdminReports = toolsViewModel::refreshAdminReports,
+                onDismissAdminReport = toolsViewModel::dismissAdminReport,
+                onDeleteStoryAndResolveReport = toolsViewModel::deleteStoryAndResolveAdminReport,
+                onAdminAnnouncementTitleChanged = toolsViewModel::onAdminAnnouncementTitleChanged,
+                onAdminAnnouncementMessageChanged = toolsViewModel::onAdminAnnouncementMessageChanged,
+                onAdminAnnouncementCtaLabelChanged = toolsViewModel::onAdminAnnouncementCtaLabelChanged,
+                onAdminAnnouncementCtaUrlChanged = toolsViewModel::onAdminAnnouncementCtaUrlChanged,
+                onSendAdminAnnouncement = {
+                    toolsViewModel.publishFounderAnnouncement(
+                        onPublished = { socialViewModel.refreshAnnouncementQuietly(force = true) }
+                    )
+                },
+                onClearAdminAnnouncement = {
+                    toolsViewModel.clearFounderAnnouncement(
+                        onCleared = { socialViewModel.refreshAnnouncementQuietly(force = true) }
+                    )
+                },
+                privacySettings = socialUiState.privacySettings,
+                onLoadPrivacySettings = {
+                    socialViewModel.loadPrivacySettings(projectsUiState.account.isGitHubConnected)
+                },
+                onToggleHideFollowLists = socialViewModel::setHideFollowLists,
+                onUnhideStoryUser = socialViewModel::unhideStoriesFromUser,
                 onAdminReplayOnboarding = {
                     onResetOnboarding()
                     navController.navigate(ROUTE_ONBOARDING) { launchSingleTop = true }
@@ -1806,6 +1872,15 @@ private fun CodeveanNavHost(
                 ?.size
                 ?: 0
             val cameFromSettings = navController.previousBackStackEntry?.destination?.route == ROUTE_TOOLS_APP_SETTINGS
+            LaunchedEffect(
+                projectsUiState.account.isGitHubConnected,
+                projectsUiState.account.resolvedHandle
+            ) {
+                socialViewModel.loadOwnSocialProfile(
+                    rawHandle = projectsUiState.account.resolvedHandle,
+                    isGitHubConnected = projectsUiState.account.isGitHubConnected
+                )
+            }
             ProfileScreen(
                 accountState = projectsUiState.account,
                 projectsCount = workspacesCount,
@@ -1896,10 +1971,19 @@ private fun CodeveanNavHost(
                         languages = acct.profileLanguages.toList(),
                         pinnedRepos = acct.profilePinnedRepos.toList(),
                         isFounder = acct.isFounderAccount,
-                        followersCount = 0,
-                        followingCount = 0,
+                        followersCount = socialUiState.ownSocialProfile?.followersCount ?: 0,
+                        followingCount = socialUiState.ownSocialProfile?.followingCount ?: 0,
                         isFollowing = false
                     )
+                },
+                ownSocialProfile = socialUiState.ownSocialProfile,
+                onFollowersClick = {
+                    val handle = projectsUiState.account.resolvedHandle.removePrefix("@")
+                    socialViewModel.loadFollowList(handle, isFollowers = true)
+                },
+                onFollowingClick = {
+                    val handle = projectsUiState.account.resolvedHandle.removePrefix("@")
+                    socialViewModel.loadFollowList(handle, isFollowers = false)
                 },
                 serverHandleError = socialUiState.profileSyncError,
                 onClearServerHandleError = socialViewModel::clearProfileSyncError,
@@ -1916,6 +2000,7 @@ private fun CodeveanNavHost(
                     socialViewModel.loadPublicProfile(routeHandle)
                 }
             }
+            val activeProfile = socialUiState.publicProfile.profile
             PublicProfileScreen(
                 uiState = socialUiState.publicProfile,
                 ownGitHubLogin = projectsUiState.account.effectiveGitHubUsername,
@@ -1924,11 +2009,15 @@ private fun CodeveanNavHost(
                 onRetry = { socialViewModel.loadPublicProfile(routeHandle) },
                 onToggleFollow = socialViewModel::toggleFollowActiveProfile,
                 onShareQr = { targetProfile -> qrSheetProfile = targetProfile },
-                onBlockUser = socialViewModel::blockActiveProfile,
+                onBlockUser = {
+                    socialViewModel.blockActiveProfile(
+                        onBlocked = { popRouteSafely(ROUTE_PUBLIC_PROFILE_PATTERN) }
+                    )
+                },
                 onUnblockUser = socialViewModel::unblockActiveProfile,
                 onReportUser = { reason ->
                     socialViewModel.reportProfile(
-                        handle = socialUiState.publicProfile.profile?.normalizedHandle ?: routeHandle,
+                        handle = activeProfile?.normalizedHandle ?: routeHandle,
                         reason = reason
                     )
                 },
@@ -1937,6 +2026,19 @@ private fun CodeveanNavHost(
                         repoSlug = repo.fullName,
                         defaultBranch = repo.defaultBranch
                     )
+                },
+                onFollowersClick = { handle ->
+                    socialViewModel.loadFollowList(handle, isFollowers = true)
+                },
+                onFollowingClick = { handle ->
+                    socialViewModel.loadFollowList(handle, isFollowers = false)
+                },
+                isStoriesHiddenFromUser = activeProfile != null &&
+                    socialUiState.isStoriesHiddenFrom(activeProfile.githubId),
+                isStoryHideBusy = activeProfile != null &&
+                    activeProfile.githubId in socialUiState.privacySettings.busyHiddenUserIds,
+                onToggleHideStories = {
+                    activeProfile?.let(socialViewModel::toggleHideStoriesFromProfile)
                 }
             )
         }
@@ -2005,25 +2107,27 @@ private fun CodeveanNavHost(
             isSubmitting = socialUiState.isCreatingStory,
             serverError = socialUiState.storyCreateError,
             onClearError = socialViewModel::clearStoryCreateError,
-            onSubmitStory = { code, language, caption, repoSlug, allowClone ->
+            onSubmitStory = { code, language, caption, repoSlug, allowClone, audience ->
                 socialViewModel.createStory(
                     code = code,
                     language = language,
                     caption = caption,
                     repoSlug = repoSlug,
                     allowClone = allowClone,
+                    audience = audience,
                     onCreated = {
                         isCreateStorySheetVisible = false
                         storyComposerPrefill = null
                     }
                 )
             },
-            onSubmitPhotoStory = { imageFile, caption, repoSlug, allowClone ->
+            onSubmitPhotoStory = { imageFile, caption, repoSlug, allowClone, audience ->
                 socialViewModel.createPhotoStory(
                     imageFile = imageFile,
                     caption = caption,
                     repoSlug = repoSlug,
                     allowClone = allowClone,
+                    audience = audience,
                     onCreated = {
                         isCreateStorySheetVisible = false
                         storyComposerPrefill = null
@@ -2102,6 +2206,31 @@ private fun CodeveanNavHost(
             )
         }
 
+        if (socialUiState.followListState.isVisible) {
+            FollowListSheet(
+                state = socialUiState.followListState,
+                onSelectUser = { user ->
+                    socialViewModel.dismissFollowList()
+                    openPublicProfile(user.normalizedHandle)
+                },
+                onRetry = socialViewModel::retryFollowList,
+                onDismiss = socialViewModel::dismissFollowList
+            )
+        }
+
+        if (socialUiState.activityFeed.isVisible) {
+            ActivityFeedSheet(
+                state = socialUiState.activityFeed,
+                onSelectActor = { handle ->
+                    socialViewModel.dismissActivityFeed()
+                    openPublicProfile(handle)
+                },
+                onFollowBack = socialViewModel::followBackFromActivity,
+                onRetry = socialViewModel::retryActivityFeed,
+                onDismiss = socialViewModel::dismissActivityFeed
+            )
+        }
+
         val viewerIndex = activeStoryRingIndex
         if (viewerIndex != null && ownStoryRings.isNotEmpty()) {
             StoryViewerScreen(
@@ -2112,14 +2241,17 @@ private fun CodeveanNavHost(
                 okHttpClient = storyMediaHttpClient,
                 onMarkStoryViewed = socialViewModel::markStoryViewed,
                 onOpenAuthorProfile = { handle ->
+                    socialViewModel.dismissStoryViewers()
                     activeStoryRingIndex = null
                     openPublicProfile(handle)
                 },
                 onCloneLinkedRepo = { slug ->
+                    socialViewModel.dismissStoryViewers()
                     activeStoryRingIndex = null
                     projectsViewModel.clonePublicRepoBySlug(slug)
                 },
                 onTryCodeSnippet = { code, language ->
+                    socialViewModel.dismissStoryViewers()
                     activeStoryRingIndex = null
                     projectsViewModel.openOrCreateScratchpadForStory(
                         code = code,
@@ -2134,11 +2266,24 @@ private fun CodeveanNavHost(
                     socialViewModel.deleteStory(
                         storyId = storyId,
                         isFounderAdminDelete = isFounderAdminDelete,
-                        onDeleted = { activeStoryRingIndex = null }
+                        onDeleted = {
+                            socialViewModel.dismissStoryViewers()
+                            activeStoryRingIndex = null
+                        }
                     )
                 },
                 onReportStory = socialViewModel::reportStory,
-                onClose = { activeStoryRingIndex = null }
+                onClose = {
+                    socialViewModel.dismissStoryViewers()
+                    activeStoryRingIndex = null
+                },
+                storyViewersState = socialUiState.storyViewers,
+                hasSeenStarHint = toolsUiState.settings.hasSeenStarHint,
+                onOpenStoryViewers = socialViewModel::openStoryViewers,
+                onRetryStoryViewers = socialViewModel::retryStoryViewers,
+                onDismissStoryViewers = socialViewModel::dismissStoryViewers,
+                onToggleStarStory = socialViewModel::toggleStarStory,
+                onStarHintShown = { toolsViewModel.setHasSeenStarHint(true) }
             )
         }
 

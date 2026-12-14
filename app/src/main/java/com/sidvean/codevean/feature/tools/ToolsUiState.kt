@@ -11,6 +11,8 @@ import com.sidvean.codevean.core.data.remote.WorkflowFailureLogReport
 import com.sidvean.codevean.core.data.runtime.ApkMetadata
 import com.sidvean.codevean.core.data.runtime.BackgroundJobRecord
 import com.sidvean.codevean.core.data.runtime.CodespaceSession
+import com.sidvean.codevean.core.data.social.AdminLoginEvent
+import com.sidvean.codevean.core.data.social.AdminReportItem
 import com.sidvean.codevean.feature.core.CoreModelOption
 import com.sidvean.codevean.feature.projects.WorkspaceProject
 
@@ -263,6 +265,9 @@ data class ToolsUiState(
     // Local Admin Tools diagnostics state
     val adminAzurePing: AdminAzurePingState = AdminAzurePingState(),
     val founderOta: FounderOtaPublisherState = FounderOtaPublisherState(),
+    val adminLiveLogins: AdminLiveLoginsUiState = AdminLiveLoginsUiState(),
+    val adminReports: AdminReportsUiState = AdminReportsUiState(),
+    val adminAnnouncement: AdminAnnouncementUiState = AdminAnnouncementUiState(),
 
     val statusMessage: String? = null
 ) {
@@ -377,4 +382,36 @@ data class FounderOtaPublisherState(
                 .distinct()
                 .toList()
     }
+}
+
+data class AdminLiveLoginsUiState(
+    val isLoading: Boolean = false,
+    val hasLoadedOnce: Boolean = false,
+    val events: List<AdminLoginEvent> = emptyList(),
+    val errorMessage: String? = null,
+    val lastRefreshedEpochMs: Long? = null
+)
+
+data class AdminReportsUiState(
+    val isLoading: Boolean = false,
+    val hasLoadedOnce: Boolean = false,
+    val reports: List<AdminReportItem> = emptyList(),
+    val busyReportIds: Set<String> = emptySet(),
+    val errorMessage: String? = null,
+    val statusMessage: String? = null,
+    val lastRefreshedEpochMs: Long? = null
+)
+
+data class AdminAnnouncementUiState(
+    val title: String = "",
+    val message: String = "",
+    val ctaLabel: String = "",
+    val ctaUrl: String = "",
+    val isPublishing: Boolean = false,
+    val isClearing: Boolean = false,
+    val statusMessage: String? = null,
+    val isError: Boolean = false
+) {
+    val isBusy: Boolean
+        get() = isPublishing || isClearing
 }

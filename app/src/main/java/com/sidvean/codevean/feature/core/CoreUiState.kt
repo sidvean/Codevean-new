@@ -223,7 +223,8 @@ data class ComposerAttachment(
 data class CoreInlineError(
     val title: String,
     val message: String,
-    val isKeyIssue: Boolean = false
+    val isKeyIssue: Boolean = false,
+    val requiresGitHubReconnect: Boolean = false
 )
 
 sealed interface CoreScreenState {
@@ -233,7 +234,8 @@ sealed interface CoreScreenState {
     data class Error(
         val title: String,
         val message: String,
-        val isKeyIssue: Boolean = false
+        val isKeyIssue: Boolean = false,
+        val requiresGitHubReconnect: Boolean = false
     ) : CoreScreenState
 }
 
@@ -244,6 +246,7 @@ sealed interface CoreScreenState {
 data class CoreUiState(
     val screenState: CoreScreenState = CoreScreenState.Loading,
     val inlineError: CoreInlineError? = null,
+    val isReconnectingGitHub: Boolean = false,
     val activeWorkspaceId: String? = null,
     val activeWorkspacePath: String? = null,
     val activeWorkspaceTemplate: String = "Kotlin",

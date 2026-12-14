@@ -206,11 +206,11 @@ class WeaveCompletionAdapter(
 
         val holder: RowViewHolder
         val rowView: LinearLayout
+        val monoTypeface = resolveMonoTypeface(ctx)
         if (convertView is LinearLayout && convertView.tag is RowViewHolder) {
             rowView = convertView
             holder = convertView.tag as RowViewHolder
         } else {
-            val monoTypeface = resolveMonoTypeface(ctx)
             rowView = LinearLayout(ctx).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
@@ -219,11 +219,20 @@ class WeaveCompletionAdapter(
                     getItemHeight()
                 )
                 setPadding(
-                    (10 * density).toInt(),
+                    0,
                     (6 * density).toInt(),
                     (10 * density).toInt(),
                     (6 * density).toInt()
                 )
+            }
+
+            val indicatorStrip = View(ctx).apply {
+                layoutParams = LinearLayout.LayoutParams(
+                    (2 * density).toInt().coerceAtLeast(2),
+                    ViewGroup.LayoutParams.MATCH_PARENT
+                )
+                setBackgroundColor(RED_DOT_ACCENT)
+                visibility = View.INVISIBLE
             }
 
             val badgeDrawable = GradientDrawable().apply {
@@ -237,6 +246,12 @@ class WeaveCompletionAdapter(
                 gravity = Gravity.CENTER
                 includeFontPadding = false
                 minWidth = (36 * density).toInt()
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply {
+                    marginStart = (8 * density).toInt()
+                }
                 setPadding(
                     (6 * density).toInt(),
                     (2 * density).toInt(),
@@ -274,10 +289,11 @@ class WeaveCompletionAdapter(
 
             textContainer.addView(labelView)
             textContainer.addView(descView)
+            rowView.addView(indicatorStrip)
             rowView.addView(badgeView)
             rowView.addView(textContainer)
 
-            holder = RowViewHolder(badgeView, badgeDrawable, labelView, descView)
+            holder = RowViewHolder(indicatorStrip, badgeView, badgeDrawable, labelView, descView)
             rowView.tag = holder
         }
 
@@ -294,15 +310,20 @@ class WeaveCompletionAdapter(
             else -> WeaveCompletionKind.KEYWORD
         }
 
-        val bgColor = if (isCurrentCursorPosition) palette.completionCurrent else palette.completionBg
+        val bgColor = if (isCurrentCursorPosition) {
+            if (palette.isLightSurface) SELECTED_ROW_BG_LIGHT else SELECTED_ROW_BG_DARK
+        } else {
+            palette.completionBg
+        }
         rowView.setBackgroundColor(bgColor)
+        holder.indicatorStrip.visibility = if (isCurrentCursorPosition) View.VISIBLE else View.INVISIBLE
 
         holder.badgeDrawable.setColor(
             if (palette.isLightSurface) weaveKind.lightBadgeBgColor else weaveKind.badgeBgColor
         )
         holder.badgeDrawable.setStroke(
             (1 * density).toInt().coerceAtLeast(1),
-            palette.completionCorner
+            if (isCurrentCursorPosition) RED_DOT_ACCENT_SOFT else palette.completionCorner
         )
         holder.badgeView.text = weaveKind.badge
         holder.badgeView.setTextColor(
@@ -310,6 +331,11 @@ class WeaveCompletionAdapter(
         )
 
         holder.labelView.text = item.label ?: ""
+        holder.labelView.typeface = if (isCurrentCursorPosition) {
+            Typeface.create(monoTypeface, Typeface.BOLD)
+        } else {
+            monoTypeface
+        }
         holder.labelView.setTextColor(palette.textPrimary)
 
         val descText = item.desc?.toString().orEmpty()
@@ -325,11 +351,19 @@ class WeaveCompletionAdapter(
     }
 
     private data class RowViewHolder(
+        val indicatorStrip: View,
         val badgeView: TextView,
         val badgeDrawable: GradientDrawable,
         val labelView: TextView,
         val descView: TextView
     )
+
+    companion object {
+        internal const val RED_DOT_ACCENT: Int = 0xFFFF2A3C.toInt()
+        private const val RED_DOT_ACCENT_SOFT: Int = 0x66FF2A3C
+        internal const val SELECTED_ROW_BG_DARK: Int = 0xFF1F1F26.toInt()
+        internal const val SELECTED_ROW_BG_LIGHT: Int = 0xFFECEAE4.toInt()
+    }
 }
 
 /**

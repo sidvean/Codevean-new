@@ -55,6 +55,7 @@ import androidx.compose.ui.unit.sp
 import com.sidvean.codevean.R
 import com.sidvean.codevean.core.data.remote.AiEffortLevel
 import com.sidvean.codevean.core.data.remote.AiProvider
+import com.sidvean.codevean.core.ui.SecureWindowEffect
 import com.sidvean.codevean.core.designsystem.CodeveanFieldCard
 import com.sidvean.codevean.core.designsystem.CodeveanIcons
 import com.sidvean.codevean.core.designsystem.CodeveanSectionLabel
@@ -104,6 +105,7 @@ fun AiBrainKeysScreen(
     modifier: Modifier = Modifier
 ) {
     val colors = LocalCodeveanColors.current
+    SecureWindowEffect(enabled = true)
     val activeProvider = uiState.selectedAiProvider
     val activeModelId = uiState.settings.selectedModelId
     val activeEffortLevel = uiState.settings.aiEffortLevel

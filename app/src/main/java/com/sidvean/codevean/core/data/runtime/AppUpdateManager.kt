@@ -3,10 +3,15 @@ package com.sidvean.codevean.core.data.runtime
 import android.app.Activity
 import android.content.Context
 import android.content.SharedPreferences
+import android.content.pm.PackageInfo
+import android.content.pm.PackageManager
+import android.content.pm.Signature
 import android.net.Uri
+import android.os.Build
 import com.sidvean.codevean.BuildConfig
 import com.sidvean.codevean.core.data.security.SecretVault
 import com.sidvean.codevean.core.util.suspendRunCatching
+import com.sidvean.codevean.feature.tools.AdminDiagnosticsHelper
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -25,6 +30,7 @@ import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.Json
 import okhttp3.Call
 import okhttp3.Callback
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
@@ -504,6 +510,18 @@ class AppUpdateManager(
         info: AppUpdateInfo,
         apkFile: File
     ) {
+        if (apkValidator == null) {
+            val preInstallError = verifyApkSha256(apkFile, info.expectedSha256)
+                ?: verifyApkSigningCertificate(appContext, apkFile)
+            if (!preInstallError.isNullOrBlank()) {
+                runCatching { apkFile.delete() }
+                _uiState.value = UpdateUiState.Error(
+                    message = preInstallError,
+                    info = info
+                )
+                return
+            }
+        }
         when (val installResult = apkInstaller(installContext, apkFile)) {
             ApkInstallResult.LaunchedInstaller -> {
                 recordPendingInstallMarker(info)
@@ -866,12 +884,15 @@ class AppUpdateManager(
             .build()
 
         suspend fun execute(useToken: Boolean): Pair<Int, String> {
+            val allowBearer = useToken &&
+                !token.isNullOrBlank() &&
+                isTrustedGitHubApiOrigin(url, apiBaseUrl)
             val req = Request.Builder()
                 .url(url)
                 .header("Accept", acceptHeader)
                 .header("User-Agent", USER_AGENT)
                 .apply {
-                    if (useToken && !token.isNullOrBlank()) {
+                    if (allowBearer) {
                         header("Authorization", "Bearer $token")
                         header("X-GitHub-Api-Version", GITHUB_API_VERSION)
                     }
@@ -921,19 +942,23 @@ class AppUpdateManager(
         val targetFile = File(updatesDir, UPDATE_APK_FILE_NAME)
         if (partFile.exists()) partFile.delete()
 
-        fun buildRequest(url: String, withAuth: Boolean): Request =
-            Request.Builder()
+        fun buildRequest(url: String, withAuth: Boolean): Request {
+            val allowBearer = withAuth &&
+                !token.isNullOrBlank() &&
+                isTrustedGitHubApiOrigin(url, apiBaseUrl)
+            return Request.Builder()
                 .url(url)
-                .header("Accept", resolveApkDownloadAcceptHeader(url = url, isApiAsset = withAuth))
+                .header("Accept", resolveApkDownloadAcceptHeader(url = url, isApiAsset = allowBearer))
                 .header("User-Agent", USER_AGENT)
                 .apply {
-                    if (withAuth && !token.isNullOrBlank()) {
+                    if (allowBearer) {
                         header("Authorization", "Bearer $token")
                         header("X-GitHub-Api-Version", GITHUB_API_VERSION)
                     }
                 }
                 .get()
                 .build()
+        }
 
         val primaryResponse = downloadClient.awaitResponse(buildRequest(downloadUrl, withAuth = useApiAsset))
         val primaryContentType = primaryResponse.header("Content-Type")
@@ -1066,7 +1091,9 @@ class AppUpdateManager(
     private fun formatFriendlyError(err: Throwable): String = when (err) {
         is UnknownHostException -> "Offline — connect to the internet to check for updates."
         is SocketTimeoutException -> "Update request timed out. Please try again."
-        else -> err.message?.takeIf { it.isNotBlank() } ?: "Unable to check for updates right now."
+        else -> AdminDiagnosticsHelper.redactSensitiveTokens(
+            err.message?.takeIf { it.isNotBlank() } ?: "Unable to check for updates right now."
+        )
     }
 
     companion object {
@@ -1432,24 +1459,137 @@ class AppUpdateManager(
             return null
         }
 
+        internal fun isTrustedGitHubApiOrigin(
+            requestUrl: String,
+            trustedApiBaseUrl: String = GITHUB_API_BASE_URL
+        ): Boolean {
+            val parsedTarget = requestUrl.trim().toHttpUrlOrNull() ?: return false
+            val parsedTrusted = trustedApiBaseUrl.trim().toHttpUrlOrNull() ?: return false
+            return parsedTarget.scheme.equals(parsedTrusted.scheme, ignoreCase = true) &&
+                parsedTarget.host.equals(parsedTrusted.host, ignoreCase = true) &&
+                parsedTarget.port == parsedTrusted.port
+        }
+
+        internal fun extractSigningCertSha256s(packageInfo: PackageInfo?): Set<String> {
+            if (packageInfo == null) return emptySet()
+            val signatures: Array<out Signature>? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                val signingInfo = packageInfo.signingInfo
+                when {
+                    signingInfo == null -> {
+                        @Suppress("DEPRECATION")
+                        packageInfo.signatures
+                    }
+                    signingInfo.hasMultipleSigners() -> signingInfo.apkContentsSigners
+                    else -> signingInfo.signingCertificateHistory
+                        ?.takeIf { it.isNotEmpty() }
+                        ?: signingInfo.apkContentsSigners
+                }
+            } else {
+                @Suppress("DEPRECATION")
+                packageInfo.signatures
+            }
+            if (signatures.isNullOrEmpty()) return emptySet()
+            return signatures.mapNotNull { sig ->
+                runCatching {
+                    val digest = MessageDigest.getInstance("SHA-256").digest(sig.toByteArray())
+                    digest.joinToString("") { byte -> "%02x".format(Locale.US, byte) }
+                }.getOrNull()
+            }.toSet()
+        }
+
+        internal fun getInstalledSigningCertSha256s(context: Context): Set<String> {
+            val pm = context.packageManager
+            val info = runCatching {
+                when {
+                    Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU ->
+                        pm.getPackageInfo(
+                            context.packageName,
+                            PackageManager.PackageInfoFlags.of(PackageManager.GET_SIGNING_CERTIFICATES.toLong())
+                        )
+                    Build.VERSION.SDK_INT >= Build.VERSION_CODES.P ->
+                        @Suppress("DEPRECATION")
+                        pm.getPackageInfo(context.packageName, PackageManager.GET_SIGNING_CERTIFICATES)
+                    else ->
+                        @Suppress("DEPRECATION")
+                        pm.getPackageInfo(context.packageName, PackageManager.GET_SIGNATURES)
+                }
+            }.getOrNull()
+            return extractSigningCertSha256s(info)
+        }
+
+        internal fun getArchiveSigningCertSha256s(context: Context, apkFile: File): Set<String> {
+            if (!apkFile.isFile || apkFile.length() <= 0L) return emptySet()
+            val pm = context.packageManager
+            val info = runCatching {
+                when {
+                    Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU ->
+                        pm.getPackageArchiveInfo(
+                            apkFile.absolutePath,
+                            PackageManager.PackageInfoFlags.of(PackageManager.GET_SIGNING_CERTIFICATES.toLong())
+                        )
+                    Build.VERSION.SDK_INT >= Build.VERSION_CODES.P ->
+                        @Suppress("DEPRECATION")
+                        pm.getPackageArchiveInfo(apkFile.absolutePath, PackageManager.GET_SIGNING_CERTIFICATES)
+                    else ->
+                        @Suppress("DEPRECATION")
+                        pm.getPackageArchiveInfo(apkFile.absolutePath, PackageManager.GET_SIGNATURES)
+                }
+            }.getOrNull()
+            return extractSigningCertSha256s(info)
+        }
+
+        internal fun verifyApkSigningCertificate(
+            context: Context,
+            apkFile: File,
+            installedCertsProvider: (Context) -> Set<String> = ::getInstalledSigningCertSha256s,
+            archiveCertsProvider: (Context, File) -> Set<String> = ::getArchiveSigningCertSha256s
+        ): String? {
+            val installedCerts = runCatching { installedCertsProvider(context) }.getOrDefault(emptySet())
+            val archiveCerts = runCatching { archiveCertsProvider(context, apkFile) }.getOrDefault(emptySet())
+            if (installedCerts.isEmpty() || archiveCerts.isEmpty()) {
+                runCatching { apkFile.delete() }
+                return "Unable to verify downloaded APK signing certificate. The file was removed; update aborted."
+            }
+            val matches = archiveCerts.any { it in installedCerts }
+            if (!matches) {
+                runCatching { apkFile.delete() }
+                return "Downloaded APK signing certificate does not match the installed Codevean app. The file was removed; update aborted."
+            }
+            return null
+        }
+
         internal fun validateApkForInstall(
             context: Context,
             apkFile: File,
             currentVersionCode: Int = BuildConfig.VERSION_CODE,
-            expectedSha256: String? = null
+            expectedSha256: String? = null,
+            installedCertsProvider: (Context) -> Set<String> = ::getInstalledSigningCertSha256s,
+            archiveCertsProvider: (Context, File) -> Set<String> = ::getArchiveSigningCertSha256s
         ): String? {
             verifyApkSha256(apkFile, expectedSha256)?.let { return it }
             if (!isValidApkArchive(apkFile)) {
+                runCatching { apkFile.delete() }
                 return "Downloaded update file is not a valid Android APK (${ApkInstaller.formatSize(apkFile.length())})."
             }
             val meta = ApkInstaller.inspectApkMetadata(context, apkFile)
-                ?: return "Downloaded APK could not be parsed by Android (${ApkInstaller.formatSize(apkFile.length())}). Please retry."
+                ?: run {
+                    runCatching { apkFile.delete() }
+                    return "Downloaded APK could not be parsed by Android (${ApkInstaller.formatSize(apkFile.length())}). Please retry."
+                }
             if (meta.packageName != context.packageName) {
+                runCatching { apkFile.delete() }
                 return "Downloaded APK package (${meta.packageName}) does not match ${context.packageName}."
             }
             if (meta.versionCode < currentVersionCode.toLong()) {
+                runCatching { apkFile.delete() }
                 return "Downloaded APK (build ${meta.versionCode}) is older than the installed version (build $currentVersionCode) and cannot downgrade."
             }
+            verifyApkSigningCertificate(
+                context = context,
+                apkFile = apkFile,
+                installedCertsProvider = installedCertsProvider,
+                archiveCertsProvider = archiveCertsProvider
+            )?.let { return it }
             return null
         }
 

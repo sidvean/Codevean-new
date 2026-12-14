@@ -4,6 +4,7 @@ import com.sidvean.codevean.BuildConfig
 import com.sidvean.codevean.core.data.preferences.CloudQuotaServerSnapshot
 import com.sidvean.codevean.core.data.security.SecretVault
 import com.sidvean.codevean.core.util.suspendRunCatching
+import com.sidvean.codevean.feature.tools.AdminDiagnosticsHelper
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -62,19 +63,22 @@ class MultiProviderAiClient private constructor(
     private val geminiApiClient: GeminiApiClient?,
     private val okHttpClient: OkHttpClient,
     private val codeveanCloudBaseUrlOverride: String? = null,
-    private val copilotBridgeBaseUrlOverride: String? = null
+    private val copilotBridgeBaseUrlOverride: String? = null,
+    private val onUnauthorizedSilentRefresh: (suspend (AiProvider) -> Boolean)? = null
 ) {
 
     constructor(
         secretVault: SecretVault,
         geminiApiClient: GeminiApiClient,
-        okHttpClient: OkHttpClient = GeminiApiClient.defaultOkHttpClient()
+        okHttpClient: OkHttpClient = GeminiApiClient.defaultOkHttpClient(),
+        onUnauthorizedSilentRefresh: (suspend (AiProvider) -> Boolean)? = null
     ) : this(
         secretLookup = secretVault::getSecret,
         geminiApiClient = geminiApiClient,
         okHttpClient = okHttpClient,
         codeveanCloudBaseUrlOverride = null,
-        copilotBridgeBaseUrlOverride = null
+        copilotBridgeBaseUrlOverride = null,
+        onUnauthorizedSilentRefresh = onUnauthorizedSilentRefresh
     )
 
     private val json = Json {
@@ -156,6 +160,17 @@ class MultiProviderAiClient private constructor(
         else -> secretLookup(provider.vaultKey)?.trim().orEmpty()
     }
 
+    private fun supportsSilent401Refresh(provider: AiProvider): Boolean =
+        provider == AiProvider.CODEVEAN_CLOUD || provider == AiProvider.GITHUB_COPILOT
+
+    private suspend fun attemptSilentRefreshFor401(provider: AiProvider): String? {
+        if (!supportsSilent401Refresh(provider)) return null
+        val refreshFn = onUnauthorizedSilentRefresh ?: return null
+        val refreshed = suspendRunCatching { refreshFn(provider) }.getOrDefault(false)
+        if (!refreshed) return null
+        return resolveBearerToken(provider).takeIf { it.isNotEmpty() }
+    }
+
     // -------------------------------------------------------------------------
     // Codevean Cloud / OpenRouter / OpenAI / Custom OpenAI-compatible SSE Streaming
     // -------------------------------------------------------------------------
@@ -201,20 +216,23 @@ class MultiProviderAiClient private constructor(
             effortLevel = effortLevel
         )
 
-        val requestBuilder = Request.Builder()
-            .url("$baseUrl/chat/completions")
-            .header("Accept", "text/event-stream, application/json")
-            .header("Content-Type", "application/json")
-            .post(payloadJson.toString().toRequestBody(JSON_MEDIA_TYPE))
+        fun buildStreamRequest(bearerToken: String): Request {
+            val builder = Request.Builder()
+                .url("$baseUrl/chat/completions")
+                .header("Accept", "text/event-stream, application/json")
+                .header("Content-Type", "application/json")
+                .post(payloadJson.toString().toRequestBody(JSON_MEDIA_TYPE))
 
-        if (apiKey.isNotEmpty()) {
-            requestBuilder.header("Authorization", "Bearer $apiKey")
-        }
+            if (bearerToken.isNotEmpty()) {
+                builder.header("Authorization", "Bearer $bearerToken")
+            }
 
-        if (provider == AiProvider.OPENROUTER) {
-            requestBuilder
-                .header("HTTP-Referer", OPENROUTER_REFERER)
-                .header("X-Title", OPENROUTER_TITLE)
+            if (provider == AiProvider.OPENROUTER) {
+                builder
+                    .header("HTTP-Referer", OPENROUTER_REFERER)
+                    .header("X-Title", OPENROUTER_TITLE)
+            }
+            return builder.build()
         }
 
         val pendingToolCalls = linkedMapOf<Int, MutableOpenAiToolCall>()
@@ -439,33 +457,48 @@ class MultiProviderAiClient private constructor(
             }
         }
 
-        val call = okHttpClient.newCall(requestBuilder.build())
-        val cancelHandle = currentCoroutineContext()[Job]?.invokeOnCompletion {
-            call.cancel()
-        }
+        var currentApiKey = apiKey
+        var attempt = 0
+        while (true) {
+            val call = okHttpClient.newCall(buildStreamRequest(currentApiKey))
+            val cancelHandle = currentCoroutineContext()[Job]?.invokeOnCompletion {
+                call.cancel()
+            }
+            var shouldRetryAfter401Refresh = false
+            var deferred401Error: GeminiApiException? = null
 
-        try {
-            call.execute().use { response ->
-                val cloudQuotaSnapshot = if (provider == AiProvider.CODEVEAN_CLOUD) {
-                    parseCloudQuotaHeaders(response.headers)
-                } else {
-                    null
-                }
-                val body = response.body
-                if (!response.isSuccessful) {
-                    val code = response.code
-                    val rawError = suspendRunCatching { body?.string().orEmpty() }.getOrDefault("")
-                    val embedded = suspendRunCatching {
-                        json.parseToJsonElement(rawError).jsonObject
-                    }.getOrNull()?.let { parsedRoot ->
-                        parseEmbeddedSseError(provider, parsedRoot, cloudQuotaSnapshot)
+            try {
+                call.execute().use { response ->
+                    val cloudQuotaSnapshot = if (provider == AiProvider.CODEVEAN_CLOUD) {
+                        parseCloudQuotaHeaders(response.headers)
+                    } else {
+                        null
                     }
-                    throw embedded ?: mapProviderHttpError(provider, code, rawError, cloudQuotaSnapshot)
-                }
+                    val body = response.body
+                    if (!response.isSuccessful) {
+                        val code = response.code
+                        val rawError = suspendRunCatching { body?.string().orEmpty() }.getOrDefault("")
+                        val mappedErr = if (code == 401 || code == 403 || code == 429) {
+                            mapProviderHttpError(provider, code, rawError, cloudQuotaSnapshot)
+                        } else {
+                            val embedded = suspendRunCatching {
+                                json.parseToJsonElement(rawError).jsonObject
+                            }.getOrNull()?.let { parsedRoot ->
+                                parseEmbeddedSseError(provider, parsedRoot, cloudQuotaSnapshot)
+                            }
+                            embedded ?: mapProviderHttpError(provider, code, rawError, cloudQuotaSnapshot)
+                        }
+                        if (code == 401 && attempt == 0 && supportsSilent401Refresh(provider)) {
+                            shouldRetryAfter401Refresh = true
+                            deferred401Error = mappedErr
+                            return@use
+                        }
+                        throw mappedErr
+                    }
 
-                if (cloudQuotaSnapshot != null) {
-                    emit(GeminiStreamEvent.CloudQuotaSynced(cloudQuotaSnapshot))
-                }
+                    if (cloudQuotaSnapshot != null) {
+                        emit(GeminiStreamEvent.CloudQuotaSynced(cloudQuotaSnapshot))
+                    }
 
                 if (body == null) {
                     throw GeminiApiException.ServerError(
@@ -595,24 +628,36 @@ class MultiProviderAiClient private constructor(
                     emitCompletedOnce()
                 }
             }
-        } catch (ce: CancellationException) {
-            throw ce
-        } catch (apiErr: GeminiApiException) {
-            throw apiErr
-        } catch (ioe: IOException) {
-            currentCoroutineContext().ensureActive()
-            if (sawDone || lastFinishReason != null) {
-                flushReasoningDetailsOnce()
-                flushToolCallsOnce()
-                emitCompletedOnce()
-            } else {
-                throw GeminiApiException.NetworkUnavailable(
-                    sanitizeErrorReason(ioe.message ?: "connection interrupted")
-                )
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (apiErr: GeminiApiException) {
+                throw apiErr
+            } catch (ioe: IOException) {
+                currentCoroutineContext().ensureActive()
+                if (sawDone || lastFinishReason != null) {
+                    flushReasoningDetailsOnce()
+                    flushToolCallsOnce()
+                    emitCompletedOnce()
+                } else {
+                    throw GeminiApiException.NetworkUnavailable(
+                        sanitizeErrorReason(ioe.message ?: "connection interrupted")
+                    )
+                }
+            } finally {
+                cancelHandle?.dispose()
+                call.cancel()
             }
-        } finally {
-            cancelHandle?.dispose()
-            call.cancel()
+
+            if (shouldRetryAfter401Refresh) {
+                val refreshedKey = attemptSilentRefreshFor401(provider)
+                if (!refreshedKey.isNullOrEmpty()) {
+                    currentApiKey = refreshedKey
+                    attempt += 1
+                    continue
+                }
+                throw deferred401Error ?: mapProviderHttpError(provider, 401, "")
+            }
+            break
         }
     }.flowOn(Dispatchers.IO)
 
@@ -641,31 +686,46 @@ class MultiProviderAiClient private constructor(
                 )
             )
 
-        val requestBuilder = Request.Builder()
-            .url("$baseUrl/models")
-            .header("Accept", "application/json")
-            .get()
+        fun buildModelsRequest(bearerToken: String): Request {
+            val requestBuilder = Request.Builder()
+                .url("$baseUrl/models")
+                .header("Accept", "application/json")
+                .get()
 
-        if (apiKey.isNotEmpty()) {
-            requestBuilder.header("Authorization", "Bearer $apiKey")
-        }
+            if (bearerToken.isNotEmpty()) {
+                requestBuilder.header("Authorization", "Bearer $bearerToken")
+            }
 
-        if (provider == AiProvider.OPENROUTER) {
-            requestBuilder
-                .header("HTTP-Referer", OPENROUTER_REFERER)
-                .header("X-Title", OPENROUTER_TITLE)
+            if (provider == AiProvider.OPENROUTER) {
+                requestBuilder
+                    .header("HTTP-Referer", OPENROUTER_REFERER)
+                    .header("X-Title", OPENROUTER_TITLE)
+            }
+            return requestBuilder.build()
         }
 
         try {
-            restHttpClient.newCall(requestBuilder.build()).execute().use { response ->
-                val rawBody = response.body?.string().orEmpty()
-                if (!response.isSuccessful) {
-                    return@withContext Result.failure(
-                        mapProviderHttpError(provider, response.code, rawBody)
-                    )
-                }
+            var currentKey = apiKey
+            var attempt = 0
+            while (true) {
+                var retryAfter401 = false
+                var deferred401: GeminiApiException? = null
+                var modelsResult: Result<List<GeminiModelDescriptor>>? = null
 
-                val parsedRoot = json.parseToJsonElement(rawBody)
+                restHttpClient.newCall(buildModelsRequest(currentKey)).execute().use { response ->
+                    val rawBody = response.body?.string().orEmpty()
+                    if (!response.isSuccessful) {
+                        val mappedErr = mapProviderHttpError(provider, response.code, rawBody)
+                        if (response.code == 401 && attempt == 0 && supportsSilent401Refresh(provider)) {
+                            retryAfter401 = true
+                            deferred401 = mappedErr
+                            return@use
+                        }
+                        modelsResult = Result.failure(mappedErr)
+                        return@use
+                    }
+
+                    val parsedRoot = json.parseToJsonElement(rawBody)
                 val dataArray = when (parsedRoot) {
                     is JsonArray -> parsedRoot
                     is JsonObject -> parsedRoot["data"]?.let { suspendRunCatching { it.jsonArray }.getOrNull() }
@@ -765,8 +825,22 @@ class MultiProviderAiClient private constructor(
                         .distinctBy { it.id }
                 }
 
-                Result.success(models)
+                    modelsResult = Result.success(models)
+                }
+
+                if (retryAfter401) {
+                    val refreshedKey = attemptSilentRefreshFor401(provider)
+                    if (!refreshedKey.isNullOrEmpty()) {
+                        currentKey = refreshedKey
+                        attempt += 1
+                        continue
+                    }
+                    modelsResult = Result.failure(deferred401 ?: mapProviderHttpError(provider, 401, ""))
+                }
+                return@withContext modelsResult
+                    ?: Result.failure(mapProviderHttpError(provider, 500, "Empty models response"))
             }
+            Result.failure(mapProviderHttpError(provider, 500, "Empty models response"))
         } catch (ce: kotlinx.coroutines.CancellationException) {
             throw ce
         } catch (ioe: IOException) {
@@ -809,24 +883,51 @@ class MultiProviderAiClient private constructor(
                 )
             )
 
-        val request = Request.Builder()
-            .url("$baseUrl/copilot/usage")
-            .header("Accept", "application/json")
-            .header("Authorization", "Bearer $token")
-            .get()
-            .build()
+        fun buildUsageRequest(bearerToken: String): Request =
+            Request.Builder()
+                .url("$baseUrl/copilot/usage")
+                .header("Accept", "application/json")
+                .header("Authorization", "Bearer $bearerToken")
+                .get()
+                .build()
 
         try {
-            restHttpClient.newCall(request).execute().use { response ->
-                val rawBody = response.body?.string().orEmpty()
-                if (!response.isSuccessful) {
-                    return@withContext Result.failure(
-                        mapProviderHttpError(provider, response.code, rawBody)
-                    )
+            var currentToken = token
+            var attempt = 0
+            while (true) {
+                var retryAfter401 = false
+                var deferred401: GeminiApiException? = null
+                var usageResult: Result<CopilotUsageReport>? = null
+
+                restHttpClient.newCall(buildUsageRequest(currentToken)).execute().use { response ->
+                    val rawBody = response.body?.string().orEmpty()
+                    if (!response.isSuccessful) {
+                        val mappedErr = mapProviderHttpError(provider, response.code, rawBody)
+                        if (response.code == 401 && attempt == 0) {
+                            retryAfter401 = true
+                            deferred401 = mappedErr
+                            return@use
+                        }
+                        usageResult = Result.failure(mappedErr)
+                        return@use
+                    }
+                    val root = json.parseToJsonElement(rawBody).jsonObject
+                    usageResult = Result.success(parseCopilotUsageJson(root))
                 }
-                val root = json.parseToJsonElement(rawBody).jsonObject
-                Result.success(parseCopilotUsageJson(root))
+
+                if (retryAfter401) {
+                    val refreshedToken = attemptSilentRefreshFor401(provider)
+                    if (!refreshedToken.isNullOrEmpty()) {
+                        currentToken = refreshedToken
+                        attempt += 1
+                        continue
+                    }
+                    usageResult = Result.failure(deferred401 ?: mapProviderHttpError(provider, 401, ""))
+                }
+                return@withContext usageResult
+                    ?: Result.failure(mapProviderHttpError(provider, 500, "Empty usage response"))
             }
+            Result.failure(mapProviderHttpError(provider, 500, "Empty usage response"))
         } catch (ce: CancellationException) {
             throw ce
         } catch (ioe: IOException) {
@@ -868,6 +969,11 @@ class MultiProviderAiClient private constructor(
             )
         }
 
+        val trustedOriginBase = (copilotBridgeBaseUrlOverride?.trim()?.takeIf { it.isNotEmpty() }
+            ?: BuildConfig.DEFAULT_COPILOT_BRIDGE_URL)
+            .trimEnd('/')
+            .removeSuffix("/v1")
+            .trimEnd('/')
         val effectiveRawUrl = if (!copilotBridgeBaseUrlOverride.isNullOrBlank() &&
             bridgeBaseUrl.trim() == BuildConfig.DEFAULT_COPILOT_BRIDGE_URL
         ) {
@@ -877,15 +983,18 @@ class MultiProviderAiClient private constructor(
         }.trimEnd('/').removeSuffix("/v1").trimEnd('/')
 
         val parsedHost = okhttp3.HttpUrl.run { "$effectiveRawUrl/v1/chat/completions".toHttpUrlOrNull() }
-        val isValidUrl = parsedHost != null && (
-            parsedHost.scheme.equals("https", ignoreCase = true) ||
-                (parsedHost.scheme.equals("http", ignoreCase = true) && isAllowedLocalHttpHost(parsedHost.host.lowercase()))
-            )
-        if (!isValidUrl || parsedHost == null) {
+        val trustedHost = okhttp3.HttpUrl.run { trustedOriginBase.toHttpUrlOrNull() }
+        val isTrustedOrigin = parsedHost != null && trustedHost != null &&
+            parsedHost.scheme.equals(trustedHost.scheme, ignoreCase = true) &&
+            parsedHost.host.equals(trustedHost.host, ignoreCase = true) &&
+            parsedHost.port == trustedHost.port &&
+            (parsedHost.scheme.equals("https", ignoreCase = true) ||
+                (parsedHost.scheme.equals("http", ignoreCase = true) && isAllowedLocalHttpHost(parsedHost.host.lowercase())))
+        if (!isTrustedOrigin || parsedHost == null) {
             return@withContext Result.failure(
                 GeminiApiException.ServerError(
                     httpCode = 0,
-                    detail = "Invalid Copilot Bridge URL."
+                    detail = "Untrusted or invalid Copilot Bridge URL."
                 )
             )
         }
@@ -2284,7 +2393,8 @@ class MultiProviderAiClient private constructor(
         else -> null
     }
 
-    private fun sanitizeErrorReason(raw: String): String = raw
+    private fun sanitizeErrorReason(raw: String): String = AdminDiagnosticsHelper
+        .redactSensitiveTokens(raw)
         .replace(GEMINI_KEY_REDACTION_REGEX, "[REDACTED]")
         .replace(SK_KEY_REDACTION_REGEX, "[REDACTED]")
         .replace(GITHUB_TOKEN_REDACTION_REGEX, "[REDACTED]")
@@ -2559,7 +2669,8 @@ class MultiProviderAiClient private constructor(
             secrets: Map<String, String>,
             okHttpClient: OkHttpClient,
             codeveanCloudBaseUrl: String? = null,
-            copilotBridgeBaseUrl: String? = null
+            copilotBridgeBaseUrl: String? = null,
+            onUnauthorizedSilentRefresh: (suspend (AiProvider) -> Boolean)? = null
         ): MultiProviderAiClient {
             val readSecret: suspend (String) -> String? = { key -> secrets[key] }
             return MultiProviderAiClient(
@@ -2567,9 +2678,25 @@ class MultiProviderAiClient private constructor(
                 geminiApiClient = null,
                 okHttpClient = okHttpClient,
                 codeveanCloudBaseUrlOverride = codeveanCloudBaseUrl,
-                copilotBridgeBaseUrlOverride = copilotBridgeBaseUrl
+                copilotBridgeBaseUrlOverride = copilotBridgeBaseUrl,
+                onUnauthorizedSilentRefresh = onUnauthorizedSilentRefresh
             )
         }
+
+        internal fun forTestingDynamic(
+            secretLookup: suspend (String) -> String?,
+            okHttpClient: OkHttpClient,
+            codeveanCloudBaseUrl: String? = null,
+            copilotBridgeBaseUrl: String? = null,
+            onUnauthorizedSilentRefresh: (suspend (AiProvider) -> Boolean)? = null
+        ): MultiProviderAiClient = MultiProviderAiClient(
+            secretLookup = secretLookup,
+            geminiApiClient = null,
+            okHttpClient = okHttpClient,
+            codeveanCloudBaseUrlOverride = codeveanCloudBaseUrl,
+            copilotBridgeBaseUrlOverride = copilotBridgeBaseUrl,
+            onUnauthorizedSilentRefresh = onUnauthorizedSilentRefresh
+        )
     }
 }
 

@@ -91,6 +91,8 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.sidvean.codevean.R
+import com.sidvean.codevean.core.data.social.STORY_AUDIENCE_FOLLOWERS
+import com.sidvean.codevean.core.data.social.STORY_AUDIENCE_MUTUALS
 import com.sidvean.codevean.core.data.social.SecretGuardResult
 import com.sidvean.codevean.core.data.social.StoryCaptionGuard
 import com.sidvean.codevean.core.data.social.StorySecretGuard
@@ -136,8 +138,8 @@ fun CreateStorySheet(
     isSubmitting: Boolean,
     serverError: String?,
     onClearError: () -> Unit,
-    onSubmitStory: (code: String, language: String, caption: String, repoSlug: String?, allowClone: Boolean) -> Unit,
-    onSubmitPhotoStory: (imageFile: File, caption: String, repoSlug: String?, allowClone: Boolean) -> Unit,
+    onSubmitStory: (code: String, language: String, caption: String, repoSlug: String?, allowClone: Boolean, audience: String) -> Unit,
+    onSubmitPhotoStory: (imageFile: File, caption: String, repoSlug: String?, allowClone: Boolean, audience: String) -> Unit,
     onDismiss: () -> Unit,
     initialCode: String? = null,
     initialLanguage: String? = null,
@@ -167,6 +169,7 @@ fun CreateStorySheet(
     var allowClone by rememberSaveable(initialRepoSlug) {
         mutableStateOf(!initialRepoSlug.isNullOrBlank())
     }
+    var selectedAudience by rememberSaveable { mutableStateOf(STORY_AUDIENCE_FOLLOWERS) }
     var isPaperCodeCard by rememberSaveable { mutableStateOf(appColors.isPaperTheme) }
 
     // Sub-sheets / menus
@@ -358,7 +361,8 @@ fun CreateStorySheet(
                                         selectedLanguage,
                                         caption,
                                         selectedRepoSlug,
-                                        if (selectedRepoSlug != null) allowClone else false
+                                        if (selectedRepoSlug != null) allowClone else false,
+                                        selectedAudience
                                     )
                                 }
                                 CreateStoryMode.PHOTO -> {
@@ -369,7 +373,8 @@ fun CreateStorySheet(
                                             existingFile,
                                             caption,
                                             selectedRepoSlug,
-                                            if (selectedRepoSlug != null) allowClone else false
+                                            if (selectedRepoSlug != null) allowClone else false,
+                                            selectedAudience
                                         )
                                     } else {
                                         val sourceUri = selectedSourceUri ?: return@ComposerTopBar
@@ -384,7 +389,8 @@ fun CreateStorySheet(
                                                     fresh.file,
                                                     caption,
                                                     selectedRepoSlug,
-                                                    if (selectedRepoSlug != null) allowClone else false
+                                                    if (selectedRepoSlug != null) allowClone else false,
+                                                    selectedAudience
                                                 )
                                             }.onFailure { err ->
                                                 photoPrepError = err.message ?: StoryPhotoProcessor.ERROR_IMAGE_UNREADABLE
@@ -583,6 +589,43 @@ fun CreateStorySheet(
                                     color = Color(0xFF9A9AA2)
                                 )
                             }
+                        }
+
+                        // 2-option segmented audience selector: "Followers" (default) | "Mutuals Only"
+                        Row(
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .background(ComposerSurfaceTranslucent)
+                                .border(1.dp, Color.White.copy(alpha = 0.14f), CircleShape)
+                                .padding(3.dp)
+                                .testTag("create_story_audience_selector"),
+                            horizontalArrangement = Arrangement.spacedBy(2.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            ComposerAudiencePill(
+                                label = stringResource(R.string.social_story_audience_followers),
+                                selected = selectedAudience == STORY_AUDIENCE_FOLLOWERS,
+                                showAccentDot = false,
+                                onClick = {
+                                    if (selectedAudience != STORY_AUDIENCE_FOLLOWERS) {
+                                        haptics.navTick()
+                                        selectedAudience = STORY_AUDIENCE_FOLLOWERS
+                                    }
+                                },
+                                modifier = Modifier.testTag("create_story_audience_followers")
+                            )
+                            ComposerAudiencePill(
+                                label = stringResource(R.string.social_story_audience_mutuals),
+                                selected = selectedAudience == STORY_AUDIENCE_MUTUALS,
+                                showAccentDot = selectedAudience == STORY_AUDIENCE_MUTUALS,
+                                onClick = {
+                                    if (selectedAudience != STORY_AUDIENCE_MUTUALS) {
+                                        haptics.navTick()
+                                        selectedAudience = STORY_AUDIENCE_MUTUALS
+                                    }
+                                },
+                                modifier = Modifier.testTag("create_story_audience_mutuals")
+                            )
                         }
 
                         // Compact 2-item bottom mode switcher: "Photo" | "Code"
@@ -1275,6 +1318,54 @@ private fun ComposerModePill(
                 fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium
             ),
             color = if (selected) Color.White else Color(0xFF8C8C94)
+        )
+    }
+}
+
+@Composable
+private fun ComposerAudiencePill(
+    label: String,
+    selected: Boolean,
+    showAccentDot: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Row(
+        modifier = modifier
+            .defaultMinSize(minHeight = 36.dp)
+            .clip(CircleShape)
+            .background(if (selected) Color(0xFF26262C) else Color.Transparent)
+            .border(
+                width = if (selected) 1.dp else 0.dp,
+                color = if (selected) {
+                    if (showAccentDot) ComposerRedDot.copy(alpha = 0.55f) else Color.White.copy(alpha = 0.18f)
+                } else {
+                    Color.Transparent
+                },
+                shape = CircleShape
+            )
+            .clickable(role = Role.Tab, onClick = onClick)
+            .padding(horizontal = 14.dp, vertical = 7.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        if (showAccentDot) {
+            Box(
+                modifier = Modifier
+                    .size(5.dp)
+                    .clip(CircleShape)
+                    .background(ComposerRedDot)
+            )
+        }
+        Text(
+            text = label,
+            style = TextStyle(
+                fontFamily = JetBrainsMonoFontFamily,
+                fontSize = 11.5.sp,
+                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium
+            ),
+            color = if (selected) Color.White else Color(0xFF8C8C94),
+            maxLines = 1
         )
     }
 }

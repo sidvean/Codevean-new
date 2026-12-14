@@ -33,11 +33,13 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.BrokenImage
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Flag
+import androidx.compose.material.icons.outlined.StarBorder
 import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Code
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.MoreVert
+import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -131,6 +133,13 @@ fun StoryViewerScreen(
     onDeleteStory: (storyId: String, isFounderAdminDelete: Boolean) -> Unit,
     onReportStory: (storyId: String, reason: String) -> Unit,
     onClose: () -> Unit,
+    storyViewersState: StoryViewersUiState = StoryViewersUiState(),
+    hasSeenStarHint: Boolean = true,
+    onOpenStoryViewers: (String) -> Unit = {},
+    onRetryStoryViewers: () -> Unit = {},
+    onDismissStoryViewers: () -> Unit = {},
+    onToggleStarStory: (SocialStory) -> Unit = {},
+    onStarHintShown: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val haptics = rememberCodeveanHaptics()
@@ -170,6 +179,14 @@ fun StoryViewerScreen(
     var menuExpanded by remember { mutableStateOf(false) }
     var showReportDialog by remember { mutableStateOf(false) }
     var reportReason by remember { mutableStateOf("") }
+    var firstStarHintMessage by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(firstStarHintMessage) {
+        if (firstStarHintMessage != null) {
+            delay(3_200L)
+            firstStarHintMessage = null
+        }
+    }
 
     // Photo Story loading state (cached in cacheDir with 24h auto-eviction)
     var photoBitmap by remember(currentStory.id) { mutableStateOf<Bitmap?>(null) }
@@ -229,11 +246,25 @@ fun StoryViewerScreen(
         onMarkStoryViewed(currentStory.id)
     }
 
-    LaunchedEffect(currentStory.id, isPaused, menuExpanded, showReportDialog, isPhotoLoading, photoLoadError) {
+    LaunchedEffect(
+        currentStory.id,
+        isPaused,
+        menuExpanded,
+        showReportDialog,
+        storyViewersState.isVisible,
+        isPhotoLoading,
+        photoLoadError
+    ) {
         val tickMs = 50L
         while (progress < 1f) {
             delay(tickMs)
-            if (!isPaused && !menuExpanded && !showReportDialog && !isPhotoLoading && photoLoadError == null) {
+            if (!isPaused &&
+                !menuExpanded &&
+                !showReportDialog &&
+                !storyViewersState.isVisible &&
+                !isPhotoLoading &&
+                photoLoadError == null
+            ) {
                 progress = (progress + tickMs.toFloat() / STORY_DURATION_MS).coerceAtMost(1f)
             }
         }
@@ -695,7 +726,33 @@ fun StoryViewerScreen(
                 )
             }
 
-            // Bottom metadata row: private view count (own only) + optional linked repo pill
+            // One-time subtle first-Star caption hint ("Starred · Only @handle can see this.")
+            val activeStarHint = firstStarHintMessage
+            if (activeStarHint != null) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.CenterHorizontally)
+                        .clip(CircleShape)
+                        .background(Color(0xE6141418))
+                        .border(1.dp, ViewerRedDot.copy(alpha = 0.45f), CircleShape)
+                        .padding(horizontal = 14.dp, vertical = 7.dp)
+                        .testTag("story_viewer_first_star_hint")
+                ) {
+                    Text(
+                        text = activeStarHint,
+                        style = TextStyle(
+                            fontFamily = InterFontFamily,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium
+                        ),
+                        color = Color(0xFFF4F4F4),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+
+            // Bottom metadata row: private Seen by N pill (own only) OR optional CTAs + Private Star pill (others)
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -706,22 +763,33 @@ fun StoryViewerScreen(
                 if (isOwnStory) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp),
-                        modifier = Modifier.testTag("story_viewer_own_view_count")
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier
+                            .defaultMinSize(minHeight = 48.dp)
+                            .clip(CircleShape)
+                            .background(Color(0xCC141418))
+                            .border(1.dp, Color.White.copy(alpha = 0.16f), CircleShape)
+                            .clickable(role = Role.Button) {
+                                haptics.navTick()
+                                onOpenStoryViewers(currentStory.id)
+                            }
+                            .padding(horizontal = 14.dp, vertical = 10.dp)
+                            .testTag("story_viewer_seen_by_pill")
                     ) {
                         Icon(
                             imageVector = Icons.Outlined.Visibility,
                             contentDescription = null,
-                            tint = Color(0xFFC4C4C4),
+                            tint = Color(0xFFE6E6E6),
                             modifier = Modifier.size(16.dp)
                         )
                         Text(
-                            text = "${currentStory.viewCount} views",
+                            text = stringResource(R.string.social_story_seen_by, currentStory.viewCount),
                             style = TextStyle(
                                 fontFamily = JetBrainsMonoFontFamily,
-                                fontSize = 12.sp
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Medium
                             ),
-                            color = Color(0xFFC4C4C4)
+                            color = Color(0xFFF0F0F0)
                         )
                     }
                 } else if (currentStory.isPhotoStory && !currentStory.repoSlug.isNullOrBlank() && !currentStory.allowClone) {
@@ -733,7 +801,8 @@ fun StoryViewerScreen(
                         ),
                         color = Color(0xFFC4C4C4),
                         maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false)
                     )
                 } else {
                     Spacer(modifier = Modifier.width(1.dp))
@@ -744,82 +813,147 @@ fun StoryViewerScreen(
                     currentStory.code.isNotBlank() &&
                     (currentStory.allowClone || currentStory.repoSlug.isNullOrBlank())
 
-                if (canTryCode || linkedSlug != null) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        if (canTryCode) {
-                            Row(
-                                modifier = Modifier
-                                    .defaultMinSize(minHeight = 44.dp)
-                                    .clip(CircleShape)
-                                    .background(if (linkedSlug == null) ViewerRedDot else Color(0xFF1A1A20))
-                                    .border(
-                                        width = 1.dp,
-                                        color = if (linkedSlug == null) ViewerRedDot else Color.White.copy(alpha = 0.22f),
-                                        shape = CircleShape
-                                    )
-                                    .clickable(role = Role.Button) {
-                                        haptics.navTick()
-                                        onTryCodeSnippet(currentStory.code, currentStory.language)
-                                    }
-                                    .padding(horizontal = 14.dp, vertical = 10.dp)
-                                    .testTag("story_viewer_try_in_codevean_cta"),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Code,
-                                    contentDescription = null,
-                                    tint = Color.White,
-                                    modifier = Modifier.size(16.dp)
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    if (canTryCode) {
+                        Row(
+                            modifier = Modifier
+                                .defaultMinSize(minHeight = 48.dp)
+                                .clip(CircleShape)
+                                .background(if (linkedSlug == null) ViewerRedDot else Color(0xFF1A1A20))
+                                .border(
+                                    width = 1.dp,
+                                    color = if (linkedSlug == null) ViewerRedDot else Color.White.copy(alpha = 0.22f),
+                                    shape = CircleShape
                                 )
-                                Text(
-                                    text = stringResource(R.string.social_story_try_in_codevean),
-                                    style = TextStyle(
-                                        fontFamily = InterFontFamily,
-                                        fontSize = 13.sp,
-                                        fontWeight = FontWeight.SemiBold
-                                    ),
-                                    color = Color.White,
-                                    maxLines = 1
-                                )
-                            }
-                        }
-
-                        if (linkedSlug != null) {
-                            Button(
-                                onClick = {
+                                .clickable(role = Role.Button) {
                                     haptics.navTick()
-                                    onCloneLinkedRepo(linkedSlug)
-                                },
-                                shape = CircleShape,
-                                colors = ButtonDefaults.buttonColors(
-                                    containerColor = ViewerRedDot,
-                                    contentColor = Color.White
+                                    onTryCodeSnippet(currentStory.code, currentStory.language)
+                                }
+                                .padding(horizontal = 14.dp, vertical = 10.dp)
+                                .testTag("story_viewer_try_in_codevean_cta"),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Code,
+                                contentDescription = null,
+                                tint = Color.White,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Text(
+                                text = stringResource(R.string.social_story_try_in_codevean),
+                                style = TextStyle(
+                                    fontFamily = InterFontFamily,
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.SemiBold
                                 ),
-                                modifier = Modifier
-                                    .defaultMinSize(minHeight = 44.dp)
-                                    .testTag("story_viewer_clone_repo_cta")
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Download,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(16.dp)
+                                color = Color.White,
+                                maxLines = 1
+                            )
+                        }
+                    }
+
+                    if (linkedSlug != null) {
+                        Button(
+                            onClick = {
+                                haptics.navTick()
+                                onCloneLinkedRepo(linkedSlug)
+                            },
+                            shape = CircleShape,
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = ViewerRedDot,
+                                contentColor = Color.White
+                            ),
+                            modifier = Modifier
+                                .defaultMinSize(minHeight = 48.dp)
+                                .testTag("story_viewer_clone_repo_cta")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Download,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = stringResource(R.string.social_story_open_clone_repo),
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1
+                            )
+                        }
+                    }
+
+                    // Private Star button — ONLY on other users' stories, NEVER showing public star counts
+                    if (!isOwnStory) {
+                        val isStarred = currentStory.isStarred
+                        Row(
+                            modifier = Modifier
+                                .defaultMinSize(minHeight = 48.dp)
+                                .clip(CircleShape)
+                                .background(
+                                    if (isStarred) ViewerRedDot.copy(alpha = 0.18f)
+                                    else Color(0xCC141418)
                                 )
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text(
-                                    text = stringResource(R.string.social_story_open_clone_repo),
-                                    fontWeight = FontWeight.SemiBold,
-                                    maxLines = 1
+                                .border(
+                                    width = 1.dp,
+                                    color = if (isStarred) ViewerRedDot.copy(alpha = 0.72f)
+                                    else Color.White.copy(alpha = 0.22f),
+                                    shape = CircleShape
                                 )
-                            }
+                                .clickable(role = Role.Button) {
+                                    haptics.navTick()
+                                    if (!isStarred && !hasSeenStarHint) {
+                                        firstStarHintMessage = context.getString(
+                                            R.string.social_story_star_first_hint,
+                                            currentStory.normalizedAuthorHandle
+                                        )
+                                        onStarHintShown()
+                                    }
+                                    onToggleStarStory(currentStory)
+                                }
+                                .padding(horizontal = 14.dp, vertical = 10.dp)
+                                .testTag("story_viewer_star_button"),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Icon(
+                                imageVector = if (isStarred) Icons.Rounded.Star else Icons.Outlined.StarBorder,
+                                contentDescription = null,
+                                tint = if (isStarred) ViewerRedDot else Color(0xFFF0F0F0),
+                                modifier = Modifier.size(17.dp)
+                            )
+                            Text(
+                                text = stringResource(
+                                    if (isStarred) R.string.social_story_starred_cta
+                                    else R.string.social_story_star_cta
+                                ),
+                                style = TextStyle(
+                                    fontFamily = InterFontFamily,
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                ),
+                                color = if (isStarred) Color(0xFFFFD6DA) else Color(0xFFF4F4F4),
+                                maxLines = 1
+                            )
                         }
                     }
                 }
             }
         }
+    }
+
+    if (storyViewersState.isVisible) {
+        StoryViewersSheet(
+            state = storyViewersState,
+            onSelectViewer = { viewer ->
+                onDismissStoryViewers()
+                onOpenAuthorProfile(viewer.normalizedHandle)
+            },
+            onRetry = onRetryStoryViewers,
+            onDismiss = onDismissStoryViewers
+        )
     }
 
     if (showReportDialog) {

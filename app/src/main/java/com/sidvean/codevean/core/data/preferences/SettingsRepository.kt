@@ -75,7 +75,9 @@ data class CodeveanSettings(
     val profilePinnedRepos: Set<String> = emptySet(),
     val receiveNightlyCiBuilds: Boolean = false,
     val dismissedUpdateVersionCode: Int = 0,
-    val lastNotifiedVersionCode: Int = 0
+    val lastNotifiedVersionCode: Int = 0,
+    val dismissedAnnouncementId: String? = null,
+    val hasSeenStarHint: Boolean = false
 ) {
     companion object {
         const val DEFAULT_FONT_SIZE_SP = 14
@@ -207,6 +209,8 @@ class SettingsRepository(context: Context) {
         val RECEIVE_NIGHTLY_CI_BUILDS = booleanPreferencesKey("receive_nightly_ci_builds")
         val DISMISSED_UPDATE_VERSION_CODE = intPreferencesKey("dismissed_update_version_code")
         val LAST_NOTIFIED_VERSION_CODE = intPreferencesKey("last_notified_version_code")
+        val DISMISSED_ANNOUNCEMENT_ID = stringPreferencesKey("dismissed_announcement_id")
+        val HAS_SEEN_STAR_HINT = booleanPreferencesKey("has_seen_star_hint")
     }
 
     val settingsFlow: Flow<CodeveanSettings> = dataStore.data
@@ -266,7 +270,9 @@ class SettingsRepository(context: Context) {
                 profilePinnedRepos = prefs[Keys.PROFILE_PINNED_REPOS].orEmpty(),
                 receiveNightlyCiBuilds = prefs[Keys.RECEIVE_NIGHTLY_CI_BUILDS] ?: false,
                 dismissedUpdateVersionCode = (prefs[Keys.DISMISSED_UPDATE_VERSION_CODE] ?: 0).coerceAtLeast(0),
-                lastNotifiedVersionCode = (prefs[Keys.LAST_NOTIFIED_VERSION_CODE] ?: 0).coerceAtLeast(0)
+                lastNotifiedVersionCode = (prefs[Keys.LAST_NOTIFIED_VERSION_CODE] ?: 0).coerceAtLeast(0),
+                dismissedAnnouncementId = prefs[Keys.DISMISSED_ANNOUNCEMENT_ID]?.trim()?.takeIf { it.isNotEmpty() },
+                hasSeenStarHint = prefs[Keys.HAS_SEEN_STAR_HINT] ?: false
             )
         }
 
@@ -493,6 +499,12 @@ class SettingsRepository(context: Context) {
             } else {
                 prefs[Keys.ACTIVE_WORKSPACE_ID] = cleaned
             }
+        }
+    }
+
+    suspend fun setHasSeenStarHint(seen: Boolean) {
+        dataStore.edit { prefs ->
+            prefs[Keys.HAS_SEEN_STAR_HINT] = seen
         }
     }
 
@@ -912,6 +924,17 @@ class SettingsRepository(context: Context) {
     suspend fun setLastNotifiedVersionCode(versionCode: Int) {
         dataStore.edit { prefs ->
             prefs[Keys.LAST_NOTIFIED_VERSION_CODE] = versionCode.coerceAtLeast(0)
+        }
+    }
+
+    suspend fun setDismissedAnnouncementId(announcementId: String?) {
+        val cleaned = announcementId?.trim().orEmpty()
+        dataStore.edit { prefs ->
+            if (cleaned.isEmpty()) {
+                prefs.remove(Keys.DISMISSED_ANNOUNCEMENT_ID)
+            } else {
+                prefs[Keys.DISMISSED_ANNOUNCEMENT_ID] = cleaned
+            }
         }
     }
 }

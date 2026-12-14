@@ -93,6 +93,7 @@ import com.sidvean.codevean.core.designsystem.JetBrainsMonoFontFamily
 import com.sidvean.codevean.core.designsystem.LocalCodeveanColors
 import com.sidvean.codevean.core.designsystem.NewsreaderFontFamily
 import com.sidvean.codevean.core.designsystem.resolveCodeveanColors
+import com.sidvean.codevean.core.ui.SecureWindowEffect
 import com.sidvean.codevean.feature.projects.AccountConnectionsState
 import com.sidvean.codevean.feature.projects.CloneRepoSheet
 import com.sidvean.codevean.feature.projects.CodeveanSheetDragHandle
@@ -341,6 +342,7 @@ fun OnboardingScreen(
 
     // Inline PAT Modal Sheet so users can connect a GitHub PAT without leaving onboarding
     if (showPatSheet) {
+        SecureWindowEffect(enabled = true)
         val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
         ModalBottomSheet(
             onDismissRequest = { showPatSheet = false },

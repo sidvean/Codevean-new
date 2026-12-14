@@ -12,11 +12,18 @@ plugins {
 android {
   namespace = "com.sidvean.codevean"
   compileSdk { version = release(36) { minorApiLevel = 1 } }
+  val enableAbiSplit = providers.gradleProperty("codevean.abiSplit").orNull
+    .equals("true", ignoreCase = true)
 
   defaultConfig {
     applicationId = "com.sidvean.codevean"
     minSdk = 24
     targetSdk = 36
+    if (!enableAbiSplit) {
+      ndk {
+        abiFilters += listOf("arm64-v8a", "armeabi-v7a")
+      }
+    }
     val propVersionCode = providers.gradleProperty("codeveanVersionCode").orNull?.toIntOrNull()
     val ciRunNumber = System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull()
     val isGitHubActions = System.getenv("GITHUB_ACTIONS").equals("true", ignoreCase = true)
@@ -116,13 +123,11 @@ android {
     includeInBundle = true
   }
 
-  val enableAbiSplit = providers.gradleProperty("codevean.abiSplit").orNull
-    .equals("true", ignoreCase = true)
   splits {
     abi {
       isEnable = enableAbiSplit
       reset()
-      include("arm64-v8a")
+      include("arm64-v8a", "armeabi-v7a")
       isUniversalApk = false
     }
   }

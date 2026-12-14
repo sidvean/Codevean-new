@@ -1,10 +1,13 @@
 package com.sidvean.codevean.feature.core
 
+import android.app.Activity
 import android.content.Context
 import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
+import com.sidvean.codevean.core.data.auth.AuthOutcome
+import com.sidvean.codevean.core.data.auth.AuthRepository
 import com.sidvean.codevean.core.data.local.ChatMessageDao
 import com.sidvean.codevean.core.data.local.ChatMessageEntity
 import com.sidvean.codevean.core.data.local.ChatSessionDao
@@ -73,7 +76,8 @@ class CoreViewModel(
     private val multiProviderAiClient: MultiProviderAiClient,
     private val gitHubApiClient: GitHubApiClient,
     private val agentEngine: AgentEngine,
-    private val workspaceFileChanges: MutableSharedFlow<WorkspaceFileChangeEvent>
+    private val workspaceFileChanges: MutableSharedFlow<WorkspaceFileChangeEvent>,
+    private val authRepository: AuthRepository? = null
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(
@@ -1629,27 +1633,28 @@ class CoreViewModel(
         // Check active provider credential upfront without losing the user's draft prompt, attachments, or context chips
         val activeProvider = stateSnapshot.selectedProvider
         if (activeProvider != AiProvider.CUSTOM_OPENAI && !hasProviderCredential(activeProvider)) {
-            val missing = when (activeProvider) {
-                AiProvider.CODEVEAN_CLOUD -> GeminiApiException.InvalidApiKey(
-                    httpCode = 401,
-                    providerName = activeProvider.displayName,
-                    customMessage = MultiProviderAiClient.CODEVEAN_CLOUD_401_MESSAGE
+            if (isGitHubBackedProvider(activeProvider)) {
+                showRecoverableError(
+                    title = GITHUB_SESSION_EXPIRED_TITLE,
+                    message = GITHUB_SESSION_EXPIRED_MESSAGE,
+                    isKeyIssue = false,
+                    requiresGitHubReconnect = true,
+                    restoreDraft = if (reuseExistingUserMessage != null) "" else rawInput,
+                    restoreAttachments = attachments,
+                    restoreContextChips = selectedChips
                 )
-                AiProvider.GITHUB_COPILOT -> GeminiApiException.InvalidApiKey(
-                    httpCode = 401,
-                    providerName = activeProvider.displayName,
-                    customMessage = MultiProviderAiClient.GITHUB_COPILOT_401_MESSAGE
+            } else {
+                val missing = GeminiApiException.MissingProviderApiKey(activeProvider.displayName)
+                showRecoverableError(
+                    title = missing.userTitle,
+                    message = missing.userMessage,
+                    isKeyIssue = true,
+                    requiresGitHubReconnect = false,
+                    restoreDraft = if (reuseExistingUserMessage != null) "" else rawInput,
+                    restoreAttachments = attachments,
+                    restoreContextChips = selectedChips
                 )
-                else -> GeminiApiException.MissingProviderApiKey(activeProvider.displayName)
             }
-            showRecoverableError(
-                title = missing.userTitle,
-                message = missing.userMessage,
-                isKeyIssue = true,
-                restoreDraft = if (reuseExistingUserMessage != null) "" else rawInput,
-                restoreAttachments = attachments,
-                restoreContextChips = selectedChips
-            )
             return
         }
 
@@ -2150,16 +2155,25 @@ class CoreViewModel(
                         )
                     }
                 }
+                val requiresGitHubReconnect = isCloudOrCopilot401(activeProvider, apiErr)
+                if (requiresGitHubReconnect) {
+                    authRepository?.reportGitHubAuthExpired()
+                }
                 if (activeStreamToken == streamToken) {
                     flushPendingDeltas(streamToken)
                     handleStreamFailure(
                         userMsgId = createdUserMsgId,
                         assistantMsgId = assistantMsgId,
                         sessionId = sessionId,
-                        title = apiErr.userTitle,
-                        message = apiErr.userMessage,
-                        isKeyIssue = apiErr.isKeyIssue ||
-                            (activeProvider == AiProvider.CODEVEAN_CLOUD && apiErr is GeminiApiException.RateLimited),
+                        title = if (requiresGitHubReconnect) GITHUB_SESSION_EXPIRED_TITLE else apiErr.userTitle,
+                        message = if (requiresGitHubReconnect) GITHUB_SESSION_EXPIRED_MESSAGE else apiErr.userMessage,
+                        isKeyIssue = if (requiresGitHubReconnect) {
+                            false
+                        } else {
+                            apiErr.isKeyIssue ||
+                                (activeProvider == AiProvider.CODEVEAN_CLOUD && apiErr is GeminiApiException.RateLimited)
+                        },
+                        requiresGitHubReconnect = requiresGitHubReconnect,
                         rawPrompt = rawPrompt,
                         attachments = attachments,
                         contextChips = selectedChips
@@ -2232,6 +2246,65 @@ class CoreViewModel(
         }
         if (resolvedDraft.isNotEmpty()) {
             sendMessage()
+        }
+    }
+
+    /**
+     * Launches GitHub OAuth sign-in directly in place from a Cloud/Copilot 401 error card,
+     * clears any stale Copilot bridge token on success, refreshes credentials, and automatically
+     * retries the failed prompt.
+     */
+    fun reconnectGitHubAndRetry(activity: Activity) {
+        if (_uiState.value.isReconnectingGitHub) return
+        val repo = authRepository
+        if (repo == null) {
+            _uiState.update {
+                it.copy(statusMessage = "GitHub reconnect is unavailable in this session.")
+            }
+            return
+        }
+        viewModelScope.launch {
+            _uiState.update { it.copy(isReconnectingGitHub = true) }
+            try {
+                when (val outcome = repo.signInWithGitHub(activity)) {
+                    is AuthOutcome.Success -> {
+                        withContext(Dispatchers.IO) {
+                            // Clear any stale dedicated Copilot bridge token so Copilot immediately
+                            // authenticates with the newly issued GitHub OAuth token.
+                            suspendRunCatching { secretVault.clearCopilotBridgeToken() }
+                        }
+                        refreshLocalApiKeyStatus(fetchModelsIfKeyPresent = true)
+                        _uiState.update {
+                            it.copy(
+                                isReconnectingGitHub = false,
+                                statusMessage = "GitHub reconnected — retrying your prompt…"
+                            )
+                        }
+                        retryAfterError()
+                    }
+                    AuthOutcome.Canceled -> {
+                        _uiState.update { it.copy(isReconnectingGitHub = false) }
+                    }
+                    is AuthOutcome.Failure -> {
+                        _uiState.update {
+                            it.copy(
+                                isReconnectingGitHub = false,
+                                statusMessage = outcome.message
+                            )
+                        }
+                    }
+                }
+            } catch (ce: CancellationException) {
+                _uiState.update { it.copy(isReconnectingGitHub = false) }
+                throw ce
+            } catch (t: Throwable) {
+                _uiState.update {
+                    it.copy(
+                        isReconnectingGitHub = false,
+                        statusMessage = t.message ?: "Unable to reconnect GitHub right now."
+                    )
+                }
+            }
         }
     }
 
@@ -2436,6 +2509,7 @@ class CoreViewModel(
         title: String,
         message: String,
         isKeyIssue: Boolean,
+        requiresGitHubReconnect: Boolean = false,
         rawPrompt: String,
         attachments: List<ComposerAttachment>,
         contextChips: Set<ComposerContextChip> = emptySet()
@@ -2468,6 +2542,7 @@ class CoreViewModel(
                 title = title,
                 message = "$message Partial response preserved.",
                 isKeyIssue = isKeyIssue,
+                requiresGitHubReconnect = requiresGitHubReconnect,
                 restoreDraft = "",
                 restoreAttachments = emptyList(),
                 restoreContextChips = emptySet()
@@ -2488,6 +2563,7 @@ class CoreViewModel(
                 title = title,
                 message = message,
                 isKeyIssue = isKeyIssue,
+                requiresGitHubReconnect = requiresGitHubReconnect,
                 restoreDraft = "",
                 restoreAttachments = emptyList(),
                 restoreContextChips = emptySet()
@@ -2508,6 +2584,7 @@ class CoreViewModel(
                 title = title,
                 message = message,
                 isKeyIssue = isKeyIssue,
+                requiresGitHubReconnect = requiresGitHubReconnect,
                 restoreDraft = if (userMsgId != null) rawPrompt else "",
                 restoreAttachments = attachments,
                 restoreContextChips = contextChips
@@ -2745,6 +2822,7 @@ class CoreViewModel(
         title: String,
         message: String,
         isKeyIssue: Boolean,
+        requiresGitHubReconnect: Boolean = false,
         restoreDraft: String,
         restoreAttachments: List<ComposerAttachment> = emptyList(),
         restoreContextChips: Set<ComposerContextChip> = emptySet()
@@ -2755,7 +2833,7 @@ class CoreViewModel(
             val keptChips = state.selectedContextChips.ifEmpty { restoreContextChips }
             if (state.activeMessages.isEmpty()) {
                 state.copy(
-                    screenState = CoreScreenState.Error(title, message, isKeyIssue),
+                    screenState = CoreScreenState.Error(title, message, isKeyIssue, requiresGitHubReconnect),
                     inlineError = null,
                     composerInput = keptDraft,
                     pendingAttachments = keptAttachments,
@@ -2765,7 +2843,7 @@ class CoreViewModel(
             } else {
                 state.copy(
                     screenState = CoreScreenState.Content,
-                    inlineError = CoreInlineError(title, message, isKeyIssue),
+                    inlineError = CoreInlineError(title, message, isKeyIssue, requiresGitHubReconnect),
                     composerInput = keptDraft,
                     pendingAttachments = keptAttachments,
                     selectedContextChips = keptChips,
@@ -3137,6 +3215,20 @@ class CoreViewModel(
                 append("Please inspect the referenced files in this workspace (`read_file` / `search_files`), identify the root cause of the build failure, and propose targeted edits (`propose_edit`) to fix it.")
             }
         }
+
+        internal const val GITHUB_SESSION_EXPIRED_TITLE = "GitHub session expired"
+        internal const val GITHUB_SESSION_EXPIRED_MESSAGE =
+            "Your GitHub session expired — tap below to reconnect."
+
+        internal fun isGitHubBackedProvider(provider: AiProvider): Boolean =
+            provider == AiProvider.CODEVEAN_CLOUD || provider == AiProvider.GITHUB_COPILOT
+
+        internal fun isCloudOrCopilot401(
+            provider: AiProvider,
+            error: GeminiApiException
+        ): Boolean = isGitHubBackedProvider(provider) &&
+            error is GeminiApiException.InvalidApiKey &&
+            (error.httpCode == 401 || error.httpCode == 403)
     }
 
     class Factory(
@@ -3151,7 +3243,8 @@ class CoreViewModel(
         private val multiProviderAiClient: MultiProviderAiClient,
         private val gitHubApiClient: GitHubApiClient,
         private val agentEngine: AgentEngine,
-        private val workspaceFileChanges: MutableSharedFlow<WorkspaceFileChangeEvent>
+        private val workspaceFileChanges: MutableSharedFlow<WorkspaceFileChangeEvent>,
+        private val authRepository: AuthRepository? = null
     ) : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")
         override fun <T : ViewModel> create(modelClass: Class<T>): T {
@@ -3167,7 +3260,8 @@ class CoreViewModel(
                 multiProviderAiClient = multiProviderAiClient,
                 gitHubApiClient = gitHubApiClient,
                 agentEngine = agentEngine,
-                workspaceFileChanges = workspaceFileChanges
+                workspaceFileChanges = workspaceFileChanges,
+                authRepository = authRepository
             ) as T
         }
     }

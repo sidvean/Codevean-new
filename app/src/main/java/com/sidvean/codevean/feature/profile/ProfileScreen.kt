@@ -76,6 +76,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -86,6 +88,7 @@ import com.sidvean.codevean.R
 import com.sidvean.codevean.core.data.auth.AuthMode
 import com.sidvean.codevean.core.data.auth.GitHubConnectionHealth
 import com.sidvean.codevean.core.data.auth.GitHubTokenSource
+import com.sidvean.codevean.core.data.social.SocialProfile
 import com.sidvean.codevean.core.designsystem.CodeveanIcons
 import com.sidvean.codevean.core.designsystem.HairlineDivider
 import com.sidvean.codevean.core.designsystem.InterFontFamily
@@ -132,6 +135,9 @@ fun ProfileScreen(
     onOpenByokKeys: () -> Unit,
     onOpenAppSettings: () -> Unit,
     onOpenQrSheet: () -> Unit = {},
+    ownSocialProfile: SocialProfile? = null,
+    onFollowersClick: () -> Unit = {},
+    onFollowingClick: () -> Unit = {},
     serverHandleError: String? = null,
     onClearServerHandleError: () -> Unit = {},
     showSettingsShortcut: Boolean = true,
@@ -307,8 +313,17 @@ fun ProfileScreen(
                 item(key = "profile_hero_header") {
                     ProfileHeroCard(
                         accountState = accountState,
+                        ownSocialProfile = ownSocialProfile,
                         isSavingPhoto = isSavingPhoto,
                         cardShape = profileCardShape,
+                        onFollowersClick = {
+                            haptics.navTick()
+                            onFollowersClick()
+                        },
+                        onFollowingClick = {
+                            haptics.navTick()
+                            onFollowingClick()
+                        },
                         onChangePhotoClick = launchPhotoPicker,
                         onUseGitHubPhotoClick = {
                             haptics.navTick()
@@ -724,8 +739,11 @@ fun ProfileScreen(
 @Composable
 private fun ProfileHeroCard(
     accountState: AccountConnectionsState,
+    ownSocialProfile: SocialProfile?,
     isSavingPhoto: Boolean,
     cardShape: RoundedCornerShape,
+    onFollowersClick: () -> Unit,
+    onFollowingClick: () -> Unit,
     onChangePhotoClick: () -> Unit,
     onUseGitHubPhotoClick: () -> Unit
 ) {
@@ -827,6 +845,95 @@ private fun ProfileHeroCard(
                 )
                 if (accountState.isFounderAccount) {
                     FounderBadgePill(modifier = Modifier.testTag("profile_founder_badge"))
+                }
+            }
+
+            if (accountState.isGitHubConnected) {
+                val followersCount = ownSocialProfile?.followersCount ?: 0
+                val followingCount = ownSocialProfile?.followingCount ?: 0
+                val followersStatCd = stringResource(R.string.social_followers_stat_cd)
+                val followingStatCd = stringResource(R.string.social_following_stat_cd)
+                Spacer(modifier = Modifier.height(2.dp))
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .defaultMinSize(minHeight = 48.dp)
+                            .clip(CircleShape)
+                            .clickable(role = Role.Button, onClick = onFollowersClick)
+                            .semantics { contentDescription = "$followersStatCd: $followersCount" }
+                            .padding(horizontal = 10.dp, vertical = 12.dp)
+                            .testTag("profile_followers_stat"),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "$followersCount",
+                                style = TextStyle(
+                                    fontFamily = JetBrainsMonoFontFamily,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                ),
+                                color = colors.textPrimary
+                            )
+                            Text(
+                                text = "followers",
+                                style = TextStyle(
+                                    fontFamily = JetBrainsMonoFontFamily,
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.Medium
+                                ),
+                                color = colors.textMuted
+                            )
+                        }
+                    }
+                    Text(
+                        text = "·",
+                        style = TextStyle(
+                            fontFamily = JetBrainsMonoFontFamily,
+                            fontSize = 12.sp
+                        ),
+                        color = colors.textDim
+                    )
+                    Box(
+                        modifier = Modifier
+                            .defaultMinSize(minHeight = 48.dp)
+                            .clip(CircleShape)
+                            .clickable(role = Role.Button, onClick = onFollowingClick)
+                            .semantics { contentDescription = "$followingStatCd: $followingCount" }
+                            .padding(horizontal = 10.dp, vertical = 12.dp)
+                            .testTag("profile_following_stat"),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "$followingCount",
+                                style = TextStyle(
+                                    fontFamily = JetBrainsMonoFontFamily,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                ),
+                                color = colors.textPrimary
+                            )
+                            Text(
+                                text = "following",
+                                style = TextStyle(
+                                    fontFamily = JetBrainsMonoFontFamily,
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.Medium
+                                ),
+                                color = colors.textMuted
+                            )
+                        }
+                    }
                 }
             }
 

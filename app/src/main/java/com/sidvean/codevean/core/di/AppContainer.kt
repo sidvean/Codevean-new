@@ -165,7 +165,13 @@ class AppContainer(context: Context) {
         MultiProviderAiClient(
             secretVault = secretVault,
             geminiApiClient = geminiApiClient,
-            okHttpClient = streamingHttpClient
+            okHttpClient = streamingHttpClient,
+            onUnauthorizedSilentRefresh = { provider ->
+                authRepository.silentlyRefreshCloudOrCopilotSession(
+                    provider = provider,
+                    httpClient = baseHttpClient
+                )
+            }
         )
     }
 
@@ -302,7 +308,8 @@ class AppContainer(context: Context) {
             multiProviderAiClient = multiProviderAiClient,
             gitHubApiClient = gitHubApiClient,
             agentEngine = agentEngine,
-            workspaceFileChanges = workspaceFileChanges
+            workspaceFileChanges = workspaceFileChanges,
+            authRepository = authRepository
         )
 
     fun provideToolsViewModelFactory(): ToolsViewModel.Factory =
@@ -321,7 +328,8 @@ class AppContainer(context: Context) {
             workspaceCheckpointManager = workspaceCheckpointManager,
             workspaceFileChanges = workspaceFileChanges,
             appUpdateManager = appUpdateManager,
-            userMemoryStore = userMemoryStore
+            userMemoryStore = userMemoryStore,
+            socialApiClient = socialApiClient
         )
 
     fun provideSocialViewModelFactory(): SocialViewModel.Factory =
