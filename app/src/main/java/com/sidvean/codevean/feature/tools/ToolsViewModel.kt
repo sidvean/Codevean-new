@@ -5060,6 +5060,12 @@ class ToolsViewModel(
         }
     }
 
+    fun resetFeatureSpotlights() {
+        viewModelScope.launch {
+            settingsRepository.resetFeatureSpotlights()
+        }
+    }
+
     /**
      * Founder-only loader for `GET /admin/reports?limit=50`.
      */

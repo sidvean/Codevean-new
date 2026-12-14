@@ -140,6 +140,7 @@ fun AppSettingsScreen(
     onOpenAiBrainKeys: () -> Unit = {},
     onOpenCoreMemory: () -> Unit = {},
     onReplayIntro: () -> Unit = {},
+    onReplayFeatureTour: () -> Unit = {},
     projectsCount: Int = 0,
     onPingAzureServices: () -> Unit = {},
     onAdminReplayOnboarding: () -> Unit = onReplayIntro,
@@ -250,7 +251,7 @@ fun AppSettingsScreen(
         matchesAny(
             "support", "about", "email", "contact", "instagram", "bug", "issue", "feature", "website", "privacy", "keystore",
             "storage", "cache", "offline", "clear", "update", "updates", "ota", "version", "check", "install",
-            "intro", "replay", "onboarding", "welcome"
+            "intro", "replay", "onboarding", "welcome", "tour", "spotlight", "spotlights", "coach"
         )
 
     val activeThemeSummary = remember(settings.themeFamily, settings.themeSurfaceMode) {
@@ -1327,6 +1328,19 @@ fun AppSettingsScreen(
                                         onReplayIntro()
                                     },
                                     testTag = "settings_replay_intro_row"
+                                )
+
+                                HairlineDivider(modifier = Modifier.padding(horizontal = 16.dp))
+
+                                // Replay Feature Tour row
+                                SettingsSupportLinkRow(
+                                    title = stringResource(R.string.settings_replay_feature_tour_title),
+                                    pillLabel = stringResource(R.string.settings_replay_feature_tour_pill),
+                                    onClick = {
+                                        haptics.navTick()
+                                        onReplayFeatureTour()
+                                    },
+                                    testTag = "settings_replay_feature_tour_row"
                                 )
 
                                 HairlineDivider(modifier = Modifier.padding(horizontal = 16.dp))

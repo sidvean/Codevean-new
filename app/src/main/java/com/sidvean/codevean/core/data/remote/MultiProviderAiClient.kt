@@ -1571,6 +1571,21 @@ class MultiProviderAiClient private constructor(
     // Wire Payload Translators (Gemini Canonical Request -> OpenAI / Anthropic)
     // -------------------------------------------------------------------------
 
+    private fun defaultFilenameForMimeType(mimeType: String): String {
+        val normalized = mimeType.substringBefore(';').trim().lowercase()
+        return when (normalized) {
+            "application/pdf" -> "document.pdf"
+            "text/plain" -> "attachment.txt"
+            "text/markdown", "text/x-markdown" -> "document.md"
+            "text/csv" -> "data.csv"
+            "application/json" -> "data.json"
+            "application/xml", "text/xml" -> "document.xml"
+            "text/html" -> "document.html"
+            "application/zip" -> "archive.zip"
+            else -> "attachment.bin"
+        }
+    }
+
     internal fun buildOpenAiChatPayload(
         provider: AiProvider,
         modelId: String,
@@ -1607,7 +1622,7 @@ class MultiProviderAiClient private constructor(
                 val nonImageAttachments = content.parts
                     .mapNotNull { it.inlineData }
                     .filterNot { it.mimeType.startsWith("image/", ignoreCase = true) }
-                val attachmentNotice = if (nonImageAttachments.isNotEmpty()) {
+                val attachmentNotice = if (nonImageAttachments.isNotEmpty() && provider != AiProvider.GITHUB_COPILOT) {
                     nonImageAttachments.joinToString("\n") { att ->
                         "[Binary attachment (${att.mimeType}) omitted: ${provider.displayName} OpenAI chat endpoint only supports image attachments or text files.]"
                     }
@@ -1709,7 +1724,12 @@ class MultiProviderAiClient private constructor(
                         val inlineImages = content.parts
                             .mapNotNull { it.inlineData }
                             .filter { it.mimeType.startsWith("image/", ignoreCase = true) }
-                        if (inlineImages.isNotEmpty()) {
+                        val copilotFileAttachments = if (provider == AiProvider.GITHUB_COPILOT) {
+                            nonImageAttachments
+                        } else {
+                            emptyList()
+                        }
+                        if (inlineImages.isNotEmpty() || copilotFileAttachments.isNotEmpty()) {
                             add(
                                 buildJsonObject {
                                     put("role", "user")
@@ -1732,6 +1752,20 @@ class MultiProviderAiClient private constructor(
                                                             "image_url",
                                                             buildJsonObject {
                                                                 put("url", "data:${img.mimeType};base64,${img.data}")
+                                                            }
+                                                        )
+                                                    }
+                                                )
+                                            }
+                                            copilotFileAttachments.forEach { att ->
+                                                add(
+                                                    buildJsonObject {
+                                                        put("type", "file")
+                                                        put(
+                                                            "file",
+                                                            buildJsonObject {
+                                                                put("filename", defaultFilenameForMimeType(att.mimeType))
+                                                                put("file_data", "data:${att.mimeType};base64,${att.data}")
                                                             }
                                                         )
                                                     }

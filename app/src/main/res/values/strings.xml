@@ -1069,4 +1069,21 @@
     <string name="settings_admin_reports_error_title">Could not load reports</string>
     <string name="settings_admin_reports_dismiss_cta">Dismiss</string>
     <string name="settings_admin_reports_delete_resolve_cta">Delete Story &amp; Resolve</string>
+
+    <!-- Contextual Feature Spotlights -->
+    <string name="spotlight_step_counter">%1$d of %2$d</string>
+    <string name="spotlight_skip">Skip</string>
+    <string name="spotlight_next">Next</string>
+    <string name="spotlight_got_it">Got it</string>
+    <string name="spotlight_workspace_run_title">Run Code Anywhere</string>
+    <string name="spotlight_workspace_run_body">Execute C &amp; Python interactively in the cloud, or 100% offline when Veanter is installed.</string>
+    <string name="spotlight_workspace_ai_title">AI on Your Terms</string>
+    <string name="spotlight_workspace_ai_body">Use GitHub Copilot Fusion or connect your own Gemini, OpenAI, and OpenRouter keys.</string>
+    <string name="spotlight_social_stories_title">24h Code &amp; Photo Stories</string>
+    <string name="spotlight_social_stories_body">Share quick snapshots of what you\u2019re building. Tap Star on others\u2019 stories to appreciate privately.</string>
+    <string name="spotlight_social_profile_title">Developer Cards &amp; Mutuals</string>
+    <string name="spotlight_social_profile_body">Follow developers, spot mutuals, and share or scan QR Developer Cards.</string>
+    <string name="settings_replay_feature_tour_title">Replay Feature Tour</string>
+    <string name="settings_replay_feature_tour_pill">Tour</string>
+    <string name="settings_replay_feature_tour_snackbar">Feature spotlights will show again on your next visit.</string>
 </resources>

@@ -53,6 +53,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -61,9 +62,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -158,12 +162,20 @@ fun ProjectsScreen(
     onOpenAnnouncementUrl: (String) -> Unit = {},
     activityUnreadCount: Int = 0,
     onOpenActivityFeed: () -> Unit = {},
+    onStoryStripBoundsChanged: (Rect?) -> Unit = {},
+    onProfileButtonBoundsChanged: (Rect) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val colors = LocalCodeveanColors.current
     var renameCandidateId by rememberSaveable { mutableStateOf<String?>(null) }
     var renameInput by rememberSaveable { mutableStateOf("") }
     val navBarBottomPadding = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+
+    LaunchedEffect(uiState.account.isGitHubConnected, uiState.isSearchActive) {
+        if (!uiState.account.isGitHubConnected || uiState.isSearchActive) {
+            onStoryStripBoundsChanged(null)
+        }
+    }
 
     BackHandler(enabled = uiState.isSearchActive) {
         onToggleSearch(false)
@@ -193,7 +205,8 @@ fun ProjectsScreen(
                 onToggleSearch = onToggleSearch,
                 onSearchQueryChanged = onSearchQueryChanged,
                 onOpenActivityFeed = onOpenActivityFeed,
-                onAccountClick = onOpenAccountSheet
+                onAccountClick = onOpenAccountSheet,
+                onProfileButtonBoundsChanged = onProfileButtonBoundsChanged
             )
             if (uiState.isSearchActive) {
                 ProjectsSearchScopeStrip(
@@ -263,7 +276,10 @@ fun ProjectsScreen(
                                         storyRings = storyRings,
                                         onCreateStoryClick = onCreateStoryClick,
                                         onOpenRingClick = onOpenStoryRing,
-                                        onOpenFindOrScanClick = onOpenFindOrScan
+                                        onOpenFindOrScanClick = onOpenFindOrScan,
+                                        modifier = Modifier.onGloballyPositioned { coords ->
+                                            onStoryStripBoundsChanged(coords.boundsInRoot())
+                                        }
                                     )
                                 }
                             }
@@ -346,7 +362,10 @@ fun ProjectsScreen(
                                         storyRings = storyRings,
                                         onCreateStoryClick = onCreateStoryClick,
                                         onOpenRingClick = onOpenStoryRing,
-                                        onOpenFindOrScanClick = onOpenFindOrScan
+                                        onOpenFindOrScanClick = onOpenFindOrScan,
+                                        modifier = Modifier.onGloballyPositioned { coords ->
+                                            onStoryStripBoundsChanged(coords.boundsInRoot())
+                                        }
                                     )
                                 }
                             }
@@ -793,7 +812,8 @@ private fun ProjectsTopBar(
     onToggleSearch: (Boolean) -> Unit,
     onSearchQueryChanged: (String) -> Unit,
     onOpenActivityFeed: () -> Unit,
-    onAccountClick: () -> Unit
+    onAccountClick: () -> Unit,
+    onProfileButtonBoundsChanged: (Rect) -> Unit = {}
 ) {
     val colors = LocalCodeveanColors.current
 
@@ -947,6 +967,9 @@ private fun ProjectsTopBar(
         Box(
             modifier = Modifier
                 .size(48.dp)
+                .onGloballyPositioned { coords ->
+                    onProfileButtonBoundsChanged(coords.boundsInRoot())
+                }
                 .clip(CircleShape)
                 .clickable(
                     role = Role.Button,

@@ -67,8 +67,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
@@ -177,6 +179,7 @@ fun WeaveScreen(
     onToggleDockVisibility: () -> Unit = {},
     onShareToStory: (code: String, language: String, repoSlug: String?) -> Unit = { _, _, _ -> },
     isTabActive: Boolean = true,
+    onRunButtonBoundsChanged: (Rect) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val project = uiState.activeProject
@@ -293,7 +296,8 @@ fun WeaveScreen(
                     onToggleDockVisibility = onToggleDockVisibility,
                     linkedRepoSlug = linkedRepoSlug,
                     onShareToStory = onShareToStory,
-                    isTabActive = isTabActive
+                    isTabActive = isTabActive,
+                    onRunButtonBoundsChanged = onRunButtonBoundsChanged
                 )
             }
         }
@@ -437,7 +441,8 @@ private fun WeaveEditorContent(
     onToggleDockVisibility: () -> Unit = {},
     linkedRepoSlug: String? = null,
     onShareToStory: (code: String, language: String, repoSlug: String?) -> Unit = { _, _, _ -> },
-    isTabActive: Boolean = true
+    isTabActive: Boolean = true,
+    onRunButtonBoundsChanged: (Rect) -> Unit = {}
 ) {
     val colors = LocalCodeveanColors.current
     val density = LocalDensity.current
@@ -533,6 +538,9 @@ private fun WeaveEditorContent(
                 PrimaryPillButton(
                     text = stringResource(R.string.weave_run_button),
                     onClick = onRunClick,
+                    modifier = Modifier.onGloballyPositioned { coords ->
+                        onRunButtonBoundsChanged(coords.boundsInRoot())
+                    },
                     leadingIcon = Icons.Rounded.PlayArrow,
                     minHeight = 36.dp,
                     testTag = "weave_run_button"

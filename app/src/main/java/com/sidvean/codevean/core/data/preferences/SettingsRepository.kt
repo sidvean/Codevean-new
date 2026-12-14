@@ -211,6 +211,8 @@ class SettingsRepository(context: Context) {
         val LAST_NOTIFIED_VERSION_CODE = intPreferencesKey("last_notified_version_code")
         val DISMISSED_ANNOUNCEMENT_ID = stringPreferencesKey("dismissed_announcement_id")
         val HAS_SEEN_STAR_HINT = booleanPreferencesKey("has_seen_star_hint")
+        val HAS_SEEN_WORKSPACE_SPOTLIGHT = booleanPreferencesKey("has_seen_workspace_spotlight")
+        val HAS_SEEN_SOCIAL_SPOTLIGHT = booleanPreferencesKey("has_seen_social_spotlight")
     }
 
     val settingsFlow: Flow<CodeveanSettings> = dataStore.data
@@ -285,6 +287,26 @@ class SettingsRepository(context: Context) {
             }
         }
         .map { prefs -> prefs[Keys.HAS_COMPLETED_ONBOARDING] ?: false }
+
+    val hasSeenWorkspaceSpotlight: Flow<Boolean> = dataStore.data
+        .catch { exception ->
+            if (exception is IOException) {
+                emit(emptyPreferences())
+            } else {
+                throw exception
+            }
+        }
+        .map { prefs -> prefs[Keys.HAS_SEEN_WORKSPACE_SPOTLIGHT] ?: false }
+
+    val hasSeenSocialSpotlight: Flow<Boolean> = dataStore.data
+        .catch { exception ->
+            if (exception is IOException) {
+                emit(emptyPreferences())
+            } else {
+                throw exception
+            }
+        }
+        .map { prefs -> prefs[Keys.HAS_SEEN_SOCIAL_SPOTLIGHT] ?: false }
 
     val cloudQuotaFlow: Flow<CodeveanCloudQuota> = dataStore.data
         .catch { exception ->
@@ -834,6 +856,25 @@ class SettingsRepository(context: Context) {
     suspend fun setOnboardingCompleted(completed: Boolean) {
         dataStore.edit { prefs ->
             prefs[Keys.HAS_COMPLETED_ONBOARDING] = completed
+        }
+    }
+
+    suspend fun setWorkspaceSpotlightSeen(seen: Boolean) {
+        dataStore.edit { prefs ->
+            prefs[Keys.HAS_SEEN_WORKSPACE_SPOTLIGHT] = seen
+        }
+    }
+
+    suspend fun setSocialSpotlightSeen(seen: Boolean) {
+        dataStore.edit { prefs ->
+            prefs[Keys.HAS_SEEN_SOCIAL_SPOTLIGHT] = seen
+        }
+    }
+
+    suspend fun resetFeatureSpotlights() {
+        dataStore.edit { prefs ->
+            prefs[Keys.HAS_SEEN_WORKSPACE_SPOTLIGHT] = false
+            prefs[Keys.HAS_SEEN_SOCIAL_SPOTLIGHT] = false
         }
     }
 

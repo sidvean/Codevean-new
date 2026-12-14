@@ -760,4 +760,119 @@ class CopilotBridgeTest {
         assertEquals(0.0, unlimitedSnapshot.usedPercent, 0.01)
         assertEquals(0.0f, unlimitedSnapshot.usedFraction, 0.001f)
     }
+
+    @Test
+    fun githubCopilotForwardsPdfAndBinaryInlineAttachmentsAsFilePartsWhileOtherOpenAiProvidersOmitThem() {
+        val client = clientWithResponder(secrets = emptyMap()) { error("no network") }
+        val requestWithPdfImageAndBin = sampleRequest(
+            contents = listOf(
+                GeminiContent(
+                    role = "user",
+                    parts = listOf(
+                        GeminiPart(text = "Summarize this spec"),
+                        GeminiPart(
+                            inlineData = GeminiInlineData(
+                                mimeType = "image/png",
+                                data = "iVBORw0KGgo="
+                            )
+                        ),
+                        GeminiPart(
+                            inlineData = GeminiInlineData(
+                                mimeType = "application/pdf",
+                                data = "JVBERi0xLjQK"
+                            )
+                        ),
+                        GeminiPart(
+                            inlineData = GeminiInlineData(
+                                mimeType = "application/octet-stream",
+                                data = "AQIDBA=="
+                            )
+                        )
+                    )
+                )
+            )
+        )
+
+        val copilotPayload = client.buildOpenAiChatPayload(
+            provider = AiProvider.GITHUB_COPILOT,
+            modelId = "gpt-4.1",
+            requestPayload = requestWithPdfImageAndBin
+        )
+        val copilotUserMsg = copilotPayload["messages"]!!.jsonArray.last().jsonObject
+        assertEquals("user", (copilotUserMsg["role"] as JsonPrimitive).content)
+        val copilotParts = copilotUserMsg["content"]!!.jsonArray
+        assertEquals(4, copilotParts.size)
+
+        // Text part has NO omitted-attachment notice
+        val textPart = copilotParts[0].jsonObject
+        assertEquals("text", (textPart["type"] as JsonPrimitive).content)
+        assertEquals("Summarize this spec", (textPart["text"] as JsonPrimitive).content)
+
+        // Image part preserved
+        val imagePart = copilotParts[1].jsonObject
+        assertEquals("image_url", (imagePart["type"] as JsonPrimitive).content)
+        assertEquals(
+            "data:image/png;base64,iVBORw0KGgo=",
+            (imagePart["image_url"]!!.jsonObject["url"] as JsonPrimitive).content
+        )
+
+        // PDF forwarded as OpenAI file part
+        val pdfPart = copilotParts[2].jsonObject
+        assertEquals("file", (pdfPart["type"] as JsonPrimitive).content)
+        val pdfFile = pdfPart["file"]!!.jsonObject
+        assertEquals("document.pdf", (pdfFile["filename"] as JsonPrimitive).content)
+        assertEquals(
+            "data:application/pdf;base64,JVBERi0xLjQK",
+            (pdfFile["file_data"] as JsonPrimitive).content
+        )
+
+        // Generic binary forwarded with attachment.bin fallback
+        val binPart = copilotParts[3].jsonObject
+        assertEquals("file", (binPart["type"] as JsonPrimitive).content)
+        val binFile = binPart["file"]!!.jsonObject
+        assertEquals("attachment.bin", (binFile["filename"] as JsonPrimitive).content)
+        assertEquals(
+            "data:application/octet-stream;base64,AQIDBA==",
+            (binFile["file_data"] as JsonPrimitive).content
+        )
+
+        // PDF-only message (no images, no text) still uses JSON array content for GITHUB_COPILOT
+        val pdfOnlyRequest = sampleRequest(
+            contents = listOf(
+                GeminiContent(
+                    role = "user",
+                    parts = listOf(
+                        GeminiPart(
+                            inlineData = GeminiInlineData(
+                                mimeType = "application/pdf",
+                                data = "JVBERi0xLjQK"
+                            )
+                        )
+                    )
+                )
+            )
+        )
+        val copilotPdfOnlyPayload = client.buildOpenAiChatPayload(
+            provider = AiProvider.GITHUB_COPILOT,
+            modelId = "gpt-4.1",
+            requestPayload = pdfOnlyRequest
+        )
+        val copilotPdfOnlyParts = copilotPdfOnlyPayload["messages"]!!.jsonArray.last().jsonObject["content"]!!.jsonArray
+        assertEquals(1, copilotPdfOnlyParts.size)
+        assertEquals("file", (copilotPdfOnlyParts[0].jsonObject["type"] as JsonPrimitive).content)
+
+        // OpenAI and OpenRouter keep omitting non-image attachments as plain text notice
+        listOf(AiProvider.OPENAI, AiProvider.OPENROUTER).forEach { nonCopilotProvider ->
+            val otherPayload = client.buildOpenAiChatPayload(
+                provider = nonCopilotProvider,
+                modelId = nonCopilotProvider.defaultModelId,
+                requestPayload = pdfOnlyRequest
+            )
+            val otherUserContent = otherPayload["messages"]!!.jsonArray.last().jsonObject["content"] as JsonPrimitive
+            assertTrue(
+                "${nonCopilotProvider.name} must continue omitting PDF attachments",
+                otherUserContent.content.contains("[Binary attachment (application/pdf) omitted:")
+            )
+        }
+    }
 }

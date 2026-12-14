@@ -76,10 +76,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
@@ -118,8 +121,11 @@ import com.sidvean.codevean.feature.core.CoreViewModel
 import com.sidvean.codevean.feature.core.EditorCoreSplitScreen
 import com.sidvean.codevean.feature.core.LearnModeScreen
 import com.sidvean.codevean.feature.core.ReviewEditScreen
+import com.sidvean.codevean.feature.onboarding.FeatureSpotlightOverlay
 import com.sidvean.codevean.feature.onboarding.OnboardingScreen
 import com.sidvean.codevean.feature.onboarding.OnboardingStarter
+import com.sidvean.codevean.feature.onboarding.SpotlightStep
+import com.sidvean.codevean.feature.onboarding.SpotlightStepIds
 import com.sidvean.codevean.feature.profile.ProfileScreen
 import com.sidvean.codevean.feature.projects.LanguageTemplate
 import com.sidvean.codevean.feature.projects.ProjectsLoadState
@@ -401,7 +407,19 @@ fun CodeveanAppShell(
 
     val hasCompletedOnboarding by appContainer.settingsRepository.hasCompletedOnboarding
         .collectAsStateWithLifecycle(initialValue = null)
+    val hasSeenWorkspaceSpotlight by appContainer.settingsRepository.hasSeenWorkspaceSpotlight
+        .collectAsStateWithLifecycle(initialValue = null)
+    val hasSeenSocialSpotlight by appContainer.settingsRepository.hasSeenSocialSpotlight
+        .collectAsStateWithLifecycle(initialValue = null)
     var hasEvaluatedOnboardingGate by rememberSaveable { mutableStateOf(false) }
+
+    var workspaceRunButtonBounds by remember { mutableStateOf<Rect?>(null) }
+    var workspaceCoreTabBounds by remember { mutableStateOf<Rect?>(null) }
+    var socialStoryStripBounds by remember { mutableStateOf<Rect?>(null) }
+    var socialProfileButtonBounds by remember { mutableStateOf<Rect?>(null) }
+    var isAnySocialOverlayOpen by remember { mutableStateOf(false) }
+    var isWorkspaceSpotlightReady by remember { mutableStateOf(false) }
+    var isSocialSpotlightReady by remember { mutableStateOf(false) }
 
     LaunchedEffect(hasCompletedOnboarding, projectsUiState.loadState) {
         if (hasEvaluatedOnboardingGate) return@LaunchedEffect
@@ -659,6 +677,56 @@ fun CodeveanAppShell(
             navBarBottom + dockBottomClearance
         }
 
+        val visibleAnnouncement = persistedSettings?.let { settings ->
+            socialUiState.latestAnnouncement?.takeIf { item ->
+                item.isDisplayable && item.id != settings.dismissedAnnouncementId
+            }
+        }
+
+        val canShowWorkspaceSpotlight = hasCompletedOnboarding == true &&
+            hasSeenWorkspaceSpotlight == false &&
+            currentRoute == ROUTE_WORKSPACE &&
+            pagerState.currentPage == WorkspaceTab.CODE.ordinal &&
+            weaveUiState.activeProject != null &&
+            weaveUiState.surfaceMode == com.sidvean.codevean.feature.weave.WeaveSurfaceMode.EDITOR &&
+            !isWorkspaceOverlayOpen &&
+            !isAnySocialOverlayOpen &&
+            !isImeVisible &&
+            (!canUseFloatingDock || isDockVisible)
+
+        LaunchedEffect(canShowWorkspaceSpotlight) {
+            if (!canShowWorkspaceSpotlight) {
+                isWorkspaceSpotlightReady = false
+            } else {
+                kotlinx.coroutines.delay(450L)
+                isWorkspaceSpotlightReady = true
+            }
+        }
+
+        val isProjectsContentLoaded = projectsUiState.loadState is ProjectsLoadState.Empty ||
+            projectsUiState.loadState is ProjectsLoadState.Content
+        val canShowSocialSpotlight = hasCompletedOnboarding == true &&
+            hasSeenSocialSpotlight == false &&
+            hasEvaluatedOnboardingGate &&
+            currentRoute == ROUTE_PROJECTS_HOME &&
+            isProjectsContentLoaded &&
+            !projectsUiState.isSearchActive &&
+            projectsUiState.activeSheet == com.sidvean.codevean.feature.projects.ProjectsSheetState.None &&
+            projectsUiState.pendingDeleteProject == null &&
+            projectsUiState.pendingPublishProject == null &&
+            visibleAnnouncement == null &&
+            !showUpdateSheet &&
+            !isAnySocialOverlayOpen
+
+        LaunchedEffect(canShowSocialSpotlight) {
+            if (!canShowSocialSpotlight) {
+                isSocialSpotlightReady = false
+            } else {
+                kotlinx.coroutines.delay(450L)
+                isSocialSpotlightReady = true
+            }
+        }
+
         CompositionLocalProvider(
             LocalFloatingDockBottomPadding provides totalFloatingBottomPadding
         ) {
@@ -667,7 +735,8 @@ fun CodeveanAppShell(
                     CodeveanNavigationRail(
                         activeTab = activeTab,
                         onBackToProjects = exitWorkspaceToProjectsHome,
-                        onTabSelected = navigateToWorkspaceTab
+                        onTabSelected = navigateToWorkspaceTab,
+                        onCoreTabBoundsChanged = { workspaceCoreTabBounds = it }
                     )
                     Box(
                         modifier = Modifier
@@ -700,11 +769,6 @@ fun CodeveanAppShell(
                             .padding(innerPadding)
                             .consumeWindowInsets(innerPadding)
                     ) {
-                        val visibleAnnouncement = persistedSettings?.let { settings ->
-                            socialUiState.latestAnnouncement?.takeIf { item ->
-                                item.isDisplayable && item.id != settings.dismissedAnnouncementId
-                            }
-                        }
                         CodeveanNavHost(
                             navController = navController,
                             pagerState = pagerState,
@@ -749,6 +813,10 @@ fun CodeveanAppShell(
                             onRequestForceOpenUpdatePopup = {
                                 forceOpenUpdatePopup = true
                             },
+                            onWorkspaceRunButtonBoundsChanged = { workspaceRunButtonBounds = it },
+                            onSocialStoryStripBoundsChanged = { socialStoryStripBounds = it },
+                            onSocialProfileButtonBoundsChanged = { socialProfileButtonBounds = it },
+                            onSocialOverlayOpenChanged = { isAnySocialOverlayOpen = it },
                             modifier = Modifier.fillMaxSize()
                         )
 
@@ -761,6 +829,7 @@ fun CodeveanAppShell(
                                 isImeVisible = isImeVisible,
                                 onTabSelected = navigateToWorkspaceTab,
                                 onRevealDock = { isImmersiveDockHidden = false },
+                                onCoreTabBoundsChanged = { workspaceCoreTabBounds = it },
                                 modifier = Modifier.align(Alignment.BottomCenter)
                             )
                         }
@@ -806,6 +875,84 @@ fun CodeveanAppShell(
                     .background(colors.canvas)
                     .testTag("onboarding_gate_overlay")
             )
+        } else if (isWorkspaceSpotlightReady && canShowWorkspaceSpotlight) {
+            val runTitle = stringResource(R.string.spotlight_workspace_run_title)
+            val runBody = stringResource(R.string.spotlight_workspace_run_body)
+            val aiTitle = stringResource(R.string.spotlight_workspace_ai_title)
+            val aiBody = stringResource(R.string.spotlight_workspace_ai_body)
+            val workspaceSteps = remember(
+                workspaceRunButtonBounds,
+                workspaceCoreTabBounds,
+                runTitle,
+                runBody,
+                aiTitle,
+                aiBody
+            ) {
+                listOf(
+                    SpotlightStep(
+                        id = SpotlightStepIds.RUN,
+                        title = runTitle,
+                        body = runBody,
+                        targetBounds = workspaceRunButtonBounds
+                    ),
+                    SpotlightStep(
+                        id = SpotlightStepIds.AI,
+                        title = aiTitle,
+                        body = aiBody,
+                        targetBounds = workspaceCoreTabBounds
+                    )
+                )
+            }
+            val markWorkspaceSeen: () -> Unit = {
+                isWorkspaceSpotlightReady = false
+                coroutineScope.launch {
+                    appContainer.settingsRepository.setWorkspaceSpotlightSeen(true)
+                }
+            }
+            FeatureSpotlightOverlay(
+                steps = workspaceSteps,
+                onComplete = markWorkspaceSeen,
+                onSkip = markWorkspaceSeen
+            )
+        } else if (isSocialSpotlightReady && canShowSocialSpotlight) {
+            val storiesTitle = stringResource(R.string.spotlight_social_stories_title)
+            val storiesBody = stringResource(R.string.spotlight_social_stories_body)
+            val profileTitle = stringResource(R.string.spotlight_social_profile_title)
+            val profileBody = stringResource(R.string.spotlight_social_profile_body)
+            val socialSteps = remember(
+                socialStoryStripBounds,
+                socialProfileButtonBounds,
+                storiesTitle,
+                storiesBody,
+                profileTitle,
+                profileBody
+            ) {
+                listOf(
+                    SpotlightStep(
+                        id = SpotlightStepIds.STORIES,
+                        title = storiesTitle,
+                        body = storiesBody,
+                        targetBounds = socialStoryStripBounds
+                    ),
+                    SpotlightStep(
+                        id = SpotlightStepIds.PROFILE_QR,
+                        title = profileTitle,
+                        body = profileBody,
+                        targetBounds = socialProfileButtonBounds
+                    )
+                )
+            }
+            val markSocialSeen: () -> Unit = {
+                isSocialSpotlightReady = false
+                coroutineScope.launch {
+                    appContainer.settingsRepository.setSocialSpotlightSeen(true)
+                }
+            }
+            FeatureSpotlightOverlay(
+                steps = socialSteps,
+                onComplete = markSocialSeen,
+                onSkip = markSocialSeen
+            )
         }
     }
 }
@@ -841,6 +988,10 @@ private fun CodeveanNavHost(
     onMarkOnboardingCompleted: () -> Unit = {},
     onResetOnboarding: () -> Unit = {},
     onRequestForceOpenUpdatePopup: () -> Unit = {},
+    onWorkspaceRunButtonBoundsChanged: (Rect) -> Unit = {},
+    onSocialStoryStripBoundsChanged: (Rect?) -> Unit = {},
+    onSocialProfileButtonBoundsChanged: (Rect) -> Unit = {},
+    onSocialOverlayOpenChanged: (Boolean) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = androidx.compose.ui.platform.LocalContext.current
@@ -856,6 +1007,18 @@ private fun CodeveanNavHost(
     var storyComposerPrefill by remember { mutableStateOf<StoryComposerPrefill?>(null) }
     var activeStoryRingIndex by remember { mutableStateOf<Int?>(null) }
     var lastAutoSyncedGitHubUser by rememberSaveable { mutableStateOf<String?>(null) }
+
+    val anySocialOverlayOpen = qrSheetProfile != null ||
+        isQrScannerVisible ||
+        isFindDeveloperSheetVisible ||
+        isCreateStorySheetVisible ||
+        activeStoryRingIndex != null ||
+        socialUiState.followListState.isVisible ||
+        socialUiState.activityFeed.isVisible ||
+        toolsUiState.github.isRepoPickerVisible
+    LaunchedEffect(anySocialOverlayOpen) {
+        onSocialOverlayOpenChanged(anySocialOverlayOpen)
+    }
 
     val ownStoryRings = remember(
         socialUiState.stories,
@@ -1294,7 +1457,9 @@ private fun CodeveanNavHost(
                     }
                 },
                 activityUnreadCount = socialUiState.activityFeed.unreadCount,
-                onOpenActivityFeed = socialViewModel::openActivityFeed
+                onOpenActivityFeed = socialViewModel::openActivityFeed,
+                onStoryStripBoundsChanged = onSocialStoryStripBoundsChanged,
+                onProfileButtonBoundsChanged = onSocialProfileButtonBoundsChanged
             )
         }
 
@@ -1472,7 +1637,8 @@ private fun CodeveanNavHost(
                                         isCreateStorySheetVisible = true
                                     }
                                 },
-                                isTabActive = pagerState.currentPage == WorkspaceTab.CODE.ordinal
+                                isTabActive = pagerState.currentPage == WorkspaceTab.CODE.ordinal,
+                                onRunButtonBoundsChanged = onWorkspaceRunButtonBoundsChanged
                             )
                         }
 
@@ -1819,6 +1985,10 @@ private fun CodeveanNavHost(
                 },
                 onReplayIntro = {
                     navController.navigate(ROUTE_ONBOARDING) { launchSingleTop = true }
+                },
+                onReplayFeatureTour = {
+                    toolsViewModel.resetFeatureSpotlights()
+                    onShowSnackbar(context.getString(R.string.settings_replay_feature_tour_snackbar))
                 },
                 projectsCount = workspacesCount,
                 onPingAzureServices = toolsViewModel::pingAzureServices,
@@ -2446,6 +2616,7 @@ private fun CodeveanBottomNavigationBar(
     isImeVisible: Boolean = false,
     onTabSelected: (WorkspaceTab) -> Unit,
     onRevealDock: () -> Unit = {},
+    onCoreTabBoundsChanged: (Rect) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val colors = LocalCodeveanColors.current
@@ -2693,6 +2864,15 @@ private fun CodeveanBottomNavigationBar(
                                 modifier = Modifier
                                     .weight(1f)
                                     .height(48.dp)
+                                    .then(
+                                        if (tab == WorkspaceTab.CORE) {
+                                            Modifier.onGloballyPositioned { coords ->
+                                                onCoreTabBoundsChanged(coords.boundsInRoot())
+                                            }
+                                        } else {
+                                            Modifier
+                                        }
+                                    )
                                     .clip(pillShape)
                                     .clickable(
                                         enabled = isVisible && !isDragging,
@@ -2762,7 +2942,8 @@ private fun CodeveanBottomNavigationBar(
 private fun CodeveanNavigationRail(
     activeTab: WorkspaceTab,
     onBackToProjects: () -> Unit,
-    onTabSelected: (WorkspaceTab) -> Unit
+    onTabSelected: (WorkspaceTab) -> Unit,
+    onCoreTabBoundsChanged: (Rect) -> Unit = {}
 ) {
     val colors = LocalCodeveanColors.current
     val haptics = rememberCodeveanHaptics()
@@ -2814,6 +2995,15 @@ private fun CodeveanNavigationRail(
             Box(
                 modifier = Modifier
                     .size(48.dp)
+                    .then(
+                        if (tab == WorkspaceTab.CORE) {
+                            Modifier.onGloballyPositioned { coords ->
+                                onCoreTabBoundsChanged(coords.boundsInRoot())
+                            }
+                        } else {
+                            Modifier
+                        }
+                    )
                     .clip(colors.dockPillShape)
                     .clickable(
                         role = Role.Tab,
