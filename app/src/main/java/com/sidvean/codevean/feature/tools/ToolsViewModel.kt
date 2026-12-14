@@ -116,6 +116,7 @@ class ToolsViewModel(
     private var adminLiveLoginsJob: Job? = null
     private var adminReportsJob: Job? = null
     private var adminAnnouncementJob: Job? = null
+    private var founderServerHealthJob: Job? = null
     private var backgroundJobsRefreshJob: Job? = null
     private var workflowPollingJob: Job? = null
     private var workflowFailureFetchJob: Job? = null
@@ -322,8 +323,14 @@ class ToolsViewModel(
         viewModelScope.launch {
             authRepository.authState.collect { auth ->
                 refreshGitHubTokenState()
+                val isFounder = auth.isGitHubConnected &&
+                    com.sidvean.codevean.feature.profile.ProfileIdentityPolicy.isFounderAccount(auth.gitHubUsername)
+                if (!isFounder) {
+                    founderServerHealthJob?.cancel()
+                }
                 _uiState.update { state ->
                     state.copy(
+                        founderServerHealth = if (isFounder) state.founderServerHealth else FounderServerHealthUiState(),
                         github = state.github.copy(
                             gitHubUserLogin = auth.gitHubUsername ?: state.github.gitHubUserLogin.takeIf { auth.isGitHubConnected },
                             isReconnectingAuth = auth.isBusy,
@@ -5527,6 +5534,92 @@ class ToolsViewModel(
                         )
                     }
                 }
+            )
+        }
+    }
+
+    /**
+     * Founder-only loader for `GET /admin/system-health` + Bridge/Social/Runner `/health` probes.
+     * Strictly gated to connected `@sidvean` so normal or signed-out users never trigger checks.
+     */
+    fun refreshFounderServerHealth() {
+        val auth = authRepository.authState.value
+        val isFounder = auth.isGitHubConnected &&
+            com.sidvean.codevean.feature.profile.ProfileIdentityPolicy.isFounderAccount(auth.gitHubUsername)
+        if (!isFounder) {
+            founderServerHealthJob?.cancel()
+            _uiState.update { it.copy(founderServerHealth = FounderServerHealthUiState()) }
+            return
+        }
+        val client = socialApiClient
+        if (client == null) {
+            _uiState.update {
+                it.copy(
+                    founderServerHealth = it.founderServerHealth.copy(
+                        isLoading = false,
+                        hasLoadedOnce = true,
+                        errorMessage = "Social API client is unavailable."
+                    )
+                )
+            }
+            return
+        }
+
+        founderServerHealthJob?.cancel()
+        founderServerHealthJob = viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    founderServerHealth = it.founderServerHealth.copy(
+                        isLoading = true,
+                        errorMessage = null
+                    )
+                )
+            }
+            runCatching { client.fetchFounderServerHealthReport() }.fold(
+                onSuccess = { report ->
+                    _uiState.update {
+                        it.copy(
+                            founderServerHealth = FounderServerHealthUiState(
+                                isLoading = false,
+                                hasLoadedOnce = true,
+                                report = report,
+                                errorMessage = report.systemHealthError
+                            )
+                        )
+                    }
+                },
+                onFailure = { err ->
+                    val safeMsg = AdminDiagnosticsHelper.redactSensitiveTokens(
+                        err.message?.takeIf { it.isNotBlank() } ?: "Unable to probe server health."
+                    )
+                    _uiState.update {
+                        it.copy(
+                            founderServerHealth = it.founderServerHealth.copy(
+                                isLoading = false,
+                                hasLoadedOnce = true,
+                                errorMessage = safeMsg
+                            )
+                        )
+                    }
+                }
+            )
+        }
+    }
+
+    fun setFounderServerAlertsEnabled(enabled: Boolean) {
+        val auth = authRepository.authState.value
+        val isFounder = auth.isGitHubConnected &&
+            com.sidvean.codevean.feature.profile.ProfileIdentityPolicy.isFounderAccount(auth.gitHubUsername)
+        if (!isFounder) {
+            com.sidvean.codevean.core.data.runtime.ServerHealthScheduler.cancel(appContext)
+            return
+        }
+        viewModelScope.launch {
+            settingsRepository.setFounderServerAlertsEnabled(enabled)
+            com.sidvean.codevean.core.data.runtime.ServerHealthScheduler.sync(
+                context = appContext,
+                isFounderAccount = true,
+                alertsEnabled = enabled
             )
         }
     }

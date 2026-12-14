@@ -6,7 +6,10 @@ import com.sidvean.codevean.core.data.security.SecretVault
 import com.sidvean.codevean.core.util.suspendRunCatching
 import com.sidvean.codevean.feature.tools.AdminDiagnosticsHelper
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
+import java.util.concurrent.TimeUnit
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
@@ -624,6 +627,96 @@ class SocialApiClient internal constructor(
                 Unit
             }
         }
+
+    suspend fun fetchAdminSystemHealth(): Result<AdminSystemHealthSnapshot> =
+        withContext(Dispatchers.IO) {
+            suspendRunCatching {
+                val body = executeJson(
+                    method = "GET",
+                    path = "/admin/system-health",
+                    requireAuth = true
+                )
+                parseAdminSystemHealthResponse(body)
+            }
+        }
+
+    suspend fun probeHealthEndpoint(
+        name: String,
+        url: String
+    ): ServiceHealthProbeResult = withContext(Dispatchers.IO) {
+        val parsedUrl = url.trim().toHttpUrlOrNull()
+            ?: return@withContext ServiceHealthProbeResult(
+                name = name,
+                url = url,
+                isHealthy = false,
+                httpCode = 0,
+                statusLabel = "Invalid URL",
+                errorSummary = "$name invalid URL"
+            )
+        val probeClient = okHttpClient.newBuilder()
+            .connectTimeout(10, TimeUnit.SECONDS)
+            .readTimeout(10, TimeUnit.SECONDS)
+            .callTimeout(12, TimeUnit.SECONDS)
+            .build()
+        val request = Request.Builder()
+            .url(parsedUrl)
+            .header("Accept", "application/json")
+            .get()
+            .build()
+        val startNs = System.nanoTime()
+        try {
+            probeClient.newCall(request).execute().use { res ->
+                val latencyMs = ((System.nanoTime() - startNs) / 1_000_000L).coerceAtLeast(1L)
+                val rawBody = runCatching { res.body?.string().orEmpty() }.getOrDefault("")
+                parseServiceHealthProbeResponse(
+                    name = name,
+                    url = url,
+                    httpCode = res.code,
+                    latencyMs = latencyMs,
+                    rawBody = rawBody
+                )
+            }
+        } catch (io: IOException) {
+            val latencyMs = ((System.nanoTime() - startNs) / 1_000_000L).coerceAtLeast(1L)
+            val safeReason = AdminDiagnosticsHelper.redactSensitiveTokens(
+                io.message?.takeIf { it.isNotBlank() } ?: "Unreachable"
+            ).take(80)
+            ServiceHealthProbeResult(
+                name = name,
+                url = url,
+                isHealthy = false,
+                httpCode = 0,
+                statusLabel = "Offline",
+                latencyMs = latencyMs,
+                errorSummary = "$name unreachable ($safeReason)"
+            )
+        }
+    }
+
+    suspend fun fetchFounderServerHealthReport(
+        bridgeHealthUrl: String = "${BuildConfig.DEFAULT_COPILOT_BRIDGE_URL.trimEnd('/')}/health",
+        socialHealthUrl: String = "${baseUrl.trim().trimEnd('/')}/health",
+        runnerHealthUrl: String = "${BuildConfig.DEFAULT_CLOUD_RUNNER_URL.trimEnd('/')}/health"
+    ): FounderServerHealthReport = coroutineScope {
+        val bridgeDeferred = async { probeHealthEndpoint("Bridge", bridgeHealthUrl) }
+        val socialDeferred = async { probeHealthEndpoint("Social", socialHealthUrl) }
+        val runnerDeferred = async { probeHealthEndpoint("Runner", runnerHealthUrl) }
+        val systemDeferred = async { fetchAdminSystemHealth() }
+
+        val systemResult = systemDeferred.await()
+        FounderServerHealthReport(
+            bridge = bridgeDeferred.await(),
+            social = socialDeferred.await(),
+            runner = runnerDeferred.await(),
+            systemHealth = systemResult.getOrNull(),
+            systemHealthError = systemResult.exceptionOrNull()?.let { err ->
+                AdminDiagnosticsHelper.redactSensitiveTokens(
+                    err.message?.takeIf { it.isNotBlank() } ?: "System health check failed"
+                )
+            },
+            checkedAtEpochMs = System.currentTimeMillis()
+        )
+    }
 
     private suspend fun executeJson(
         method: String,
@@ -1246,6 +1339,151 @@ class SocialApiClient internal constructor(
                     )
                 )
             }
+        }
+
+        internal fun parseAdminSystemHealthResponse(rawBody: String): AdminSystemHealthSnapshot {
+            if (rawBody.isBlank()) {
+                throw SocialApiException(statusCode = 502, message = "Empty system health response.")
+            }
+            val root = runCatching { parserJson.parseToJsonElement(rawBody) }.getOrNull() as? JsonObject
+                ?: throw SocialApiException(statusCode = 502, message = "Invalid system health JSON.")
+            val obj = (root["system"] as? JsonObject)
+                ?: (root["health"] as? JsonObject)
+                ?: (root["data"] as? JsonObject)
+                ?: root
+            val ramAvailableMb = readIntField(
+                obj,
+                "ramAvailableMb",
+                "ram_available_mb",
+                "memAvailableMb",
+                "mem_available_mb"
+            ).coerceAtLeast(0)
+            val ramTotalMb = readIntField(
+                obj,
+                "ramTotalMb",
+                "ram_total_mb",
+                "memTotalMb",
+                "mem_total_mb"
+            ).coerceAtLeast(0)
+            val swapUsedMb = readIntField(
+                obj,
+                "swapUsedMb",
+                "swap_used_mb"
+            ).coerceAtLeast(0)
+            val diskUsedPct = readIntField(
+                obj,
+                "diskUsedPct",
+                "disk_used_pct",
+                "diskPercent",
+                "disk_percent"
+            ).coerceIn(0, 100)
+            val uptimeSec = readLongField(
+                obj,
+                "uptimeSec",
+                "uptime_sec",
+                "uptimeSeconds",
+                "uptime_seconds",
+                "uptime"
+            ).coerceAtLeast(0L)
+            return AdminSystemHealthSnapshot(
+                ramAvailableMb = ramAvailableMb,
+                ramTotalMb = ramTotalMb,
+                swapUsedMb = swapUsedMb,
+                diskUsedPct = diskUsedPct,
+                uptimeSec = uptimeSec
+            )
+        }
+
+        internal fun parseServiceHealthProbeResponse(
+            name: String,
+            url: String,
+            httpCode: Int,
+            latencyMs: Long,
+            rawBody: String
+        ): ServiceHealthProbeResult {
+            val trimmed = rawBody.trim()
+            val obj = if (trimmed.isNotEmpty()) {
+                runCatching { parserJson.parseToJsonElement(trimmed) }.getOrNull() as? JsonObject
+            } else {
+                null
+            }
+            val activeSessions = obj?.let { jsonObj ->
+                readNullableIntField(
+                    jsonObj,
+                    "activeSessions",
+                    "active_sessions",
+                    "activeRuns",
+                    "active_runs"
+                )
+            }
+            val maxConcurrentSessions = obj?.let { jsonObj ->
+                readNullableIntField(
+                    jsonObj,
+                    "maxConcurrentSessions",
+                    "max_concurrent_sessions",
+                    "maxConcurrentRuns",
+                    "max_concurrent_runs",
+                    "maxConcurrency"
+                )
+            }
+            val rawStatus = obj?.let { readStringField(it, "status", "state", "health") }.orEmpty()
+            val boolOk = obj?.let {
+                if (it.containsKey("ok") || it.containsKey("healthy")) {
+                    readBooleanField(it, "ok", "healthy", default = true)
+                } else {
+                    null
+                }
+            }
+            val unhealthyKeywords = setOf(
+                "error",
+                "unhealthy",
+                "down",
+                "fail",
+                "failed",
+                "critical",
+                "offline",
+                "degraded"
+            )
+            val isJsonObjectPresent = obj != null
+            val statusLower = rawStatus.lowercase(java.util.Locale.US)
+            val isStatusHealthy = boolOk != false && statusLower !in unhealthyKeywords
+            val isHealthy = httpCode == 200 && isJsonObjectPresent && isStatusHealthy
+
+            val statusLabel = when {
+                httpCode != 200 -> "HTTP $httpCode"
+                !isJsonObjectPresent -> "Invalid JSON"
+                !isStatusHealthy -> rawStatus.ifEmpty { "Unhealthy" }
+                rawStatus.isNotEmpty() -> rawStatus.uppercase(java.util.Locale.US)
+                else -> "OK"
+            }
+
+            val errorSummary = when {
+                isHealthy -> null
+                httpCode != 200 && httpCode > 0 -> "$name $httpCode"
+                !isJsonObjectPresent -> "$name invalid health JSON"
+                else -> "$name ${statusLabel.lowercase(java.util.Locale.US)}"
+            }
+
+            return ServiceHealthProbeResult(
+                name = name,
+                url = url,
+                isHealthy = isHealthy,
+                httpCode = httpCode,
+                statusLabel = statusLabel,
+                latencyMs = latencyMs,
+                activeSessions = activeSessions?.coerceAtLeast(0),
+                maxConcurrentSessions = maxConcurrentSessions?.coerceAtLeast(0),
+                errorSummary = errorSummary
+            )
+        }
+
+        private fun readNullableIntField(obj: JsonObject, vararg keys: String): Int? {
+            for (key in keys) {
+                val prim = obj[key] as? JsonPrimitive ?: continue
+                prim.intOrNull?.let { return it }
+                prim.contentOrNull?.trim()?.toIntOrNull()?.let { return it }
+            }
+            return null
         }
 
         /**

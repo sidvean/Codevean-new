@@ -1231,7 +1231,9 @@ internal fun AdminToolsModalSheet(
     onAdminAnnouncementCtaLabelChanged: (String) -> Unit = {},
     onAdminAnnouncementCtaUrlChanged: (String) -> Unit = {},
     onSendAdminAnnouncement: () -> Unit = {},
-    onClearAdminAnnouncement: () -> Unit = {}
+    onClearAdminAnnouncement: () -> Unit = {},
+    onRefreshFounderServerHealth: () -> Unit = {},
+    onFounderServerAlertsEnabledChanged: (Boolean) -> Unit = {}
 ) {
     val colors = LocalCodeveanColors.current
     val context = LocalContext.current
@@ -1242,6 +1244,12 @@ internal fun AdminToolsModalSheet(
     val activeTab = if (isFounderAccount) selectedTab else AdminToolsTab.TOOLS
 
     LaunchedEffect(activeTab, isFounderAccount) {
+        if (isFounderAccount && activeTab == AdminToolsTab.TOOLS &&
+            !uiState.founderServerHealth.hasLoadedOnce &&
+            !uiState.founderServerHealth.isLoading
+        ) {
+            onRefreshFounderServerHealth()
+        }
         if (isFounderAccount && activeTab == AdminToolsTab.LIVE_LOGINS &&
             !uiState.adminLiveLogins.hasLoadedOnce &&
             !uiState.adminLiveLogins.isLoading
@@ -1779,6 +1787,16 @@ internal fun AdminToolsModalSheet(
             }
 
             if (isFounderAccount) {
+                FounderServerHealthCard(
+                    state = uiState.founderServerHealth,
+                    alertsEnabled = uiState.settings.founderServerAlertsEnabled,
+                    onRefresh = onRefreshFounderServerHealth,
+                    onAlertsEnabledChanged = onFounderServerAlertsEnabledChanged,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("admin_server_health_card")
+                )
+
                 FounderBroadcastAnnouncementCard(
                     state = uiState.adminAnnouncement,
                     onTitleChanged = onAdminAnnouncementTitleChanged,

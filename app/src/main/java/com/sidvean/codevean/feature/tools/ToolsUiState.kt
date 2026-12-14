@@ -13,6 +13,7 @@ import com.sidvean.codevean.core.data.runtime.BackgroundJobRecord
 import com.sidvean.codevean.core.data.runtime.CodespaceSession
 import com.sidvean.codevean.core.data.social.AdminLoginEvent
 import com.sidvean.codevean.core.data.social.AdminReportItem
+import com.sidvean.codevean.core.data.social.FounderServerHealthReport
 import com.sidvean.codevean.feature.core.CoreModelOption
 import com.sidvean.codevean.feature.projects.WorkspaceProject
 
@@ -268,6 +269,7 @@ data class ToolsUiState(
     val adminLiveLogins: AdminLiveLoginsUiState = AdminLiveLoginsUiState(),
     val adminReports: AdminReportsUiState = AdminReportsUiState(),
     val adminAnnouncement: AdminAnnouncementUiState = AdminAnnouncementUiState(),
+    val founderServerHealth: FounderServerHealthUiState = FounderServerHealthUiState(),
 
     val statusMessage: String? = null
 ) {
@@ -415,3 +417,10 @@ data class AdminAnnouncementUiState(
     val isBusy: Boolean
         get() = isPublishing || isClearing
 }
+
+data class FounderServerHealthUiState(
+    val isLoading: Boolean = false,
+    val hasLoadedOnce: Boolean = false,
+    val report: FounderServerHealthReport? = null,
+    val errorMessage: String? = null
+)

@@ -412,6 +412,47 @@ data class AdminReportItem(
             }
 }
 
+@Serializable
+data class AdminSystemHealthSnapshot(
+    val ramAvailableMb: Int = 0,
+    val ramTotalMb: Int = 0,
+    val swapUsedMb: Int = 0,
+    val diskUsedPct: Int = 0,
+    val uptimeSec: Long = 0L
+)
+
+data class ServiceHealthProbeResult(
+    val name: String,
+    val url: String,
+    val isHealthy: Boolean,
+    val httpCode: Int = 0,
+    val statusLabel: String = "",
+    val latencyMs: Long = 0L,
+    val activeSessions: Int? = null,
+    val maxConcurrentSessions: Int? = null,
+    val errorSummary: String? = null
+) {
+    val sessionsSummary: String?
+        get() = when {
+            activeSessions != null && maxConcurrentSessions != null ->
+                "$activeSessions/$maxConcurrentSessions"
+            activeSessions != null -> activeSessions.toString()
+            else -> null
+        }
+}
+
+data class FounderServerHealthReport(
+    val bridge: ServiceHealthProbeResult,
+    val social: ServiceHealthProbeResult,
+    val runner: ServiceHealthProbeResult,
+    val systemHealth: AdminSystemHealthSnapshot? = null,
+    val systemHealthError: String? = null,
+    val checkedAtEpochMs: Long = System.currentTimeMillis()
+) {
+    val serviceProbes: List<ServiceHealthProbeResult>
+        get() = listOf(bridge, social, runner)
+}
+
 data class StoryAuthorRing(
     val authorGithubId: Long,
     val authorHandle: String,

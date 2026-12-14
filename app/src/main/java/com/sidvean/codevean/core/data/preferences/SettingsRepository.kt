@@ -80,7 +80,8 @@ data class CodeveanSettings(
     val dismissedUpdateVersionCode: Int = 0,
     val lastNotifiedVersionCode: Int = 0,
     val dismissedAnnouncementId: String? = null,
-    val hasSeenStarHint: Boolean = false
+    val hasSeenStarHint: Boolean = false,
+    val founderServerAlertsEnabled: Boolean = true
 ) {
     companion object {
         const val DEFAULT_FONT_SIZE_SP = 14
@@ -218,6 +219,7 @@ class SettingsRepository(context: Context) {
         val HAS_SEEN_SOCIAL_SPOTLIGHT = booleanPreferencesKey("has_seen_social_spotlight")
         val COPILOT_AUTH_STATE_NONCE = stringPreferencesKey("copilot_auth_state_nonce")
         val COPILOT_AUTH_STATE_EXPIRES_AT_MS = longPreferencesKey("copilot_auth_state_expires_at_ms")
+        val FOUNDER_SERVER_ALERTS_ENABLED = booleanPreferencesKey("founder_server_alerts_enabled")
     }
 
     val settingsFlow: Flow<CodeveanSettings> = dataStore.data
@@ -279,7 +281,8 @@ class SettingsRepository(context: Context) {
                 dismissedUpdateVersionCode = (prefs[Keys.DISMISSED_UPDATE_VERSION_CODE] ?: 0).coerceAtLeast(0),
                 lastNotifiedVersionCode = (prefs[Keys.LAST_NOTIFIED_VERSION_CODE] ?: 0).coerceAtLeast(0),
                 dismissedAnnouncementId = prefs[Keys.DISMISSED_ANNOUNCEMENT_ID]?.trim()?.takeIf { it.isNotEmpty() },
-                hasSeenStarHint = prefs[Keys.HAS_SEEN_STAR_HINT] ?: false
+                hasSeenStarHint = prefs[Keys.HAS_SEEN_STAR_HINT] ?: false,
+                founderServerAlertsEnabled = prefs[Keys.FOUNDER_SERVER_ALERTS_ENABLED] ?: true
             )
         }
 
@@ -1051,6 +1054,12 @@ class SettingsRepository(context: Context) {
             } else {
                 prefs[Keys.DISMISSED_ANNOUNCEMENT_ID] = cleaned
             }
+        }
+    }
+
+    suspend fun setFounderServerAlertsEnabled(enabled: Boolean) {
+        dataStore.edit { prefs ->
+            prefs[Keys.FOUNDER_SERVER_ALERTS_ENABLED] = enabled
         }
     }
 }

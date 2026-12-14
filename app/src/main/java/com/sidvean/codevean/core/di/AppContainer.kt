@@ -13,6 +13,7 @@ import com.sidvean.codevean.core.data.runtime.AppUpdateManager
 import com.sidvean.codevean.core.data.runtime.AppUpdateNotificationHelper
 import com.sidvean.codevean.core.data.runtime.BackgroundJobClient
 import com.sidvean.codevean.core.data.runtime.ExecutionRuntimeManager
+import com.sidvean.codevean.core.data.runtime.ServerHealthScheduler
 import com.sidvean.codevean.core.data.security.SecretVault
 import com.sidvean.codevean.core.data.social.SocialApiClient
 import com.sidvean.codevean.core.data.social.SocialRepository
@@ -20,6 +21,7 @@ import com.sidvean.codevean.core.data.workspace.WorkspaceCheckpointManager
 import com.sidvean.codevean.core.data.workspace.WorkspaceFileManager
 import com.sidvean.codevean.feature.core.AgentEngine
 import com.sidvean.codevean.feature.core.CoreViewModel
+import com.sidvean.codevean.feature.profile.ProfileIdentityPolicy
 import com.sidvean.codevean.feature.projects.LocalProjectsRepository
 import com.sidvean.codevean.feature.projects.ProjectsRepository
 import com.sidvean.codevean.feature.projects.ProjectsViewModel
@@ -31,6 +33,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
@@ -83,6 +86,25 @@ class AppContainer(context: Context) {
                             login = gitHubLogin
                         )
                     }
+                }
+        }
+        appScope.launch {
+            combine(
+                authRepository.authState.map { state ->
+                    state.isGitHubConnected &&
+                        ProfileIdentityPolicy.isFounderAccount(state.gitHubUsername)
+                }.distinctUntilChanged(),
+                settingsRepository.settingsFlow.map { it.founderServerAlertsEnabled }.distinctUntilChanged()
+            ) { isFounderAccount, alertsEnabled ->
+                isFounderAccount to alertsEnabled
+            }
+                .distinctUntilChanged()
+                .collect { (isFounderAccount, alertsEnabled) ->
+                    ServerHealthScheduler.sync(
+                        context = appContext,
+                        isFounderAccount = isFounderAccount,
+                        alertsEnabled = alertsEnabled
+                    )
                 }
         }
     }

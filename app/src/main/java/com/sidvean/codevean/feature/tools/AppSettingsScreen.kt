@@ -187,6 +187,8 @@ fun AppSettingsScreen(
     onAdminAnnouncementCtaUrlChanged: (String) -> Unit = {},
     onSendAdminAnnouncement: () -> Unit = {},
     onClearAdminAnnouncement: () -> Unit = {},
+    onRefreshFounderServerHealth: () -> Unit = {},
+    onFounderServerAlertsEnabledChanged: (Boolean) -> Unit = {},
     privacySettings: PrivacySettingsUiState = PrivacySettingsUiState(),
     onLoadPrivacySettings: () -> Unit = {},
     onToggleHideFollowLists: (Boolean) -> Unit = {},
@@ -1537,7 +1539,9 @@ fun AppSettingsScreen(
             onAdminAnnouncementCtaLabelChanged = onAdminAnnouncementCtaLabelChanged,
             onAdminAnnouncementCtaUrlChanged = onAdminAnnouncementCtaUrlChanged,
             onSendAdminAnnouncement = onSendAdminAnnouncement,
-            onClearAdminAnnouncement = onClearAdminAnnouncement
+            onClearAdminAnnouncement = onClearAdminAnnouncement,
+            onRefreshFounderServerHealth = onRefreshFounderServerHealth,
+            onFounderServerAlertsEnabledChanged = onFounderServerAlertsEnabledChanged
         )
     }
 }

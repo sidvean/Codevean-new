@@ -1087,4 +1087,20 @@
     <string name="settings_replay_feature_tour_pill">Tour</string>
     <string name="settings_replay_feature_tour_snackbar">Feature spotlights will show again on your next visit.</string>
     <string name="social_connect_github_to_follow_or_star">Connect GitHub to follow or star stories</string>
+
+    <!-- Founder-only Server Health & Background Alerts -->
+    <string name="settings_admin_server_health_title">Server Health &amp; Capacity</string>
+    <string name="settings_admin_server_health_refresh">Refresh</string>
+    <string name="settings_admin_server_health_refreshing">Checking…</string>
+    <string name="settings_admin_server_health_idle">Tap Refresh to inspect services and host RAM/disk.</string>
+    <string name="settings_admin_server_health_ram_label">RAM Available</string>
+    <string name="settings_admin_server_health_swap_label">Swap Used</string>
+    <string name="settings_admin_server_health_disk_label">Disk Used</string>
+    <string name="settings_admin_server_health_uptime_label">Uptime</string>
+    <string name="settings_admin_server_health_alerts_toggle">Background Server Alerts (15m)</string>
+    <string name="settings_admin_server_health_alerts_on">Alerts active</string>
+    <string name="settings_admin_server_health_alerts_off">Alerts paused</string>
+    <string name="founder_server_alerts_channel_name">Founder Server Alerts</string>
+    <string name="founder_server_alerts_channel_description">Founder-only alerts for Bridge, Social, and Runner outages or low host capacity.</string>
+    <string name="founder_server_alerts_notification_title">Codevean Server Alert</string>
 </resources>
