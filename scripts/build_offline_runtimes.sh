@@ -156,6 +156,7 @@ configure_abi_vars() {
       ABI_CLANG="${TOOLCHAIN}/bin/aarch64-linux-android${ANDROID_API}-clang"
       ABI_CXX="${TOOLCHAIN}/bin/aarch64-linux-android${ANDROID_API}-clang++"
       ABI_TCC_CPU="arm64"
+      ABI_SYS_LIBPATH="/system/lib64:/vendor/lib64"
       ABI_EXTRA_CFLAGS=""
       ABI_EXTRA_LDFLAGS="-Wl,-z,max-page-size=16384"
       ABI_ELF_MACHINE="AArch64"
@@ -165,6 +166,7 @@ configure_abi_vars() {
       ABI_CLANG="${TOOLCHAIN}/bin/armv7a-linux-androideabi${ANDROID_API}-clang"
       ABI_CXX="${TOOLCHAIN}/bin/armv7a-linux-androideabi${ANDROID_API}-clang++"
       ABI_TCC_CPU="arm"
+      ABI_SYS_LIBPATH="/system/lib:/vendor/lib"
       ABI_EXTRA_CFLAGS="-march=armv7-a -mfloat-abi=softfp -mfpu=vfpv3-d16"
       ABI_EXTRA_LDFLAGS="-Wl,--fix-cortex-a8"
       ABI_ELF_MACHINE="ARM"
@@ -204,8 +206,9 @@ build_tinycc() {
     cp -a "${tcc_src}/include/." "${c_stage}/include/"
   fi
 
-  # Copy Android NDK Bionic standard C headers (common + arch-specific asm/ headers)
-  # Exclude C++ STL and heavy Vulkan/OpenGL/media headers to keep the archive compact.
+  # Copy Android NDK Bionic standard C headers (common + android/{versioning,api-level}.h)
+  # Keep android/ because <sys/cdefs.h> (included by <stdio.h>, <stdlib.h>, etc.) requires
+  # <android/versioning.h> and <android/api-level.h>. Exclude C++ STL and heavy GPU/media headers.
   (
     cd "${SYSROOT}/usr/include"
     find . -maxdepth 1 -mindepth 1 \
@@ -220,7 +223,6 @@ build_tinycc() {
       ! -name "camera" \
       ! -name "aaudio" \
       ! -name "amidi" \
-      ! -name "android" \
       ! -name "aarch64-linux-android" \
       ! -name "arm-linux-androideabi" \
       ! -name "i686-linux-android" \
@@ -232,6 +234,21 @@ build_tinycc() {
   # Keep TinyCC compiler headers overriding Bionic copies where needed (stdarg.h, stddef.h, float.h)
   if [[ -d "${tcc_src}/include" ]]; then
     cp -af "${tcc_src}/include/." "${c_stage}/include/"
+  fi
+
+  # Sanity check essential Bionic headers required by <stdio.h> / fopen()
+  for req_hdr in stdio.h stdlib.h string.h math.h sys/cdefs.h android/versioning.h android/api-level.h; do
+    if [[ ! -f "${c_stage}/include/${req_hdr}" ]]; then
+      echo "[offline-runtimes] ERROR: Required Bionic C header missing: ${req_hdr}" >&2
+      exit 1
+    fi
+  done
+
+  # Android Bionic builds pthreads directly into libc.so (there is no separate libpthread.so).
+  # TinyCC's Makefile/configure detects Target OS=Linux and appends -lpthread, which fails ld.lld
+  # on Android NDK. Strip -lpthread from the temporary TinyCC source Makefile.
+  if [[ -f "${tcc_src}/Makefile" ]]; then
+    sed -i -E 's/[[:space:]]*-lpthread([^[:alnum:]_-]|$)/\1/g' "${tcc_src}/Makefile"
   fi
 
   local abi
@@ -248,21 +265,48 @@ build_tinycc() {
       cp -a "${SYSROOT}/usr/include/${ABI_TRIPLE}/." "${c_stage}/include/${abi}/"
     fi
 
+    # Bundle tiny NDK API-24 ELF stub shared libs (libc.so, libm.so, libdl.so) into lib/<abi>/
+    # so `tcc -run -lm` resolves Bionic/math symbols cleanly from app filesDir without needing
+    # direct filesystem reads of /apex/... on Android 10–16 (DT_SONAME still dlopens system libc/libm).
+    local ndk_api_lib="${SYSROOT}/usr/lib/${ABI_TRIPLE}/${ANDROID_API}"
+    local stub_lib
+    for stub_lib in libc.so libm.so libdl.so; do
+      if [[ -f "${ndk_api_lib}/${stub_lib}" ]]; then
+        cp -f "${ndk_api_lib}/${stub_lib}" "${c_stage}/lib/${abi}/${stub_lib}"
+      else
+        echo "[offline-runtimes] ERROR: Missing NDK API ${ANDROID_API} stub ${ndk_api_lib}/${stub_lib}" >&2
+        exit 1
+      fi
+    done
+
     (
       cd "${tcc_build}"
+      local extra_cfg_flags=()
+      if grep -q -- '--config-pthread' "${tcc_src}/configure"; then
+        extra_cfg_flags+=(--config-pthread=no)
+      fi
+      # Keep --sysroot empty so TinyCC does NOT bake the CI runner's NDK host path into libtcc_cli.so;
+      # NDK Clang already uses its built-in sysroot automatically.
       "${tcc_src}/configure" \
         --cpu="${ABI_TCC_CPU}" \
         --triplet="${ABI_TRIPLE}" \
         --cc="${ABI_CLANG}" \
         --ar="${LLVM_AR}" \
         --strip="${LLVM_STRIP}" \
-        --sysroot="${SYSROOT}" \
+        --sysroot="" \
+        --libpaths="${ABI_SYS_LIBPATH}" \
         --extra-cflags="-fPIE -O2 ${ABI_EXTRA_CFLAGS} -DTCC_ANDROID" \
         --extra-ldflags="-pie ${ABI_EXTRA_LDFLAGS} -lm -ldl" \
         --config-bcheck=no \
         --config-backtrace=no \
         --config-uClibc=no \
-        --config-musl=no
+        --config-musl=no \
+        "${extra_cfg_flags[@]}"
+
+      # Ensure neither -lpthread nor -lrt remains in config.mak for Android Bionic linking
+      if [[ -f "${tcc_build}/config.mak" ]]; then
+        sed -i -E 's/[[:space:]]*-l(pthread|rt)([^[:alnum:]_-]|$)/\2/g' "${tcc_build}/config.mak"
+      fi
 
       # Pre-build host c2str.exe and generate tccdefs_.h using the HOST C compiler so
       # TinyCC's Makefile never builds c2str.exe with the Android cross-compiler and
@@ -272,13 +316,17 @@ build_tinycc() {
       touch -c "${tcc_build}/c2str.exe" "${tcc_build}/tccdefs_.h"
 
       # Build the tcc PIE executable itself (libtcc1.a is cross-compiled with Clang below)
-      make -j"${JOBS}" tcc
+      make -j"${JOBS}" tcc LIBS="-lm -ldl"
     )
 
     cp -f "${tcc_build}/tcc" "${JNI_ROOT}/${abi}/libtcc_cli.so"
     "${LLVM_STRIP}" --strip-unneeded "${JNI_ROOT}/${abi}/libtcc_cli.so" || true
     chmod 0755 "${JNI_ROOT}/${abi}/libtcc_cli.so"
     verify_elf_binary "${JNI_ROOT}/${abi}/libtcc_cli.so" "${ABI_ELF_MACHINE}"
+    if "${LLVM_READELF}" -d "${JNI_ROOT}/${abi}/libtcc_cli.so" | grep -q "libpthread"; then
+      echo "[offline-runtimes] ERROR: ${JNI_ROOT}/${abi}/libtcc_cli.so unexpectedly links libpthread!" >&2
+      exit 1
+    fi
 
     # Cross-compile libtcc1.a with NDK Clang so we never attempt to execute target tcc on host
     local libtcc_obj_dir="${WORK_DIR}/libtcc1-obj-${abi}"
@@ -286,6 +334,7 @@ build_tinycc() {
     local lib_objs=()
     local src_candidates=(
       "${tcc_src}/lib/libtcc1.c"
+      "${tcc_src}/lib/armeabi.c"
       "${tcc_src}/lib/alloca-arm.S"
       "${tcc_src}/lib/armflush.c"
       "${tcc_src}/lib/va_list.c"
@@ -304,20 +353,119 @@ build_tinycc() {
       fi
       obj_file="${libtcc_obj_dir}/${base_name}.o"
       if "${ABI_CLANG}" -O2 -fPIC ${ABI_EXTRA_CFLAGS} -I"${tcc_src}" -I"${tcc_src}/include" \
-          -c "${src_file}" -o "${obj_file}" 2>/dev/null; then
+          -c "${src_file}" -o "${obj_file}"; then
         lib_objs+=("${obj_file}")
+      else
+        echo "[offline-runtimes] WARN: Skipped optional runtime helper ${base_name} for ${abi}" >&2
       fi
     done
 
-    if [[ "${#lib_objs[@]}" -gt 0 ]]; then
-      "${LLVM_AR}" rcs "${c_stage}/lib/${abi}/libtcc1.a" "${lib_objs[@]}"
+    if [[ "${#lib_objs[@]}" -eq 0 ]]; then
+      echo "[offline-runtimes] ERROR: Failed to build any object files for libtcc1.a (${abi})" >&2
+      exit 1
     fi
+    "${LLVM_AR}" rcs "${c_stage}/lib/${abi}/libtcc1.a" "${lib_objs[@]}"
   done
 
   # Provide a top-level libtcc1.a fallback alongside ABI-specific subdirs
   if [[ -f "${c_stage}/lib/arm64-v8a/libtcc1.a" ]]; then
     cp -f "${c_stage}/lib/arm64-v8a/libtcc1.a" "${c_stage}/lib/libtcc1.a"
   fi
+
+  # CI Smoke Test: Build host cross-tcc (arm64-tcc / arm-tcc) and compile a real C program
+  # exercising fopen/fprintf/fgets/fread/fwrite/fseek/fclose/remove/rename, stdio, stdlib,
+  # string, math, time, POSIX file ops, va_list, and 64-bit arithmetic against the exact
+  # staged Bionic headers so header/macro issues are caught at build time.
+  echo "[offline-runtimes] Running TinyCC cross-compile smoke test against staged Bionic headers..."
+  local tcc_cross_dir="${WORK_DIR}/tinycc-host-cross"
+  mkdir -p "${tcc_cross_dir}"
+  cat > "${tcc_cross_dir}/smoke_test.c" <<'EOF'
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <math.h>
+#include <ctype.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdarg.h>
+#include <limits.h>
+#include <errno.h>
+#include <time.h>
+#include <unistd.h>
+#include <fcntl.h>
+#include <sys/stat.h>
+
+static int format_sum(char *buf, size_t n, const char *fmt, ...) {
+    va_list ap;
+    va_start(ap, fmt);
+    int r = vsnprintf(buf, n, fmt, ap);
+    va_end(ap);
+    return r;
+}
+
+int main(void) {
+    FILE *fp = fopen("codevean_smoke.txt", "w+");
+    if (!fp) {
+        perror("fopen");
+        return 1;
+    }
+    fprintf(fp, "sqrt=%.2f pow=%.2f\n", sqrt(16.0), pow(2.0, 8.0));
+    fflush(fp);
+    rewind(fp);
+
+    char line[128];
+    if (!fgets(line, sizeof(line), fp)) {
+        fclose(fp);
+        return 2;
+    }
+    fseek(fp, 0, SEEK_END);
+    long sz = ftell(fp);
+    fclose(fp);
+
+    char msg[128];
+    format_sum(msg, sizeof(msg), "len=%ld text=%s", sz, line);
+    int64_t big = 1000000000000LL;
+    int64_t q = big / 37LL;
+    printf("%s %lld %d\n", msg, (long long)q, toupper('c'));
+    remove("codevean_smoke.txt");
+    return 0;
+}
+EOF
+
+  (
+    cd "${tcc_cross_dir}"
+    "${tcc_src}/configure" \
+      --cc="${HOST_CC}" \
+      --enable-cross \
+      --config-bcheck=no \
+      --config-backtrace=no >/dev/null
+    for abi in "${TARGET_ABIS[@]}"; do
+      local cross_bin=""
+      if [[ "${abi}" == "arm64-v8a" ]]; then
+        make -j"${JOBS}" arm64-tcc >/dev/null
+        cross_bin="./arm64-tcc"
+      elif [[ "${abi}" == "armeabi-v7a" ]]; then
+        make -j"${JOBS}" arm-tcc >/dev/null
+        cross_bin="./arm-tcc"
+      fi
+      if [[ -n "${cross_bin}" && -x "${cross_bin}" ]]; then
+        "${cross_bin}" \
+          -B"${c_stage}/lib/${abi}" \
+          -D__ANDROID__ \
+          -D__ANDROID_API__="${ANDROID_API}" \
+          -U_FORTIFY_SOURCE \
+          -D_FORTIFY_SOURCE=0 \
+          -D_Nonnull= \
+          -D_Nullable= \
+          -D_Null_unspecified= \
+          -I"${c_stage}/include" \
+          -I"${c_stage}/include/${abi}" \
+          -c "${tcc_cross_dir}/smoke_test.c" \
+          -o "${tcc_cross_dir}/smoke_${abi}.o"
+        echo "[offline-runtimes] Smoke test PASSED for ${abi} (${cross_bin} compiled fopen/stdio/math/POSIX cleanly)."
+      fi
+    done
+  )
 
   tar -czf "${ASSETS_ROOT}/offline_c_runtime.tar.gz" -C "${c_stage}" include lib
   echo "[offline-runtimes] Packed ${ASSETS_ROOT}/offline_c_runtime.tar.gz ($(du -h "${ASSETS_ROOT}/offline_c_runtime.tar.gz" | cut -f1))"

@@ -173,6 +173,7 @@ class OfflineRuntimeManagerTest {
 
         val cFile = File(workDir, "main.c").apply { writeText("int main(){return 0;}") }
         val helperCFile = File(workDir, "math_helper.c").apply { writeText("double f(double x){return x;}") }
+        manager.ensureCRuntimePrepared()
         val cPb = manager.buildCProcessBuilder(
             sourceFile = cFile,
             extraCFiles = listOf(helperCFile),
@@ -185,15 +186,25 @@ class OfflineRuntimeManagerTest {
         assertEquals(cCmd.size - 2, runIndex)
         assertEquals(cFile.absolutePath, cCmd[runIndex + 1])
 
+        val tccDirIdx = cCmd.indexOf("-B${File(filesDir, "offline_c/lib/arm64-v8a").absolutePath}")
+        val androidDefIdx = cCmd.indexOf("-D__ANDROID__")
+        val apiDefIdx = cCmd.indexOf("-D__ANDROID_API__=24")
+        val fortifyUndefIdx = cCmd.indexOf("-U_FORTIFY_SOURCE")
         val compatIdx = cCmd.indexOf("-I${File(filesDir, "offline_c/compat").absolutePath}")
         val includeIdx = cCmd.indexOf("-I${File(filesDir, "offline_c/include").absolutePath}")
         val libIdx = cCmd.indexOf("-L${File(filesDir, "offline_c/lib").absolutePath}")
         val mathIdx = cCmd.indexOf("-lm")
+        val stdioInitIdx = cCmd.indexOf(File(filesDir, "offline_c/compat/${OfflineRuntimeManager.STDIO_INIT_C_NAME}").absolutePath)
         val helperIdx = cCmd.indexOf(helperCFile.absolutePath)
+        assertTrue(tccDirIdx in 1 until runIndex)
+        assertTrue(androidDefIdx in 1 until runIndex)
+        assertTrue(apiDefIdx in 1 until runIndex)
+        assertTrue(fortifyUndefIdx in 1 until runIndex)
         assertTrue(compatIdx in 1 until runIndex)
         assertTrue(includeIdx in 1 until runIndex)
         assertTrue(libIdx in 1 until runIndex)
         assertTrue(mathIdx in 1 until runIndex)
+        assertTrue(stdioInitIdx in 1 until runIndex)
         assertTrue(helperIdx in 1 until runIndex)
         assertTrue(cPb.environment()["LD_LIBRARY_PATH"].orEmpty().contains(nativeLibDir.absolutePath))
 
@@ -294,6 +305,53 @@ class OfflineRuntimeManagerTest {
         val stoppedResult = deferred.await()
         assertTrue(stoppedResult is CustomRunnerResult.Completed)
         assertFalse((stoppedResult as CustomRunnerResult.Completed).timedOut)
+    }
+
+    @Test
+    fun `executeInteractive runs in workspaceDir for multi-file C projects so fopen outputs persist`() = runBlocking {
+        val nativeLibDir = tempFolder.newFolder("nativeLibsFileIo")
+        val filesDir = tempFolder.newFolder("filesFileIo")
+        val workspaceDir = tempFolder.newFolder("cWorkspace")
+        File(workspaceDir, "input.txt").writeText("EXISTING_DATA", StandardCharsets.UTF_8)
+
+        // Stub TinyCC binary that reads ./input.txt and writes ./created_by_fopen.txt in cwd
+        val fakeTcc = File(nativeLibDir, OfflineRuntimeManager.TINYCC_BINARY_NAME)
+        fakeTcc.writeText(
+            """
+            #!/bin/sh
+            cat input.txt
+            printf 'WRITTEN_OK' > created_by_fopen.txt
+            """.trimIndent() + "\n",
+            StandardCharsets.UTF_8
+        )
+        fakeTcc.setExecutable(true)
+
+        val manager = OfflineRuntimeManager(
+            nativeLibDir = nativeLibDir,
+            filesDir = filesDir,
+            openAsset = { null },
+            primaryAbiProvider = { "arm64-v8a" }
+        )
+
+        val result = manager.executeInteractive(
+            language = "c",
+            code = "int main(){return 0;}",
+            files = mapOf(
+                "main.c" to "#include \"helper.h\"\nint main(){return 0;}",
+                "helper.h" to "#define X 1\n"
+            ),
+            entry = "main.c",
+            workspaceDir = workspaceDir,
+            timeoutMs = 5_000L
+        )
+
+        assertTrue(result is CustomRunnerResult.Completed)
+        val completed = result as CustomRunnerResult.Completed
+        assertEquals(0, completed.exitCode)
+        assertTrue(completed.stdout.contains("EXISTING_DATA"))
+        val persisted = File(workspaceDir, "created_by_fopen.txt")
+        assertTrue("Expected file created in workspaceDir to persist after run", persisted.isFile)
+        assertEquals("WRITTEN_OK", persisted.readText(StandardCharsets.UTF_8))
     }
 
     @Test

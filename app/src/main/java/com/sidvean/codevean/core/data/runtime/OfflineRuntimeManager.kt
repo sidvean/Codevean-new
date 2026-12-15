@@ -110,6 +110,14 @@ class OfflineRuntimeManager internal constructor(
         if (existing != TURBO_C_CONIO_H) {
             conioHeader.writeText(TURBO_C_CONIO_H, StandardCharsets.UTF_8)
         }
+
+        // Always write/refresh unbuffered stdio init companion unit so interactive printf()+scanf()
+        // prompts flush immediately over pipes without buffering delays or modifying user line numbers.
+        val stdioInitFile = File(offlineCCompatDir, STDIO_INIT_C_NAME)
+        val existingInit = runCatching { stdioInitFile.readText(StandardCharsets.UTF_8) }.getOrNull()
+        if (existingInit != CODEVEAN_STDIO_INIT_C) {
+            stdioInitFile.writeText(CODEVEAN_STDIO_INIT_C, StandardCharsets.UTF_8)
+        }
         offlineCDir
     }
 
@@ -179,8 +187,10 @@ class OfflineRuntimeManager internal constructor(
                 entry = entry,
                 tempRunDir = tempRunDir
             )
+            // Always run inside the real writable workspaceDir when available so C file functions
+            // (fopen, fprintf, fread, fwrite, remove, rename) read existing project files and persist
+            // newly created files instead of writing into a temp directory that gets deleted on exit.
             val effectiveWorkDir = when {
-                files.size > 1 -> tempRunDir
                 workspaceDir != null && workspaceDir.isDirectory -> workspaceDir
                 else -> tempRunDir
             }
@@ -190,12 +200,14 @@ class OfflineRuntimeManager internal constructor(
                     sourceFile = staged.entryFile,
                     extraCFiles = staged.extraCFiles,
                     workingDir = effectiveWorkDir,
-                    tempDir = tmpSubDir
+                    tempDir = tmpSubDir,
+                    stagedDir = tempRunDir
                 )
                 "python" -> buildPythonProcessBuilder(
                     sourceFile = staged.entryFile,
                     workingDir = effectiveWorkDir,
-                    tempDir = tmpSubDir
+                    tempDir = tmpSubDir,
+                    stagedDir = tempRunDir
                 )
                 else -> return@withContext CustomRunnerResult.Failure("Unsupported offline language: $language")
             }
@@ -245,22 +257,47 @@ class OfflineRuntimeManager internal constructor(
         onStatus = onStatus
     )
 
+    private fun resolveEffectiveAbi(): String {
+        return when (nativeLibDir.name.lowercase(Locale.US)) {
+            "arm64", "arm64-v8a" -> "arm64-v8a"
+            "arm", "armeabi-v7a" -> "armeabi-v7a"
+            else -> primaryAbiProvider().trim()
+        }
+    }
+
     internal fun buildCProcessBuilder(
         sourceFile: File,
         extraCFiles: List<File> = emptyList(),
         workingDir: File = sourceFile.parentFile ?: filesDir,
-        tempDir: File = filesDir
+        tempDir: File = filesDir,
+        stagedDir: File? = null
     ): ProcessBuilder {
-        val abi = primaryAbiProvider().trim()
+        val abi = resolveEffectiveAbi()
         val abiIncludeDir = abi.takeIf { it.isNotEmpty() }?.let { File(offlineCIncludeDir, it) }
         val abiLibDir = abi.takeIf { it.isNotEmpty() }?.let { File(offlineCLibDir, it) }
+        val tccDir = if (abiLibDir != null && abiLibDir.isDirectory) abiLibDir else offlineCLibDir
+        val systemLibDir = if (abi.contains("64")) "/system/lib64" else "/system/lib"
+        val stdioInitFile = File(offlineCCompatDir, STDIO_INIT_C_NAME)
 
         val command = buildList {
             add(tccExecutable.absolutePath)
+            // Point TinyCC directly at our extracted libtcc1.a directory (-B)
+            add("-B${tccDir.absolutePath}")
+            // Match Android NDK API 24 Bionic macros so <stdio.h>, <stdlib.h>, <math.h>, etc. parse cleanly
+            add("-D__ANDROID__")
+            add("-D__ANDROID_API__=24")
+            add("-U_FORTIFY_SOURCE")
+            add("-D_FORTIFY_SOURCE=0")
+            add("-D_Nonnull=")
+            add("-D_Nullable=")
+            add("-D_Null_unspecified=")
             add("-I${offlineCCompatDir.absolutePath}")
             add("-I${offlineCIncludeDir.absolutePath}")
             if (abiIncludeDir != null && abiIncludeDir.isDirectory) {
                 add("-I${abiIncludeDir.absolutePath}")
+            }
+            if (stagedDir != null && stagedDir.isDirectory && stagedDir.canonicalPath != workingDir.canonicalPath) {
+                add("-I${stagedDir.absolutePath}")
             }
             if (workingDir.isDirectory) {
                 add("-I${workingDir.absolutePath}")
@@ -269,8 +306,12 @@ class OfflineRuntimeManager internal constructor(
                 add("-L${abiLibDir.absolutePath}")
             }
             add("-L${offlineCLibDir.absolutePath}")
+            add("-L$systemLibDir")
             add("-lm")
             // All compiler/linker flags and extra translation units must precede `-run <entry>` in TinyCC
+            if (stdioInitFile.isFile) {
+                add(stdioInitFile.absolutePath)
+            }
             extraCFiles.forEach { add(it.absolutePath) }
             add("-run")
             add(sourceFile.absolutePath)
@@ -282,14 +323,15 @@ class OfflineRuntimeManager internal constructor(
             val existingLd = env["LD_LIBRARY_PATH"].orEmpty()
             env["LD_LIBRARY_PATH"] = prependLibraryPath(nativeLibDir.absolutePath, existingLd)
             env["TMPDIR"] = tempDir.absolutePath
-            env["HOME"] = tempDir.absolutePath
+            env["HOME"] = workingDir.absolutePath
         }
     }
 
     internal fun buildPythonProcessBuilder(
         sourceFile: File,
         workingDir: File = sourceFile.parentFile ?: filesDir,
-        tempDir: File = filesDir
+        tempDir: File = filesDir,
+        stagedDir: File? = null
     ): ProcessBuilder {
         val command = listOf(
             pythonExecutable.absolutePath,
@@ -302,12 +344,12 @@ class OfflineRuntimeManager internal constructor(
             val existingLd = env["LD_LIBRARY_PATH"].orEmpty()
             env["LD_LIBRARY_PATH"] = prependLibraryPath(nativeLibDir.absolutePath, existingLd)
             env["PYTHONHOME"] = offlinePythonDir.absolutePath
-            env["PYTHONPATH"] = buildPythonPath(offlinePythonDir, workingDir)
+            env["PYTHONPATH"] = buildPythonPath(offlinePythonDir, workingDir, stagedDir)
             env["PYTHONUNBUFFERED"] = "1"
             env["PYTHONIOENCODING"] = "utf-8"
             env["PYTHONDONTWRITEBYTECODE"] = "1"
             env["TMPDIR"] = tempDir.absolutePath
-            env["HOME"] = tempDir.absolutePath
+            env["HOME"] = workingDir.absolutePath
         }
     }
 
@@ -662,7 +704,13 @@ class OfflineRuntimeManager internal constructor(
             }
         }
 
-        internal fun buildPythonPath(pythonHome: File, workingDir: File): String {
+        internal const val STDIO_INIT_C_NAME = "codevean_stdio_init.c"
+
+        internal fun buildPythonPath(
+            pythonHome: File,
+            workingDir: File,
+            stagedDir: File? = null
+        ): String {
             val paths = LinkedHashSet<String>()
             paths += pythonHome.absolutePath
             val libDir = File(pythonHome, "lib")
@@ -681,6 +729,9 @@ class OfflineRuntimeManager internal constructor(
             val stdlibDir = File(pythonHome, "stdlib")
             if (stdlibDir.isDirectory) {
                 paths += stdlibDir.absolutePath
+            }
+            if (stagedDir != null && stagedDir.isDirectory) {
+                paths += stagedDir.absolutePath
             }
             if (workingDir.isDirectory) {
                 paths += workingDir.absolutePath
@@ -1065,6 +1116,19 @@ class OfflineRuntimeManager internal constructor(
             #define putch(c) (putchar(c), fflush(stdout))
 
             #endif /* CODEVEAN_COMPAT_CONIO_H */
+        """.trimIndent() + "\n"
+
+        /**
+         * Companion translation unit linked before `-run` so `stdout` and `stderr` are unbuffered
+         * over Android pipes (`printf("Enter x: "); scanf("%d", &x);` displays immediately).
+         */
+        internal val CODEVEAN_STDIO_INIT_C: String = """
+            #include <stdio.h>
+            __attribute__((constructor))
+            static void __codevean_stdio_init(void) {
+                setvbuf(stdout, NULL, _IONBF, 0);
+                setvbuf(stderr, NULL, _IONBF, 0);
+            }
         """.trimIndent() + "\n"
     }
 }
