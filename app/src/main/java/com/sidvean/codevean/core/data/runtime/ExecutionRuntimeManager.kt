@@ -283,7 +283,7 @@ class ExecutionRuntimeManager(
             offlineRuntimeManager.supportsLanguage(language) &&
             (!online || (settings.preferOfflineRunner && isSingleFile))
         ) {
-            return offlineRuntimeManager.executeBatch(
+            val offlineResult = offlineRuntimeManager.executeBatch(
                 language = language,
                 code = code,
                 stdin = stdin,
@@ -292,6 +292,10 @@ class ExecutionRuntimeManager(
                 workspaceDir = workspaceDir,
                 onStatus = onStatus
             )
+            if (offlineResult !is CustomRunnerResult.Failure || !online) {
+                return offlineResult
+            }
+            onStatus("${offlineResult.message} Falling back to Codevean Cloud Runner...")
         }
 
         if (!online && !isThirdPartyOverride && (rawUrl.isEmpty() || isDefaultCloudRunnerUrl(rawUrl))) {
@@ -412,10 +416,11 @@ class ExecutionRuntimeManager(
             if (!online) OFFLINE_UNAVAILABLE_MESSAGE else "No code runner is configured."
         )
 
-        if (target.isBuiltInOffline) {
+        var effectiveTarget = target
+        if (effectiveTarget.isBuiltInOffline) {
             onRunnerBackendResolved(false)
             onBuiltInOfflineResolved(true)
-            return offlineRuntimeManager.executeInteractive(
+            val offlineResult = offlineRuntimeManager.executeInteractive(
                 language = language,
                 code = code,
                 initialStdin = initialStdin,
@@ -426,10 +431,19 @@ class ExecutionRuntimeManager(
                 onSessionReady = onSessionReady,
                 onOutput = onOutput
             )
+            if (offlineResult !is CustomRunnerResult.Failure || !online) {
+                return offlineResult
+            }
+            onStatus("${offlineResult.message} Falling back to Codevean Cloud Runner...")
+            effectiveTarget = ResolvedInteractiveRunnerTarget(
+                baseUrl = configuredUrl.ifEmpty { DEFAULT_CLOUD_RUNNER_URL },
+                isVeanterLocal = false,
+                backendKind = RunnerBackendKind.CODEVEAN_CLOUD
+            )
         }
 
         onBuiltInOfflineResolved(false)
-        if (!online && target.backendKind == RunnerBackendKind.CODEVEAN_CLOUD) {
+        if (!online && effectiveTarget.backendKind == RunnerBackendKind.CODEVEAN_CLOUD) {
             onRunnerBackendResolved(false)
             return CustomRunnerResult.Failure(OFFLINE_UNAVAILABLE_MESSAGE)
         }
@@ -443,7 +457,7 @@ class ExecutionRuntimeManager(
             initialStdin = initialStdin,
             files = files,
             entry = entry,
-            resolvedTargetOverride = target,
+            resolvedTargetOverride = effectiveTarget,
             tokenResolver = { targetUrl, forceRefresh ->
                 resolveCustomRunnerAuthToken(
                     rawUrl = targetUrl,

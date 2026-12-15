@@ -93,15 +93,46 @@ class OfflineRuntimeManager internal constructor(
     fun ensureCRuntimePrepared(): File = synchronized(cPrepareLock) {
         offlineCDir.mkdirs()
         offlineCCompatDir.mkdirs()
-        offlineCIncludeDir.mkdirs()
-        offlineCLibDir.mkdirs()
 
         val markerFile = File(offlineCDir, "$MARKER_PREFIX$runtimeVersionTag")
-        if (!markerFile.isFile) {
-            openAsset(OFFLINE_C_ASSET_NAME)?.use { raw ->
-                extractTarGzSafely(raw, offlineCDir)
+        val hasStdioHeader = File(offlineCIncludeDir, "stdio.h").isFile
+        if (!markerFile.isFile || !hasStdioHeader) {
+            runCatching { markerFile.delete() }
+            val assetStream = openAsset(OFFLINE_C_ASSET_NAME)
+            if (assetStream != null) {
+                runCatching { offlineCIncludeDir.deleteRecursively() }
+                runCatching { offlineCLibDir.deleteRecursively() }
+                offlineCIncludeDir.mkdirs()
+                offlineCLibDir.mkdirs()
+                assetStream.use { raw ->
+                    extractTarGzSafely(raw, offlineCDir)
+                }
+            } else if (!hasStdioHeader) {
+                runCatching { offlineCIncludeDir.deleteRecursively() }
+                runCatching { offlineCLibDir.deleteRecursively() }
+                offlineCIncludeDir.mkdirs()
+                offlineCLibDir.mkdirs()
+            }
+            if (File(offlineCIncludeDir, "stdio.h").isFile) {
                 writeMarkerFile(offlineCDir, markerFile)
             }
+        } else {
+            offlineCIncludeDir.mkdirs()
+            offlineCLibDir.mkdirs()
+        }
+
+        // Ensure TinyCC can also resolve libtcc1.a directly inside its -B root (offline_c/)
+        val abi = resolveEffectiveAbi()
+        val abiLibTcc = abi.takeIf { it.isNotEmpty() }?.let { File(offlineCLibDir, "$it/libtcc1.a") }
+        val fallbackLibTcc = File(offlineCLibDir, "libtcc1.a")
+        val sourceLibTcc = when {
+            abiLibTcc != null && abiLibTcc.isFile -> abiLibTcc
+            fallbackLibTcc.isFile -> fallbackLibTcc
+            else -> null
+        }
+        val rootLibTcc = File(offlineCDir, "libtcc1.a")
+        if (sourceLibTcc != null && (!rootLibTcc.isFile || rootLibTcc.length() != sourceLibTcc.length())) {
+            runCatching { sourceLibTcc.copyTo(rootLibTcc, overwrite = true) }
         }
 
         // Always write/refresh built-in Turbo C conio.h compatibility header
@@ -164,6 +195,11 @@ class OfflineRuntimeManager internal constructor(
                     )
                 }
                 ensureCRuntimePrepared()
+                if (!File(offlineCIncludeDir, "stdio.h").isFile) {
+                    return@withContext CustomRunnerResult.Failure(
+                        "Offline C headers (stdio.h) are not bundled in this build."
+                    )
+                }
             }
             "python" -> {
                 if (!isOfflinePythonAvailable()) {
@@ -275,14 +311,13 @@ class OfflineRuntimeManager internal constructor(
         val abi = resolveEffectiveAbi()
         val abiIncludeDir = abi.takeIf { it.isNotEmpty() }?.let { File(offlineCIncludeDir, it) }
         val abiLibDir = abi.takeIf { it.isNotEmpty() }?.let { File(offlineCLibDir, it) }
-        val tccDir = if (abiLibDir != null && abiLibDir.isDirectory) abiLibDir else offlineCLibDir
         val systemLibDir = if (abi.contains("64")) "/system/lib64" else "/system/lib"
         val stdioInitFile = File(offlineCCompatDir, STDIO_INIT_C_NAME)
 
         val command = buildList {
             add(tccExecutable.absolutePath)
-            // Point TinyCC directly at our extracted libtcc1.a directory (-B)
-            add("-B${tccDir.absolutePath}")
+            // Point TinyCC at our Android offline_c root instead of /usr/local/lib/tcc
+            add("-B${offlineCDir.absolutePath}")
             // Match Android NDK API 24 Bionic macros so <stdio.h>, <stdlib.h>, <math.h>, etc. parse cleanly
             add("-D__ANDROID__")
             add("-D__ANDROID_API__=24")
@@ -293,8 +328,12 @@ class OfflineRuntimeManager internal constructor(
             add("-D_Null_unspecified=")
             add("-I${offlineCCompatDir.absolutePath}")
             add("-I${offlineCIncludeDir.absolutePath}")
+            add("-isystem")
+            add(offlineCIncludeDir.absolutePath)
             if (abiIncludeDir != null && abiIncludeDir.isDirectory) {
                 add("-I${abiIncludeDir.absolutePath}")
+                add("-isystem")
+                add(abiIncludeDir.absolutePath)
             }
             if (stagedDir != null && stagedDir.isDirectory && stagedDir.canonicalPath != workingDir.canonicalPath) {
                 add("-I${stagedDir.absolutePath}")
@@ -881,9 +920,11 @@ class OfflineRuntimeManager internal constructor(
             val rootPrefix = canonicalRoot.path.trimEnd(File.separatorChar) + File.separator
             val header = ByteArray(512)
             val copyBuf = ByteArray(8192)
+            val deferredLinks = mutableListOf<Pair<File, File>>()
 
             GZIPInputStream(BufferedInputStream(inputStream)).use { gzis ->
                 var pendingLongName: String? = null
+                var pendingLongLinkName: String? = null
                 while (true) {
                     if (!readFullyOrEof(gzis, header)) break
                     if (header.all { it == 0.toByte() }) break
@@ -892,49 +933,87 @@ class OfflineRuntimeManager internal constructor(
                     val prefix = readTarString(header, 345, 155)
                     val size = parseTarOctal(header, 124, 12)
                     val typeFlag = header[156].toInt().toChar()
+                    val paddedSkip = ((512L - (size % 512L)) % 512L)
+
+                    when (typeFlag) {
+                        'L' -> {
+                            // GNU long filename entry for next tar member
+                            val nameBytes = readExactBytes(gzis, size.toInt().coerceAtMost(8192))
+                            skipExact(gzis, (size - nameBytes.size).coerceAtLeast(0L) + paddedSkip)
+                            pendingLongName = String(nameBytes, StandardCharsets.UTF_8)
+                                .trimEnd('\u0000', '\n', '\r')
+                            continue
+                        }
+                        'K' -> {
+                            // GNU long linkname entry for next tar member
+                            val linkBytes = readExactBytes(gzis, size.toInt().coerceAtMost(8192))
+                            skipExact(gzis, (size - linkBytes.size).coerceAtLeast(0L) + paddedSkip)
+                            pendingLongLinkName = String(linkBytes, StandardCharsets.UTF_8)
+                                .trimEnd('\u0000', '\n', '\r')
+                            continue
+                        }
+                        'x' -> {
+                            // POSIX PAX extended header for next tar member
+                            val paxBytes = readExactBytes(gzis, size.toInt().coerceAtMost(16_384))
+                            skipExact(gzis, (size - paxBytes.size).coerceAtLeast(0L) + paddedSkip)
+                            val paxText = String(paxBytes, StandardCharsets.UTF_8)
+                            parsePaxField(paxText, "path")?.let { pendingLongName = it }
+                            parsePaxField(paxText, "linkpath")?.let { pendingLongLinkName = it }
+                            continue
+                        }
+                        'g' -> {
+                            // POSIX PAX global extended header — skip safely without aborting or clearing names
+                            skipExact(gzis, size + paddedSkip)
+                            continue
+                        }
+                    }
 
                     val combinedName = pendingLongName ?: if (prefix.isNotEmpty()) {
                         "$prefix/$rawName"
                     } else {
                         rawName
                     }
+                    val rawLinkName = pendingLongLinkName ?: readTarString(header, 157, 100)
                     pendingLongName = null
+                    pendingLongLinkName = null
 
-                    val paddedSkip = ((512L - (size % 512L)) % 512L)
+                    val cleanPath = normalizeTarEntryPath(combinedName)
 
                     when (typeFlag) {
-                        'L' -> {
-                            // GNU long filename entry
-                            val nameBytes = readExactBytes(gzis, size.toInt().coerceAtMost(4096))
-                            skipExact(gzis, (size - nameBytes.size).coerceAtLeast(0L) + paddedSkip)
-                            pendingLongName = String(nameBytes, StandardCharsets.UTF_8)
-                                .trimEnd('\u0000', '\n', '\r')
-                        }
-                        'x' -> {
-                            // POSIX PAX extended header
-                            val paxBytes = readExactBytes(gzis, size.toInt().coerceAtMost(16_384))
-                            skipExact(gzis, (size - paxBytes.size).coerceAtLeast(0L) + paddedSkip)
-                            pendingLongName = parsePaxPath(String(paxBytes, StandardCharsets.UTF_8))
-                        }
                         '5' -> {
                             // Directory
                             skipExact(gzis, size + paddedSkip)
-                            val clean = combinedName.replace('\\', '/').trimStart('/').removePrefix("./")
-                            if (clean.isNotEmpty()) {
-                                val target = File(canonicalRoot, clean).canonicalFile
+                            if (cleanPath != null) {
+                                val target = File(canonicalRoot, cleanPath).canonicalFile
                                 if (target.path.startsWith(rootPrefix)) {
                                     target.mkdirs()
                                 }
                             }
                         }
+                        '1', '2' -> {
+                            // Hardlink ('1') or Symlink ('2'): never abort; resolve strictly inside canonicalRoot
+                            skipExact(gzis, size + paddedSkip)
+                            if (cleanPath != null && rawLinkName.isNotEmpty() && !rawLinkName.contains('\u0000')) {
+                                val destFile = File(canonicalRoot, cleanPath).canonicalFile
+                                val resolvedTarget = if (typeFlag == '1') {
+                                    normalizeTarEntryPath(rawLinkName)?.let { File(canonicalRoot, it).canonicalFile }
+                                } else if (!rawLinkName.startsWith('/')) {
+                                    destFile.parentFile?.let { File(it, rawLinkName).canonicalFile }
+                                } else {
+                                    null
+                                }
+                                if (destFile.path.startsWith(rootPrefix) &&
+                                    resolvedTarget != null &&
+                                    resolvedTarget.path.startsWith(rootPrefix) &&
+                                    destFile != resolvedTarget
+                                ) {
+                                    deferredLinks += destFile to resolvedTarget
+                                }
+                            }
+                        }
                         '\u0000', '0' -> {
                             // Regular file
-                            val clean = combinedName.replace('\\', '/').trimStart('/').removePrefix("./")
-                            val target = if (clean.isNotEmpty()) {
-                                File(canonicalRoot, clean).canonicalFile
-                            } else {
-                                null
-                            }
+                            val target = cleanPath?.let { File(canonicalRoot, it).canonicalFile }
                             if (target != null && target.path.startsWith(rootPrefix)) {
                                 target.parentFile?.mkdirs()
                                 FileOutputStream(target).use { fos ->
@@ -953,8 +1032,28 @@ class OfflineRuntimeManager internal constructor(
                             }
                         }
                         else -> {
-                            // Skip symlinks, hardlinks, FIFOs, global PAX headers safely
+                            // Skip FIFOs, device nodes, or unknown extended tar types safely
                             skipExact(gzis, size + paddedSkip)
+                        }
+                    }
+                }
+            }
+
+            // Materialize any confined symlinks/hardlinks as regular copies so Android filesDir always reads them
+            for ((destFile, targetFile) in deferredLinks) {
+                runCatching {
+                    val canonicalDest = destFile.canonicalFile
+                    val canonicalTarget = targetFile.canonicalFile
+                    if (canonicalDest.path.startsWith(rootPrefix) &&
+                        canonicalTarget.path.startsWith(rootPrefix) &&
+                        !canonicalDest.exists() &&
+                        canonicalTarget.exists()
+                    ) {
+                        canonicalDest.parentFile?.mkdirs()
+                        if (canonicalTarget.isFile) {
+                            canonicalTarget.copyTo(canonicalDest, overwrite = false)
+                        } else if (canonicalTarget.isDirectory) {
+                            canonicalTarget.copyRecursively(canonicalDest, overwrite = false)
                         }
                     }
                 }
@@ -1009,13 +1108,25 @@ class OfflineRuntimeManager internal constructor(
             return raw.toLongOrNull(8) ?: 0L
         }
 
-        private fun parsePaxPath(paxText: String): String? {
+        private fun normalizeTarEntryPath(rawPath: String): String? {
+            if (rawPath.contains('\u0000')) return null
+            val parts = rawPath.replace('\\', '/')
+                .split('/')
+                .filter { it.isNotEmpty() && it != "." }
+            if (parts.isEmpty() || parts.any { it == ".." }) {
+                return null
+            }
+            return parts.joinToString("/")
+        }
+
+        private fun parsePaxField(paxText: String, key: String): String? {
+            val prefix = "$key="
             paxText.lineSequence().forEach { line ->
                 val spaceIdx = line.indexOf(' ')
                 if (spaceIdx > 0 && spaceIdx + 1 < line.length) {
                     val kv = line.substring(spaceIdx + 1)
-                    if (kv.startsWith("path=")) {
-                        return kv.removePrefix("path=").trim()
+                    if (kv.startsWith(prefix)) {
+                        return kv.removePrefix(prefix).trim()
                     }
                 }
             }

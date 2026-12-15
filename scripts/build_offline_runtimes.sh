@@ -504,6 +504,7 @@ EOF
           -D_Nullable= \
           -D_Null_unspecified= \
           -I"${c_stage}/include" \
+          -isystem "${c_stage}/include" \
           -I"${c_stage}/include/${abi}" \
           -c "${tcc_cross_dir}/smoke_test.c" \
           -o "${tcc_cross_dir}/smoke_${abi}.o"
@@ -512,7 +513,12 @@ EOF
     done
   )
 
-  tar -czf "${ASSETS_ROOT}/offline_c_runtime.tar.gz" -C "${c_stage}" include lib
+  test -f "${c_stage}/include/stdio.h" || {
+    echo "[offline-runtimes] ERROR: ${c_stage}/include/stdio.h missing before packing offline_c_runtime.tar.gz" >&2
+    exit 1
+  }
+  rm -f "${ASSETS_ROOT}/offline_c_runtime.tar.gz"
+  tar --format=ustar -chzf "${ASSETS_ROOT}/offline_c_runtime.tar.gz" -C "${c_stage}" include lib
   echo "[offline-runtimes] Packed ${ASSETS_ROOT}/offline_c_runtime.tar.gz ($(du -h "${ASSETS_ROOT}/offline_c_runtime.tar.gz" | cut -f1))"
 }
 

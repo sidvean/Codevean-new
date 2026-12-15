@@ -314,7 +314,7 @@ jobs:
             app/src/main/jniLibs/armeabi-v7a/libpython3.so
             app/src/main/assets/offline_c_runtime.tar.gz
             app/src/main/assets/offline_python_stdlib.zip
-          key: offline-runtimes-v3-${{ hashFiles('scripts/build_offline_runtimes.sh') }}
+          key: offline-runtimes-v4-${{ hashFiles('scripts/build_offline_runtimes.sh') }}
 
       - name: Cross-compile Offline C (TinyCC) & Python (CPython) runtimes
         if: steps.cache-offline-runtimes.outputs.cache-hit != 'true'
