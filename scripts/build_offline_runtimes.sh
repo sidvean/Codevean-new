@@ -574,7 +574,12 @@ EOF
       # NOTE: Do NOT put -pie in LDFLAGS when --enable-shared is used; Clang/LLD rejects
       # combining -pie and -shared when linking libpython3.12.so. Android NDK Clang API 24+
       # automatically links executables as PIE and shared libraries as PIC.
+      # Disable host pkg-config so x86_64 runner libraries (liblzma, libbz2, libffi, libssl,
+      # sqlite3, etc.) are never misdetected as available in the Android NDK sysroot.
       CONFIG_SITE="${config_site}" \
+      PKG_CONFIG=false \
+      PKG_CONFIG_LIBDIR="" \
+      PKG_CONFIG_PATH="" \
       CC="${ABI_CLANG}" \
       CXX="${ABI_CXX}" \
       AR="${LLVM_AR}" \
@@ -596,20 +601,25 @@ EOF
 
       # Promote safe NDK-only stdlib C extension modules from CPython's own generated
       # Modules/Setup.stdlib into Modules/Setup.local as *static* so they are compiled
-      # directly into libpython3.so (zero dlopen() from filesDir on Android 10-16 W^X).
+      # directly into libpython3.so (zero dlopen() from filesDir on Android 10-16 W^X),
+      # and disable all remaining shared extensions (e.g. _lzma, _bz2, _ssl, _ctypes,
+      # _sqlite3, _curses) whose external libraries are not in Android NDK and whose
+      # dynamic .so outputs are stripped from lib-dynload anyway.
       python3 - "${py_build}/Modules/Setup.stdlib" "${py_build}/Modules/Setup.local" <<'PY'
 import os, sys
 
 stdlib_path, local_path = sys.argv[1], sys.argv[2]
 allowlist = {
-    "array", "_bisect", "_csv", "_datetime", "_heapq", "_json", "_opcode",
-    "_pickle", "_queue", "_random", "_statistics", "_struct", "_typing",
-    "binascii", "cmath", "fcntl", "math", "select", "unicodedata", "zlib",
+    "array", "_asyncio", "_bisect", "_csv", "_datetime", "_decimal",
+    "_heapq", "_json", "_opcode", "_pickle", "_queue",
+    "_random", "_statistics", "_struct", "_typing", "binascii", "cmath",
+    "fcntl", "math", "pyexpat", "select", "unicodedata", "zlib",
     "_md5", "_sha1", "_sha2", "_sha3", "_blake2", "_socket", "mmap",
     "termios", "resource", "_posixsubprocess", "_contextvars",
 }
 
 static_lines = ["*static*"]
+disabled_mods = []
 updated_stdlib = []
 if os.path.isfile(stdlib_path):
     with open(stdlib_path, "r", encoding="utf-8") as f:
@@ -620,14 +630,26 @@ if os.path.isfile(stdlib_path):
                 if mod_name in allowlist:
                     static_lines.append(line)
                     updated_stdlib.append(f"# promoted to Setup.local: {raw}")
-                    continue
+                else:
+                    disabled_mods.append(mod_name)
+                    updated_stdlib.append(f"# disabled for Android NDK: {raw}")
+                continue
             updated_stdlib.append(raw)
     with open(stdlib_path, "w", encoding="utf-8") as f:
         f.writelines(updated_stdlib)
 
+local_content = list(static_lines)
+if disabled_mods:
+    local_content.append("")
+    local_content.append("*disabled*")
+    local_content.extend(disabled_mods)
+
 with open(local_path, "w", encoding="utf-8") as f:
-    f.write("\n".join(static_lines) + "\n")
-print(f"[offline-runtimes] Promoted {len(static_lines) - 1} stdlib modules to static in Modules/Setup.local.")
+    f.write("\n".join(local_content) + "\n")
+print(
+    f"[offline-runtimes] Promoted {len(static_lines) - 1} stdlib modules to *static* "
+    f"and disabled {len(disabled_mods)} non-NDK shared modules in Modules/Setup.local."
+)
 PY
 
       # Regenerate Makefile & Modules/config.c via makesetup without clobbering edited Setup.stdlib
