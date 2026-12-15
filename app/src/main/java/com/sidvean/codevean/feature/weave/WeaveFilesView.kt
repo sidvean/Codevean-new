@@ -32,6 +32,7 @@ import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.DriveFileRenameOutline
 import androidx.compose.material.icons.outlined.Folder
+import androidx.compose.material.icons.outlined.FolderOpen
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
@@ -54,6 +55,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -62,7 +64,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.sidvean.codevean.R
+import com.sidvean.codevean.core.data.workspace.WorkspaceFileManager
 import com.sidvean.codevean.core.data.workspace.WorkspaceFileNode
+import com.sidvean.codevean.core.data.workspace.openInSystemFiles
+import java.io.File
 import com.sidvean.codevean.core.designsystem.CodeveanFieldCard
 import com.sidvean.codevean.core.designsystem.CodeveanSectionLabel
 import com.sidvean.codevean.core.designsystem.LocalCodeveanColors
@@ -90,13 +95,27 @@ fun WeaveFilesView(
     onDialogInputChanged: (String) -> Unit,
     onDismissDialog: () -> Unit,
     onSubmitDialog: () -> Unit,
+    onShowInFilesClick: ((String) -> Unit)? = null,
     modifier: Modifier = Modifier,
     isBackEnabled: Boolean = true
 ) {
     BackHandler(enabled = isBackEnabled, onBack = onBackToEditor)
 
     val colors = LocalCodeveanColors.current
+    val context = LocalContext.current
     val project = uiState.activeProject ?: return
+    val showNodeInFiles: (String) -> Unit = { relativePath ->
+        if (onShowInFilesClick != null) {
+            onShowInFilesClick(relativePath)
+        } else {
+            val target = File(project.workspacePath, relativePath)
+            openInSystemFiles(
+                context = context,
+                targetFile = target,
+                workspacesRoot = WorkspaceFileManager(context).workspacesRoot
+            )
+        }
+    }
 
     val visibleNodes = remember(
         uiState.fileTree,
@@ -293,6 +312,7 @@ fun WeaveFilesView(
                                 onOpenFile(node.relativePath)
                             }
                         },
+                        onShowInFiles = { showNodeInFiles(node.relativePath) },
                         onRename = { onRenameClick(node.relativePath) },
                         onDelete = { onDeleteClick(node.relativePath) }
                     )
@@ -396,6 +416,7 @@ private fun FileTreeRow(
     isCollapsed: Boolean,
     isDirty: Boolean,
     onClick: () -> Unit,
+    onShowInFiles: () -> Unit,
     onRename: () -> Unit,
     onDelete: () -> Unit
 ) {
@@ -492,6 +513,28 @@ private fun FileTreeRow(
                 onDismissRequest = { menuExpanded = false },
                 modifier = Modifier.background(colors.surfaceElevated)
             ) {
+                DropdownMenuItem(
+                    leadingIcon = {
+                        Icon(
+                            imageVector = Icons.Outlined.FolderOpen,
+                            contentDescription = null,
+                            tint = colors.textPrimary,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    },
+                    text = {
+                        Text(
+                            text = stringResource(R.string.workspace_action_show_in_files),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = colors.textPrimary
+                        )
+                    },
+                    onClick = {
+                        menuExpanded = false
+                        onShowInFiles()
+                    },
+                    modifier = Modifier.testTag("file_tree_show_in_files_${node.relativePath}")
+                )
                 DropdownMenuItem(
                     leadingIcon = {
                         Icon(

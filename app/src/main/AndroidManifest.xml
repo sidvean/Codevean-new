@@ -64,6 +64,17 @@
             android:exported="true"
             android:readPermission="com.sidvean.permission.SHARED_AUTH" />
 
+        <provider
+            android:name=".core.data.workspace.CodeveanDocumentsProvider"
+            android:authorities="${applicationId}.documents"
+            android:exported="true"
+            android:grantUriPermissions="true"
+            android:permission="android.permission.MANAGE_DOCUMENTS">
+            <intent-filter>
+                <action android:name="android.content.action.DOCUMENTS_PROVIDER" />
+            </intent-filter>
+        </provider>
+
         <activity
             android:name=".MainActivity"
             android:exported="true"

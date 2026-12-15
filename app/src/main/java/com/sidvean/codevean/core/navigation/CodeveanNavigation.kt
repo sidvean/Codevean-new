@@ -106,6 +106,8 @@ import com.sidvean.codevean.core.data.runtime.ApkInstallResult
 import com.sidvean.codevean.core.data.runtime.ApkInstaller
 import com.sidvean.codevean.core.data.runtime.AppUpdateManager
 import com.sidvean.codevean.core.data.runtime.UpdateUiState
+import com.sidvean.codevean.core.data.workspace.WorkspaceFileManager
+import com.sidvean.codevean.core.data.workspace.openInSystemFiles
 import com.sidvean.codevean.core.designsystem.CodeveanIcons
 import com.sidvean.codevean.core.designsystem.LocalCodeveanColors
 import com.sidvean.codevean.core.designsystem.LocalFloatingDockBottomPadding
@@ -1460,6 +1462,14 @@ private fun CodeveanNavHost(
                 },
                 onRenameWorkspace = projectsViewModel::renameWorkspace,
                 onDuplicateWorkspace = projectsViewModel::duplicateWorkspace,
+                onShowInFiles = { project ->
+                    openInSystemFiles(
+                        context = context,
+                        targetFile = File(project.workspacePath),
+                        workspacesRoot = WorkspaceFileManager(context).workspacesRoot,
+                        onShowMessage = onShowSnackbar
+                    )
+                },
                 storyRings = ownStoryRings,
                 onCreateStoryClick = {
                     val workspaces = (projectsUiState.loadState as? ProjectsLoadState.Content)
@@ -1585,6 +1595,17 @@ private fun CodeveanNavHost(
                                 onNewFolderClick = weaveViewModel::openNewFolderDialog,
                                 onRenameEntryClick = weaveViewModel::openRenameDialog,
                                 onDeleteEntryClick = weaveViewModel::openDeleteEntryDialog,
+                                onShowInFilesEntryClick = { relativePath ->
+                                    val projectPath = weaveUiState.activeProject?.workspacePath
+                                    if (!projectPath.isNullOrBlank()) {
+                                        openInSystemFiles(
+                                            context = context,
+                                            targetFile = File(projectPath, relativePath),
+                                            workspacesRoot = WorkspaceFileManager(context).workspacesRoot,
+                                            onShowMessage = onShowSnackbar
+                                        )
+                                    }
+                                },
                                 onFilesDialogInputChanged = weaveViewModel::updateFilesDialogInput,
                                 onDismissFilesDialog = weaveViewModel::dismissFilesDialog,
                                 onSubmitFilesDialog = weaveViewModel::submitFilesDialog,

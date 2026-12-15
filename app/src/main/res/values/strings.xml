@@ -132,8 +132,10 @@
 
     <!-- Workspace Overflow Actions & Dialogs -->
     <string name="workspace_more_actions_cd">Workspace actions</string>
+    <string name="workspace_action_show_in_files">Show in Files</string>
     <string name="workspace_action_export_zip">Export Workspace ZIP</string>
     <string name="workspace_action_delete">Delete</string>
+    <string name="files_no_manager_installed">No system Files app found to open this folder.</string>
     <string name="workspace_delete_dialog_title">Delete workspace?</string>
     <string name="workspace_delete_dialog_body">Permanently delete %1$s and its local files from this device?</string>
     <string name="workspace_delete_confirm">Delete</string>

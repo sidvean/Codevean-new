@@ -37,6 +37,7 @@ import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.Folder
+import androidx.compose.material.icons.outlined.FolderOpen
 import androidx.compose.material.icons.outlined.Notifications
 import androidx.compose.material.icons.outlined.Person
 import androidx.compose.material.icons.rounded.Add
@@ -68,6 +69,7 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -77,6 +79,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.sidvean.codevean.R
+import com.sidvean.codevean.core.data.workspace.WorkspaceFileManager
+import com.sidvean.codevean.core.data.workspace.openInSystemFiles
+import java.io.File
 import com.sidvean.codevean.core.data.social.SocialAnnouncement
 import com.sidvean.codevean.core.data.social.StoryAuthorRing
 import com.sidvean.codevean.core.designsystem.CodeveanIcons
@@ -151,6 +156,7 @@ fun ProjectsScreen(
     onImportWorkspaceZipClick: () -> Unit = {},
     onRenameWorkspace: (WorkspaceProject, String) -> Unit = { _, _ -> },
     onDuplicateWorkspace: (WorkspaceProject) -> Unit = {},
+    onShowInFiles: ((WorkspaceProject) -> Unit)? = null,
     storyRings: List<StoryAuthorRing> = emptyList(),
     onCreateStoryClick: () -> Unit = {},
     onOpenStoryRing: (StoryAuthorRing) -> Unit = {},
@@ -168,6 +174,18 @@ fun ProjectsScreen(
     modifier: Modifier = Modifier
 ) {
     val colors = LocalCodeveanColors.current
+    val context = LocalContext.current
+    val showProjectInFiles: (WorkspaceProject) -> Unit = { project ->
+        if (onShowInFiles != null) {
+            onShowInFiles(project)
+        } else {
+            openInSystemFiles(
+                context = context,
+                targetFile = File(project.workspacePath),
+                workspacesRoot = WorkspaceFileManager(context).workspacesRoot
+            )
+        }
+    }
     var renameCandidateId by rememberSaveable { mutableStateOf<String?>(null) }
     var renameInput by rememberSaveable { mutableStateOf("") }
     val navBarBottomPadding = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
@@ -386,6 +404,7 @@ fun ProjectsScreen(
                                             renameInput = recentProject.name
                                         },
                                         onDuplicate = { onDuplicateWorkspace(recentProject) },
+                                        onShowInFiles = { showProjectInFiles(recentProject) },
                                         onExportZip = { onExportWorkspaceZip(recentProject) },
                                         onDelete = { onRequestDeleteWorkspace(recentProject) }
                                     )
@@ -481,6 +500,7 @@ fun ProjectsScreen(
                                                     renameInput = project.name
                                                 },
                                                 onDuplicate = { onDuplicateWorkspace(project) },
+                                                onShowInFiles = { showProjectInFiles(project) },
                                                 onExportZip = { onExportWorkspaceZip(project) },
                                                 onDelete = { onRequestDeleteWorkspace(project) },
                                                 modifier = Modifier.weight(1f)
@@ -509,6 +529,7 @@ fun ProjectsScreen(
                                             renameInput = project.name
                                         },
                                         onDuplicate = { onDuplicateWorkspace(project) },
+                                        onShowInFiles = { showProjectInFiles(project) },
                                         onExportZip = { onExportWorkspaceZip(project) },
                                         onDelete = { onRequestDeleteWorkspace(project) }
                                     )
@@ -1024,6 +1045,7 @@ private fun ContinueCodingHeroCard(
     onPublishToProfile: (() -> Unit)? = null,
     onRename: () -> Unit,
     onDuplicate: () -> Unit,
+    onShowInFiles: () -> Unit,
     onExportZip: () -> Unit,
     onDelete: () -> Unit
 ) {
@@ -1151,6 +1173,28 @@ private fun ContinueCodingHeroCard(
                                 menuExpanded = false
                                 onDuplicate()
                             }
+                        )
+                        DropdownMenuItem(
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = Icons.Outlined.FolderOpen,
+                                    contentDescription = null,
+                                    tint = colors.textPrimary,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            },
+                            text = {
+                                Text(
+                                    text = stringResource(R.string.workspace_action_show_in_files),
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = colors.textPrimary
+                                )
+                            },
+                            onClick = {
+                                menuExpanded = false
+                                onShowInFiles()
+                            },
+                            modifier = Modifier.testTag("workspace_show_in_files_${project.id}")
                         )
                         DropdownMenuItem(
                             leadingIcon = {
@@ -1462,6 +1506,7 @@ private fun WorkspaceCard(
     onPublishToProfile: (() -> Unit)? = null,
     onRename: () -> Unit,
     onDuplicate: () -> Unit,
+    onShowInFiles: () -> Unit,
     onExportZip: () -> Unit,
     onDelete: () -> Unit,
     modifier: Modifier = Modifier
@@ -1596,6 +1641,28 @@ private fun WorkspaceCard(
                             onDuplicate()
                         },
                         modifier = Modifier.testTag("workspace_duplicate_${project.id}")
+                    )
+                    DropdownMenuItem(
+                        leadingIcon = {
+                            Icon(
+                                imageVector = Icons.Outlined.FolderOpen,
+                                contentDescription = null,
+                                tint = colors.textPrimary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        },
+                        text = {
+                            Text(
+                                text = stringResource(R.string.workspace_action_show_in_files),
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = colors.textPrimary
+                            )
+                        },
+                        onClick = {
+                            menuExpanded = false
+                            onShowInFiles()
+                        },
+                        modifier = Modifier.testTag("workspace_show_in_files_${project.id}")
                     )
                     DropdownMenuItem(
                         leadingIcon = {
