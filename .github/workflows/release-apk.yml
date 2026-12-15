@@ -336,7 +336,8 @@ jobs:
       - name: Verify bundled Offline C runtime (stdio.h & libtcc_cli.so)
         run: |
           set -euo pipefail
-          tar -tzf app/src/main/assets/offline_c_runtime.tar.gz | grep -qE '^(\./)?include/stdio\.h$'
+          TAR_ENTRIES="$(tar -tzf app/src/main/assets/offline_c_runtime.tar.gz)"
+          grep -qE '^(\./)?include/stdio\.h$' <<< "${TAR_ENTRIES}"
           test -f app/src/main/jniLibs/arm64-v8a/libtcc_cli.so
           echo "Verified Offline C runtime archive (include/stdio.h) and arm64-v8a/libtcc_cli.so."
 
