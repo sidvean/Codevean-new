@@ -82,7 +82,8 @@ data class CodeveanSettings(
     val dismissedAnnouncementId: String? = null,
     val hasSeenStarHint: Boolean = false,
     val founderServerAlertsEnabled: Boolean = true,
-    val terminalFontSizeSp: Int = DEFAULT_TERMINAL_FONT_SIZE_SP
+    val terminalFontSizeSp: Int = DEFAULT_TERMINAL_FONT_SIZE_SP,
+    val preferOfflineRunner: Boolean = true
 ) {
     companion object {
         const val DEFAULT_FONT_SIZE_SP = 14
@@ -223,6 +224,7 @@ class SettingsRepository(context: Context) {
         val COPILOT_AUTH_STATE_EXPIRES_AT_MS = longPreferencesKey("copilot_auth_state_expires_at_ms")
         val FOUNDER_SERVER_ALERTS_ENABLED = booleanPreferencesKey("founder_server_alerts_enabled")
         val TERMINAL_FONT_SIZE = intPreferencesKey("terminal_font_size_sp")
+        val PREFER_OFFLINE_RUNNER = booleanPreferencesKey("prefer_offline_runner")
     }
 
     val settingsFlow: Flow<CodeveanSettings> = dataStore.data
@@ -287,7 +289,8 @@ class SettingsRepository(context: Context) {
                 hasSeenStarHint = prefs[Keys.HAS_SEEN_STAR_HINT] ?: false,
                 founderServerAlertsEnabled = prefs[Keys.FOUNDER_SERVER_ALERTS_ENABLED] ?: true,
                 terminalFontSizeSp = (prefs[Keys.TERMINAL_FONT_SIZE] ?: CodeveanSettings.DEFAULT_TERMINAL_FONT_SIZE_SP)
-                    .coerceIn(12, 24)
+                    .coerceIn(12, 24),
+                preferOfflineRunner = prefs[Keys.PREFER_OFFLINE_RUNNER] ?: true
             )
         }
 
@@ -1069,6 +1072,12 @@ class SettingsRepository(context: Context) {
     suspend fun setFounderServerAlertsEnabled(enabled: Boolean) {
         dataStore.edit { prefs ->
             prefs[Keys.FOUNDER_SERVER_ALERTS_ENABLED] = enabled
+        }
+    }
+
+    suspend fun setPreferOfflineRunner(enabled: Boolean) {
+        dataStore.edit { prefs ->
+            prefs[Keys.PREFER_OFFLINE_RUNNER] = enabled
         }
     }
 }

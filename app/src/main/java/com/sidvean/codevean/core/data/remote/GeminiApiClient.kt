@@ -687,7 +687,7 @@ class GeminiApiClient(
 
         fun defaultOkHttpClient(): OkHttpClient = OkHttpClient.Builder()
             .connectTimeout(20, TimeUnit.SECONDS)
-            .readTimeout(0, TimeUnit.SECONDS) // Required for long-lived SSE streams
+            .readTimeout(45, TimeUnit.SECONDS) // Per-chunk SSE idle timeout
             .writeTimeout(25, TimeUnit.SECONDS)
             .retryOnConnectionFailure(true)
             .build()

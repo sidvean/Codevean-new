@@ -1,0 +1,969 @@
+package com.sidvean.codevean.core.data.runtime
+
+import android.content.Context
+import android.os.Build
+import com.sidvean.codevean.BuildConfig
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.BufferedInputStream
+import java.io.File
+import java.io.FileOutputStream
+import java.io.IOException
+import java.io.InputStream
+import java.nio.charset.StandardCharsets
+import java.util.Locale
+import java.util.UUID
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.zip.GZIPInputStream
+import java.util.zip.ZipInputStream
+
+/**
+ * Built-in, zero-setup Offline C (TinyCC + Turbo C conio.h) and Offline Python (embedded CPython)
+ * execution engine running directly from `applicationInfo.nativeLibraryDir`.
+ *
+ * Requires `packaging { jniLibs { useLegacyPackaging = true } }` so Android extracts
+ * `libtcc_cli.so`, `libpython3_cli.so`, and `libpython3.so` with execute permissions on Android 7–16.
+ */
+class OfflineRuntimeManager internal constructor(
+    private val nativeLibDir: File,
+    private val filesDir: File,
+    private val openAsset: (String) -> InputStream?,
+    private val runtimeVersionTag: String = "${BuildConfig.VERSION_CODE}_${BuildConfig.VERSION_NAME}",
+    private val primaryAbiProvider: () -> String = {
+        runCatching { Build.SUPPORTED_ABIS?.firstOrNull().orEmpty() }.getOrDefault("")
+    }
+) {
+    constructor(context: Context) : this(
+        nativeLibDir = File(context.applicationContext.applicationInfo.nativeLibraryDir.orEmpty()),
+        filesDir = context.applicationContext.filesDir,
+        openAsset = { assetName ->
+            runCatching { context.applicationContext.assets.open(assetName) }.getOrNull()
+        }
+    )
+
+    private val cPrepareLock = Any()
+    private val pythonPrepareLock = Any()
+
+    val tccExecutable: File
+        get() = File(nativeLibDir, TINYCC_BINARY_NAME)
+
+    val pythonExecutable: File
+        get() = File(nativeLibDir, PYTHON_BINARY_NAME)
+
+    val offlineCDir: File
+        get() = File(filesDir, OFFLINE_C_DIR_NAME)
+
+    val offlineCCompatDir: File
+        get() = File(offlineCDir, "compat")
+
+    val offlineCIncludeDir: File
+        get() = File(offlineCDir, "include")
+
+    val offlineCLibDir: File
+        get() = File(offlineCDir, "lib")
+
+    val offlinePythonDir: File
+        get() = File(filesDir, OFFLINE_PYTHON_DIR_NAME)
+
+    fun isOfflineCAvailable(): Boolean {
+        val bin = tccExecutable
+        return bin.isFile && bin.canExecute()
+    }
+
+    fun isOfflinePythonAvailable(): Boolean {
+        val bin = pythonExecutable
+        return bin.isFile && bin.canExecute()
+    }
+
+    fun supportsLanguage(language: String): Boolean = when (normalizeLanguage(language)) {
+        "c" -> isOfflineCAvailable()
+        "python" -> isOfflinePythonAvailable()
+        else -> false
+    }
+
+    /**
+     * Extracts `assets/offline_c_runtime.tar.gz` (if present) into `filesDir/offline_c/` on first
+     * run and ALWAYS writes the built-in Turbo C compatibility header `filesDir/offline_c/compat/conio.h`.
+     */
+    fun ensureCRuntimePrepared(): File = synchronized(cPrepareLock) {
+        offlineCDir.mkdirs()
+        offlineCCompatDir.mkdirs()
+        offlineCIncludeDir.mkdirs()
+        offlineCLibDir.mkdirs()
+
+        val markerFile = File(offlineCDir, "$MARKER_PREFIX$runtimeVersionTag")
+        if (!markerFile.isFile) {
+            openAsset(OFFLINE_C_ASSET_NAME)?.use { raw ->
+                extractTarGzSafely(raw, offlineCDir)
+                writeMarkerFile(offlineCDir, markerFile)
+            }
+        }
+
+        // Always write/refresh built-in Turbo C conio.h compatibility header
+        val conioHeader = File(offlineCCompatDir, "conio.h")
+        val existing = runCatching { conioHeader.readText(StandardCharsets.UTF_8) }.getOrNull()
+        if (existing != TURBO_C_CONIO_H) {
+            conioHeader.writeText(TURBO_C_CONIO_H, StandardCharsets.UTF_8)
+        }
+        offlineCDir
+    }
+
+    /**
+     * Extracts `assets/offline_python_stdlib.zip` (if present) into `filesDir/offline_python/` on first run.
+     */
+    fun ensurePythonRuntimePrepared(): File = synchronized(pythonPrepareLock) {
+        offlinePythonDir.mkdirs()
+        val markerFile = File(offlinePythonDir, "$MARKER_PREFIX$runtimeVersionTag")
+        if (!markerFile.isFile) {
+            openAsset(OFFLINE_PYTHON_ASSET_NAME)?.use { raw ->
+                extractZipSafely(raw, offlinePythonDir)
+                writeMarkerFile(offlinePythonDir, markerFile)
+            }
+        }
+        offlinePythonDir
+    }
+
+    /**
+     * Runs C or Python 100% offline with streaming stdout/stderr, live interactive stdin support,
+     * a 30s safety timeout, and immediate `Process.destroyForcibly()` on Stop or cancellation.
+     */
+    suspend fun executeInteractive(
+        language: String,
+        code: String,
+        initialStdin: String = "",
+        files: Map<String, String> = emptyMap(),
+        entry: String = "",
+        workspaceDir: File? = null,
+        timeoutMs: Long = DEFAULT_EXECUTION_TIMEOUT_MS,
+        closeStdinAfterInitial: Boolean = false,
+        onStatus: (String) -> Unit = {},
+        onSessionReady: (InteractiveCloudRunnerSession) -> Unit = {},
+        onOutput: (chunk: String, isError: Boolean) -> Unit = { _, _ -> }
+    ): CustomRunnerResult = withContext(Dispatchers.IO) {
+        val normalizedLang = normalizeLanguage(language)
+            ?: return@withContext CustomRunnerResult.Failure("Offline runner does not support language: $language")
+
+        when (normalizedLang) {
+            "c" -> {
+                if (!isOfflineCAvailable()) {
+                    return@withContext CustomRunnerResult.Failure(
+                        "Built-in Offline C runtime is not present in this build."
+                    )
+                }
+                ensureCRuntimePrepared()
+            }
+            "python" -> {
+                if (!isOfflinePythonAvailable()) {
+                    return@withContext CustomRunnerResult.Failure(
+                        "Built-in Offline Python runtime is not present in this build."
+                    )
+                }
+                ensurePythonRuntimePrepared()
+            }
+        }
+
+        val runsRoot = File(filesDir, OFFLINE_RUNS_DIR_NAME).apply { mkdirs() }
+        val tempRunDir = File(runsRoot, "run_${UUID.randomUUID().toString().take(12)}").apply { mkdirs() }
+        val tmpSubDir = File(tempRunDir, ".tmp").apply { mkdirs() }
+
+        try {
+            val staged = stageExecutionFiles(
+                language = normalizedLang,
+                code = code,
+                files = files,
+                entry = entry,
+                tempRunDir = tempRunDir
+            )
+            val effectiveWorkDir = when {
+                files.size > 1 -> tempRunDir
+                workspaceDir != null && workspaceDir.isDirectory -> workspaceDir
+                else -> tempRunDir
+            }
+
+            val processBuilder = when (normalizedLang) {
+                "c" -> buildCProcessBuilder(
+                    sourceFile = staged.entryFile,
+                    extraCFiles = staged.extraCFiles,
+                    workingDir = effectiveWorkDir,
+                    tempDir = tmpSubDir
+                )
+                "python" -> buildPythonProcessBuilder(
+                    sourceFile = staged.entryFile,
+                    workingDir = effectiveWorkDir,
+                    tempDir = tmpSubDir
+                )
+                else -> return@withContext CustomRunnerResult.Failure("Unsupported offline language: $language")
+            }
+
+            runProcessInteractive(
+                processBuilder = processBuilder,
+                initialStdin = initialStdin,
+                timeoutMs = timeoutMs,
+                closeStdinAfterInitial = closeStdinAfterInitial,
+                onStatus = onStatus,
+                onSessionReady = onSessionReady,
+                onOutput = onOutput
+            )
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (err: Throwable) {
+            CustomRunnerResult.Failure(
+                "Offline runtime failed: ${err.message ?: err.javaClass.simpleName}"
+            )
+        } finally {
+            runCatching { tempRunDir.deleteRecursively() }
+        }
+    }
+
+    /**
+     * Batch (non-interactive) execution wrapper that closes stdin after [stdin] so programs reading
+     * until EOF complete cleanly without waiting for interactive user input.
+     */
+    suspend fun executeBatch(
+        language: String,
+        code: String,
+        stdin: String = "",
+        files: Map<String, String> = emptyMap(),
+        entry: String = "",
+        workspaceDir: File? = null,
+        timeoutMs: Long = DEFAULT_EXECUTION_TIMEOUT_MS,
+        onStatus: (String) -> Unit = {}
+    ): CustomRunnerResult = executeInteractive(
+        language = language,
+        code = code,
+        initialStdin = stdin,
+        files = files,
+        entry = entry,
+        workspaceDir = workspaceDir,
+        timeoutMs = timeoutMs,
+        closeStdinAfterInitial = true,
+        onStatus = onStatus
+    )
+
+    internal fun buildCProcessBuilder(
+        sourceFile: File,
+        extraCFiles: List<File> = emptyList(),
+        workingDir: File = sourceFile.parentFile ?: filesDir,
+        tempDir: File = filesDir
+    ): ProcessBuilder {
+        val abi = primaryAbiProvider().trim()
+        val abiIncludeDir = abi.takeIf { it.isNotEmpty() }?.let { File(offlineCIncludeDir, it) }
+        val abiLibDir = abi.takeIf { it.isNotEmpty() }?.let { File(offlineCLibDir, it) }
+
+        val command = buildList {
+            add(tccExecutable.absolutePath)
+            // Extra translation units (if any) must appear before `-run <entry>` in TinyCC
+            extraCFiles.forEach { add(it.absolutePath) }
+            add("-run")
+            add("-I${offlineCCompatDir.absolutePath}")
+            add("-I${offlineCIncludeDir.absolutePath}")
+            if (abiIncludeDir != null && abiIncludeDir.isDirectory) {
+                add("-I${abiIncludeDir.absolutePath}")
+            }
+            if (workingDir.isDirectory) {
+                add("-I${workingDir.absolutePath}")
+            }
+            if (abiLibDir != null && abiLibDir.isDirectory) {
+                add("-L${abiLibDir.absolutePath}")
+            }
+            add("-L${offlineCLibDir.absolutePath}")
+            add(sourceFile.absolutePath)
+        }
+
+        return ProcessBuilder(command).apply {
+            directory(workingDir)
+            val env = environment()
+            val existingLd = env["LD_LIBRARY_PATH"].orEmpty()
+            env["LD_LIBRARY_PATH"] = prependLibraryPath(nativeLibDir.absolutePath, existingLd)
+            env["TMPDIR"] = tempDir.absolutePath
+            env["HOME"] = tempDir.absolutePath
+        }
+    }
+
+    internal fun buildPythonProcessBuilder(
+        sourceFile: File,
+        workingDir: File = sourceFile.parentFile ?: filesDir,
+        tempDir: File = filesDir
+    ): ProcessBuilder {
+        val command = listOf(
+            pythonExecutable.absolutePath,
+            "-u",
+            sourceFile.absolutePath
+        )
+        return ProcessBuilder(command).apply {
+            directory(workingDir)
+            val env = environment()
+            val existingLd = env["LD_LIBRARY_PATH"].orEmpty()
+            env["LD_LIBRARY_PATH"] = prependLibraryPath(nativeLibDir.absolutePath, existingLd)
+            env["PYTHONHOME"] = offlinePythonDir.absolutePath
+            env["PYTHONPATH"] = buildPythonPath(offlinePythonDir, workingDir)
+            env["PYTHONUNBUFFERED"] = "1"
+            env["PYTHONIOENCODING"] = "utf-8"
+            env["PYTHONDONTWRITEBYTECODE"] = "1"
+            env["TMPDIR"] = tempDir.absolutePath
+            env["HOME"] = tempDir.absolutePath
+        }
+    }
+
+    private data class StagedFiles(
+        val entryFile: File,
+        val extraCFiles: List<File>
+    )
+
+    private fun stageExecutionFiles(
+        language: String,
+        code: String,
+        files: Map<String, String>,
+        entry: String,
+        tempRunDir: File
+    ): StagedFiles {
+        val defaultEntry = if (language == "c") "main.c" else "main.py"
+        val normalizedEntry = ExecutionRuntimeManager.normalizeRunnerRelativePath(entry)
+            ?: defaultEntry
+
+        if (files.isEmpty()) {
+            val finalCode = if (language == "c") normalizeTurboCMainIfNeeded(code) else code
+            val target = resolveSafeChildFile(tempRunDir, normalizedEntry) ?: File(tempRunDir, defaultEntry)
+            target.parentFile?.mkdirs()
+            target.writeText(finalCode, StandardCharsets.UTF_8)
+            return StagedFiles(entryFile = target, extraCFiles = emptyList())
+        }
+
+        var entryFile: File? = null
+        val extraCFiles = mutableListOf<File>()
+        val canonicalEntryKey = normalizedEntry.takeIf { it in files } ?: files.keys.first()
+
+        files.forEach { (rawRel, rawContent) ->
+            val safeRel = ExecutionRuntimeManager.normalizeRunnerRelativePath(rawRel) ?: return@forEach
+            val dest = resolveSafeChildFile(tempRunDir, safeRel) ?: return@forEach
+            dest.parentFile?.mkdirs()
+            val isEntry = safeRel == canonicalEntryKey
+            val contentToWrite = if (language == "c" && isEntry) {
+                normalizeTurboCMainIfNeeded(rawContent)
+            } else {
+                rawContent
+            }
+            dest.writeText(contentToWrite, StandardCharsets.UTF_8)
+            if (isEntry) {
+                entryFile = dest
+            } else if (language == "c" && safeRel.endsWith(".c", ignoreCase = true)) {
+                extraCFiles += dest
+            }
+        }
+
+        val resolvedEntry = entryFile ?: run {
+            val fallback = File(tempRunDir, defaultEntry)
+            val contentToWrite = if (language == "c") normalizeTurboCMainIfNeeded(code) else code
+            fallback.writeText(contentToWrite, StandardCharsets.UTF_8)
+            fallback
+        }
+        return StagedFiles(entryFile = resolvedEntry, extraCFiles = extraCFiles)
+    }
+
+    private suspend fun runProcessInteractive(
+        processBuilder: ProcessBuilder,
+        initialStdin: String,
+        timeoutMs: Long,
+        closeStdinAfterInitial: Boolean,
+        onStatus: (String) -> Unit,
+        onSessionReady: (InteractiveCloudRunnerSession) -> Unit,
+        onOutput: (chunk: String, isError: Boolean) -> Unit
+    ): CustomRunnerResult = coroutineScope {
+        val process = try {
+            processBuilder.start()
+        } catch (err: IOException) {
+            return@coroutineScope CustomRunnerResult.Failure(
+                "Could not launch offline runtime: ${err.message ?: "exec failed"}"
+            )
+        }
+
+        val stoppedByUser = AtomicBoolean(false)
+        val timedOut = AtomicBoolean(false)
+        val stdinLock = Any()
+        val stdoutBuf = StringBuilder()
+        val stderrBuf = StringBuilder()
+
+        val sessionHandle = object : InteractiveCloudRunnerSession {
+            override fun sendLine(text: String): Boolean = sendRaw(text + "\n")
+
+            override fun sendRaw(data: String): Boolean = synchronized(stdinLock) {
+                if (!process.isAlive) return@synchronized false
+                runCatching {
+                    process.outputStream.write(data.toByteArray(StandardCharsets.UTF_8))
+                    process.outputStream.flush()
+                    true
+                }.getOrDefault(false)
+            }
+
+            override fun sendEof(): Boolean = synchronized(stdinLock) {
+                runCatching {
+                    process.outputStream.flush()
+                    process.outputStream.close()
+                    true
+                }.getOrDefault(false)
+            }
+
+            override fun stop() {
+                stoppedByUser.set(true)
+                runCatching { process.outputStream.close() }
+                runCatching { process.destroyForcibly() }
+            }
+        }
+
+        onSessionReady(sessionHandle)
+
+        if (initialStdin.isNotEmpty()) {
+            val payload = if (initialStdin.endsWith("\n")) initialStdin else "$initialStdin\n"
+            sessionHandle.sendRaw(payload)
+        }
+        if (closeStdinAfterInitial) {
+            sessionHandle.sendEof()
+        }
+
+        val watchdogJob = launch(Dispatchers.IO) {
+            delay(timeoutMs.coerceAtLeast(1_000L))
+            if (process.isAlive) {
+                timedOut.set(true)
+                onStatus("Offline program exceeded ${timeoutMs / 1_000L}s timeout — stopping...")
+                runCatching { process.destroyForcibly() }
+            }
+        }
+
+        fun appendCapped(target: StringBuilder, text: String) {
+            if (target.length < MAX_OUTPUT_BUFFER_CHARS) {
+                val remaining = MAX_OUTPUT_BUFFER_CHARS - target.length
+                target.append(text.take(remaining))
+            }
+        }
+
+        val stdoutJob = async(Dispatchers.IO) {
+            readStreamChunks(process.inputStream) { chunk ->
+                val clean = ExecutionRuntimeManager.stripAnsiEscapes(chunk)
+                if (clean.isNotEmpty()) {
+                    synchronized(stdoutBuf) { appendCapped(stdoutBuf, clean) }
+                    onOutput(clean, false)
+                }
+            }
+        }
+
+        val stderrJob = async(Dispatchers.IO) {
+            readStreamChunks(process.errorStream) { chunk ->
+                val clean = ExecutionRuntimeManager.stripAnsiEscapes(chunk)
+                if (clean.isNotEmpty()) {
+                    synchronized(stderrBuf) { appendCapped(stderrBuf, clean) }
+                    onOutput(clean, true)
+                }
+            }
+        }
+
+        try {
+            val rawExitCode = withContext(Dispatchers.IO) {
+                process.waitFor()
+            }
+            stdoutJob.await()
+            stderrJob.await()
+            watchdogJob.cancel()
+
+            val effectiveExit = when {
+                timedOut.get() -> 124
+                stoppedByUser.get() -> -15
+                else -> rawExitCode
+            }
+
+            CustomRunnerResult.Completed(
+                exitCode = effectiveExit,
+                stdout = stdoutBuf.toString(),
+                stderr = stderrBuf.toString(),
+                timedOut = timedOut.get(),
+                streamedLive = true
+            )
+        } catch (ce: CancellationException) {
+            stoppedByUser.set(true)
+            watchdogJob.cancel()
+            runCatching { process.destroyForcibly() }
+            stdoutJob.cancel()
+            stderrJob.cancel()
+            throw ce
+        } finally {
+            watchdogJob.cancel()
+            if (process.isAlive) {
+                runCatching { process.destroyForcibly() }
+            }
+            runCatching { process.inputStream.close() }
+            runCatching { process.errorStream.close() }
+            runCatching { process.outputStream.close() }
+        }
+    }
+
+    private fun readStreamChunks(
+        input: InputStream,
+        onChunk: (String) -> Unit
+    ) {
+        val buffer = ByteArray(1024)
+        try {
+            while (true) {
+                val count = input.read(buffer)
+                if (count <= 0) break
+                val text = String(buffer, 0, count, StandardCharsets.UTF_8)
+                onChunk(text)
+            }
+        } catch (_: IOException) {
+            // Stream closed when process exits or is forcibly destroyed
+        }
+    }
+
+    private fun writeMarkerFile(dir: File, markerFile: File) {
+        dir.listFiles()?.forEach { child ->
+            if (child.isFile && child.name.startsWith(MARKER_PREFIX) && child != markerFile) {
+                runCatching { child.delete() }
+            }
+        }
+        markerFile.writeText(runtimeVersionTag, StandardCharsets.UTF_8)
+    }
+
+    companion object {
+        const val TINYCC_BINARY_NAME = "libtcc_cli.so"
+        const val PYTHON_BINARY_NAME = "libpython3_cli.so"
+        const val PYTHON_SHARED_LIB_NAME = "libpython3.so"
+        const val OFFLINE_C_ASSET_NAME = "offline_c_runtime.tar.gz"
+        const val OFFLINE_PYTHON_ASSET_NAME = "offline_python_stdlib.zip"
+        const val DEFAULT_EXECUTION_TIMEOUT_MS = 30_000L
+
+        private const val OFFLINE_C_DIR_NAME = "offline_c"
+        private const val OFFLINE_PYTHON_DIR_NAME = "offline_python"
+        private const val OFFLINE_RUNS_DIR_NAME = "offline_runs"
+        private const val MARKER_PREFIX = ".extracted_"
+        private const val MAX_OUTPUT_BUFFER_CHARS = 256 * 1024
+
+        private val INT_MAIN_REGEX = Regex("""\bint\s+main\s*\(""")
+        private val VOID_MAIN_REGEX = Regex("""(^|[^\w])void(\s+main\s*\()""", RegexOption.MULTILINE)
+
+        internal fun normalizeLanguage(language: String): String? =
+            when (language.trim().lowercase(Locale.US)) {
+                "c" -> "c"
+                "python", "py" -> "python"
+                else -> null
+            }
+
+        internal fun prependLibraryPath(dir: String, existing: String): String {
+            val cleanDir = dir.trim()
+            val cleanExisting = existing.trim()
+            return when {
+                cleanDir.isEmpty() -> cleanExisting
+                cleanExisting.isEmpty() -> cleanDir
+                cleanExisting.split(':').any { it == cleanDir } -> cleanExisting
+                else -> "$cleanDir:$cleanExisting"
+            }
+        }
+
+        internal fun buildPythonPath(pythonHome: File, workingDir: File): String {
+            val paths = LinkedHashSet<String>()
+            paths += pythonHome.absolutePath
+            val libDir = File(pythonHome, "lib")
+            if (libDir.isDirectory) {
+                paths += libDir.absolutePath
+                libDir.listFiles()?.forEach { child ->
+                    if (child.isDirectory && child.name.startsWith("python3")) {
+                        paths += child.absolutePath
+                        val dynLoad = File(child, "lib-dynload")
+                        if (dynLoad.isDirectory) {
+                            paths += dynLoad.absolutePath
+                        }
+                    }
+                }
+            }
+            val stdlibDir = File(pythonHome, "stdlib")
+            if (stdlibDir.isDirectory) {
+                paths += stdlibDir.absolutePath
+            }
+            if (workingDir.isDirectory) {
+                paths += workingDir.absolutePath
+            }
+            return paths.joinToString(":")
+        }
+
+        /**
+         * Normalizes classic Turbo C `void main(` signatures to ISO C `int main(` ONLY when the
+         * source does not already define `int main(`. Leaves standard ISO C untouched and preserves
+         * line numbers for compiler diagnostics.
+         */
+        internal fun normalizeTurboCMainIfNeeded(code: String): String {
+            if (code.isBlank()) return code
+            val stripped = stripCCommentsAndStrings(code)
+            if (INT_MAIN_REGEX.containsMatchIn(stripped)) {
+                return code
+            }
+            if (!VOID_MAIN_REGEX.containsMatchIn(stripped)) {
+                return code
+            }
+            return replaceVoidMainOutsideCommentsAndStrings(code)
+        }
+
+        private fun stripCCommentsAndStrings(code: String): String {
+            val out = StringBuilder(code.length)
+            var i = 0
+            val n = code.length
+            while (i < n) {
+                val c = code[i]
+                when {
+                    c == '/' && i + 1 < n && code[i + 1] == '/' -> {
+                        out.append("  ")
+                        i += 2
+                        while (i < n && code[i] != '\n') {
+                            out.append(' ')
+                            i++
+                        }
+                    }
+                    c == '/' && i + 1 < n && code[i + 1] == '*' -> {
+                        out.append("  ")
+                        i += 2
+                        while (i < n) {
+                            if (code[i] == '*' && i + 1 < n && code[i + 1] == '/') {
+                                out.append("  ")
+                                i += 2
+                                break
+                            }
+                            out.append(if (code[i] == '\n') '\n' else ' ')
+                            i++
+                        }
+                    }
+                    c == '"' || c == '\'' -> {
+                        val quote = c
+                        out.append(' ')
+                        i++
+                        while (i < n) {
+                            if (code[i] == '\\' && i + 1 < n) {
+                                out.append("  ")
+                                i += 2
+                                continue
+                            }
+                            if (code[i] == quote) {
+                                out.append(' ')
+                                i++
+                                break
+                            }
+                            out.append(if (code[i] == '\n') '\n' else ' ')
+                            i++
+                        }
+                    }
+                    else -> {
+                        out.append(c)
+                        i++
+                    }
+                }
+            }
+            return out.toString()
+        }
+
+        private fun replaceVoidMainOutsideCommentsAndStrings(code: String): String {
+            val stripped = stripCCommentsAndStrings(code)
+            val match = VOID_MAIN_REGEX.find(stripped) ?: return code
+            val voidStart = match.range.first + match.groupValues[1].length
+            val voidEnd = voidStart + 4
+            if (voidEnd > code.length || code.substring(voidStart, voidEnd) != "void") {
+                return code
+            }
+            return buildString(code.length) {
+                append(code, 0, voidStart)
+                append("int")
+                append(code, voidEnd, code.length)
+            }
+        }
+
+        internal fun resolveSafeChildFile(rootDir: File, relativePath: String): File? {
+            val clean = relativePath.trim().replace('\\', '/').trimStart('/')
+            if (clean.isEmpty()) return null
+            val canonicalRoot = rootDir.canonicalFile
+            val target = File(canonicalRoot, clean).canonicalFile
+            val rootPrefix = canonicalRoot.path.trimEnd(File.separatorChar) + File.separator
+            return if (target.path.startsWith(rootPrefix)) target else null
+        }
+
+        internal fun extractZipSafely(inputStream: InputStream, destDir: File) {
+            destDir.mkdirs()
+            val canonicalRoot = destDir.canonicalFile
+            val rootPrefix = canonicalRoot.path.trimEnd(File.separatorChar) + File.separator
+            val buffer = ByteArray(8192)
+            ZipInputStream(BufferedInputStream(inputStream)).use { zis ->
+                while (true) {
+                    val entry = zis.nextEntry ?: break
+                    val entryName = entry.name.replace('\\', '/').trimStart('/')
+                    if (entryName.isEmpty()) {
+                        zis.closeEntry()
+                        continue
+                    }
+                    val target = File(canonicalRoot, entryName).canonicalFile
+                    if (!target.path.startsWith(rootPrefix)) {
+                        zis.closeEntry()
+                        continue
+                    }
+                    if (entry.isDirectory) {
+                        target.mkdirs()
+                    } else {
+                        target.parentFile?.mkdirs()
+                        FileOutputStream(target).use { fos ->
+                            while (true) {
+                                val read = zis.read(buffer)
+                                if (read <= 0) break
+                                fos.write(buffer, 0, read)
+                            }
+                        }
+                    }
+                    zis.closeEntry()
+                }
+            }
+        }
+
+        /**
+         * Pure-Kotlin safe `.tar.gz` extractor supporting standard USTAR, POSIX PAX `path`,
+         * and GNU LongLink (`L`) headers with strict canonical path containment checks.
+         */
+        internal fun extractTarGzSafely(inputStream: InputStream, destDir: File) {
+            destDir.mkdirs()
+            val canonicalRoot = destDir.canonicalFile
+            val rootPrefix = canonicalRoot.path.trimEnd(File.separatorChar) + File.separator
+            val header = ByteArray(512)
+            val copyBuf = ByteArray(8192)
+
+            GZIPInputStream(BufferedInputStream(inputStream)).use { gzis ->
+                var pendingLongName: String? = null
+                while (true) {
+                    if (!readFullyOrEof(gzis, header)) break
+                    if (header.all { it == 0.toByte() }) break
+
+                    val rawName = readTarString(header, 0, 100)
+                    val prefix = readTarString(header, 345, 155)
+                    val size = parseTarOctal(header, 124, 12)
+                    val typeFlag = header[156].toInt().toChar()
+
+                    val combinedName = pendingLongName ?: if (prefix.isNotEmpty()) {
+                        "$prefix/$rawName"
+                    } else {
+                        rawName
+                    }
+                    pendingLongName = null
+
+                    val paddedSkip = ((512L - (size % 512L)) % 512L)
+
+                    when (typeFlag) {
+                        'L' -> {
+                            // GNU long filename entry
+                            val nameBytes = readExactBytes(gzis, size.toInt().coerceAtMost(4096))
+                            skipExact(gzis, (size - nameBytes.size).coerceAtLeast(0L) + paddedSkip)
+                            pendingLongName = String(nameBytes, StandardCharsets.UTF_8)
+                                .trimEnd('\u0000', '\n', '\r')
+                        }
+                        'x' -> {
+                            // POSIX PAX extended header
+                            val paxBytes = readExactBytes(gzis, size.toInt().coerceAtMost(16_384))
+                            skipExact(gzis, (size - paxBytes.size).coerceAtLeast(0L) + paddedSkip)
+                            pendingLongName = parsePaxPath(String(paxBytes, StandardCharsets.UTF_8))
+                        }
+                        '5' -> {
+                            // Directory
+                            skipExact(gzis, size + paddedSkip)
+                            val clean = combinedName.replace('\\', '/').trimStart('/').removePrefix("./")
+                            if (clean.isNotEmpty()) {
+                                val target = File(canonicalRoot, clean).canonicalFile
+                                if (target.path.startsWith(rootPrefix)) {
+                                    target.mkdirs()
+                                }
+                            }
+                        }
+                        '\u0000', '0' -> {
+                            // Regular file
+                            val clean = combinedName.replace('\\', '/').trimStart('/').removePrefix("./")
+                            val target = if (clean.isNotEmpty()) {
+                                File(canonicalRoot, clean).canonicalFile
+                            } else {
+                                null
+                            }
+                            if (target != null && target.path.startsWith(rootPrefix)) {
+                                target.parentFile?.mkdirs()
+                                FileOutputStream(target).use { fos ->
+                                    var remaining = size
+                                    while (remaining > 0L) {
+                                        val toRead = minOf(remaining, copyBuf.size.toLong()).toInt()
+                                        val read = gzis.read(copyBuf, 0, toRead)
+                                        if (read <= 0) break
+                                        fos.write(copyBuf, 0, read)
+                                        remaining -= read.toLong()
+                                    }
+                                }
+                                skipExact(gzis, paddedSkip)
+                            } else {
+                                skipExact(gzis, size + paddedSkip)
+                            }
+                        }
+                        else -> {
+                            // Skip symlinks, hardlinks, FIFOs, global PAX headers safely
+                            skipExact(gzis, size + paddedSkip)
+                        }
+                    }
+                }
+            }
+        }
+
+        private fun readFullyOrEof(input: InputStream, target: ByteArray): Boolean {
+            var offset = 0
+            while (offset < target.size) {
+                val read = input.read(target, offset, target.size - offset)
+                if (read < 0) return false
+                offset += read
+            }
+            return true
+        }
+
+        private fun readExactBytes(input: InputStream, length: Int): ByteArray {
+            if (length <= 0) return ByteArray(0)
+            val out = ByteArray(length)
+            var offset = 0
+            while (offset < length) {
+                val read = input.read(out, offset, length - offset)
+                if (read < 0) break
+                offset += read
+            }
+            return if (offset == length) out else out.copyOf(offset)
+        }
+
+        private fun skipExact(input: InputStream, bytesToSkip: Long) {
+            var remaining = bytesToSkip
+            val sink = ByteArray(4096)
+            while (remaining > 0L) {
+                val toRead = minOf(remaining, sink.size.toLong()).toInt()
+                val read = input.read(sink, 0, toRead)
+                if (read <= 0) break
+                remaining -= read.toLong()
+            }
+        }
+
+        private fun readTarString(header: ByteArray, offset: Int, maxLen: Int): String {
+            var end = offset
+            val limit = minOf(offset + maxLen, header.size)
+            while (end < limit && header[end] != 0.toByte()) {
+                end++
+            }
+            return String(header, offset, end - offset, StandardCharsets.UTF_8).trim()
+        }
+
+        private fun parseTarOctal(header: ByteArray, offset: Int, len: Int): Long {
+            val raw = readTarString(header, offset, len).trim()
+            if (raw.isEmpty()) return 0L
+            return raw.toLongOrNull(8) ?: 0L
+        }
+
+        private fun parsePaxPath(paxText: String): String? {
+            paxText.lineSequence().forEach { line ->
+                val spaceIdx = line.indexOf(' ')
+                if (spaceIdx > 0 && spaceIdx + 1 < line.length) {
+                    val kv = line.substring(spaceIdx + 1)
+                    if (kv.startsWith("path=")) {
+                        return kv.removePrefix("path=").trim()
+                    }
+                }
+            }
+            return null
+        }
+
+        /**
+         * Built-in Turbo C compatibility header written to `filesDir/offline_c/compat/conio.h`.
+         * Provides `clrscr()`, safe non-hanging `getch()` / `getche()`, `kbhit()`,
+         * `gotoxy(int x, int y)`, and `textcolor(int color)` with classic DOS color constants.
+         */
+        internal val TURBO_C_CONIO_H: String = """
+            #ifndef CODEVEAN_COMPAT_CONIO_H
+            #define CODEVEAN_COMPAT_CONIO_H
+
+            #include <stdio.h>
+            #include <stdlib.h>
+            #if defined(__unix__) || defined(__ANDROID__) || defined(__linux__)
+            #include <unistd.h>
+            #include <sys/select.h>
+            #endif
+
+            #ifndef BLACK
+            #define BLACK        0
+            #define BLUE         1
+            #define GREEN        2
+            #define CYAN         3
+            #define RED          4
+            #define MAGENTA      5
+            #define BROWN        6
+            #define LIGHTGRAY    7
+            #define DARKGRAY     8
+            #define LIGHTBLUE    9
+            #define LIGHTGREEN   10
+            #define LIGHTCYAN    11
+            #define LIGHTRED     12
+            #define LIGHTMAGENTA 13
+            #define YELLOW       14
+            #define WHITE        15
+            #endif
+
+            static inline void clrscr(void) {
+                printf("\033[2J\033[H");
+                fflush(stdout);
+            }
+
+            static inline int kbhit(void) {
+            #if defined(__unix__) || defined(__ANDROID__) || defined(__linux__)
+                struct timeval tv;
+                fd_set rfds;
+                tv.tv_sec = 0;
+                tv.tv_usec = 0;
+                FD_ZERO(&rfds);
+                FD_SET(STDIN_FILENO, &rfds);
+                return select(STDIN_FILENO + 1, &rfds, NULL, NULL, &tv) > 0 ? 1 : 0;
+            #else
+                return 0;
+            #endif
+            }
+
+            static inline int getch(void) {
+                fflush(stdout);
+                if (feof(stdin)) {
+                    return 0;
+                }
+                int c = getchar();
+                return (c == EOF) ? 0 : c;
+            }
+
+            static inline int getche(void) {
+                int c = getch();
+                if (c > 0) {
+                    putchar(c);
+                    fflush(stdout);
+                }
+                return c;
+            }
+
+            static inline void gotoxy(int x, int y) {
+                if (x < 1) x = 1;
+                if (y < 1) y = 1;
+                printf("\033[%d;%dH", y, x);
+                fflush(stdout);
+            }
+
+            static inline void textcolor(int color) {
+                static const int ansi_fg[16] = {
+                    30, 34, 32, 36, 31, 35, 33, 37,
+                    90, 94, 92, 96, 91, 95, 93, 97
+                };
+                int idx = color & 0x0F;
+                printf("\033[%dm", ansi_fg[idx]);
+                fflush(stdout);
+            }
+
+            #define cprintf printf
+            #define cputs(s) (fputs((s), stdout), fflush(stdout))
+            #define putch(c) (putchar(c), fflush(stdout))
+
+            #endif /* CODEVEAN_COMPAT_CONIO_H */
+        """.trimIndent() + "\n"
+    }
+}

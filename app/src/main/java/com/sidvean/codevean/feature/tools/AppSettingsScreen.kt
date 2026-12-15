@@ -191,6 +191,7 @@ fun AppSettingsScreen(
     onClearAdminAnnouncement: () -> Unit = {},
     onRefreshFounderServerHealth: () -> Unit = {},
     onFounderServerAlertsEnabledChanged: (Boolean) -> Unit = {},
+    onPreferOfflineRunnerChanged: (Boolean) -> Unit = {},
     privacySettings: PrivacySettingsUiState = PrivacySettingsUiState(),
     onLoadPrivacySettings: () -> Unit = {},
     onToggleHideFollowLists: (Boolean) -> Unit = {},
@@ -276,7 +277,7 @@ fun AppSettingsScreen(
     val showRunnerSection = (selectedCategory == SettingsCategoryFilter.ALL ||
         selectedCategory == SettingsCategoryFilter.AI_RUNTIME) &&
         matchesAny(
-            "execution", "runner", "custom runner", "cloud", "termux", "python", "c", "endpoint", "local"
+            "execution", "runner", "custom runner", "cloud", "termux", "python", "c", "endpoint", "local", "offline", "tinycc", "tcc"
         )
 
     val showPrivacySection = isGitHubConnected &&
@@ -987,6 +988,48 @@ fun AppSettingsScreen(
                                             modifier = Modifier.size(20.dp)
                                         )
                                     }
+                                }
+
+                                HairlineDivider(modifier = Modifier.padding(horizontal = 16.dp))
+
+                                // Prefer Offline Runner toggle (single-file C & Python)
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .defaultMinSize(minHeight = 56.dp)
+                                        .clickable(role = Role.Switch) {
+                                            onPreferOfflineRunnerChanged(!settings.preferOfflineRunner)
+                                        }
+                                        .padding(horizontal = 16.dp, vertical = 12.dp)
+                                        .testTag("settings_prefer_offline_runner_row"),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Column(
+                                        modifier = Modifier.weight(1f),
+                                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                                    ) {
+                                        Text(
+                                            text = stringResource(R.string.settings_prefer_offline_runner_title),
+                                            style = MaterialTheme.typography.titleSmall,
+                                            color = colors.textPrimary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = stringResource(R.string.settings_prefer_offline_runner_subtitle),
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = colors.textMuted,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                    Spacer(modifier = Modifier.width(12.dp))
+                                    CarbonWhiteSwitch(
+                                        checked = settings.preferOfflineRunner,
+                                        onCheckedChange = onPreferOfflineRunnerChanged,
+                                        modifier = Modifier.testTag("settings_prefer_offline_runner_toggle")
+                                    )
                                 }
                             }
                         }

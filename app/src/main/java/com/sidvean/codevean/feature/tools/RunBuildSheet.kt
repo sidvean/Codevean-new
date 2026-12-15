@@ -392,6 +392,34 @@ private fun RunBuildSheetContent(
                         maxLines = 1
                     )
                 }
+            } else if (state.isBuiltInOfflineRuntime) {
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(colors.surfaceElevated)
+                        .border(1.dp, colors.hairline, RoundedCornerShape(999.dp))
+                        .padding(horizontal = 9.dp, vertical = 4.dp)
+                        .testTag("run_build_offline_runtime_badge"),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(6.dp)
+                            .clip(CircleShape)
+                            .background(colors.textMuted)
+                    )
+                    Text(
+                        text = stringResource(R.string.run_sheet_offline_runtime_badge),
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontFamily = RobotoMonoFontFamily,
+                            fontSize = 10.5.sp,
+                            fontWeight = FontWeight.Medium
+                        ),
+                        color = colors.textSecondary,
+                        maxLines = 1
+                    )
+                }
             }
         }
 
@@ -619,7 +647,11 @@ private fun RunBuildSheetContent(
                             }
                             if (isErrorNotice) {
                                 ReportBugButton(
-                                    area = if (state.isVeanterLocalPty) "Veanter Bridge" else "Cloud Runner",
+                                    area = when {
+                                        state.isVeanterLocalPty -> "Veanter Bridge"
+                                        state.isBuiltInOfflineRuntime -> "Offline Runtime"
+                                        else -> "Cloud Runner"
+                                    },
                                     errorDetails = state.runtimeNotice,
                                     summaryTitle = state.runtimeNotice,
                                     minHeight = 40.dp,
@@ -704,7 +736,11 @@ private fun RunBuildSheetContent(
                                     )
                                 }
                                 ReportBugButton(
-                                    area = if (state.isVeanterLocalPty) "Veanter Bridge" else "Cloud Runner",
+                                    area = when {
+                                        state.isVeanterLocalPty -> "Veanter Bridge"
+                                        state.isBuiltInOfflineRuntime -> "Offline Runtime"
+                                        else -> "Cloud Runner"
+                                    },
                                     errorDetails = errorSummary,
                                     summaryTitle = state.runtimeNotice ?: "Run / build failed",
                                     minHeight = 40.dp,

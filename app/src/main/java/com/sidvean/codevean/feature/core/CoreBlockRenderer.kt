@@ -47,6 +47,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -566,7 +567,7 @@ private sealed interface MarkdownElement {
 }
 
 private fun splitMarkdownElements(markdown: String): List<MarkdownElement> {
-    val lines = markdown.split("\n")
+    val lines = markdown.replace("\r\n", "\n").split("\n")
     val out = mutableListOf<MarkdownElement>()
     var i = 0
     while (i < lines.size) {
@@ -1892,6 +1893,7 @@ private fun FencedCodeCard(
         Box(
             modifier = Modifier
                 .fillMaxWidth()
+                .clipToBounds()
                 .horizontalScroll(rememberScrollState())
                 .padding(horizontal = 14.dp, vertical = 12.dp)
         ) {
@@ -1900,6 +1902,7 @@ private fun FencedCodeCard(
             }
             Text(
                 text = highlightedCode,
+                softWrap = false,
                 style = TextStyle(
                     fontFamily = RobotoMonoFontFamily,
                     fontSize = 13.5.sp,

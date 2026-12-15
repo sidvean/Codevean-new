@@ -5606,6 +5606,12 @@ class ToolsViewModel(
         }
     }
 
+    fun setPreferOfflineRunner(enabled: Boolean) {
+        viewModelScope.launch {
+            settingsRepository.setPreferOfflineRunner(enabled)
+        }
+    }
+
     fun setFounderServerAlertsEnabled(enabled: Boolean) {
         val auth = authRepository.authState.value
         val isFounder = auth.isGitHubConnected &&

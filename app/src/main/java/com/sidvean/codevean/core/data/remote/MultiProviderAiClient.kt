@@ -6,18 +6,26 @@ import com.sidvean.codevean.core.data.security.SecretVault
 import com.sidvean.codevean.core.util.suspendRunCatching
 import com.sidvean.codevean.feature.tools.AdminDiagnosticsHelper
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.buffer
 import kotlinx.coroutines.flow.callbackFlow
+import kotlinx.coroutines.flow.channelFlow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
@@ -64,7 +72,9 @@ class MultiProviderAiClient private constructor(
     private val okHttpClient: OkHttpClient,
     private val codeveanCloudBaseUrlOverride: String? = null,
     private val copilotBridgeBaseUrlOverride: String? = null,
-    private val onUnauthorizedSilentRefresh: (suspend (AiProvider) -> Boolean)? = null
+    private val onUnauthorizedSilentRefresh: (suspend (AiProvider) -> Boolean)? = null,
+    private val chunkIdleTimeoutMs: Long = DEFAULT_CHUNK_IDLE_TIMEOUT_MS,
+    private val turnTotalTimeoutMs: Long = DEFAULT_TURN_TOTAL_TIMEOUT_MS
 ) {
 
     constructor(
@@ -89,8 +99,20 @@ class MultiProviderAiClient private constructor(
 
     private val restHttpClient: OkHttpClient by lazy {
         okHttpClient.newBuilder()
-            .readTimeout(30, java.util.concurrent.TimeUnit.SECONDS)
+            .readTimeout(30, TimeUnit.SECONDS)
             .build()
+    }
+
+    private val streamingHttpClient: OkHttpClient by lazy {
+        val currentReadMs = okHttpClient.readTimeoutMillis.toLong()
+        val boundedIdleMs = chunkIdleTimeoutMs.coerceAtLeast(1L)
+        if (currentReadMs == 0L || currentReadMs > boundedIdleMs) {
+            okHttpClient.newBuilder()
+                .readTimeout(boundedIdleMs, TimeUnit.MILLISECONDS)
+                .build()
+        } else {
+            okHttpClient
+        }
     }
 
     fun streamGenerateContent(
@@ -100,33 +122,41 @@ class MultiProviderAiClient private constructor(
         customBaseUrl: String? = null,
         enableThinking: Boolean = true,
         effortLevel: AiEffortLevel = AiEffortLevel.STANDARD
-    ): Flow<GeminiStreamEvent> = when (provider) {
-        AiProvider.GEMINI -> requireNotNull(geminiApiClient) {
-            "GeminiApiClient is required for AiProvider.GEMINI"
-        }.streamGenerateContent(
-            modelId = modelId,
-            requestPayload = requestPayload,
-            enableThinking = enableThinking,
-            effortLevel = effortLevel
-        )
-        AiProvider.ANTHROPIC -> streamAnthropicMessages(
-            modelId = modelId,
-            requestPayload = requestPayload,
-            enableThinking = enableThinking,
-            effortLevel = effortLevel
-        )
-        AiProvider.CODEVEAN_CLOUD,
-        AiProvider.GITHUB_COPILOT,
-        AiProvider.OPENROUTER,
-        AiProvider.OPENAI,
-        AiProvider.CUSTOM_OPENAI -> streamOpenAiCompatible(
-            provider = provider,
-            modelId = modelId,
-            requestPayload = requestPayload,
-            customBaseUrl = customBaseUrl,
-            enableThinking = enableThinking,
-            effortLevel = effortLevel
-        )
+    ): Flow<GeminiStreamEvent> {
+        val rawFlow = when (provider) {
+            AiProvider.GEMINI -> requireNotNull(geminiApiClient) {
+                "GeminiApiClient is required for AiProvider.GEMINI"
+            }.streamGenerateContent(
+                modelId = modelId,
+                requestPayload = requestPayload,
+                enableThinking = enableThinking,
+                effortLevel = effortLevel
+            )
+            AiProvider.ANTHROPIC -> streamAnthropicMessages(
+                modelId = modelId,
+                requestPayload = requestPayload,
+                enableThinking = enableThinking,
+                effortLevel = effortLevel
+            )
+            AiProvider.CODEVEAN_CLOUD,
+            AiProvider.GITHUB_COPILOT,
+            AiProvider.OPENROUTER,
+            AiProvider.OPENAI,
+            AiProvider.CUSTOM_OPENAI -> streamOpenAiCompatible(
+                provider = provider,
+                modelId = modelId,
+                requestPayload = requestPayload,
+                customBaseUrl = customBaseUrl,
+                enableThinking = enableThinking,
+                effortLevel = effortLevel
+            )
+        }
+        return rawFlow
+            .enforceStreamTimeouts(
+                chunkIdleTimeoutMs = chunkIdleTimeoutMs,
+                turnTotalTimeoutMs = turnTotalTimeoutMs
+            )
+            .sanitizeStreamOutput(provider = provider)
     }
 
     suspend fun fetchAvailableModels(
@@ -460,7 +490,7 @@ class MultiProviderAiClient private constructor(
         var currentApiKey = apiKey
         var attempt = 0
         while (true) {
-            val call = okHttpClient.newCall(buildStreamRequest(currentApiKey))
+            val call = streamingHttpClient.newCall(buildStreamRequest(currentApiKey))
             val cancelHandle = currentCoroutineContext()[Job]?.invokeOnCompletion {
                 call.cancel()
             }
@@ -523,10 +553,13 @@ class MultiProviderAiClient private constructor(
                     } else {
                         val root = suspendRunCatching { json.parseToJsonElement(rawBody).jsonObject }
                             .getOrNull()
-                            ?: throw GeminiApiException.ServerError(
-                                httpCode = 0,
-                                detail = "${provider.displayName} returned an invalid JSON payload: ${sanitizeErrorReason(rawBody)}"
-                            )
+                            ?: run {
+                                detectUpstreamErrorPayload(rawBody, provider, streamFinished = true)?.let { throw it }
+                                throw GeminiApiException.ServerError(
+                                    httpCode = 0,
+                                    detail = "${provider.displayName} returned an invalid JSON payload: ${sanitizeErrorReason(rawBody)}"
+                                )
+                            }
                         processOpenAiJsonObject(root)
                     }
                     flushReasoningDetailsOnce()
@@ -609,6 +642,7 @@ class MultiProviderAiClient private constructor(
                         if (parsedFallback != null) {
                             processOpenAiJsonObject(parsedFallback)
                         } else {
+                            detectUpstreamErrorPayload(fallbackText, provider, streamFinished = true)?.let { throw it }
                             val ctLabel = contentType?.toString() ?: "unknown content-type"
                             throw GeminiApiException.ServerError(
                                 httpCode = 0,
@@ -1228,7 +1262,7 @@ class MultiProviderAiClient private constructor(
             }
         }
 
-        val eventSource = EventSources.createFactory(okHttpClient).newEventSource(
+        val eventSource = EventSources.createFactory(streamingHttpClient).newEventSource(
             request,
             object : EventSourceListener() {
                 override fun onEvent(
@@ -2278,6 +2312,7 @@ class MultiProviderAiClient private constructor(
             root["error"]?.let(::extractErrorMessage)
                 ?: (root["message"] as? JsonPrimitive)?.contentOrNull
         }.getOrNull()?.let(::sanitizeErrorReason)
+            ?: detectUpstreamErrorPayload(rawBody, provider, streamFinished = true, httpCodeHint = code)?.userMessage
 
         if (provider == AiProvider.CODEVEAN_CLOUD) {
             return when (code) {
@@ -2427,16 +2462,125 @@ class MultiProviderAiClient private constructor(
         else -> null
     }
 
-    private fun sanitizeErrorReason(raw: String): String = AdminDiagnosticsHelper
-        .redactSensitiveTokens(raw)
-        .replace(GEMINI_KEY_REDACTION_REGEX, "[REDACTED]")
-        .replace(SK_KEY_REDACTION_REGEX, "[REDACTED]")
-        .replace(GITHUB_TOKEN_REDACTION_REGEX, "[REDACTED]")
-        .replace(COPILOT_BRIDGE_TOKEN_REDACTION_REGEX, "[REDACTED]")
-        .replace(BEARER_TOKEN_REDACTION_REGEX, "Bearer [REDACTED]")
-        .replace(KEY_QUERY_PARAM_REDACTION_REGEX, "key=[REDACTED]")
-        .take(240)
-        .ifBlank { "Request error" }
+    private fun sanitizeErrorReason(raw: String): String {
+        val normalized = summarizeRawErrorMarkupIfNeeded(raw)
+        return AdminDiagnosticsHelper
+            .redactSensitiveTokens(normalized)
+            .replace(GEMINI_KEY_REDACTION_REGEX, "[REDACTED]")
+            .replace(SK_KEY_REDACTION_REGEX, "[REDACTED]")
+            .replace(GITHUB_TOKEN_REDACTION_REGEX, "[REDACTED]")
+            .replace(COPILOT_BRIDGE_TOKEN_REDACTION_REGEX, "[REDACTED]")
+            .replace(BEARER_TOKEN_REDACTION_REGEX, "Bearer [REDACTED]")
+            .replace(KEY_QUERY_PARAM_REDACTION_REGEX, "key=[REDACTED]")
+            .take(240)
+            .ifBlank { "Request error" }
+    }
+
+    private fun Flow<GeminiStreamEvent>.enforceStreamTimeouts(
+        chunkIdleTimeoutMs: Long,
+        turnTotalTimeoutMs: Long
+    ): Flow<GeminiStreamEvent> = channelFlow {
+        val safeIdleMs = chunkIdleTimeoutMs.coerceAtLeast(1L)
+        val safeCeilingMs = turnTotalTimeoutMs.coerceAtLeast(safeIdleMs)
+        val lastActivityMs = AtomicLong(System.currentTimeMillis())
+        val timeoutException = AtomicReference<GeminiApiException?>(null)
+        var collectorJob: Job? = null
+
+        val idleJob = launch(start = CoroutineStart.LAZY) {
+            val idleSec = (safeIdleMs / 1_000L).coerceAtLeast(1L)
+            while (isActive) {
+                val elapsed = System.currentTimeMillis() - lastActivityMs.get()
+                val remaining = safeIdleMs - elapsed
+                if (remaining <= 0L) {
+                    val err = GeminiApiException.NetworkUnavailable(
+                        "Response timed out after ${idleSec}s without data"
+                    )
+                    timeoutException.compareAndSet(null, err)
+                    collectorJob?.cancel()
+                    close(err)
+                    break
+                }
+                delay(remaining.coerceAtLeast(1L))
+            }
+        }
+
+        val ceilingJob = launch(start = CoroutineStart.LAZY) {
+            val ceilingSec = (safeCeilingMs / 1_000L).coerceAtLeast(1L)
+            delay(safeCeilingMs)
+            val err = GeminiApiException.NetworkUnavailable(
+                "AI turn exceeded ${ceilingSec}s limit"
+            )
+            timeoutException.compareAndSet(null, err)
+            collectorJob?.cancel()
+            close(err)
+        }
+
+        collectorJob = launch(start = CoroutineStart.LAZY) {
+            try {
+                collect { event ->
+                    lastActivityMs.set(System.currentTimeMillis())
+                    send(event)
+                }
+                idleJob.cancel()
+                ceilingJob.cancel()
+                close()
+            } catch (ce: CancellationException) {
+                idleJob.cancel()
+                ceilingJob.cancel()
+                val timedOut = timeoutException.get()
+                if (timedOut != null) {
+                    close(timedOut)
+                } else {
+                    throw ce
+                }
+            } catch (t: Throwable) {
+                idleJob.cancel()
+                ceilingJob.cancel()
+                close(timeoutException.get() ?: t)
+            }
+        }
+
+        collectorJob.start()
+        idleJob.start()
+        ceilingJob.start()
+
+        awaitClose {
+            collectorJob.cancel()
+            idleJob.cancel()
+            ceilingJob.cancel()
+        }
+    }
+
+    private fun Flow<GeminiStreamEvent>.sanitizeStreamOutput(
+        provider: AiProvider
+    ): Flow<GeminiStreamEvent> = flow {
+        val sanitizer = StreamTextSanitizer(provider = provider)
+        var flushed = false
+        suspend fun flushRemaining() {
+            if (flushed) return
+            flushed = true
+            val tail = sanitizer.finish()
+            if (tail.isNotEmpty()) {
+                emit(GeminiStreamEvent.TextChunk(tail))
+            }
+        }
+        collect { event ->
+            when (event) {
+                is GeminiStreamEvent.TextChunk -> {
+                    val cleanDelta = sanitizer.onTextChunk(event.text)
+                    if (cleanDelta.isNotEmpty()) {
+                        emit(GeminiStreamEvent.TextChunk(cleanDelta))
+                    }
+                }
+                is GeminiStreamEvent.Completed -> {
+                    flushRemaining()
+                    emit(event)
+                }
+                else -> emit(event)
+            }
+        }
+        flushRemaining()
+    }
 
     private fun isChatCapableOpenAiModel(id: String): Boolean {
         val lower = id.lowercase()
@@ -2656,7 +2800,7 @@ class MultiProviderAiClient private constructor(
                 if (start >= 0 && end > start) unfenced.substring(start, end + 1) else unfenced
             }
             val parsedObj = runCatching {
-                Json { ignoreUnknownKeys = true; isLenient = true }.parseToJsonElement(jsonCandidate).jsonObject
+                SHARED_LENIENT_JSON.parseToJsonElement(jsonCandidate).jsonObject
             }.getOrNull()
 
             if (parsedObj != null) {
@@ -2699,12 +2843,468 @@ class MultiProviderAiClient private constructor(
             )
         }
 
+        internal const val DEFAULT_CHUNK_IDLE_TIMEOUT_MS: Long = 45_000L
+        internal const val DEFAULT_TURN_TOTAL_TIMEOUT_MS: Long = 180_000L
+
+        private val SHARED_LENIENT_JSON = Json {
+            ignoreUnknownKeys = true
+            isLenient = true
+        }
+
+        private val BRIDGE_ERROR_REGEX = Regex(
+            """(?is)\[Bridge\s+Error\s*:\s*([^\]\n]*)\]?"""
+        )
+        private val HTML_ERROR_TAG_START_REGEX = Regex(
+            """(?is)^[\uFEFF\s]*(?:<!--[\s\S]*?-->[\s]*)*(?:<!DOCTYPE\s+html|<html\b)"""
+        )
+        private val HTML_GATEWAY_INDICATOR_REGEX = Regex(
+            """(?is)(?:502\s+Bad\s+Gateway|503\s+Service\s+Unavailable|504\s+Gateway\s+Time(?:-?out)?|500\s+Internal\s+Server\s+Error|52[0-4]\s+[A-Za-z ]+|Cloudflare|</title>|</html>|</body>|</head>|<h1>\s*(?:50\d|52\d|403|404|429|Error))"""
+        )
+        private val EMBEDDED_HTML_ERROR_DOC_REGEX = Regex(
+            """(?is)(?:<!DOCTYPE\s+html\b|<html\b)[\s\S]{0,600}?(?:502\s+Bad\s+Gateway|503\s+Service\s+Unavailable|504\s+Gateway|Cloudflare|nginx|</title>|</html>)"""
+        )
+        private val HTML_STATUS_TITLE_REGEX = Regex(
+            """(?is)<(?:title|h1)[^>]*>\s*([^<]{3,120})\s*</(?:title|h1)>"""
+        )
+        private val HTTP_STATUS_LINE_REGEX = Regex(
+            """(?i)\b(50[0234]|52[0-4]|429|403|404)\s+(Bad Gateway|Service Unavailable|Gateway Time(?:-?out)?|Internal Server Error|Too Many Requests|Forbidden|Not Found|Origin [A-Za-z ]+)\b"""
+        )
+        private val HTML_STRIP_TAG_REGEX = Regex("""<[^>]+>""")
+
+        private val PAIRED_TOOL_WRAPPER_REGEXES = listOf(
+            Regex("""(?is)<tool_call\b[^>]*>.*?</tool_call>"""),
+            Regex("""(?is)<function_call\b[^>]*>.*?</function_call>"""),
+            Regex("""(?is)<function_calls\b[^>]*>.*?</function_calls>"""),
+            Regex("""(?is)<minimax:tool_call\b[^>]*>.*?</minimax:tool_call>"""),
+            Regex("""(?is)<invoke\b[^>]*>.*?</invoke>"""),
+            Regex("""(?is)<tool_response\b[^>]*>.*?</tool_response>"""),
+            Regex("""(?is)<tool_output\b[^>]*>.*?</tool_output>"""),
+            Regex("""(?is)<function=[^>]*>.*?</function>"""),
+            Regex("""(?is)<\|tool_calls_section_begin\|>.*?<\|tool_calls_section_end\|>"""),
+            Regex("""(?is)<\|tool_call_begin\|>.*?<\|tool_call_end\|>"""),
+            Regex("""(?is)<｜tool▁calls▁begin｜>.*?<｜tool▁calls▁end｜>"""),
+            Regex("""(?is)<｜tool▁call▁begin｜>.*?<｜tool▁call▁end｜>"""),
+            Regex("""(?is)<\|call:[^>]*\|>.*?<\|/call\|>""")
+        )
+
+        private val SINGLETON_CONTROL_TOKEN_REGEX = Regex(
+            """(?is)<\|(?:im_end|im_start|endoftext|eot_id|end|return)\|>(?:\s*(?:assistant|user|system)\b)?|<｜(?:end▁of▁sentence|begin▁of▁sentence)｜>|<\|start_header_id\|>.*?<\|end_header_id\|>"""
+        )
+
+        private val ORPHANED_WRAPPER_TOKEN_REGEX = Regex(
+            """(?is)<\|(?:tool_calls_section_begin|tool_calls_section_end|tool_call_begin|tool_call_end)\|>|<｜(?:tool▁calls▁begin|tool▁calls▁end|tool▁call▁begin|tool▁call▁end)｜>|</?(?:tool_call|function_call|function_calls|minimax:tool_call|invoke|tool_response|tool_output)\b[^>]*>"""
+        )
+
+        private val UNCLOSED_TOOL_WRAPPER_START_REGEX = Regex(
+            """(?is)(?:<tool_call\b|<function_call\b|<function_calls\b|<minimax:tool_call\b|<invoke(?:\s|>)|<tool_response\b|<tool_output\b|<function=|<\|tool_calls_section_begin\|>|<\|tool_call_begin\|>|<｜tool▁calls▁begin｜>|<｜tool▁call▁begin｜>|<\|call:)"""
+        )
+
+        private val STREAM_TRAILING_PREFIX_MARKERS = listOf(
+            "<tool_call",
+            "<function_call",
+            "<function_calls",
+            "<minimax:tool_call",
+            "<invoke",
+            "<tool_response",
+            "<tool_output",
+            "<function=",
+            "<|",
+            "<｜",
+            "</tool_call>",
+            "</function_call>",
+            "</function_calls>",
+            "</invoke>",
+            "</minimax:tool_call>",
+            "[Bridge Error:",
+            "<!DOCTYPE html",
+            "<html"
+        )
+
+        private val JSON_TOOL_WRAPPER_ALLOWED_KEYS = setOf(
+            "id", "type", "name", "arguments", "parameters", "function", "tool_calls"
+        )
+
+        private fun summarizeRawErrorMarkupIfNeeded(raw: String): String {
+            val bridgeMatch = BRIDGE_ERROR_REGEX.find(raw)
+            if (bridgeMatch != null) {
+                val detail = bridgeMatch.groupValues.getOrNull(1).orEmpty().trim()
+                return if (detail.isNotEmpty()) {
+                    "Bridge error: $detail"
+                } else {
+                    "Bridge upstream connection error"
+                }
+            }
+            if (HTML_ERROR_TAG_START_REGEX.containsMatchIn(raw) || EMBEDDED_HTML_ERROR_DOC_REGEX.containsMatchIn(raw)) {
+                return extractCleanHtmlErrorSummary(raw) ?: "Upstream server returned an HTML error page"
+            }
+            return raw
+        }
+
+        private fun extractCleanHtmlErrorSummary(raw: String): String? {
+            val statusMatch = HTTP_STATUS_LINE_REGEX.find(raw)
+            if (statusMatch != null) {
+                return "${statusMatch.groupValues[1]} ${statusMatch.groupValues[2].trim()}"
+            }
+            val titleMatch = HTML_STATUS_TITLE_REGEX.find(raw)
+            if (titleMatch != null) {
+                val cleanTitle = titleMatch.groupValues[1]
+                    .replace(HTML_STRIP_TAG_REGEX, " ")
+                    .replace(Regex("""\s+"""), " ")
+                    .trim()
+                if (cleanTitle.isNotEmpty()) return cleanTitle
+            }
+            return null
+        }
+
+        private fun extractHttpStatusCode(raw: String): Int? {
+            val match = HTTP_STATUS_LINE_REGEX.find(raw)
+            return match?.groupValues?.getOrNull(1)?.toIntOrNull()
+        }
+
+        private fun isAmbiguousLeadingErrorPrefix(raw: String): Boolean {
+            val trimmed = raw.trimStart('\uFEFF', ' ', '\t', '\r', '\n')
+            if (trimmed.isEmpty() || trimmed.length > 512) return false
+            val lower = trimmed.lowercase(java.util.Locale.US)
+            return listOf("<!doctype html", "<html", "[bridge error:").any { marker ->
+                marker.startsWith(lower) || lower.startsWith(marker)
+            }
+        }
+
+        internal fun detectUpstreamErrorPayload(
+            rawText: String,
+            provider: AiProvider = AiProvider.CODEVEAN_CLOUD,
+            streamFinished: Boolean = false,
+            httpCodeHint: Int? = null
+        ): GeminiApiException? {
+            if (rawText.isBlank()) return null
+
+            // Check outside markdown fenced code blocks so legitimate HTML/docs tutorials in ```html never trip
+            val nonFencedText = extractNonFencedSegments(rawText)
+            if (nonFencedText.isBlank()) return null
+
+            val bridgeMatch = BRIDGE_ERROR_REGEX.find(nonFencedText)
+            if (bridgeMatch != null) {
+                val rawDetail = bridgeMatch.groupValues.getOrNull(1).orEmpty().trim()
+                val cleanDetail = AdminDiagnosticsHelper.redactSensitiveTokens(rawDetail)
+                    .replace(GEMINI_KEY_REDACTION_REGEX, "[REDACTED]")
+                    .replace(SK_KEY_REDACTION_REGEX, "[REDACTED]")
+                    .replace(GITHUB_TOKEN_REDACTION_REGEX, "[REDACTED]")
+                    .replace(COPILOT_BRIDGE_TOKEN_REDACTION_REGEX, "[REDACTED]")
+                    .replace(BEARER_TOKEN_REDACTION_REGEX, "Bearer [REDACTED]")
+                    .take(200)
+                val code = httpCodeHint ?: extractHttpStatusCode(rawDetail) ?: 502
+                val msg = if (cleanDetail.isNotEmpty()) {
+                    "${provider.displayName} bridge error: $cleanDetail"
+                } else {
+                    "${provider.displayName} bridge error. Tap Retry or try again shortly."
+                }
+                return GeminiApiException.ServerError(httpCode = code, detail = msg)
+            }
+
+            val trimmedStart = nonFencedText.trimStart('\uFEFF', ' ', '\t', '\r', '\n')
+            val startsWithHtml = HTML_ERROR_TAG_START_REGEX.containsMatchIn(trimmedStart)
+            val hasHtmlErrorDoc = (startsWithHtml && (streamFinished || HTML_GATEWAY_INDICATOR_REGEX.containsMatchIn(trimmedStart))) ||
+                EMBEDDED_HTML_ERROR_DOC_REGEX.containsMatchIn(nonFencedText)
+            if (hasHtmlErrorDoc) {
+                val summary = extractCleanHtmlErrorSummary(nonFencedText)
+                val code = httpCodeHint ?: extractHttpStatusCode(nonFencedText) ?: 502
+                val detail = if (summary != null) {
+                    "${provider.displayName} returned an upstream error ($summary)."
+                } else {
+                    "${provider.displayName} returned an upstream HTML error page (HTTP $code)."
+                }
+                return GeminiApiException.ServerError(httpCode = code, detail = detail)
+            }
+
+            return null
+        }
+
+        internal fun stripLeakedToolCallWrappers(
+            rawText: String,
+            stripUnclosedTrailing: Boolean = false
+        ): String {
+            if (rawText.isEmpty()) return rawText
+            val segments = splitByCodeFences(rawText)
+            val out = StringBuilder(rawText.length)
+            for ((isFenced, segmentText) in segments) {
+                if (isFenced) {
+                    out.append(segmentText)
+                    continue
+                }
+                var cleaned = segmentText
+                for (regex in PAIRED_TOOL_WRAPPER_REGEXES) {
+                    cleaned = regex.replace(cleaned, "")
+                }
+                cleaned = SINGLETON_CONTROL_TOKEN_REGEX.replace(cleaned, "")
+                cleaned = stripStandaloneJsonToolCallWrappers(cleaned)
+                if (stripUnclosedTrailing) {
+                    val unclosedMatch = UNCLOSED_TOOL_WRAPPER_START_REGEX.find(cleaned)
+                    if (unclosedMatch != null) {
+                        cleaned = cleaned.substring(0, unclosedMatch.range.first)
+                    }
+                    cleaned = ORPHANED_WRAPPER_TOKEN_REGEX.replace(cleaned, "")
+                    cleaned = stripUnclosedTrailingJsonToolCall(cleaned)
+                }
+                out.append(cleaned)
+            }
+            return out.toString()
+        }
+
+        private fun splitByCodeFences(text: String): List<Pair<Boolean, String>> {
+            val result = mutableListOf<Pair<Boolean, String>>()
+            val current = StringBuilder()
+            var inFence = false
+            var lineStart = 0
+            while (lineStart < text.length) {
+                val nlIdx = text.indexOf('\n', lineStart)
+                val lineEnd = if (nlIdx == -1) text.length else nlIdx + 1
+                val line = text.substring(lineStart, lineEnd)
+                val trimmed = line.trim()
+                if (trimmed.startsWith("```")) {
+                    if (inFence) {
+                        current.append(line)
+                        result += true to current.toString()
+                        current.setLength(0)
+                        inFence = false
+                    } else {
+                        if (current.isNotEmpty()) {
+                            result += false to current.toString()
+                            current.setLength(0)
+                        }
+                        current.append(line)
+                        inFence = true
+                    }
+                } else {
+                    current.append(line)
+                }
+                lineStart = lineEnd
+            }
+            if (current.isNotEmpty()) {
+                result += inFence to current.toString()
+            }
+            return result
+        }
+
+        private fun extractNonFencedSegments(text: String): String =
+            splitByCodeFences(text)
+                .filterNot { it.first }
+                .joinToString("") { it.second }
+
+        private fun isLeakedToolCallJsonObject(candidate: String): Boolean {
+            val trimmed = candidate.trim()
+            if (!trimmed.startsWith("{") || !trimmed.endsWith("}")) return false
+            val obj = runCatching { SHARED_LENIENT_JSON.parseToJsonElement(trimmed).jsonObject }.getOrNull()
+                ?: return false
+            if (obj.keys.isEmpty() || !obj.keys.all { it in JSON_TOOL_WRAPPER_ALLOWED_KEYS }) {
+                return false
+            }
+            if (obj["tool_calls"] is JsonArray) return true
+            val typeStr = (obj["type"] as? JsonPrimitive)?.contentOrNull
+            if (typeStr == "function" && obj["function"] is JsonObject) return true
+            val nameStr = (obj["name"] as? JsonPrimitive)?.contentOrNull
+            if (!nameStr.isNullOrBlank() && (obj["arguments"] != null || obj["parameters"] != null)) {
+                return true
+            }
+            return false
+        }
+
+        private fun stripStandaloneJsonToolCallWrappers(text: String): String {
+            if (!text.contains('{')) return text
+            val out = StringBuilder(text.length)
+            var i = 0
+            while (i < text.length) {
+                val ch = text[i]
+                val atTokenBoundary = i == 0 || text[i - 1].isWhitespace()
+                if (ch == '{' && atTokenBoundary) {
+                    val closeIdx = findMatchingJsonBrace(text, i)
+                    if (closeIdx > i) {
+                        val candidate = text.substring(i, closeIdx + 1)
+                        val nextChar = text.getOrNull(closeIdx + 1)
+                        val afterCloseOk = nextChar == null || (nextChar != ',' && nextChar != ':')
+                        if (afterCloseOk && isLeakedToolCallJsonObject(candidate)) {
+                            var skipEnd = closeIdx + 1
+                            while (skipEnd < text.length && (text[skipEnd] == ' ' || text[skipEnd] == '\t' || text[skipEnd] == '\r')) {
+                                skipEnd++
+                            }
+                            if (skipEnd < text.length && text[skipEnd] == '\n') {
+                                skipEnd++
+                            }
+                            i = skipEnd
+                            continue
+                        }
+                    }
+                }
+                out.append(ch)
+                i++
+            }
+            return out.toString()
+        }
+
+        private fun stripUnclosedTrailingJsonToolCall(text: String): String {
+            val unclosedStart = findUnclosedToolCallJsonStart(text) ?: return text
+            return text.substring(0, unclosedStart)
+        }
+
+        private fun findUnclosedToolCallJsonStart(text: String): Int? {
+            var idx = text.indexOf('{')
+            while (idx >= 0) {
+                val atTokenBoundary = idx == 0 || text[idx - 1].isWhitespace()
+                if (atTokenBoundary) {
+                    val closeIdx = findMatchingJsonBrace(text, idx)
+                    if (closeIdx == -1) {
+                        val tail = text.substring(idx).trimStart()
+                        val looksLikeToolJson = tail == "{" ||
+                            tail.startsWith("{\"tool_calls\"") ||
+                            tail.startsWith("{\"name\"") ||
+                            tail.startsWith("{\"type\"") ||
+                            tail.startsWith("{\"function\"") ||
+                            "{\"tool_calls\"".startsWith(tail) ||
+                            "{\"name\"".startsWith(tail) ||
+                            "{\"type\"".startsWith(tail) ||
+                            "{\"function\"".startsWith(tail)
+                        if (looksLikeToolJson) {
+                            return idx
+                        }
+                    }
+                }
+                idx = text.indexOf('{', idx + 1)
+            }
+            return null
+        }
+
+        private fun findMatchingJsonBrace(text: String, openIndex: Int): Int {
+            var depth = 0
+            var inString = false
+            var escaped = false
+            for (i in openIndex until text.length) {
+                val c = text[i]
+                if (inString) {
+                    if (escaped) {
+                        escaped = false
+                    } else if (c == '\\') {
+                        escaped = true
+                    } else if (c == '"') {
+                        inString = false
+                    }
+                } else {
+                    when (c) {
+                        '"' -> inString = true
+                        '{' -> depth++
+                        '}' -> {
+                            depth--
+                            if (depth == 0) return i
+                        }
+                    }
+                }
+            }
+            return -1
+        }
+
+        private fun computeSafeEmitEnd(text: String): Int {
+            if (text.isEmpty()) return 0
+            val segments = splitByCodeFences(text)
+            var offset = 0
+            for ((isFenced, segment) in segments) {
+                if (isFenced) {
+                    offset += segment.length
+                    continue
+                }
+                val unclosedTag = UNCLOSED_TOOL_WRAPPER_START_REGEX.find(segment)
+                if (unclosedTag != null) {
+                    return offset + unclosedTag.range.first
+                }
+                val unclosedJson = findUnclosedToolCallJsonStart(segment)
+                if (unclosedJson != null) {
+                    return offset + unclosedJson
+                }
+                val partialIdx = findTrailingPartialMarkerIndex(segment)
+                if (partialIdx != -1) {
+                    return offset + partialIdx
+                }
+                offset += segment.length
+            }
+            return text.length
+        }
+
+        private fun findTrailingPartialMarkerIndex(segment: String): Int {
+            val scanStart = (segment.length - 32).coerceAtLeast(0)
+            for (idx in scanStart until segment.length) {
+                val ch = segment[idx]
+                if (ch != '<' && ch != '[') continue
+                val tail = segment.substring(idx)
+                val tailLower = tail.lowercase(java.util.Locale.US)
+                if (tailLower.startsWith("<|") || tailLower.startsWith("<｜")) {
+                    if (!tail.contains("|>") && !tail.contains("｜>")) {
+                        return idx
+                    }
+                }
+                if (STREAM_TRAILING_PREFIX_MARKERS.any { marker ->
+                        val mLower = marker.lowercase(java.util.Locale.US)
+                        mLower.startsWith(tailLower)
+                    }
+                ) {
+                    return idx
+                }
+            }
+            return -1
+        }
+
+        private class StreamTextSanitizer(
+            private val provider: AiProvider
+        ) {
+            private val rawBuffer = StringBuilder()
+            private var emittedText = ""
+
+            fun onTextChunk(delta: String): String {
+                if (delta.isEmpty()) return ""
+                rawBuffer.append(delta)
+                val raw = rawBuffer.toString()
+
+                detectUpstreamErrorPayload(raw, provider)?.let { throw it }
+
+                if (emittedText.isEmpty() && isAmbiguousLeadingErrorPrefix(raw)) {
+                    return ""
+                }
+
+                val cleaned = stripLeakedToolCallWrappers(raw, stripUnclosedTrailing = false)
+                val safeEnd = computeSafeEmitEnd(cleaned)
+                if (safeEnd <= emittedText.length) {
+                    return ""
+                }
+                val nextEmitted = cleaned.substring(0, safeEnd)
+                val outDelta = if (nextEmitted.startsWith(emittedText)) {
+                    nextEmitted.substring(emittedText.length)
+                } else {
+                    nextEmitted.substring(emittedText.length.coerceAtMost(nextEmitted.length))
+                }
+                emittedText = nextEmitted
+                return outDelta
+            }
+
+            fun finish(): String {
+                val raw = rawBuffer.toString()
+                if (raw.isEmpty()) return ""
+                detectUpstreamErrorPayload(raw, provider, streamFinished = true)?.let { throw it }
+                val cleaned = stripLeakedToolCallWrappers(raw, stripUnclosedTrailing = true)
+                if (cleaned.length <= emittedText.length) return ""
+                val outDelta = if (cleaned.startsWith(emittedText)) {
+                    cleaned.substring(emittedText.length)
+                } else {
+                    ""
+                }
+                emittedText = cleaned
+                return outDelta
+            }
+        }
+
         internal fun forTesting(
             secrets: Map<String, String>,
             okHttpClient: OkHttpClient,
             codeveanCloudBaseUrl: String? = null,
             copilotBridgeBaseUrl: String? = null,
-            onUnauthorizedSilentRefresh: (suspend (AiProvider) -> Boolean)? = null
+            onUnauthorizedSilentRefresh: (suspend (AiProvider) -> Boolean)? = null,
+            chunkIdleTimeoutMs: Long = DEFAULT_CHUNK_IDLE_TIMEOUT_MS,
+            turnTotalTimeoutMs: Long = DEFAULT_TURN_TOTAL_TIMEOUT_MS
         ): MultiProviderAiClient {
             val readSecret: suspend (String) -> String? = { key -> secrets[key] }
             return MultiProviderAiClient(
@@ -2713,7 +3313,9 @@ class MultiProviderAiClient private constructor(
                 okHttpClient = okHttpClient,
                 codeveanCloudBaseUrlOverride = codeveanCloudBaseUrl,
                 copilotBridgeBaseUrlOverride = copilotBridgeBaseUrl,
-                onUnauthorizedSilentRefresh = onUnauthorizedSilentRefresh
+                onUnauthorizedSilentRefresh = onUnauthorizedSilentRefresh,
+                chunkIdleTimeoutMs = chunkIdleTimeoutMs,
+                turnTotalTimeoutMs = turnTotalTimeoutMs
             )
         }
 
@@ -2722,14 +3324,18 @@ class MultiProviderAiClient private constructor(
             okHttpClient: OkHttpClient,
             codeveanCloudBaseUrl: String? = null,
             copilotBridgeBaseUrl: String? = null,
-            onUnauthorizedSilentRefresh: (suspend (AiProvider) -> Boolean)? = null
+            onUnauthorizedSilentRefresh: (suspend (AiProvider) -> Boolean)? = null,
+            chunkIdleTimeoutMs: Long = DEFAULT_CHUNK_IDLE_TIMEOUT_MS,
+            turnTotalTimeoutMs: Long = DEFAULT_TURN_TOTAL_TIMEOUT_MS
         ): MultiProviderAiClient = MultiProviderAiClient(
             secretLookup = secretLookup,
             geminiApiClient = null,
             okHttpClient = okHttpClient,
             codeveanCloudBaseUrlOverride = codeveanCloudBaseUrl,
             copilotBridgeBaseUrlOverride = copilotBridgeBaseUrl,
-            onUnauthorizedSilentRefresh = onUnauthorizedSilentRefresh
+            onUnauthorizedSilentRefresh = onUnauthorizedSilentRefresh,
+            chunkIdleTimeoutMs = chunkIdleTimeoutMs,
+            turnTotalTimeoutMs = turnTotalTimeoutMs
         )
     }
 }

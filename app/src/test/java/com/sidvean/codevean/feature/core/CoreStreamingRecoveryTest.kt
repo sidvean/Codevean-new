@@ -1,0 +1,208 @@
+package com.sidvean.codevean.feature.core
+
+import android.app.Application
+import android.content.Context
+import androidx.room.Room
+import androidx.test.core.app.ApplicationProvider
+import com.sidvean.codevean.core.data.local.CodeveanDatabase
+import com.sidvean.codevean.core.data.preferences.SettingsRepository
+import com.sidvean.codevean.core.data.remote.AiProvider
+import com.sidvean.codevean.core.data.remote.GitHubApiClient
+import com.sidvean.codevean.core.data.remote.MultiProviderAiClient
+import com.sidvean.codevean.core.data.runtime.ExecutionRuntimeManager
+import com.sidvean.codevean.core.data.security.SecretVault
+import com.sidvean.codevean.core.data.workspace.WorkspaceCheckpointManager
+import com.sidvean.codevean.core.data.workspace.WorkspaceFileManager
+import com.sidvean.codevean.core.di.WorkspaceFileChangeEvent
+import com.sidvean.codevean.feature.projects.LocalProjectsRepository
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.setMain
+import okhttp3.OkHttpClient
+import okhttp3.Protocol
+import okhttp3.Response
+import okhttp3.ResponseBody.Companion.toResponseBody
+import okhttp3.MediaType.Companion.toMediaType
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+
+@OptIn(ExperimentalCoroutinesApi::class)
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [36], application = Application::class)
+class CoreStreamingRecoveryTest {
+
+    private val testDispatcher = StandardTestDispatcher()
+    private lateinit var context: Context
+    private lateinit var database: CodeveanDatabase
+    private lateinit var viewModel: CoreViewModel
+
+    @Before
+    fun setUp() {
+        Dispatchers.setMain(testDispatcher)
+        context = ApplicationProvider.getApplicationContext()
+        database = Room.inMemoryDatabaseBuilder(context, CodeveanDatabase::class.java)
+            .allowMainThreadQueries()
+            .build()
+
+        val vault = SecretVault(context)
+        val settingsRepo = SettingsRepository(context)
+        val workspaceFileManager = WorkspaceFileManager(context)
+        val checkpointManager = WorkspaceCheckpointManager(
+            context = context,
+            checkpointDao = database.workspaceCheckpointDao(),
+            workspaceFileManager = workspaceFileManager
+        )
+        val projectsRepository = LocalProjectsRepository(
+            projectDao = database.projectDao(),
+            workspaceFileManager = workspaceFileManager,
+            workspaceCheckpointManager = checkpointManager,
+            terminalCommandDao = database.terminalCommandDao()
+        )
+        val gitHubApiClient = GitHubApiClient(secretVault = vault)
+        val runtimeManager = ExecutionRuntimeManager(
+            context = context,
+            gitHubApiClient = gitHubApiClient,
+            workspaceFileManager = workspaceFileManager,
+            secretVault = vault,
+            settingsRepository = settingsRepo
+        )
+        val aiClient = MultiProviderAiClient.forTesting(
+            secrets = emptyMap(),
+            okHttpClient = OkHttpClient.Builder()
+                .addInterceptor { chain ->
+                    Response.Builder()
+                        .request(chain.request())
+                        .protocol(Protocol.HTTP_1_1)
+                        .code(502)
+                        .message("Bad Gateway")
+                        .body("<html><body>502 Bad Gateway</body></html>".toResponseBody("text/html".toMediaType()))
+                        .build()
+                }
+                .build()
+        )
+        val agentEngine = AgentEngine(
+            multiProviderAiClient = aiClient,
+            workspaceFileManager = workspaceFileManager,
+            executionRuntimeManager = runtimeManager,
+            projectsRepository = projectsRepository
+        )
+
+        viewModel = CoreViewModel(
+            appContext = context,
+            projectsRepository = projectsRepository,
+            chatSessionDao = database.chatSessionDao(),
+            chatMessageDao = database.chatMessageDao(),
+            workspaceFileManager = workspaceFileManager,
+            workspaceCheckpointManager = checkpointManager,
+            settingsRepository = settingsRepo,
+            secretVault = vault,
+            multiProviderAiClient = aiClient,
+            gitHubApiClient = gitHubApiClient,
+            agentEngine = agentEngine,
+            workspaceFileChanges = MutableSharedFlow<WorkspaceFileChangeEvent>(extraBufferCapacity = 8),
+            authRepository = null
+        )
+        testDispatcher.scheduler.runCurrent()
+    }
+
+    @After
+    fun tearDown() {
+        database.close()
+        Dispatchers.resetMain()
+    }
+
+    @Test
+    fun `stopStreaming unconditionally resets streaming flag, tokens, and pending gate deferreds`() {
+        viewModel.simulateStaleStreamLockForTest(
+            token = "stream_tok_active",
+            assistantMsgId = "msg_assistant_99",
+            deadJob = Job(),
+            pendingWriteGateId = "write_gate_1",
+            pendingExecuteGateId = "exec_gate_1"
+        )
+
+        assertTrue(viewModel.uiState.value.isStreaming)
+        assertEquals("stream_tok_active", viewModel.activeStreamTokenForTest())
+        assertEquals("msg_assistant_99", viewModel.activeStreamAssistantMsgIdForTest())
+        assertTrue(viewModel.hasPendingGateDeferredsForTest())
+
+        viewModel.stopStreaming()
+        testDispatcher.scheduler.runCurrent()
+
+        assertFalse("stopStreaming must immediately clear isStreaming", viewModel.uiState.value.isStreaming)
+        assertNull("stopStreaming must clear activeStreamToken", viewModel.activeStreamTokenForTest())
+        assertNull("stopStreaming must clear activeStreamAssistantMsgId", viewModel.activeStreamAssistantMsgIdForTest())
+        assertFalse("stopStreaming must cancel and clear pending gate deferreds", viewModel.hasPendingGateDeferredsForTest())
+    }
+
+    @Test
+    fun `sendMessage watchdog self-heals when isStreaming is stuck with null streamingJob`() {
+        viewModel.selectProvider(AiProvider.GEMINI)
+        viewModel.onComposerInputChanged("Fix the layout crash")
+        testDispatcher.scheduler.runCurrent()
+
+        viewModel.simulateStaleStreamLockForTest(
+            token = "orphaned_stream_token",
+            assistantMsgId = "orphaned_msg_1",
+            deadJob = null,
+            pendingWriteGateId = "stale_write_gate"
+        )
+        assertTrue(viewModel.uiState.value.isStreaming)
+        assertEquals("orphaned_stream_token", viewModel.activeStreamTokenForTest())
+        assertTrue(viewModel.hasPendingGateDeferredsForTest())
+
+        // Without watchdog self-healing, sendMessage() would early-return and stay permanently locked.
+        viewModel.sendMessage()
+        testDispatcher.scheduler.runCurrent()
+
+        assertFalse("Watchdog must clear stale isStreaming lock", viewModel.uiState.value.isStreaming)
+        assertNull("Watchdog must clear stale activeStreamToken", viewModel.activeStreamTokenForTest())
+        assertNull("Watchdog must clear stale activeStreamAssistantMsgId", viewModel.activeStreamAssistantMsgIdForTest())
+        assertFalse("Watchdog must clear stale pending gate deferreds", viewModel.hasPendingGateDeferredsForTest())
+        assertTrue(
+            "sendMessage() must proceed into turn execution after healing the stale lock",
+            viewModel.uiState.value.inlineError != null ||
+                viewModel.uiState.value.screenState is CoreScreenState.Error
+        )
+    }
+
+    @Test
+    fun `sendMessage watchdog self-heals when streamingJob is already cancelled or completed`() {
+        viewModel.selectProvider(AiProvider.GEMINI)
+        viewModel.onComposerInputChanged("Retry after dropped stream")
+        testDispatcher.scheduler.runCurrent()
+
+        val deadJob = Job().apply { cancel() }
+        viewModel.simulateStaleStreamLockForTest(
+            token = "dead_job_token",
+            assistantMsgId = "dead_msg_2",
+            deadJob = deadJob,
+            pendingExecuteGateId = "stale_exec_gate"
+        )
+
+        viewModel.sendMessage()
+        testDispatcher.scheduler.runCurrent()
+
+        assertFalse(viewModel.uiState.value.isStreaming)
+        assertNull(viewModel.activeStreamTokenForTest())
+        assertNull(viewModel.activeStreamAssistantMsgIdForTest())
+        assertFalse(viewModel.hasPendingGateDeferredsForTest())
+        assertTrue(
+            viewModel.uiState.value.inlineError != null ||
+                viewModel.uiState.value.screenState is CoreScreenState.Error
+        )
+    }
+}

@@ -2071,6 +2071,7 @@ private fun CodeveanNavHost(
                 },
                 onRefreshFounderServerHealth = toolsViewModel::refreshFounderServerHealth,
                 onFounderServerAlertsEnabledChanged = toolsViewModel::setFounderServerAlertsEnabled,
+                onPreferOfflineRunnerChanged = toolsViewModel::setPreferOfflineRunner,
                 privacySettings = socialUiState.privacySettings,
                 onLoadPrivacySettings = {
                     socialViewModel.loadPrivacySettings(projectsUiState.account.isGitHubConnected)

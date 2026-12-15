@@ -1496,6 +1496,7 @@ class CoreViewModel(
     }
 
     fun startEditingUserMessage(userMessageId: String) {
+        recoverStaleStreamIfNeeded()
         val state = _uiState.value
         if (state.isStreaming || activeStreamToken != null) return
         val target = state.activeMessages.firstOrNull {
@@ -1526,6 +1527,7 @@ class CoreViewModel(
      * preceding user prompt bubble, then streams a fresh assistant response in place.
      */
     fun regenerateAssistantMessage(assistantMessageId: String) {
+        recoverStaleStreamIfNeeded()
         val stateSnapshot = _uiState.value
         if (stateSnapshot.isStreaming || activeStreamToken != null) return
         val messages = stateSnapshot.activeMessages
@@ -1562,6 +1564,9 @@ class CoreViewModel(
     }
 
     fun sendMessage() {
+        // Watchdog/recovery guard: if UI or stream token claims streaming is active but the
+        // backing coroutine job is missing or no longer active, self-heal so the composer never locks.
+        recoverStaleStreamIfNeeded()
         val stateSnapshot = _uiState.value
         val rawInput = stateSnapshot.composerInput.trim()
         val attachments = stateSnapshot.pendingAttachments
@@ -2096,7 +2101,10 @@ class CoreViewModel(
                 flushPendingDeltas(streamToken)
                 thinkingTimerJob?.cancel()
                 thinkingTimerJob = null
-                val finalText = runResult.finalText.ifBlank { "Done." }
+                val finalText = finalizePartialMarkdown(
+                    rawText = runResult.finalText.ifBlank { "Done." },
+                    appendMarker = null
+                )
                 var completedSnapshot: CoreMessage? = null
                 _uiState.update { state ->
                     val updatedMessages = state.activeMessages.map { msg ->
@@ -2211,6 +2219,7 @@ class CoreViewModel(
     }
 
     fun retryAfterError() {
+        recoverStaleStreamIfNeeded()
         val snapshot = _uiState.value
         if (snapshot.isStreaming || activeStreamToken != null) return
         val draft = snapshot.composerInput.trim()
@@ -2308,20 +2317,130 @@ class CoreViewModel(
         }
     }
 
-    fun stopStreaming() {
-        val hadActiveStream = activeStreamToken != null ||
-            streamingJob != null ||
-            _uiState.value.isStreaming ||
-            pendingWriteDeferreds.isNotEmpty() ||
-            pendingExecuteDeferreds.isNotEmpty()
-        if (!hadActiveStream) return
+    /**
+     * Self-healing watchdog guard: resets stale stream state if `isStreaming` or `activeStreamToken`
+     * is still set when `streamingJob` is null or no longer active.
+     */
+    private fun recoverStaleStreamIfNeeded(): Boolean {
+        val state = _uiState.value
+        val job = streamingJob
+        val hasLiveJob = job != null && job.isActive
+        val hasStaleLock = state.isStreaming ||
+            activeStreamToken != null ||
+            activeStreamAssistantMsgId != null
+        if (!hasStaleLock || hasLiveJob) return false
 
+        clearPendingDeltaBuffer()
+        thinkingTimerJob?.cancel()
+        thinkingTimerJob = null
+        streamingJob = null
+        activeStreamToken = null
+        activeStreamSessionId = null
+        activeStreamAssistantMsgId = null
+        cancelAndClearPendingGateDeferreds()
+
+        _uiState.update { current ->
+            val updatedMessages = current.activeMessages.map { msg ->
+                val resolvedWrite = msg.writeApproval?.let { gate ->
+                    if (gate.status == WriteGateStatus.PENDING) {
+                        gate.copy(status = WriteGateStatus.REJECTED, conflictMessage = null)
+                    } else {
+                        gate
+                    }
+                }
+                val resolvedExecute = msg.executeApproval?.let { gate ->
+                    if (gate.status == ExecuteGateStatus.PENDING) {
+                        gate.copy(status = ExecuteGateStatus.DENIED, commandOutput = "Cancelled after stream interrupted.")
+                    } else {
+                        gate
+                    }
+                }
+                if (msg.isStreaming || msg.isThinking) {
+                    val finalized = if (msg.text.isBlank()) {
+                        msg.text
+                    } else {
+                        finalizePartialMarkdown(rawText = msg.text, appendMarker = null)
+                    }
+                    msg.copy(
+                        text = finalized,
+                        writeApproval = resolvedWrite,
+                        executeApproval = resolvedExecute,
+                        isThinking = false,
+                        isStreaming = false
+                    )
+                } else if (resolvedWrite != msg.writeApproval || resolvedExecute != msg.executeApproval) {
+                    msg.copy(
+                        writeApproval = resolvedWrite,
+                        executeApproval = resolvedExecute
+                    )
+                } else {
+                    msg
+                }
+            }
+            current.copy(
+                activeMessages = updatedMessages,
+                isStreaming = false
+            )
+        }
+        return true
+    }
+
+    private fun clearPendingDeltaBuffer() {
+        synchronized(deltaLock) {
+            deltaFlushJob?.cancel()
+            deltaFlushJob = null
+            pendingDeltaStreamToken = null
+            pendingDeltaMessageId = null
+            pendingTextDelta = null
+            pendingThoughtDelta = null
+        }
+    }
+
+    private fun cancelAndClearPendingGateDeferreds() {
+        pendingWriteDeferreds.values.forEach { it.cancel() }
+        pendingWriteDeferreds.clear()
+        pendingExecuteDeferreds.values.forEach { it.cancel() }
+        pendingExecuteDeferreds.clear()
+        resolvingWriteGateIds.clear()
+        resolvingExecuteGateIds.clear()
+    }
+
+    internal fun simulateStaleStreamLockForTest(
+        token: String? = "stale_token",
+        assistantMsgId: String? = null,
+        deadJob: Job? = null,
+        pendingWriteGateId: String? = null,
+        pendingExecuteGateId: String? = null
+    ) {
+        activeStreamToken = token
+        activeStreamAssistantMsgId = assistantMsgId
+        streamingJob = deadJob
+        if (pendingWriteGateId != null) {
+            pendingWriteDeferreds[pendingWriteGateId] = CompletableDeferred()
+        }
+        if (pendingExecuteGateId != null) {
+            pendingExecuteDeferreds[pendingExecuteGateId] = CompletableDeferred()
+        }
+        _uiState.update { it.copy(isStreaming = true) }
+    }
+
+    internal fun activeStreamTokenForTest(): String? = activeStreamToken
+    internal fun activeStreamAssistantMsgIdForTest(): String? = activeStreamAssistantMsgId
+    internal fun hasPendingGateDeferredsForTest(): Boolean =
+        pendingWriteDeferreds.isNotEmpty() || pendingExecuteDeferreds.isNotEmpty()
+
+    fun stopStreaming() {
         val stoppedToken = activeStreamToken
         val stoppedSessionId = activeStreamSessionId
         val stoppedAssistantMsgId = activeStreamAssistantMsgId
 
-        flushPendingDeltas(stoppedToken)
+        if (stoppedToken != null) {
+            flushPendingDeltas(stoppedToken)
+        } else {
+            clearPendingDeltaBuffer()
+        }
 
+        // Always reset stream tokens, cancel active jobs, and clear all pending gate deferreds immediately.
         activeStreamToken = null
         activeStreamSessionId = null
         activeStreamAssistantMsgId = null
@@ -2330,12 +2449,20 @@ class CoreViewModel(
         thinkingTimerJob = null
         streamingJob?.cancel()
         streamingJob = null
-        pendingWriteDeferreds.values.forEach { it.cancel() }
-        pendingWriteDeferreds.clear()
-        pendingExecuteDeferreds.values.forEach { it.cancel() }
-        pendingExecuteDeferreds.clear()
-        resolvingWriteGateIds.clear()
-        resolvingExecuteGateIds.clear()
+        cancelAndClearPendingGateDeferreds()
+
+        val hadStreamingUiState = _uiState.value.isStreaming ||
+            stoppedAssistantMsgId != null ||
+            _uiState.value.activeMessages.any { msg ->
+                msg.isStreaming ||
+                    msg.isThinking ||
+                    msg.writeApproval?.status == WriteGateStatus.PENDING ||
+                    msg.executeApproval?.status == ExecuteGateStatus.PENDING
+            }
+        if (!hadStreamingUiState) {
+            _uiState.update { if (it.isStreaming) it.copy(isStreaming = false) else it }
+            return
+        }
 
         var capturedStoppedMessage: CoreMessage? = null
         _uiState.update { state ->

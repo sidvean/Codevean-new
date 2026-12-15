@@ -674,6 +674,8 @@
     <string name="settings_section_execution_runner">EXECUTION &amp; RUNNER</string>
     <string name="settings_section_storage_updates">STORAGE &amp; UPDATES</string>
     <string name="settings_custom_runner_title">Custom Runner</string>
+    <string name="settings_prefer_offline_runner_title">Prefer Offline Runner</string>
+    <string name="settings_prefer_offline_runner_subtitle">Run single-file C &amp; Python locally</string>
     <string name="settings_runner_status_off">Off</string>
     <string name="settings_runner_status_configured">Configured</string>
     <string name="settings_runner_status_healthy">Healthy</string>
@@ -886,8 +888,9 @@
     <string name="settings_admin_ota_confirm_cancel">Cancel</string>
     <string name="settings_admin_ota_confirm_send">Publish Now</string>
 
-    <!-- Veanter Local Offline Runner Bridge -->
+    <!-- Veanter Local Offline Runner Bridge & Built-in Offline Runtime -->
     <string name="run_sheet_veanter_local_pty_badge">Veanter Local PTY</string>
+    <string name="run_sheet_offline_runtime_badge">Offline</string>
 
     <!-- Developer Social Layer, QR Follow & 24h Code Stories -->
     <string name="social_qr_open_cd">Open profile QR code</string>

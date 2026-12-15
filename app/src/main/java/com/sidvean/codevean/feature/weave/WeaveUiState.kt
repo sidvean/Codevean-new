@@ -152,6 +152,7 @@ data class RunBuildState(
     val runtimeNotice: String? = null,
     val runnerEngineLabel: String? = null,
     val isVeanterLocalPty: Boolean = false,
+    val isBuiltInOfflineRuntime: Boolean = false,
     val previewRevision: Long = 0L,
     val stdinInput: String = "",
     val isInteractiveSessionActive: Boolean = false,

@@ -2364,12 +2364,12 @@ class WeaveViewModel(
             )
         }
 
+        val isC = cmd in setOf("clang", "gcc", "g++", "cc")
+        val languageKey = if (isC) "c" else "python"
         val customRunnerUrl = _uiState.value.settings.customRunnerUrl.trim()
             .ifEmpty { executionRuntimeManager.getConfiguredCustomRunnerUrl() }
-        if (customRunnerUrl.isNotBlank()) {
-            val isC = cmd in setOf("clang", "gcc", "g++", "cc")
+        if (customRunnerUrl.isNotBlank() || executionRuntimeManager.isBuiltInOfflineAvailable(languageKey)) {
             val ext = if (isC) ".c" else ".py"
-            val languageKey = if (isC) "c" else "python"
             val runtime = if (isC) ExecutionRuntime.C_RUNNER else ExecutionRuntime.PYTHON_RUNNER
             val requestedFile = parts.drop(1)
                 .map { it.trim('"', '\'') }
@@ -2405,7 +2405,9 @@ class WeaveViewModel(
                     stdin = _uiState.value.runBuild.stdinInput,
                     files = workspaceFiles,
                     entry = activeEntryPath,
-                    customRunnerUrlOverride = customRunnerUrl
+                    customRunnerUrlOverride = customRunnerUrl,
+                    workspaceDir = File(project.workspacePath),
+                    isSingleFile = workspaceFiles.size <= 1
                 )
             ) {
                 is CustomRunnerResult.Completed -> buildList {
@@ -2415,9 +2417,17 @@ class WeaveViewModel(
                     if (exec.stderr.isNotBlank()) {
                         exec.stderr.trimEnd('\r', '\n').lines().take(30).forEach { add(TerminalLine(it, isError = true)) }
                     }
+                    val label = if (executionRuntimeManager.isBuiltInOfflineAvailable(languageKey) &&
+                        _uiState.value.settings.preferOfflineRunner &&
+                        workspaceFiles.size <= 1
+                    ) {
+                        ExecutionRuntimeManager.RUNNER_LABEL_BUILTIN_OFFLINE
+                    } else {
+                        ExecutionRuntimeManager.RUNNER_LABEL_CLOUD_CODE_RUNNER
+                    }
                     add(
                         TerminalLine(
-                            text = "Process exited with code ${exec.exitCode} (Cloud Code Runner).",
+                            text = "Process exited with code ${exec.exitCode} ($label).",
                             isSuccess = exec.exitCode == 0,
                             isError = exec.exitCode != 0
                         )
@@ -2856,20 +2866,25 @@ class WeaveViewModel(
                             ?: defaultEntryName
                     }
 
+                    val languageKey = if (isC) "c" else "python"
+                    val isSingleFileRun = scope == RunExecutionScope.THIS_FILE ||
+                        files.count { it.relativePath.endsWith(ext, ignoreCase = true) } <= 1
                     val customRunnerUrl = _uiState.value.settings.customRunnerUrl.trim()
                         .ifEmpty { executionRuntimeManager.getConfiguredCustomRunnerUrl() }
                     val resolvedTarget = executionRuntimeManager.resolveInteractiveRunnerTarget(
-                        configuredRunnerUrl = customRunnerUrl
+                        configuredRunnerUrl = customRunnerUrl,
+                        language = languageKey,
+                        isSingleFile = isSingleFileRun
                     )
 
                     if (resolvedTarget != null) {
                         val isVeanterLocal = resolvedTarget.isVeanterLocal
-                        val engineLabel = if (isVeanterLocal) {
-                            ExecutionRuntimeManager.RUNNER_LABEL_VEANTER_LOCAL_PTY
-                        } else {
-                            ExecutionRuntimeManager.RUNNER_LABEL_CLOUD_CODE_RUNNER
+                        val isBuiltInOffline = resolvedTarget.isBuiltInOffline
+                        val engineLabel = when {
+                            isVeanterLocal -> ExecutionRuntimeManager.RUNNER_LABEL_VEANTER_LOCAL_PTY
+                            isBuiltInOffline -> ExecutionRuntimeManager.RUNNER_LABEL_BUILTIN_OFFLINE
+                            else -> ExecutionRuntimeManager.RUNNER_LABEL_CLOUD_CODE_RUNNER
                         }
-                        val languageKey = if (isC) "c" else "python"
                         val currentTabsSnapshot = if (saveDirtyTabsFirst) {
                             _uiState.value.openTabs.filterNot { it.isBufferEvicted }
                         } else {
@@ -2902,6 +2917,7 @@ class WeaveViewModel(
                                         targetFilePath = targetFile,
                                         runnerEngineLabel = engineLabel,
                                         isVeanterLocalPty = isVeanterLocal,
+                                        isBuiltInOfflineRuntime = isBuiltInOffline,
                                         status = RunBuildStatus.FAILED,
                                         elapsedSeconds = elapsedSec,
                                         progressFraction = 1f,
@@ -2936,7 +2952,11 @@ class WeaveViewModel(
                         val runnerEntryArg = if (scope == RunExecutionScope.THIS_FILE) "" else activeEntryPath
                         val stdinPayload = _uiState.value.runBuild.stdinInput
 
-                        val runnerCmdPrefix = if (isVeanterLocal) "veanter-pty" else "cloud-runner"
+                        val runnerCmdPrefix = when {
+                            isVeanterLocal -> "veanter-pty"
+                            isBuiltInOffline -> if (isC) "tcc" else "python3"
+                            else -> "cloud-runner"
+                        }
                         val runHeaderLine = TerminalLine(
                             text = when {
                                 scope == RunExecutionScope.THIS_FILE ->
@@ -2955,7 +2975,12 @@ class WeaveViewModel(
                                     targetFilePath = targetFile,
                                     runnerEngineLabel = engineLabel,
                                     isVeanterLocalPty = isVeanterLocal,
-                                    runtimeNotice = if (isVeanterLocal) null else ExecutionRuntimeManager.STATUS_WAKING_CLOUD_RUNNER,
+                                    isBuiltInOfflineRuntime = isBuiltInOffline,
+                                    runtimeNotice = if (isVeanterLocal || isBuiltInOffline) {
+                                        null
+                                    } else {
+                                        ExecutionRuntimeManager.STATUS_WAKING_CLOUD_RUNNER
+                                    },
                                     logs = state.runBuild.logs + runHeaderLine
                                 ),
                                 shellHistory = (state.shellHistory + runHeaderLine).takeLast(160)
@@ -2987,18 +3012,36 @@ class WeaveViewModel(
                                 files = workspaceFiles,
                                 entry = runnerEntryArg,
                                 customRunnerUrlOverride = customRunnerUrl,
+                                workspaceDir = workspaceDir,
+                                isSingleFile = isSingleFileRun,
                                 resolvedTargetOverride = resolvedTarget,
                                 onRunnerBackendResolved = { resolvedLocal ->
                                     _uiState.update { state ->
                                         if (state.activeProject?.id != expectedProjectId) return@update state
+                                        val isOffline = state.runBuild.isBuiltInOfflineRuntime
                                         state.copy(
                                             runBuild = state.runBuild.copy(
-                                                runnerEngineLabel = if (resolvedLocal) {
-                                                    ExecutionRuntimeManager.RUNNER_LABEL_VEANTER_LOCAL_PTY
-                                                } else {
-                                                    ExecutionRuntimeManager.RUNNER_LABEL_CLOUD_CODE_RUNNER
+                                                runnerEngineLabel = when {
+                                                    resolvedLocal -> ExecutionRuntimeManager.RUNNER_LABEL_VEANTER_LOCAL_PTY
+                                                    isOffline -> ExecutionRuntimeManager.RUNNER_LABEL_BUILTIN_OFFLINE
+                                                    else -> ExecutionRuntimeManager.RUNNER_LABEL_CLOUD_CODE_RUNNER
                                                 },
                                                 isVeanterLocalPty = resolvedLocal
+                                            )
+                                        )
+                                    }
+                                },
+                                onBuiltInOfflineResolved = { resolvedOffline ->
+                                    _uiState.update { state ->
+                                        if (state.activeProject?.id != expectedProjectId) return@update state
+                                        state.copy(
+                                            runBuild = state.runBuild.copy(
+                                                isBuiltInOfflineRuntime = resolvedOffline,
+                                                runnerEngineLabel = if (resolvedOffline) {
+                                                    ExecutionRuntimeManager.RUNNER_LABEL_BUILTIN_OFFLINE
+                                                } else {
+                                                    state.runBuild.runnerEngineLabel
+                                                }
                                             )
                                         )
                                     }

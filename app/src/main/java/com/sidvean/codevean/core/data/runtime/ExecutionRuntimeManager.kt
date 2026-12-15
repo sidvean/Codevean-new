@@ -7,6 +7,8 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageManager
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.os.Build
 import androidx.core.content.ContextCompat
 import com.google.firebase.auth.FirebaseAuth
@@ -64,9 +66,22 @@ enum class ExecutionRuntime(
     ANDROID_APK("Android APK Build", "APK Ready")
 }
 
+enum class RunnerBackendKind {
+    CUSTOM_REMOTE,
+    VEANTER_LOCAL,
+    BUILT_IN_OFFLINE,
+    CODEVEAN_CLOUD
+}
+
 data class ResolvedInteractiveRunnerTarget(
     val baseUrl: String,
-    val isVeanterLocal: Boolean
+    val isVeanterLocal: Boolean,
+    val isBuiltInOffline: Boolean = false,
+    val backendKind: RunnerBackendKind = if (isVeanterLocal) {
+        RunnerBackendKind.VEANTER_LOCAL
+    } else {
+        RunnerBackendKind.CODEVEAN_CLOUD
+    }
 )
 
 data class WebPreviewHandle(
@@ -193,7 +208,8 @@ class ExecutionRuntimeManager(
     private val workspaceFileManager: WorkspaceFileManager,
     private val secretVault: SecretVault,
     private val settingsRepository: SettingsRepository,
-    private val okHttpClient: OkHttpClient = defaultCustomRunnerHttpClient()
+    private val okHttpClient: OkHttpClient = defaultCustomRunnerHttpClient(),
+    private val offlineRuntimeManager: OfflineRuntimeManager = OfflineRuntimeManager(context)
 ) {
 
     private val appContext = context.applicationContext
@@ -201,6 +217,19 @@ class ExecutionRuntimeManager(
 
     val apkCacheDir: File
         get() = File(appContext.cacheDir, "apks").apply { mkdirs() }
+
+    fun isBuiltInOfflineAvailable(language: String): Boolean =
+        offlineRuntimeManager.supportsLanguage(language)
+
+    fun isDeviceOnline(): Boolean {
+        return runCatching {
+            val cm = appContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+                ?: return true
+            val activeNetwork = cm.activeNetwork ?: return false
+            val capabilities = cm.getNetworkCapabilities(activeNetwork) ?: return false
+            capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+        }.getOrDefault(true)
+    }
 
     // -------------------------------------------------------------------------
     // 0. Dynamic Runtime Resolution (Active File -> Disk Scan -> Project Template)
@@ -234,18 +263,45 @@ class ExecutionRuntimeManager(
         files: Map<String, String> = emptyMap(),
         entry: String = "",
         customRunnerUrlOverride: String? = null,
+        workspaceDir: File? = null,
+        isSingleFile: Boolean = files.size <= 1,
         onStatus: (String) -> Unit = {}
     ): CustomRunnerResult {
-        val rawUrl = (customRunnerUrlOverride ?: getConfiguredCustomRunnerUrl()).trim()
+        val settings = settingsRepository.settingsFlow.first()
+        val rawUrl = (customRunnerUrlOverride ?: settings.customRunnerUrl.trim().trimEnd('/')).trim()
+        val online = isDeviceOnline()
+        val isThirdPartyOverride = isCustomThirdPartyRunnerOverride(rawUrl)
+
+        // Smart 3-tier routing for batch runs too (when no custom third-party URL overrides)
+        if (!isThirdPartyOverride &&
+            offlineRuntimeManager.supportsLanguage(language) &&
+            (!online || (settings.preferOfflineRunner && isSingleFile))
+        ) {
+            return offlineRuntimeManager.executeBatch(
+                language = language,
+                code = code,
+                stdin = stdin,
+                files = files,
+                entry = entry,
+                workspaceDir = workspaceDir,
+                onStatus = onStatus
+            )
+        }
+
+        if (!online && !isThirdPartyOverride && (rawUrl.isEmpty() || isDefaultCloudRunnerUrl(rawUrl))) {
+            return CustomRunnerResult.Failure(OFFLINE_UNAVAILABLE_MESSAGE)
+        }
+
+        val effectiveUrl = rawUrl.ifEmpty { DEFAULT_CLOUD_RUNNER_URL }
         val vaultToken = secretVault.getCustomRunnerToken()
         val token = resolveCustomRunnerAuthToken(
-            rawUrl = rawUrl,
+            rawUrl = effectiveUrl,
             vaultToken = vaultToken,
             forceRefreshFirebase = false
         )
         val firstResult = executeCustomRunnerHttp(
             okHttpClient = okHttpClient,
-            rawUrl = rawUrl,
+            rawUrl = effectiveUrl,
             language = language,
             code = code,
             stdin = stdin,
@@ -258,17 +314,17 @@ class ExecutionRuntimeManager(
         if (firstResult is CustomRunnerResult.Failure &&
             firstResult.message.contains("HTTP 401", ignoreCase = true) &&
             vaultToken.isNullOrBlank() &&
-            isDefaultCloudRunnerUrl(rawUrl)
+            isDefaultCloudRunnerUrl(effectiveUrl)
         ) {
             val refreshedToken = resolveCustomRunnerAuthToken(
-                rawUrl = rawUrl,
+                rawUrl = effectiveUrl,
                 vaultToken = null,
                 forceRefreshFirebase = true
             )
             if (refreshedToken.isNotBlank() && refreshedToken != token) {
                 return executeCustomRunnerHttp(
                     okHttpClient = okHttpClient,
-                    rawUrl = rawUrl,
+                    rawUrl = effectiveUrl,
                     language = language,
                     code = code,
                     stdin = stdin,
@@ -283,32 +339,38 @@ class ExecutionRuntimeManager(
     }
 
     /**
-     * Resolves the interactive C/Python runner target:
-     * 1. If a custom third-party runner URL overrides the default Azure Cloud Runner, honors it directly.
-     * 2. Otherwise performs a fast 400ms `GET http://127.0.0.1:18765/health` probe for Veanter.
-     *    If Veanter responds `200 OK` with `{"app":"veanter"}`, routes offline to `ws://127.0.0.1:18765/ws/run`.
-     * 3. Otherwise falls back seamlessly to the Azure Cloud Runner with zero error flash.
+     * Resolves the interactive C/Python runner target using 3-tier priority:
+     * 1. Custom third-party runner URL (if explicitly configured).
+     * 2. Veanter local runner (`http://127.0.0.1:18765/health`).
+     * 3. Built-in Offline Runtime (`libtcc_cli.so` / `libpython3_cli.so`) when available AND
+     *    either device is offline OR "Prefer Offline Runner" is enabled for single-file C/Python.
+     * 4. Codevean Cloud Runner (`runner.65-52-164-114.sslip.io`).
      */
     suspend fun resolveInteractiveRunnerTarget(
         configuredRunnerUrl: String = "",
+        language: String = "",
+        isSingleFile: Boolean = true,
         veanterBaseUrl: String = VEANTER_LOCAL_RUNNER_URL
     ): ResolvedInteractiveRunnerTarget? {
-        val rawUrl = configuredRunnerUrl.trim().ifEmpty { getConfiguredCustomRunnerUrl() }
+        val settings = settingsRepository.settingsFlow.first()
+        val rawUrl = configuredRunnerUrl.trim().ifEmpty { settings.customRunnerUrl.trim().trimEnd('/') }
         return resolveInteractiveRunnerTargetHttp(
             okHttpClient = okHttpClient,
             configuredRunnerUrl = rawUrl,
             defaultCloudRunnerUrl = DEFAULT_CLOUD_RUNNER_URL,
             veanterBaseUrl = veanterBaseUrl,
-            timeoutMs = VEANTER_LOCAL_HEALTH_TIMEOUT_MS
+            timeoutMs = VEANTER_LOCAL_HEALTH_TIMEOUT_MS,
+            language = language,
+            isSingleFile = isSingleFile,
+            preferOfflineRunner = settings.preferOfflineRunner,
+            isDeviceOnline = isDeviceOnline(),
+            isBuiltInOfflineSupported = offlineRuntimeManager::supportsLanguage
         )
     }
 
     /**
-     * Executes C or Python interactively over WebSocket (`ws://127.0.0.1:18765/ws/run` when Veanter
-     * local runner is reachable and no custom third-party runner overrides it, or `wss://<base>/ws/run`
-     * on Azure Cloud Runner / custom runner). Automatically falls back from Veanter to Azure Cloud Runner
-     * if local WS fails before opening, falls back to HTTP `POST <base>/run` if `/ws/run` is absent,
-     * and refreshes expired Firebase ID tokens once on 401.
+     * Executes C or Python interactively following 3-tier routing:
+     * Custom third-party URL -> Veanter Local PTY -> Built-in Offline Runtime -> Codevean Cloud Runner.
      */
     suspend fun executeInteractiveViaCustomRunner(
         language: String,
@@ -317,15 +379,56 @@ class ExecutionRuntimeManager(
         files: Map<String, String> = emptyMap(),
         entry: String = "",
         customRunnerUrlOverride: String? = null,
+        workspaceDir: File? = null,
+        isSingleFile: Boolean = files.size <= 1,
         resolvedTargetOverride: ResolvedInteractiveRunnerTarget? = null,
         onRunnerBackendResolved: (isVeanterLocal: Boolean) -> Unit = {},
+        onBuiltInOfflineResolved: (isBuiltInOffline: Boolean) -> Unit = {},
         onStatus: (String) -> Unit = {},
         onSessionReady: (InteractiveCloudRunnerSession) -> Unit = {},
         onOutput: (chunk: String, isError: Boolean) -> Unit = { _, _ -> }
     ): CustomRunnerResult {
-        val configuredUrl = (customRunnerUrlOverride ?: getConfiguredCustomRunnerUrl()).trim()
-        val vaultToken = secretVault.getCustomRunnerToken()
+        val settings = settingsRepository.settingsFlow.first()
+        val configuredUrl = (customRunnerUrlOverride ?: settings.customRunnerUrl.trim().trimEnd('/')).trim()
+        val online = isDeviceOnline()
+        val target = resolvedTargetOverride ?: resolveInteractiveRunnerTargetHttp(
+            okHttpClient = okHttpClient,
+            configuredRunnerUrl = configuredUrl,
+            defaultCloudRunnerUrl = DEFAULT_CLOUD_RUNNER_URL,
+            veanterBaseUrl = VEANTER_LOCAL_RUNNER_URL,
+            timeoutMs = VEANTER_LOCAL_HEALTH_TIMEOUT_MS,
+            language = language,
+            isSingleFile = isSingleFile,
+            preferOfflineRunner = settings.preferOfflineRunner,
+            isDeviceOnline = online,
+            isBuiltInOfflineSupported = offlineRuntimeManager::supportsLanguage
+        ) ?: return CustomRunnerResult.Failure(
+            if (!online) OFFLINE_UNAVAILABLE_MESSAGE else "No code runner is configured."
+        )
 
+        if (target.isBuiltInOffline) {
+            onRunnerBackendResolved(false)
+            onBuiltInOfflineResolved(true)
+            return offlineRuntimeManager.executeInteractive(
+                language = language,
+                code = code,
+                initialStdin = initialStdin,
+                files = files,
+                entry = entry,
+                workspaceDir = workspaceDir,
+                onStatus = onStatus,
+                onSessionReady = onSessionReady,
+                onOutput = onOutput
+            )
+        }
+
+        onBuiltInOfflineResolved(false)
+        if (!online && target.backendKind == RunnerBackendKind.CODEVEAN_CLOUD) {
+            onRunnerBackendResolved(false)
+            return CustomRunnerResult.Failure(OFFLINE_UNAVAILABLE_MESSAGE)
+        }
+
+        val vaultToken = secretVault.getCustomRunnerToken()
         return executeInteractiveWithVeanterAutoDetectHttp(
             okHttpClient = okHttpClient,
             configuredRunnerUrl = configuredUrl,
@@ -334,7 +437,7 @@ class ExecutionRuntimeManager(
             initialStdin = initialStdin,
             files = files,
             entry = entry,
-            resolvedTargetOverride = resolvedTargetOverride,
+            resolvedTargetOverride = target,
             tokenResolver = { targetUrl, forceRefresh ->
                 resolveCustomRunnerAuthToken(
                     rawUrl = targetUrl,
@@ -353,6 +456,8 @@ class ExecutionRuntimeManager(
                     files = files,
                     entry = entry,
                     customRunnerUrlOverride = targetUrl,
+                    workspaceDir = workspaceDir,
+                    isSingleFile = isSingleFile,
                     onStatus = {}
                 )
             },
@@ -1277,8 +1382,11 @@ class ExecutionRuntimeManager(
         const val VEANTER_LOCAL_RUNNER_URL = "http://127.0.0.1:18765"
         const val VEANTER_LOCAL_HEALTH_TIMEOUT_MS = 400L
         const val RUNNER_LABEL_VEANTER_LOCAL_PTY = "Veanter Local PTY"
+        const val RUNNER_LABEL_BUILTIN_OFFLINE = "Offline Runtime"
         const val RUNNER_LABEL_CLOUD_CODE_RUNNER = "Cloud Code Runner"
         const val STATUS_WAKING_CLOUD_RUNNER = "Waking cloud runner..."
+        const val OFFLINE_UNAVAILABLE_MESSAGE =
+            "You're offline and the built-in offline C/Python runtime isn't bundled in this build. Connect to the internet, install a release APK with offline runtimes, or start Veanter local runner."
         const val CUSTOM_RUNNER_READ_TIMEOUT_SECONDS = 65L
         const val CUSTOM_RUNNER_MAX_FILES = 40
         const val CUSTOM_RUNNER_MAX_TOTAL_BYTES = 512 * 1024
@@ -1332,18 +1440,52 @@ class ExecutionRuntimeManager(
             configuredRunnerUrl: String,
             defaultCloudRunnerUrl: String = DEFAULT_CLOUD_RUNNER_URL,
             veanterBaseUrl: String = VEANTER_LOCAL_RUNNER_URL,
-            timeoutMs: Long = VEANTER_LOCAL_HEALTH_TIMEOUT_MS
+            timeoutMs: Long = VEANTER_LOCAL_HEALTH_TIMEOUT_MS,
+            language: String = "",
+            isSingleFile: Boolean = true,
+            preferOfflineRunner: Boolean = false,
+            isDeviceOnline: Boolean = true,
+            isBuiltInOfflineSupported: (String) -> Boolean = { false }
         ): ResolvedInteractiveRunnerTarget? {
             val trimmed = configuredRunnerUrl.trim()
+            // 1. Explicit custom third-party runner URL override
             if (isCustomThirdPartyRunnerOverride(trimmed, defaultCloudRunnerUrl)) {
-                return ResolvedInteractiveRunnerTarget(baseUrl = trimmed, isVeanterLocal = false)
+                return ResolvedInteractiveRunnerTarget(
+                    baseUrl = trimmed,
+                    isVeanterLocal = false,
+                    isBuiltInOffline = false,
+                    backendKind = RunnerBackendKind.CUSTOM_REMOTE
+                )
             }
+            // 2. Veanter local runner (127.0.0.1:18765)
             if (probeVeanterLocalRunnerHttp(okHttpClient, veanterBaseUrl, timeoutMs)) {
-                return ResolvedInteractiveRunnerTarget(baseUrl = veanterBaseUrl, isVeanterLocal = true)
+                return ResolvedInteractiveRunnerTarget(
+                    baseUrl = veanterBaseUrl,
+                    isVeanterLocal = true,
+                    isBuiltInOffline = false,
+                    backendKind = RunnerBackendKind.VEANTER_LOCAL
+                )
             }
+            // 3. Built-in Offline Runtime (TinyCC / embedded CPython) when present AND
+            //    either device is offline OR user has "Prefer Offline Runner" enabled (for single-file C/Python)
+            val offlineSupported = language.isNotBlank() && isBuiltInOfflineSupported(language)
+            if (offlineSupported && (!isDeviceOnline || (preferOfflineRunner && isSingleFile))) {
+                return ResolvedInteractiveRunnerTarget(
+                    baseUrl = "",
+                    isVeanterLocal = false,
+                    isBuiltInOffline = true,
+                    backendKind = RunnerBackendKind.BUILT_IN_OFFLINE
+                )
+            }
+            // 4. Codevean Cloud Runner fallback
             val cloudFallback = trimmed.ifEmpty { defaultCloudRunnerUrl.trim() }
             return cloudFallback.takeIf { it.isNotEmpty() }?.let {
-                ResolvedInteractiveRunnerTarget(baseUrl = it, isVeanterLocal = false)
+                ResolvedInteractiveRunnerTarget(
+                    baseUrl = it,
+                    isVeanterLocal = false,
+                    isBuiltInOffline = false,
+                    backendKind = RunnerBackendKind.CODEVEAN_CLOUD
+                )
             }
         }
 

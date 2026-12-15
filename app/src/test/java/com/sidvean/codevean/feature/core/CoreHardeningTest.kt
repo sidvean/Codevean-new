@@ -169,5 +169,19 @@ class CoreHardeningTest {
         )
         assertTrue(closedMath.contains("\n$$"))
         assertTrue(closedMath.endsWith(CoreViewModel.STREAM_INTERRUPTED_MARKER))
+
+        // Normal completion (appendMarker = null) also auto-closes unbalanced triple-backtick fences
+        val normalUnclosedFence = "Explanation:\n```python\nprint('ok')"
+        val normalAutoClosed = CoreViewModel.finalizePartialMarkdown(
+            rawText = normalUnclosedFence,
+            appendMarker = null
+        )
+        assertEquals("Explanation:\n```python\nprint('ok')\n```", normalAutoClosed)
+        // Balanced fences are preserved untouched
+        val alreadyBalanced = "Done:\n```kotlin\nval x = 1\n```\nAll set."
+        assertEquals(
+            alreadyBalanced,
+            CoreViewModel.finalizePartialMarkdown(rawText = alreadyBalanced, appendMarker = null)
+        )
     }
 }

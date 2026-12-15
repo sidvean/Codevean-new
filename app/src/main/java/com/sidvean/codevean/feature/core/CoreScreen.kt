@@ -1504,8 +1504,18 @@ private fun AssistantMessageBlock(
         }
 
         if (message.text.isNotBlank()) {
+            val renderMarkdown = remember(message.text, message.isStreaming) {
+                if (!message.isStreaming) {
+                    CoreViewModel.finalizePartialMarkdown(
+                        rawText = message.text,
+                        appendMarker = null
+                    )
+                } else {
+                    message.text
+                }
+            }
             SelectionContainer {
-                CoreBlockList(rawMarkdown = message.text)
+                CoreBlockList(rawMarkdown = renderMarkdown)
             }
         }
 

@@ -123,6 +123,12 @@ android {
     includeInBundle = true
   }
 
+  packaging {
+    jniLibs {
+      useLegacyPackaging = true
+    }
+  }
+
   splits {
     abi {
       isEnable = enableAbiSplit

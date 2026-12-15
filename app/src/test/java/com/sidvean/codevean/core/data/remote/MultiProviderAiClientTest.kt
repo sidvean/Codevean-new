@@ -449,5 +449,320 @@ class MultiProviderAiClientTest {
         assertEquals(1_200L, com.sidvean.codevean.feature.core.AgentEngine.transientRetryDelayMs(0))
         assertEquals(2_400L, com.sidvean.codevean.feature.core.AgentEngine.transientRetryDelayMs(1))
     }
+
+    @Test
+    fun perChunkIdleTimeoutThrowsNetworkUnavailableWhenStreamStalls() = runBlocking {
+        val firstChunk =
+            "data: {\"choices\":[{\"delta\":{\"content\":\"Starting...\"},\"finish_reason\":null}]}\n\n"
+                .toByteArray(Charsets.UTF_8)
+        val closedLatch = java.util.concurrent.CountDownLatch(1)
+        val stallingSource = object : okio.Source {
+            private var emittedFirst = false
+            override fun read(sink: okio.Buffer, byteCount: Long): Long {
+                if (!emittedFirst) {
+                    emittedFirst = true
+                    sink.write(firstChunk)
+                    return firstChunk.size.toLong()
+                }
+                try {
+                    closedLatch.await(10, java.util.concurrent.TimeUnit.SECONDS)
+                } catch (_: InterruptedException) {
+                    // Closed/cancelled
+                }
+                throw java.io.IOException("Stream closed after idle stall")
+            }
+
+            override fun timeout(): okio.Timeout = okio.Timeout.NONE
+            override fun close() {
+                closedLatch.countDown()
+            }
+        }
+        val body = object : okhttp3.ResponseBody() {
+            override fun contentType() = "text/event-stream".toMediaType()
+            override fun contentLength(): Long = -1L
+            override fun source(): okio.BufferedSource = stallingSource.buffer()
+        }
+        val okHttp = OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                Response.Builder()
+                    .request(chain.request())
+                    .protocol(Protocol.HTTP_1_1)
+                    .code(200)
+                    .message("OK")
+                    .header("Content-Type", "text/event-stream")
+                    .body(body)
+                    .build()
+            }
+            .build()
+        val client = MultiProviderAiClient.forTesting(
+            secrets = mapOf(SecretVault.KEY_GITHUB_OAUTH_TOKEN to "gho_valid_token"),
+            okHttpClient = okHttp,
+            chunkIdleTimeoutMs = 150L,
+            turnTotalTimeoutMs = 5_000L
+        )
+
+        val collected = mutableListOf<GeminiStreamEvent>()
+        try {
+            client.streamGenerateContent(
+                provider = AiProvider.CODEVEAN_CLOUD,
+                modelId = "auto",
+                requestPayload = sampleRequest()
+            ).collect { collected += it }
+            fail("Expected GeminiApiException.NetworkUnavailable on per-chunk idle stall")
+        } catch (err: GeminiApiException.NetworkUnavailable) {
+            assertTrue(
+                "Expected timeout diagnostic, got: ${err.userMessage}",
+                err.userMessage.contains("timed out", ignoreCase = true)
+            )
+        } finally {
+            closedLatch.countDown()
+        }
+    }
+
+    @Test
+    fun totalTurnCeilingThrowsNetworkUnavailableWhenChunksTrickleForever() = runBlocking {
+        val closedLatch = java.util.concurrent.CountDownLatch(1)
+        val trickleSource = object : okio.Source {
+            private var count = 0
+            override fun read(sink: okio.Buffer, byteCount: Long): Long {
+                if (count > 0) {
+                    if (closedLatch.await(50, java.util.concurrent.TimeUnit.MILLISECONDS)) {
+                        throw java.io.IOException("Closed by ceiling timeout")
+                    }
+                }
+                count++
+                val chunk =
+                    "data: {\"choices\":[{\"delta\":{\"content\":\"tick \"},\"finish_reason\":null}]}\n\n"
+                        .toByteArray(Charsets.UTF_8)
+                sink.write(chunk)
+                return chunk.size.toLong()
+            }
+
+            override fun timeout(): okio.Timeout = okio.Timeout.NONE
+            override fun close() {
+                closedLatch.countDown()
+            }
+        }
+        val body = object : okhttp3.ResponseBody() {
+            override fun contentType() = "text/event-stream".toMediaType()
+            override fun contentLength(): Long = -1L
+            override fun source(): okio.BufferedSource = trickleSource.buffer()
+        }
+        val okHttp = OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                Response.Builder()
+                    .request(chain.request())
+                    .protocol(Protocol.HTTP_1_1)
+                    .code(200)
+                    .message("OK")
+                    .header("Content-Type", "text/event-stream")
+                    .body(body)
+                    .build()
+            }
+            .build()
+        val client = MultiProviderAiClient.forTesting(
+            secrets = mapOf(SecretVault.KEY_GITHUB_OAUTH_TOKEN to "gho_valid_token"),
+            okHttpClient = okHttp,
+            chunkIdleTimeoutMs = 400L,
+            turnTotalTimeoutMs = 240L
+        )
+
+        try {
+            client.streamGenerateContent(
+                provider = AiProvider.CODEVEAN_CLOUD,
+                modelId = "auto",
+                requestPayload = sampleRequest()
+            ).toList()
+            fail("Expected GeminiApiException.NetworkUnavailable on total turn ceiling timeout")
+        } catch (err: GeminiApiException.NetworkUnavailable) {
+            assertTrue(
+                "Expected ceiling timeout diagnostic, got: ${err.userMessage}",
+                err.userMessage.contains("exceeded", ignoreCase = true) &&
+                    err.userMessage.contains("limit", ignoreCase = true)
+            )
+        } finally {
+            closedLatch.countDown()
+        }
+    }
+
+    @Test
+    fun rawHtmlErrorPageSplitAcrossSseChunksThrowsServerErrorWithoutEmittingRawMarkup() = runBlocking {
+        val ssePayload = buildString {
+            append("data: {\"choices\":[{\"delta\":{\"content\":\"<!DOCTYPE \"},\"finish_reason\":null}]}\n\n")
+            append("data: {\"choices\":[{\"delta\":{\"content\":\"html><html><head><title>502 Bad Gateway</title></head><body><h1>502 Bad Gateway</h1></body></html>\"},\"finish_reason\":\"stop\"}]}\n\n")
+            append("data: [DONE]\n\n")
+        }
+        val client = clientWithResponder(
+            secrets = mapOf(SecretVault.KEY_GITHUB_OAUTH_TOKEN to "gho_valid_token")
+        ) { request ->
+            Response.Builder()
+                .request(request)
+                .protocol(Protocol.HTTP_1_1)
+                .code(200)
+                .message("OK")
+                .header("Content-Type", "text/event-stream")
+                .body(ssePayload.toResponseBody("text/event-stream".toMediaType()))
+                .build()
+        }
+
+        val collected = mutableListOf<GeminiStreamEvent>()
+        try {
+            client.streamGenerateContent(
+                provider = AiProvider.CODEVEAN_CLOUD,
+                modelId = "auto",
+                requestPayload = sampleRequest()
+            ).collect { collected += it }
+            fail("Expected GeminiApiException.ServerError for streamed HTML error page")
+        } catch (err: GeminiApiException.ServerError) {
+            assertEquals(502, err.httpCode)
+            assertFalse(err.userMessage.contains("<html", ignoreCase = true))
+            assertFalse(err.userMessage.contains("<!DOCTYPE", ignoreCase = true))
+            val emittedText = collected.filterIsInstance<GeminiStreamEvent.TextChunk>().joinToString("") { it.text }
+            assertEquals("", emittedText)
+        }
+    }
+
+    @Test
+    fun rawHtmlErrorPageInHttp200BodyThrowsCleanServerError() = runBlocking {
+        val htmlBody = "<!DOCTYPE html><html><head><title>503 Service Unavailable</title></head><body>Cloudflare Error 503</body></html>"
+        val client = clientWithResponder(
+            secrets = mapOf(SecretVault.KEY_GITHUB_OAUTH_TOKEN to "gho_valid_token")
+        ) { request ->
+            Response.Builder()
+                .request(request)
+                .protocol(Protocol.HTTP_1_1)
+                .code(200)
+                .message("OK")
+                .header("Content-Type", "text/html")
+                .body(htmlBody.toResponseBody("text/html".toMediaType()))
+                .build()
+        }
+
+        try {
+            client.streamGenerateContent(
+                provider = AiProvider.CODEVEAN_CLOUD,
+                modelId = "auto",
+                requestPayload = sampleRequest()
+            ).toList()
+            fail("Expected GeminiApiException.ServerError for HTTP 200 HTML error page")
+        } catch (err: GeminiApiException.ServerError) {
+            assertEquals(503, err.httpCode)
+            assertFalse(err.userMessage.contains("<html", ignoreCase = true))
+            assertFalse(err.userMessage.contains("<!DOCTYPE", ignoreCase = true))
+        }
+    }
+
+    @Test
+    fun bridgeErrorPayloadSplitAcrossSseChunksThrowsServerError() = runBlocking {
+        val ssePayload = buildString {
+            append("data: {\"choices\":[{\"delta\":{\"content\":\"[Bridge Error\"},\"finish_reason\":null}]}\n\n")
+            append("data: {\"choices\":[{\"delta\":{\"content\":\": Upstream Copilot stream closed 502]\"},\"finish_reason\":\"stop\"}]}\n\n")
+            append("data: [DONE]\n\n")
+        }
+        val client = clientWithResponder(
+            secrets = mapOf(SecretVault.KEY_GITHUB_OAUTH_TOKEN to "gho_valid_token")
+        ) { request ->
+            Response.Builder()
+                .request(request)
+                .protocol(Protocol.HTTP_1_1)
+                .code(200)
+                .message("OK")
+                .header("Content-Type", "text/event-stream")
+                .body(ssePayload.toResponseBody("text/event-stream".toMediaType()))
+                .build()
+        }
+
+        val collected = mutableListOf<GeminiStreamEvent>()
+        try {
+            client.streamGenerateContent(
+                provider = AiProvider.CODEVEAN_CLOUD,
+                modelId = "auto",
+                requestPayload = sampleRequest()
+            ).collect { collected += it }
+            fail("Expected GeminiApiException.ServerError for [Bridge Error: payload")
+        } catch (err: GeminiApiException.ServerError) {
+            assertFalse(err.userMessage.contains("<html", ignoreCase = true))
+            val emittedText = collected.filterIsInstance<GeminiStreamEvent.TextChunk>().joinToString("") { it.text }
+            assertEquals("", emittedText)
+        }
+    }
+
+    @Test
+    fun fencedHtmlTutorialInSseStreamsNormallyAndPreservesSpacing() = runBlocking {
+        val delta1 = "Hello "
+        val delta2 = "world\\n\\n```html\\n<!DOCTYPE html>\\n<html><body>Hi</body></html>\\n```"
+        val ssePayload = buildString {
+            append("data: {\"choices\":[{\"delta\":{\"content\":\"$delta1\"},\"finish_reason\":null}]}\n\n")
+            append("data: {\"choices\":[{\"delta\":{\"content\":\"$delta2\"},\"finish_reason\":\"stop\"}]}\n\n")
+            append("data: [DONE]\n\n")
+        }
+        val client = clientWithResponder(
+            secrets = mapOf(SecretVault.KEY_GITHUB_OAUTH_TOKEN to "gho_valid_token")
+        ) { request ->
+            Response.Builder()
+                .request(request)
+                .protocol(Protocol.HTTP_1_1)
+                .code(200)
+                .message("OK")
+                .header("Content-Type", "text/event-stream")
+                .body(ssePayload.toResponseBody("text/event-stream".toMediaType()))
+                .build()
+        }
+
+        val events = client.streamGenerateContent(
+            provider = AiProvider.CODEVEAN_CLOUD,
+            modelId = "auto",
+            requestPayload = sampleRequest()
+        ).toList()
+
+        val fullText = events.filterIsInstance<GeminiStreamEvent.TextChunk>().joinToString("") { it.text }
+        assertEquals(
+            "Hello world\n\n```html\n<!DOCTYPE html>\n<html><body>Hi</body></html>\n```",
+            fullText
+        )
+        assertTrue(events.any { it is GeminiStreamEvent.Completed })
+    }
+
+    @Test
+    fun leakedToolCallWrappersAreStrippedOutsideFencesButPreservedInsideFences() = runBlocking {
+        val ssePayload = buildString {
+            append("data: {\"choices\":[{\"delta\":{\"content\":\"Before \"},\"finish_reason\":null}]}\n\n")
+            append("data: {\"choices\":[{\"delta\":{\"content\":\"<tool_call>{\\\"name\\\":\\\"read_file\\\"}\"},\"finish_reason\":null}]}\n\n")
+            append("data: {\"choices\":[{\"delta\":{\"content\":\"</tool_call> <invoke name=\\\"list\\\">abc</invoke> \"},\"finish_reason\":null}]}\n\n")
+            append("data: {\"choices\":[{\"delta\":{\"content\":\"<｜tool▁calls▁begin｜>secret<｜tool▁calls▁end｜> \"},\"finish_reason\":null}]}\n\n")
+            append("data: {\"choices\":[{\"delta\":{\"content\":\"{\\\"tool_calls\\\":[{\\\"id\\\":\\\"1\\\"}]}\"},\"finish_reason\":null}]}\n\n")
+            append("data: {\"choices\":[{\"delta\":{\"content\":\"After\\n```xml\\n<tool_call>kept example</tool_call>\\n```\"},\"finish_reason\":\"stop\"}]}\n\n")
+            append("data: [DONE]\n\n")
+        }
+        val client = clientWithResponder(
+            secrets = mapOf(SecretVault.KEY_GITHUB_OAUTH_TOKEN to "gho_valid_token")
+        ) { request ->
+            Response.Builder()
+                .request(request)
+                .protocol(Protocol.HTTP_1_1)
+                .code(200)
+                .message("OK")
+                .header("Content-Type", "text/event-stream")
+                .body(ssePayload.toResponseBody("text/event-stream".toMediaType()))
+                .build()
+        }
+
+        val events = client.streamGenerateContent(
+            provider = AiProvider.CODEVEAN_CLOUD,
+            modelId = "auto",
+            requestPayload = sampleRequest()
+        ).toList()
+
+        val fullText = events.filterIsInstance<GeminiStreamEvent.TextChunk>().joinToString("") { it.text }
+        assertTrue("Expected 'Before' to remain, got: $fullText", fullText.contains("Before"))
+        assertTrue("Expected 'After' to remain, got: $fullText", fullText.contains("After"))
+        assertTrue(
+            "Expected fenced XML example to remain untouched, got: $fullText",
+            fullText.contains("```xml\n<tool_call>kept example</tool_call>\n```")
+        )
+        assertFalse("Leaked <invoke> wrapper should be stripped, got: $fullText", fullText.contains("<invoke"))
+        assertFalse("Leaked fullwidth token should be stripped, got: $fullText", fullText.contains("tool▁calls▁begin"))
+        assertFalse("Leaked tool_calls JSON should be stripped, got: $fullText", fullText.contains("\"tool_calls\""))
+    }
 }
 

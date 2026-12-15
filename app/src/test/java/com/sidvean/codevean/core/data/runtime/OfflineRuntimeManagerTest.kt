@@ -1,0 +1,462 @@
+package com.sidvean.codevean.core.data.runtime
+
+import kotlinx.coroutines.async
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.runBlocking
+import okhttp3.OkHttpClient
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.net.InetAddress
+import java.net.ServerSocket
+import java.nio.charset.StandardCharsets
+import java.util.Collections
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
+import java.util.zip.GZIPOutputStream
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
+import kotlin.concurrent.thread
+
+class OfflineRuntimeManagerTest {
+
+    @get:Rule
+    val tempFolder = TemporaryFolder()
+
+    private val client: OkHttpClient = OkHttpClient.Builder()
+        .connectTimeout(2, TimeUnit.SECONDS)
+        .readTimeout(2, TimeUnit.SECONDS)
+        .build()
+
+    @Test
+    fun `ensureCRuntimePrepared extracts tar gz safely and always writes Turbo C conio h`() {
+        val nativeLibDir = tempFolder.newFolder("nativeLibs")
+        val filesDir = tempFolder.newFolder("files")
+        val tarGzBytes = buildTarGz(
+            linkedMapOf(
+                "include/stdio.h" to "/* mock stdio */\n",
+                "lib/libtcc1.a" to "!<arch>\n",
+                "../escaped_evil.txt" to "should never be extracted"
+            )
+        )
+
+        val manager = OfflineRuntimeManager(
+            nativeLibDir = nativeLibDir,
+            filesDir = filesDir,
+            openAsset = { name ->
+                if (name == OfflineRuntimeManager.OFFLINE_C_ASSET_NAME) {
+                    ByteArrayInputStream(tarGzBytes)
+                } else {
+                    null
+                }
+            },
+            runtimeVersionTag = "test-v1",
+            primaryAbiProvider = { "arm64-v8a" }
+        )
+
+        manager.ensureCRuntimePrepared()
+
+        assertTrue(File(filesDir, "offline_c/include/stdio.h").isFile)
+        assertTrue(File(filesDir, "offline_c/lib/libtcc1.a").isFile)
+        assertFalse(File(filesDir, "escaped_evil.txt").exists())
+
+        val conioHeader = File(filesDir, "offline_c/compat/conio.h")
+        assertTrue(conioHeader.isFile)
+        val headerText = conioHeader.readText(StandardCharsets.UTF_8)
+        assertTrue(headerText.contains("clrscr"))
+        assertTrue(headerText.contains("getch"))
+        assertTrue(headerText.contains("getche"))
+        assertTrue(headerText.contains("kbhit"))
+        assertTrue(headerText.contains("gotoxy"))
+        assertTrue(headerText.contains("textcolor"))
+    }
+
+    @Test
+    fun `ensureCRuntimePrepared writes conio h even when tar gz asset is absent`() {
+        val nativeLibDir = tempFolder.newFolder("nativeLibsNoAsset")
+        val filesDir = tempFolder.newFolder("filesNoAsset")
+
+        val manager = OfflineRuntimeManager(
+            nativeLibDir = nativeLibDir,
+            filesDir = filesDir,
+            openAsset = { null },
+            runtimeVersionTag = "test-v1"
+        )
+
+        manager.ensureCRuntimePrepared()
+
+        val conioHeader = File(filesDir, "offline_c/compat/conio.h")
+        assertTrue(conioHeader.isFile)
+        assertTrue(conioHeader.readText(StandardCharsets.UTF_8).contains("void clrscr(void)"))
+    }
+
+    @Test
+    fun `ensurePythonRuntimePrepared extracts stdlib zip and blocks zip slip`() {
+        val nativeLibDir = tempFolder.newFolder("nativeLibsPy")
+        val filesDir = tempFolder.newFolder("filesPy")
+        val zipBytes = buildZip(
+            linkedMapOf(
+                "lib/python3.12/os.py" to "# mock os module\n",
+                "../../zip_slip.py" to "evil"
+            )
+        )
+
+        val manager = OfflineRuntimeManager(
+            nativeLibDir = nativeLibDir,
+            filesDir = filesDir,
+            openAsset = { name ->
+                if (name == OfflineRuntimeManager.OFFLINE_PYTHON_ASSET_NAME) {
+                    ByteArrayInputStream(zipBytes)
+                } else {
+                    null
+                }
+            },
+            runtimeVersionTag = "test-v1"
+        )
+
+        manager.ensurePythonRuntimePrepared()
+
+        assertTrue(File(filesDir, "offline_python/lib/python3.12/os.py").isFile)
+        assertFalse(File(filesDir, "zip_slip.py").exists())
+        assertFalse(File(filesDir.parentFile, "zip_slip.py").exists())
+    }
+
+    @Test
+    fun `normalizeTurboCMainIfNeeded converts void main safely without altering ISO C or comments`() {
+        val turboC = """
+            #include <stdio.h>
+            #include <conio.h>
+            void main() {
+                clrscr();
+                printf("void main() inside string");
+                getch();
+            }
+        """.trimIndent()
+        val normalized = OfflineRuntimeManager.normalizeTurboCMainIfNeeded(turboC)
+        assertTrue(normalized.contains("int main() {"))
+        assertTrue(normalized.contains("\"void main() inside string\""))
+        assertEquals(turboC.lines().size, normalized.lines().size)
+
+        val isoC = """
+            #include <stdio.h>
+            /* void main() in comment */
+            int main(void) {
+                return 0;
+            }
+        """.trimIndent()
+        assertEquals(isoC, OfflineRuntimeManager.normalizeTurboCMainIfNeeded(isoC))
+    }
+
+    @Test
+    fun `buildCProcessBuilder and buildPythonProcessBuilder set expected args and env`() {
+        val nativeLibDir = tempFolder.newFolder("nativeLibsArgs")
+        val filesDir = tempFolder.newFolder("filesArgs")
+        val workDir = tempFolder.newFolder("workspace")
+        File(filesDir, "offline_c/compat").mkdirs()
+        File(filesDir, "offline_c/include/arm64-v8a").mkdirs()
+        File(filesDir, "offline_c/lib/arm64-v8a").mkdirs()
+        File(filesDir, "offline_python/lib/python3.12").mkdirs()
+
+        val manager = OfflineRuntimeManager(
+            nativeLibDir = nativeLibDir,
+            filesDir = filesDir,
+            openAsset = { null },
+            primaryAbiProvider = { "arm64-v8a" }
+        )
+
+        val cFile = File(workDir, "main.c").apply { writeText("int main(){return 0;}") }
+        val cPb = manager.buildCProcessBuilder(sourceFile = cFile, workingDir = workDir)
+        val cCmd = cPb.command()
+        assertEquals(File(nativeLibDir, OfflineRuntimeManager.TINYCC_BINARY_NAME).absolutePath, cCmd[0])
+        assertTrue(cCmd.contains("-run"))
+        assertTrue(cCmd.contains("-I${File(filesDir, "offline_c/compat").absolutePath}"))
+        assertTrue(cCmd.contains("-I${File(filesDir, "offline_c/include").absolutePath}"))
+        assertTrue(cCmd.contains("-L${File(filesDir, "offline_c/lib").absolutePath}"))
+        assertEquals(cFile.absolutePath, cCmd.last())
+        assertTrue(cPb.environment()["LD_LIBRARY_PATH"].orEmpty().contains(nativeLibDir.absolutePath))
+
+        val pyFile = File(workDir, "main.py").apply { writeText("print('hi')") }
+        val pyPb = manager.buildPythonProcessBuilder(sourceFile = pyFile, workingDir = workDir)
+        val pyCmd = pyPb.command()
+        assertEquals(
+            listOf(
+                File(nativeLibDir, OfflineRuntimeManager.PYTHON_BINARY_NAME).absolutePath,
+                "-u",
+                pyFile.absolutePath
+            ),
+            pyCmd
+        )
+        assertEquals(File(filesDir, "offline_python").absolutePath, pyPb.environment()["PYTHONHOME"])
+        val pyPath = pyPb.environment()["PYTHONPATH"].orEmpty()
+        assertTrue(pyPath.contains(File(filesDir, "offline_python/lib/python3.12").absolutePath))
+        assertTrue(pyPath.contains(workDir.absolutePath))
+        assertTrue(pyPb.environment()["LD_LIBRARY_PATH"].orEmpty().contains(nativeLibDir.absolutePath))
+    }
+
+    @Test
+    fun `executeInteractive streams output accepts live stdin and destroys process on stop`() = runBlocking {
+        val nativeLibDir = tempFolder.newFolder("nativeLibsExec")
+        val filesDir = tempFolder.newFolder("filesExec")
+
+        // Create a tiny POSIX shell stub posing as libpython3_cli.so
+        val fakePython = File(nativeLibDir, OfflineRuntimeManager.PYTHON_BINARY_NAME)
+        fakePython.writeText(
+            """
+            #!/bin/sh
+            echo "READY"
+            read NAME
+            echo "HELLO_${'$'}NAME"
+            echo "ERR_LINE" >&2
+            """.trimIndent() + "\n",
+            StandardCharsets.UTF_8
+        )
+        fakePython.setExecutable(true)
+
+        val manager = OfflineRuntimeManager(
+            nativeLibDir = nativeLibDir,
+            filesDir = filesDir,
+            openAsset = { null }
+        )
+        assertTrue(manager.isOfflinePythonAvailable())
+        assertFalse(manager.isOfflineCAvailable())
+
+        val streamedChunks = Collections.synchronizedList(mutableListOf<Pair<String, Boolean>>())
+        val sessionRef = AtomicReference<InteractiveCloudRunnerSession?>()
+
+        val result = manager.executeInteractive(
+            language = "python",
+            code = "print('stub')",
+            timeoutMs = 5_000L,
+            onSessionReady = { session ->
+                sessionRef.set(session)
+                session.sendLine("CODEVEAN")
+            },
+            onOutput = { chunk, isErr ->
+                streamedChunks.add(chunk to isErr)
+            }
+        )
+
+        assertTrue(result is CustomRunnerResult.Completed)
+        val completed = result as CustomRunnerResult.Completed
+        assertEquals(0, completed.exitCode)
+        assertTrue(completed.streamedLive)
+        assertTrue(completed.stdout.contains("READY"))
+        assertTrue(completed.stdout.contains("HELLO_CODEVEAN"))
+        assertTrue(completed.stderr.contains("ERR_LINE"))
+        assertTrue(streamedChunks.any { !it.second && it.first.contains("HELLO_CODEVEAN") })
+        assertTrue(streamedChunks.any { it.second && it.first.contains("ERR_LINE") })
+
+        // Verify stop() calls destroyForcibly() on a long-running process immediately
+        val longStub = File(nativeLibDir, OfflineRuntimeManager.TINYCC_BINARY_NAME)
+        longStub.writeText("#!/bin/sh\necho RUNNING\nsleep 20\n", StandardCharsets.UTF_8)
+        longStub.setExecutable(true)
+
+        val stopSessionRef = AtomicReference<InteractiveCloudRunnerSession?>()
+        val deferred = async {
+            manager.executeInteractive(
+                language = "c",
+                code = "void main() {}",
+                timeoutMs = 15_000L,
+                onSessionReady = { stopSessionRef.set(it) }
+            )
+        }
+
+        // Wait briefly for process to start, then invoke stop()
+        repeat(30) {
+            if (stopSessionRef.get() != null) return@repeat
+            delay(50L)
+        }
+        assertNotNull(stopSessionRef.get())
+        stopSessionRef.get()!!.stop()
+
+        val stoppedResult = deferred.await()
+        assertTrue(stoppedResult is CustomRunnerResult.Completed)
+        assertFalse((stoppedResult as CustomRunnerResult.Completed).timedOut)
+    }
+
+    @Test
+    fun `resolveInteractiveRunnerTargetHttp follows strict 3-tier priority`() = runBlocking {
+        val azureDefault = "https://runner.65-52-164-114.sslip.io"
+        val customRemote = "https://my-runner.example.com"
+        val unusedPort = ServerSocket(0, 1, InetAddress.getByName("127.0.0.1")).use { it.localPort }
+        val unreachableVeanter = "http://127.0.0.1:$unusedPort"
+
+        // Start a mock Veanter local health server
+        val veanterServer = ServerSocket(0, 5, InetAddress.getByName("127.0.0.1"))
+        val veanterUrl = "http://127.0.0.1:${veanterServer.localPort}"
+        val serverThread = thread(isDaemon = true) {
+            runCatching {
+                while (!veanterServer.isClosed) {
+                    veanterServer.accept().use { socket ->
+                        socket.getInputStream().bufferedReader().readLine()
+                        val response = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n{\"app\":\"veanter\"}"
+                        socket.getOutputStream().write(response.toByteArray(StandardCharsets.UTF_8))
+                        socket.getOutputStream().flush()
+                    }
+                }
+            }
+        }
+
+        try {
+            // Tier 1: Explicit custom third-party runner beats Veanter & Offline
+            val tier1 = ExecutionRuntimeManager.resolveInteractiveRunnerTargetHttp(
+                okHttpClient = client,
+                configuredRunnerUrl = customRemote,
+                defaultCloudRunnerUrl = azureDefault,
+                veanterBaseUrl = veanterUrl,
+                language = "c",
+                isSingleFile = true,
+                preferOfflineRunner = true,
+                isDeviceOnline = true,
+                isBuiltInOfflineSupported = { true }
+            )
+            assertNotNull(tier1)
+            assertEquals(RunnerBackendKind.CUSTOM_REMOTE, tier1!!.backendKind)
+            assertFalse(tier1.isVeanterLocal)
+            assertFalse(tier1.isBuiltInOffline)
+
+            // Tier 2: Veanter local runner beats Offline & Cloud
+            val tier2 = ExecutionRuntimeManager.resolveInteractiveRunnerTargetHttp(
+                okHttpClient = client,
+                configuredRunnerUrl = azureDefault,
+                defaultCloudRunnerUrl = azureDefault,
+                veanterBaseUrl = veanterUrl,
+                language = "python",
+                isSingleFile = true,
+                preferOfflineRunner = true,
+                isDeviceOnline = true,
+                isBuiltInOfflineSupported = { true }
+            )
+            assertNotNull(tier2)
+            assertEquals(RunnerBackendKind.VEANTER_LOCAL, tier2!!.backendKind)
+            assertTrue(tier2.isVeanterLocal)
+            assertFalse(tier2.isBuiltInOffline)
+
+            // Tier 3a: Built-in Offline wins when online + preferOfflineRunner + single-file
+            val tier3Prefer = ExecutionRuntimeManager.resolveInteractiveRunnerTargetHttp(
+                okHttpClient = client,
+                configuredRunnerUrl = azureDefault,
+                defaultCloudRunnerUrl = azureDefault,
+                veanterBaseUrl = unreachableVeanter,
+                language = "c",
+                isSingleFile = true,
+                preferOfflineRunner = true,
+                isDeviceOnline = true,
+                isBuiltInOfflineSupported = { true }
+            )
+            assertNotNull(tier3Prefer)
+            assertEquals(RunnerBackendKind.BUILT_IN_OFFLINE, tier3Prefer!!.backendKind)
+            assertTrue(tier3Prefer.isBuiltInOffline)
+
+            // Tier 3b: Built-in Offline wins when device is offline even if preferOfflineRunner is false
+            val tier3Offline = ExecutionRuntimeManager.resolveInteractiveRunnerTargetHttp(
+                okHttpClient = client,
+                configuredRunnerUrl = azureDefault,
+                defaultCloudRunnerUrl = azureDefault,
+                veanterBaseUrl = unreachableVeanter,
+                language = "python",
+                isSingleFile = false,
+                preferOfflineRunner = false,
+                isDeviceOnline = false,
+                isBuiltInOfflineSupported = { true }
+            )
+            assertNotNull(tier3Offline)
+            assertEquals(RunnerBackendKind.BUILT_IN_OFFLINE, tier3Offline!!.backendKind)
+            assertTrue(tier3Offline.isBuiltInOffline)
+
+            // Tier 4a: Falls back to Cloud when online + preferOfflineRunner = false
+            val tier4Cloud = ExecutionRuntimeManager.resolveInteractiveRunnerTargetHttp(
+                okHttpClient = client,
+                configuredRunnerUrl = azureDefault,
+                defaultCloudRunnerUrl = azureDefault,
+                veanterBaseUrl = unreachableVeanter,
+                language = "c",
+                isSingleFile = true,
+                preferOfflineRunner = false,
+                isDeviceOnline = true,
+                isBuiltInOfflineSupported = { true }
+            )
+            assertNotNull(tier4Cloud)
+            assertEquals(RunnerBackendKind.CODEVEAN_CLOUD, tier4Cloud!!.backendKind)
+            assertFalse(tier4Cloud.isBuiltInOffline)
+
+            // Tier 4b: Falls back to Cloud when binary is not bundled in APK
+            val tier4NoBinary = ExecutionRuntimeManager.resolveInteractiveRunnerTargetHttp(
+                okHttpClient = client,
+                configuredRunnerUrl = azureDefault,
+                defaultCloudRunnerUrl = azureDefault,
+                veanterBaseUrl = unreachableVeanter,
+                language = "c",
+                isSingleFile = true,
+                preferOfflineRunner = true,
+                isDeviceOnline = true,
+                isBuiltInOfflineSupported = { false }
+            )
+            assertNotNull(tier4NoBinary)
+            assertEquals(RunnerBackendKind.CODEVEAN_CLOUD, tier4NoBinary!!.backendKind)
+            assertFalse(tier4NoBinary.isBuiltInOffline)
+        } finally {
+            runCatching { veanterServer.close() }
+            serverThread.join(1000L)
+        }
+    }
+
+    private fun buildZip(entries: Map<String, String>): ByteArray {
+        val baos = ByteArrayOutputStream()
+        ZipOutputStream(baos).use { zos ->
+            entries.forEach { (path, content) ->
+                zos.putNextEntry(ZipEntry(path))
+                zos.write(content.toByteArray(StandardCharsets.UTF_8))
+                zos.closeEntry()
+            }
+        }
+        return baos.toByteArray()
+    }
+
+    private fun buildTarGz(entries: Map<String, String>): ByteArray {
+        val tarOut = ByteArrayOutputStream()
+        entries.forEach { (name, content) ->
+            val data = content.toByteArray(StandardCharsets.UTF_8)
+            val header = ByteArray(512)
+            val nameBytes = name.toByteArray(StandardCharsets.UTF_8)
+            System.arraycopy(nameBytes, 0, header, 0, minOf(nameBytes.size, 100))
+            writeOctal(header, 100, 8, 0b110_100_100) // 0644
+            writeOctal(header, 108, 8, 0)
+            writeOctal(header, 116, 8, 0)
+            writeOctal(header, 124, 12, data.size.toLong())
+            writeOctal(header, 136, 12, 0)
+            for (i in 148 until 156) header[i] = ' '.code.toByte()
+            header[156] = '0'.code.toByte()
+            "ustar\u0000".toByteArray(StandardCharsets.US_ASCII).copyInto(header, 257)
+            "00".toByteArray(StandardCharsets.US_ASCII).copyInto(header, 263)
+            var checksum = 0L
+            for (b in header) checksum += (b.toInt() and 0xFF)
+            writeOctal(header, 148, 7, checksum)
+            header[155] = ' '.code.toByte()
+
+            tarOut.write(header)
+            tarOut.write(data)
+            val pad = (512 - (data.size % 512)) % 512
+            if (pad > 0) tarOut.write(ByteArray(pad))
+        }
+        tarOut.write(ByteArray(1024))
+
+        val gzOut = ByteArrayOutputStream()
+        GZIPOutputStream(gzOut).use { it.write(tarOut.toByteArray()) }
+        return gzOut.toByteArray()
+    }
+
+    private fun writeOctal(buf: ByteArray, offset: Int, length: Int, value: Long) {
+        val oct = java.lang.Long.toOctalString(value).padStart(length - 1, '0')
+        val bytes = oct.takeLast(length - 1).toByteArray(StandardCharsets.US_ASCII)
+        bytes.copyInto(buf, offset)
+        buf[offset + length - 1] = 0
+    }
+}
