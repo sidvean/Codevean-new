@@ -244,6 +244,34 @@ build_tinycc() {
     fi
   done
 
+  # Android NDK 27's <bits/ioctl.h> (included by <unistd.h> and <sys/ioctl.h>) declares two
+  # Clang __overloadable signatures of ioctl(int, int, ...) and ioctl(int, unsigned, ...).
+  # TinyCC does not support Clang's overloadable attribute and rejects the second declaration
+  # as an incompatible redefinition. Guard it cleanly for __TINYC__.
+  if [[ -f "${c_stage}/include/bits/ioctl.h" ]]; then
+    python3 - "${c_stage}/include/bits/ioctl.h" <<'PY'
+import sys
+path = sys.argv[1]
+with open(path, "r", encoding="utf-8") as f:
+    original = f.read()
+if "CODEVEAN_TINYC_IOCTL_GUARD" not in original:
+    wrapped = (
+        "/* CODEVEAN_TINYC_IOCTL_GUARD */\n"
+        "#if defined(__TINYC__)\n"
+        "#pragma once\n"
+        "#include <sys/cdefs.h>\n"
+        "__BEGIN_DECLS\n"
+        "int ioctl(int __fd, int __op, ...);\n"
+        "__END_DECLS\n"
+        "#else\n"
+        + original
+        + "\n#endif\n"
+    )
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(wrapped)
+PY
+  fi
+
   # Android Bionic builds pthreads directly into libc.so (there is no separate libpthread.so).
   # TinyCC's Makefile/configure detects Target OS=Linux and appends -lpthread, which fails ld.lld
   # on Android NDK. Strip -lpthread from the temporary TinyCC source Makefile.
@@ -352,7 +380,7 @@ build_tinycc() {
         continue
       fi
       obj_file="${libtcc_obj_dir}/${base_name}.o"
-      if "${ABI_CLANG}" -O2 -fPIC ${ABI_EXTRA_CFLAGS} -I"${tcc_src}" -I"${tcc_src}/include" \
+      if "${ABI_CLANG}" -O2 -fPIC ${ABI_EXTRA_CFLAGS} -I"${tcc_build}" -I"${tcc_src}" -I"${tcc_src}/include" \
           -c "${src_file}" -o "${obj_file}"; then
         lib_objs+=("${obj_file}")
       else
@@ -387,13 +415,25 @@ build_tinycc() {
 #include <ctype.h>
 #include <stdbool.h>
 #include <stdint.h>
+#include <inttypes.h>
 #include <stdarg.h>
+#include <float.h>
 #include <limits.h>
+#include <assert.h>
 #include <errno.h>
 #include <time.h>
 #include <unistd.h>
 #include <fcntl.h>
+#include <signal.h>
+#include <dirent.h>
+#include <sys/types.h>
 #include <sys/stat.h>
+#include <sys/select.h>
+
+__attribute__((constructor))
+static void __codevean_smoke_init(void) {
+    setvbuf(stdout, NULL, _IONBF, 0);
+}
 
 static int format_sum(char *buf, size_t n, const char *fmt, ...) {
     va_list ap;
@@ -426,7 +466,12 @@ int main(void) {
     format_sum(msg, sizeof(msg), "len=%ld text=%s", sz, line);
     int64_t big = 1000000000000LL;
     int64_t q = big / 37LL;
-    printf("%s %lld %d\n", msg, (long long)q, toupper('c'));
+    struct timeval tv = {0, 0};
+    fd_set rfds;
+    FD_ZERO(&rfds);
+    FD_SET(STDIN_FILENO, &rfds);
+    int ready = select(STDIN_FILENO + 1, &rfds, NULL, NULL, &tv);
+    printf("%s %" PRId64 " %d %d\n", msg, q, toupper('c'), ready);
     remove("codevean_smoke.txt");
     return 0;
 }
