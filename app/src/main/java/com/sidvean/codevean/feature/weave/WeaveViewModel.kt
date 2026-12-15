@@ -2622,12 +2622,10 @@ class WeaveViewModel(
                 )
             }
 
-            // When running saved copy (saveDirtyTabsFirst == false), read strictly from disk
-            val openTabsByPath = if (saveDirtyTabsFirst) {
-                _uiState.value.openTabs.filterNot { it.isBufferEvicted }.associateBy { it.relativePath }
-            } else {
-                emptyMap()
-            }
+            // Always prefer live non-evicted open tab buffers so checks match on-screen code
+            val openTabsByPath = _uiState.value.openTabs
+                .filterNot { it.isBufferEvicted }
+                .associateBy { it.relativePath }
             val (diagnostics, symbols) = withContext(Dispatchers.Default) {
                 val diagList = mutableListOf<CodeDiagnostic>()
                 val symList = mutableListOf<CodeSymbol>()
@@ -2886,27 +2884,15 @@ class WeaveViewModel(
                             isBuiltInOffline -> ExecutionRuntimeManager.RUNNER_LABEL_BUILTIN_OFFLINE
                             else -> ExecutionRuntimeManager.RUNNER_LABEL_CLOUD_CODE_RUNNER
                         }
-                        val currentTabsSnapshot = if (saveDirtyTabsFirst) {
-                            _uiState.value.openTabs.filterNot { it.isBufferEvicted }
-                        } else {
-                            emptyList()
-                        }
-                        val fileContent = if (saveDirtyTabsFirst) {
-                            currentTabsSnapshot
-                                .firstOrNull { it.relativePath == targetFile }
-                                ?.content
-                                ?: withContext(Dispatchers.IO) {
-                                    suspendRunCatching {
-                                        workspaceFileManager.readFileText(project.workspacePath, targetFile)
-                                    }.getOrNull()
-                                }
-                        } else {
-                            withContext(Dispatchers.IO) {
+                        val currentTabsSnapshot = _uiState.value.openTabs.filterNot { it.isBufferEvicted }
+                        val fileContent = currentTabsSnapshot
+                            .firstOrNull { it.relativePath == targetFile }
+                            ?.content
+                            ?: withContext(Dispatchers.IO) {
                                 suspendRunCatching {
                                     workspaceFileManager.readFileText(project.workspacePath, targetFile)
                                 }.getOrNull()
                             }
-                        }
 
                         if (fileContent == null) {
                             val elapsedSec = ((System.currentTimeMillis() - startMs) / 1000L).toInt().coerceAtLeast(1)
@@ -2935,11 +2921,7 @@ class WeaveViewModel(
                         val workspaceFiles = if (scope == RunExecutionScope.THIS_FILE) {
                             emptyMap()
                         } else {
-                            val openTabBuffers = if (saveDirtyTabsFirst) {
-                                currentTabsSnapshot.associate { it.relativePath to it.content }
-                            } else {
-                                emptyMap()
-                            }
+                            val openTabBuffers = currentTabsSnapshot.associate { it.relativePath to it.content }
                             withContext(Dispatchers.IO) {
                                 ExecutionRuntimeManager.collectCustomRunnerWorkspaceFiles(
                                     workspaceDir = workspaceDir,

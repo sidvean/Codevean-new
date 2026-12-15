@@ -181,6 +181,45 @@ jobs:
       - name: Run unit tests
         run: ./gradlew :app:testDebugUnitTest --stacktrace
 
+      - name: Restore cached Offline C & Python runtimes (arm64-v8a + armeabi-v7a)
+        id: cache-offline-runtimes
+        uses: actions/cache@v4
+        with:
+          path: |
+            app/src/main/jniLibs/arm64-v8a/libtcc_cli.so
+            app/src/main/jniLibs/arm64-v8a/libpython3_cli.so
+            app/src/main/jniLibs/arm64-v8a/libpython3.so
+            app/src/main/jniLibs/armeabi-v7a/libtcc_cli.so
+            app/src/main/jniLibs/armeabi-v7a/libpython3_cli.so
+            app/src/main/jniLibs/armeabi-v7a/libpython3.so
+            app/src/main/assets/offline_c_runtime.tar.gz
+            app/src/main/assets/offline_python_stdlib.zip
+          key: offline-runtimes-v4-${{ hashFiles('scripts/build_offline_runtimes.sh') }}
+
+      - name: Cross-compile Offline C (TinyCC) & Python (CPython) runtimes
+        if: steps.cache-offline-runtimes.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq patchelf zip unzip build-essential pkg-config zlib1g-dev libffi-dev libssl-dev
+          if [ -z "${ANDROID_NDK_HOME:-}" ] && [ -z "${ANDROID_NDK_ROOT:-}" ]; then
+            NDK_FOUND=$(find "${ANDROID_HOME:-$ANDROID_SDK_ROOT}/ndk" -mindepth 1 -maxdepth 1 -type d 2>/dev/null | sort -V | tail -n 1 || true)
+            if [ -z "${NDK_FOUND}" ]; then
+              yes | "${ANDROID_HOME:-$ANDROID_SDK_ROOT}/cmdline-tools/latest/bin/sdkmanager" "ndk;27.2.12479018"
+              NDK_FOUND="${ANDROID_HOME:-$ANDROID_SDK_ROOT}/ndk/27.2.12479018"
+            fi
+            export ANDROID_NDK_HOME="${NDK_FOUND}"
+          fi
+          chmod +x scripts/build_offline_runtimes.sh
+          bash scripts/build_offline_runtimes.sh
+
+      - name: Verify bundled Offline C runtime (stdio.h & libtcc_cli.so)
+        run: |
+          set -euo pipefail
+          tar -tzf app/src/main/assets/offline_c_runtime.tar.gz | grep -qE '^(\./)?include/stdio\.h$'
+          test -f app/src/main/jniLibs/arm64-v8a/libtcc_cli.so
+          echo "Verified Offline C runtime archive (include/stdio.h) and arm64-v8a/libtcc_cli.so."
+
       - name: Assemble Debug APK
         id: build_apk
         env:

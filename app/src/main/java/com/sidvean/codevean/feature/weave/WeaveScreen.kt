@@ -10,6 +10,7 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -18,8 +19,8 @@ import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -61,7 +62,6 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -73,7 +73,6 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -196,20 +195,28 @@ fun WeaveScreen(
     }
 
     val editorController = rememberSoraEditorController()
-    val flushAndSaveFile: () -> Unit = {
+    val syncLiveActiveTabText: () -> Unit = {
         editorController.flushPendingContentEmit()
+        uiState.activeTab?.let { activeTab ->
+            editorController.getLiveTextForTab(activeTab.relativePath)?.let { liveText ->
+                onEditorTextChanged(activeTab.relativePath, liveText)
+            }
+        }
+    }
+    val flushAndSaveFile: () -> Unit = {
+        syncLiveActiveTabText()
         onSaveFile()
     }
     val flushAndFormatActiveFile: () -> Unit = {
-        editorController.flushPendingContentEmit()
+        syncLiveActiveTabText()
         onFormatActiveFile()
     }
     val flushAndStartRunAndBuild: (RunExecutionScope) -> Unit = { scope ->
-        editorController.flushPendingContentEmit()
+        syncLiveActiveTabText()
         onStartRunAndBuild(scope)
     }
     val flushAndConfirmUnsavedSave: () -> Unit = {
-        editorController.flushPendingContentEmit()
+        syncLiveActiveTabText()
         onConfirmUnsavedSave()
     }
     val openTabKeys = remember(uiState.openTabs) {
@@ -416,6 +423,7 @@ fun WeaveScreen(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun WeaveEditorContent(
     uiState: WeaveUiState,
@@ -454,8 +462,7 @@ private fun WeaveEditorContent(
     onRunButtonBoundsChanged: (Rect) -> Unit = {}
 ) {
     val colors = LocalCodeveanColors.current
-    val density = LocalDensity.current
-    val isImeVisible = WindowInsets.ime.getBottom(density) > 0
+    val isImeVisible = WindowInsets.isImeVisible
     val activeTab = uiState.activeTab
     val activeDiagnostics = uiState.activeFileDiagnostics
     val (cursorLine, cursorCol) = uiState.cursorLineAndColumn
@@ -750,9 +757,8 @@ private fun WeaveEditorContent(
             }
 
             val dockBottomPadding = if (isImeVisible) 0.dp else LocalFloatingDockBottomPadding.current
-            var bottomOverlayHeightPx by remember { mutableIntStateOf(0) }
 
-            // Main Sora CodeEditor surface card extending full-bleed behind floating bottom controls & island
+            // Main Sora CodeEditor surface card cleanly bounded above the bottom status/accessory chrome
             Box(
                 modifier = Modifier
                     .weight(1f)
@@ -762,8 +768,7 @@ private fun WeaveEditorContent(
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
-                            .padding(horizontal = 16.dp)
-                            .padding(bottom = dockBottomPadding + 64.dp),
+                            .padding(horizontal = 16.dp),
                         contentAlignment = Alignment.Center
                     ) {
                         Column(horizontalAlignment = Alignment.CenterHorizontally) {
@@ -1059,7 +1064,7 @@ private fun WeaveEditorContent(
                             onSelectedTextChanged = { selectedEditorText = it },
                             workspaceSymbols = uiState.symbols,
                             ghostSuggestion = uiState.ghostSuggestion,
-                            bottomPaddingPx = bottomOverlayHeightPx,
+                            bottomPaddingPx = 0,
                             modifier = Modifier
                                 .weight(1f)
                                 .fillMaxWidth()
@@ -1067,15 +1072,14 @@ private fun WeaveEditorContent(
                         )
                     }
                 }
+            }
 
-                // Floating bottom editor controls (transparent around pills & island)
-                Column(
-                    modifier = Modifier
-                        .align(Alignment.BottomCenter)
-                        .fillMaxWidth()
-                        .onGloballyPositioned { bottomOverlayHeightPx = it.size.height }
-                        .padding(bottom = dockBottomPadding)
-                ) {
+            // Bottom editor controls stacked cleanly below the editor card and above the floating dock
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = dockBottomPadding)
+            ) {
                     // Floating Selection-to-Core action bar when text is highlighted
                     if (activeTab != null && selectedEditorText.isNotBlank()) {
                         Row(
@@ -1265,8 +1269,8 @@ private fun WeaveEditorContent(
                         }
                     }
 
-                    // Upgraded KeyboardAccessoryBar wired directly to SoraEditorController, language snippets & DataStore toggles
-                    if (activeTab != null) {
+                    // Show KeyboardAccessoryBar only when the software keyboard is actually visible
+                    if (activeTab != null && isImeVisible) {
                         KeyboardAccessoryBar(
                             settings = uiState.settings,
                             language = activeTab.language,
@@ -1285,11 +1289,11 @@ private fun WeaveEditorContent(
                         )
                     }
 
-                    // Live diagnostic status footer pill so coordinates never overlap raw editor text
+                    // Live diagnostic status footer pill positioned cleanly above the floating dock
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 4.dp)
+                            .padding(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 4.dp)
                             .clip(RoundedCornerShape(8.dp))
                             .background(colors.surface.copy(alpha = 0.96f))
                             .border(1.dp, colors.hairline, RoundedCornerShape(8.dp))
@@ -1325,7 +1329,6 @@ private fun WeaveEditorContent(
                             modifier = Modifier.testTag("weave_cursor_status_footer")
                         )
                     }
-                }
             }
         }
     }

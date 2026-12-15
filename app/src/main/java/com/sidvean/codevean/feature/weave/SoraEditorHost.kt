@@ -181,6 +181,9 @@ class SoraEditorController {
         }
     }
 
+    fun getLiveTextForTab(tabKey: String): String? =
+        if (activeTabKey == tabKey) editor?.text?.toString() else null
+
     private fun cancelPendingContentEmit() {
         pendingEmitRunnable?.let { editor?.removeCallbacks(it) }
         pendingEmitRunnable = null

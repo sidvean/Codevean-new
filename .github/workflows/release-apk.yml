@@ -333,6 +333,13 @@ jobs:
           chmod +x scripts/build_offline_runtimes.sh
           bash scripts/build_offline_runtimes.sh
 
+      - name: Verify bundled Offline C runtime (stdio.h & libtcc_cli.so)
+        run: |
+          set -euo pipefail
+          tar -tzf app/src/main/assets/offline_c_runtime.tar.gz | grep -qE '^(\./)?include/stdio\.h$'
+          test -f app/src/main/jniLibs/arm64-v8a/libtcc_cli.so
+          echo "Verified Offline C runtime archive (include/stdio.h) and arm64-v8a/libtcc_cli.so."
+
       - name: Build Signed Universal Release APK (arm64-v8a + armeabi-v7a)
         env:
           KEYSTORE_PATH: ${{ github.workspace }}/my-upload-key.jks
