@@ -385,7 +385,11 @@ jobs:
           # Verify APK signing certificate SHA-256 matches permanent release keystore (ensures in-place upgrade over previous APKs)
           EXPECTED_CERT_SHA256=$(keytool -list -v -keystore my-upload-key.jks -storepass "${RELEASE_STORE_PASS}" -alias upload \
             | awk -F'SHA256:' '/SHA256:/ {gsub(/[[:space:]:]/, "", $2); print tolower($2); exit}')
-          APK_CERT_SHA256=$(awk -F'SHA-256 digest:' '/Signer #1 certificate SHA-256 digest:/ {gsub(/[[:space:]:]/, "", $2); print tolower($2); exit}' apksigner-verify.log)
+          APK_CERT_SHA256=$(awk -F'certificate SHA-256 digest:' '/certificate SHA-256 digest:/ {gsub(/[[:space:]:]/, "", $2); print tolower($2); exit}' apksigner-verify.log)
+          if [ -z "${APK_CERT_SHA256}" ]; then
+            echo "::error::Failed to parse signing certificate SHA-256 from apksigner output."
+            exit 1
+          fi
           if [ -n "${EXPECTED_CERT_SHA256}" ] && [ "${APK_CERT_SHA256}" != "${EXPECTED_CERT_SHA256}" ]; then
             echo "::error::APK signing cert SHA-256 (${APK_CERT_SHA256}) does not match permanent release keystore (${EXPECTED_CERT_SHA256}); upgrade over previous APKs would fail."
             exit 1
