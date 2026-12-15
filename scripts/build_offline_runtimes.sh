@@ -6,7 +6,7 @@
 # both arm64-v8a and armeabi-v7a (minSdk 24 / Android 7 through Android 16,
 # targetSdk 36 W^X & 16 KB page-size compliant):
 #   - app/src/main/jniLibs/<abi>/libtcc_cli.so
-#   - app/src/main/assets/offline_c_runtime.tar.gz
+#   - app/src/main/assets/offline_c_runtime.zip
 #   - app/src/main/jniLibs/<abi>/libpython3_cli.so
 #   - app/src/main/jniLibs/<abi>/libpython3.so
 #   - app/src/main/assets/offline_python_stdlib.zip
@@ -57,7 +57,7 @@ done
 IFS=',' read -r -a TARGET_ABIS <<< "${ABIS_CSV}"
 
 artifacts_present() {
-  [[ -f "${ASSETS_ROOT}/offline_c_runtime.tar.gz" ]] || return 1
+  [[ -f "${ASSETS_ROOT}/offline_c_runtime.zip" ]] || return 1
   [[ -f "${ASSETS_ROOT}/offline_python_stdlib.zip" ]] || return 1
   local abi
   for abi in "${TARGET_ABIS[@]}"; do
@@ -76,7 +76,7 @@ fi
 # ------------------------------------------------------------------------------
 # Tool & NDK discovery
 # ------------------------------------------------------------------------------
-for tool in git curl tar zip make cc patchelf python3; do
+for tool in git curl tar zip unzip make cc patchelf python3; do
   if ! command -v "${tool}" >/dev/null 2>&1; then
     echo "[offline-runtimes] ERROR: Required build tool '${tool}' is not installed." >&2
     exit 1
@@ -191,7 +191,7 @@ verify_elf_binary() {
 }
 
 # ------------------------------------------------------------------------------
-# 1. TinyCC (mob branch) -> libtcc_cli.so + offline_c_runtime.tar.gz
+# 1. TinyCC (mob branch) -> libtcc_cli.so + offline_c_runtime.zip
 # ------------------------------------------------------------------------------
 build_tinycc() {
   echo "[offline-runtimes] === Building TinyCC (${TINYCC_BRANCH}) ==="
@@ -514,12 +514,17 @@ EOF
   )
 
   test -f "${c_stage}/include/stdio.h" || {
-    echo "[offline-runtimes] ERROR: ${c_stage}/include/stdio.h missing before packing offline_c_runtime.tar.gz" >&2
+    echo "[offline-runtimes] ERROR: ${c_stage}/include/stdio.h missing before packing offline_c_runtime.zip" >&2
     exit 1
   }
-  rm -f "${ASSETS_ROOT}/offline_c_runtime.tar.gz"
-  tar --format=ustar -chzf "${ASSETS_ROOT}/offline_c_runtime.tar.gz" -C "${c_stage}" include lib
-  echo "[offline-runtimes] Packed ${ASSETS_ROOT}/offline_c_runtime.tar.gz ($(du -h "${ASSETS_ROOT}/offline_c_runtime.tar.gz" | cut -f1))"
+  (cd "${c_stage}" && rm -f "${ASSETS_ROOT}/offline_c_runtime.zip" && zip -q -r "${ASSETS_ROOT}/offline_c_runtime.zip" include lib)
+  local c_zip_entries
+  c_zip_entries="$(unzip -Z1 "${ASSETS_ROOT}/offline_c_runtime.zip")"
+  if ! grep -q '^include/stdio\.h$' <<< "${c_zip_entries}"; then
+    echo "[offline-runtimes] ERROR: include/stdio.h missing inside ${ASSETS_ROOT}/offline_c_runtime.zip" >&2
+    exit 1
+  fi
+  echo "[offline-runtimes] Packed ${ASSETS_ROOT}/offline_c_runtime.zip ($(du -h "${ASSETS_ROOT}/offline_c_runtime.zip" | cut -f1))"
 }
 
 # ------------------------------------------------------------------------------
@@ -763,4 +768,4 @@ for abi in "${TARGET_ABIS[@]}"; do
          "${JNI_ROOT}/${abi}/libpython3_cli.so" \
          "${JNI_ROOT}/${abi}/libpython3.so"
 done
-ls -lh "${ASSETS_ROOT}/offline_c_runtime.tar.gz" "${ASSETS_ROOT}/offline_python_stdlib.zip"
+ls -lh "${ASSETS_ROOT}/offline_c_runtime.zip" "${ASSETS_ROOT}/offline_python_stdlib.zip"

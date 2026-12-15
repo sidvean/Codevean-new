@@ -20,7 +20,6 @@ import java.nio.charset.StandardCharsets
 import java.util.Collections
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
-import java.util.zip.GZIPOutputStream
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 import kotlin.concurrent.thread
@@ -36,10 +35,10 @@ class OfflineRuntimeManagerTest {
         .build()
 
     @Test
-    fun `ensureCRuntimePrepared extracts tar gz safely and always writes Turbo C conio h`() {
+    fun `ensureCRuntimePrepared extracts zip safely and always writes Turbo C conio h`() {
         val nativeLibDir = tempFolder.newFolder("nativeLibs")
         val filesDir = tempFolder.newFolder("files")
-        val tarGzBytes = buildTarGz(
+        val zipBytes = buildZip(
             linkedMapOf(
                 "include/stdio.h" to "/* mock stdio */\n",
                 "lib/libtcc1.a" to "!<arch>\n",
@@ -52,7 +51,7 @@ class OfflineRuntimeManagerTest {
             filesDir = filesDir,
             openAsset = { name ->
                 if (name == OfflineRuntimeManager.OFFLINE_C_ASSET_NAME) {
-                    ByteArrayInputStream(tarGzBytes)
+                    ByteArrayInputStream(zipBytes)
                 } else {
                     null
                 }
@@ -79,7 +78,7 @@ class OfflineRuntimeManagerTest {
     }
 
     @Test
-    fun `ensureCRuntimePrepared writes conio h even when tar gz asset is absent`() {
+    fun `ensureCRuntimePrepared writes conio h even when zip asset is absent`() {
         val nativeLibDir = tempFolder.newFolder("nativeLibsNoAsset")
         val filesDir = tempFolder.newFolder("filesNoAsset")
 
@@ -556,7 +555,7 @@ class OfflineRuntimeManagerTest {
             writeText("// stale")
         }
 
-        val tarWithStdio = buildTarGz(
+        val zipWithStdio = buildZip(
             linkedMapOf(
                 "include/stdio.h" to "/* restored stdio */\n",
                 "include/sys/cdefs.h" to "/* cdefs */\n"
@@ -569,7 +568,7 @@ class OfflineRuntimeManagerTest {
             filesDir = filesDir,
             openAsset = { name ->
                 if (returnAsset && name == OfflineRuntimeManager.OFFLINE_C_ASSET_NAME) {
-                    ByteArrayInputStream(tarWithStdio)
+                    ByteArrayInputStream(zipWithStdio)
                 } else {
                     null
                 }
@@ -582,6 +581,7 @@ class OfflineRuntimeManagerTest {
         assertFalse(staleMarker.isFile)
         assertFalse(staleTrash.exists())
         assertFalse(File(offlineCDir, "include/stdio.h").isFile)
+        assertEquals("asset offline_c_runtime.zip missing", manager.lastCPrepareFailureReason)
 
         // Second call once asset is present restores stdio.h and writes marker
         returnAsset = true
@@ -589,10 +589,11 @@ class OfflineRuntimeManagerTest {
         assertTrue(staleMarker.isFile)
         assertTrue(File(offlineCDir, "include/stdio.h").isFile)
         assertTrue(File(offlineCDir, "include/sys/cdefs.h").isFile)
+        assertEquals(null, manager.lastCPrepareFailureReason)
     }
 
     @Test
-    fun `executeInteractive returns Failure for C when stdio h is missing after prepare`() = runBlocking {
+    fun `executeInteractive returns Failure with exact diagnostic reason when stdio h is missing after prepare`() = runBlocking {
         val nativeLibDir = tempFolder.newFolder("nativeLibsMissingHdr")
         val filesDir = tempFolder.newFolder("filesMissingHdr")
         val fakeTcc = File(nativeLibDir, OfflineRuntimeManager.TINYCC_BINARY_NAME).apply {
@@ -601,46 +602,34 @@ class OfflineRuntimeManagerTest {
         }
         assertTrue(fakeTcc.canExecute())
 
-        val manager = OfflineRuntimeManager(
+        val missingAssetManager = OfflineRuntimeManager(
             nativeLibDir = nativeLibDir,
             filesDir = filesDir,
             openAsset = { null }
         )
 
-        val result = manager.executeInteractive(
+        val missingResult = missingAssetManager.executeInteractive(
             language = "c",
             code = "#include <stdio.h>\nint main(){return 0;}"
         )
-        assertTrue("Expected Failure when stdio.h is missing, got $result", result is CustomRunnerResult.Failure)
-        assertTrue((result as CustomRunnerResult.Failure).message.contains("stdio.h"))
-    }
+        assertTrue("Expected Failure when stdio.h is missing, got $missingResult", missingResult is CustomRunnerResult.Failure)
+        val missingMsg = (missingResult as CustomRunnerResult.Failure).message
+        assertTrue(missingMsg.contains("stdio.h"))
+        assertTrue("Expected missing-asset reason in message: $missingMsg", missingMsg.contains("asset offline_c_runtime.zip missing"))
 
-    @Test
-    fun `extractTarGzSafely handles PAX global headers and confined symlinks without aborting`() {
-        val destDir = tempFolder.newFolder("tarEdgeCases")
-        val tarOut = ByteArrayOutputStream()
-
-        // 1. PAX global extended header ('g')
-        writeTarRawEntry(tarOut, "pax_global_header", 'g', "52 comment=git\n".toByteArray(StandardCharsets.UTF_8))
-        // 2. Confined symlink ('2') before target file: include/stdio_alias.h -> stdio.h
-        writeTarRawEntry(tarOut, "./include/stdio_alias.h", '2', ByteArray(0), linkName = "stdio.h")
-        // 3. Escaping symlink ('2') that must be ignored
-        writeTarRawEntry(tarOut, "include/evil_link.h", '2', ByteArray(0), linkName = "../../../etc/passwd")
-        // 4. Nested regular file ('0')
-        writeTarRawEntry(tarOut, "./include/stdio.h", '0', "/* real stdio */\n".toByteArray(StandardCharsets.UTF_8))
-        tarOut.write(ByteArray(1024))
-
-        val gzOut = ByteArrayOutputStream()
-        GZIPOutputStream(gzOut).use { it.write(tarOut.toByteArray()) }
-
-        OfflineRuntimeManager.extractTarGzSafely(ByteArrayInputStream(gzOut.toByteArray()), destDir)
-
-        val extractedStdio = File(destDir, "include/stdio.h")
-        val extractedAlias = File(destDir, "include/stdio_alias.h")
-        assertTrue(extractedStdio.isFile)
-        assertTrue(extractedAlias.isFile)
-        assertEquals("/* real stdio */\n", extractedAlias.readText(StandardCharsets.UTF_8))
-        assertFalse(File(destDir, "include/evil_link.h").exists())
+        val failingAssetManager = OfflineRuntimeManager(
+            nativeLibDir = nativeLibDir,
+            filesDir = tempFolder.newFolder("filesExtractBoom"),
+            openAsset = { throw IllegalStateException("corrupt zip stream") }
+        )
+        val failingResult = failingAssetManager.executeInteractive(
+            language = "c",
+            code = "#include <stdio.h>\nint main(){return 0;}"
+        )
+        assertTrue(failingResult is CustomRunnerResult.Failure)
+        val failingMsg = (failingResult as CustomRunnerResult.Failure).message
+        assertTrue(failingMsg.contains("stdio.h"))
+        assertTrue("Expected caught exception reason in message: $failingMsg", failingMsg.contains("corrupt zip stream"))
     }
 
     private fun buildZip(entries: Map<String, String>): ByteArray {
@@ -653,60 +642,5 @@ class OfflineRuntimeManagerTest {
             }
         }
         return baos.toByteArray()
-    }
-
-    private fun buildTarGz(entries: Map<String, String>): ByteArray {
-        val tarOut = ByteArrayOutputStream()
-        entries.forEach { (name, content) ->
-            writeTarRawEntry(tarOut, name, '0', content.toByteArray(StandardCharsets.UTF_8))
-        }
-        tarOut.write(ByteArray(1024))
-
-        val gzOut = ByteArrayOutputStream()
-        GZIPOutputStream(gzOut).use { it.write(tarOut.toByteArray()) }
-        return gzOut.toByteArray()
-    }
-
-    private fun writeTarRawEntry(
-        tarOut: ByteArrayOutputStream,
-        name: String,
-        typeFlag: Char,
-        data: ByteArray,
-        linkName: String = ""
-    ) {
-        val header = ByteArray(512)
-        val nameBytes = name.toByteArray(StandardCharsets.UTF_8)
-        System.arraycopy(nameBytes, 0, header, 0, minOf(nameBytes.size, 100))
-        writeOctal(header, 100, 8, 0b110_100_100) // 0644
-        writeOctal(header, 108, 8, 0)
-        writeOctal(header, 116, 8, 0)
-        writeOctal(header, 124, 12, data.size.toLong())
-        writeOctal(header, 136, 12, 0)
-        for (i in 148 until 156) header[i] = ' '.code.toByte()
-        header[156] = typeFlag.code.toByte()
-        if (linkName.isNotEmpty()) {
-            val linkBytes = linkName.toByteArray(StandardCharsets.UTF_8)
-            System.arraycopy(linkBytes, 0, header, 157, minOf(linkBytes.size, 100))
-        }
-        "ustar\u0000".toByteArray(StandardCharsets.US_ASCII).copyInto(header, 257)
-        "00".toByteArray(StandardCharsets.US_ASCII).copyInto(header, 263)
-        var checksum = 0L
-        for (b in header) checksum += (b.toInt() and 0xFF)
-        writeOctal(header, 148, 7, checksum)
-        header[155] = ' '.code.toByte()
-
-        tarOut.write(header)
-        if (data.isNotEmpty()) {
-            tarOut.write(data)
-            val pad = (512 - (data.size % 512)) % 512
-            if (pad > 0) tarOut.write(ByteArray(pad))
-        }
-    }
-
-    private fun writeOctal(buf: ByteArray, offset: Int, length: Int, value: Long) {
-        val oct = java.lang.Long.toOctalString(value).padStart(length - 1, '0')
-        val bytes = oct.takeLast(length - 1).toByteArray(StandardCharsets.US_ASCII)
-        bytes.copyInto(buf, offset)
-        buf[offset + length - 1] = 0
     }
 }

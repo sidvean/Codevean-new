@@ -19,7 +19,6 @@ import java.nio.charset.StandardCharsets
 import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
-import java.util.zip.GZIPInputStream
 import java.util.zip.ZipInputStream
 
 /**
@@ -48,6 +47,10 @@ class OfflineRuntimeManager internal constructor(
 
     private val cPrepareLock = Any()
     private val pythonPrepareLock = Any()
+
+    @Volatile
+    internal var lastCPrepareFailureReason: String? = null
+        private set
 
     val tccExecutable: File
         get() = File(nativeLibDir, TINYCC_BINARY_NAME)
@@ -87,7 +90,7 @@ class OfflineRuntimeManager internal constructor(
     }
 
     /**
-     * Extracts `assets/offline_c_runtime.tar.gz` (if present) into `filesDir/offline_c/` on first
+     * Extracts `assets/offline_c_runtime.zip` (if present) into `filesDir/offline_c/` on first
      * run and ALWAYS writes the built-in Turbo C compatibility header `filesDir/offline_c/compat/conio.h`.
      */
     fun ensureCRuntimePrepared(): File = synchronized(cPrepareLock) {
@@ -98,25 +101,48 @@ class OfflineRuntimeManager internal constructor(
         val hasStdioHeader = File(offlineCIncludeDir, "stdio.h").isFile
         if (!markerFile.isFile || !hasStdioHeader) {
             runCatching { markerFile.delete() }
-            val assetStream = openAsset(OFFLINE_C_ASSET_NAME)
+
+            var failureReason: String? = null
+            val assetStream = try {
+                openAsset(OFFLINE_C_ASSET_NAME)
+            } catch (err: Throwable) {
+                failureReason = err.message?.takeIf { it.isNotBlank() } ?: err.javaClass.simpleName
+                null
+            }
+
             if (assetStream != null) {
                 runCatching { offlineCIncludeDir.deleteRecursively() }
                 runCatching { offlineCLibDir.deleteRecursively() }
                 offlineCIncludeDir.mkdirs()
                 offlineCLibDir.mkdirs()
-                assetStream.use { raw ->
-                    extractTarGzSafely(raw, offlineCDir)
+                try {
+                    assetStream.use { raw ->
+                        extractZipSafely(raw, offlineCDir)
+                    }
+                } catch (err: Throwable) {
+                    failureReason = err.message?.takeIf { it.isNotBlank() } ?: err.javaClass.simpleName
                 }
-            } else if (!hasStdioHeader) {
-                runCatching { offlineCIncludeDir.deleteRecursively() }
-                runCatching { offlineCLibDir.deleteRecursively() }
+            } else {
+                if (!hasStdioHeader) {
+                    runCatching { offlineCIncludeDir.deleteRecursively() }
+                    runCatching { offlineCLibDir.deleteRecursively() }
+                }
                 offlineCIncludeDir.mkdirs()
                 offlineCLibDir.mkdirs()
+                if (failureReason == null) {
+                    failureReason = "asset $OFFLINE_C_ASSET_NAME missing"
+                }
             }
+
             if (File(offlineCIncludeDir, "stdio.h").isFile) {
+                lastCPrepareFailureReason = null
                 writeMarkerFile(offlineCDir, markerFile)
+            } else {
+                lastCPrepareFailureReason = failureReason
+                    ?: "include/stdio.h not found after extracting $OFFLINE_C_ASSET_NAME"
             }
         } else {
+            lastCPrepareFailureReason = null
             offlineCIncludeDir.mkdirs()
             offlineCLibDir.mkdirs()
         }
@@ -196,8 +222,10 @@ class OfflineRuntimeManager internal constructor(
                 }
                 ensureCRuntimePrepared()
                 if (!File(offlineCIncludeDir, "stdio.h").isFile) {
+                    val reason = lastCPrepareFailureReason
+                    val detail = if (!reason.isNullOrBlank()) " ($reason)" else ""
                     return@withContext CustomRunnerResult.Failure(
-                        "Offline C headers (stdio.h) are not bundled in this build."
+                        "Offline C headers (stdio.h) are unavailable$detail."
                     )
                 }
             }
@@ -708,7 +736,7 @@ class OfflineRuntimeManager internal constructor(
         const val TINYCC_BINARY_NAME = "libtcc_cli.so"
         const val PYTHON_BINARY_NAME = "libpython3_cli.so"
         const val PYTHON_SHARED_LIB_NAME = "libpython3.so"
-        const val OFFLINE_C_ASSET_NAME = "offline_c_runtime.tar.gz"
+        const val OFFLINE_C_ASSET_NAME = "offline_c_runtime.zip"
         const val OFFLINE_PYTHON_ASSET_NAME = "offline_python_stdlib.zip"
         const val DEFAULT_EXECUTION_TIMEOUT_MS = 30_000L
 
@@ -908,229 +936,6 @@ class OfflineRuntimeManager internal constructor(
                     zis.closeEntry()
                 }
             }
-        }
-
-        /**
-         * Pure-Kotlin safe `.tar.gz` extractor supporting standard USTAR, POSIX PAX `path`,
-         * and GNU LongLink (`L`) headers with strict canonical path containment checks.
-         */
-        internal fun extractTarGzSafely(inputStream: InputStream, destDir: File) {
-            destDir.mkdirs()
-            val canonicalRoot = destDir.canonicalFile
-            val rootPrefix = canonicalRoot.path.trimEnd(File.separatorChar) + File.separator
-            val header = ByteArray(512)
-            val copyBuf = ByteArray(8192)
-            val deferredLinks = mutableListOf<Pair<File, File>>()
-
-            GZIPInputStream(BufferedInputStream(inputStream)).use { gzis ->
-                var pendingLongName: String? = null
-                var pendingLongLinkName: String? = null
-                while (true) {
-                    if (!readFullyOrEof(gzis, header)) break
-                    if (header.all { it == 0.toByte() }) break
-
-                    val rawName = readTarString(header, 0, 100)
-                    val prefix = readTarString(header, 345, 155)
-                    val size = parseTarOctal(header, 124, 12)
-                    val typeFlag = header[156].toInt().toChar()
-                    val paddedSkip = ((512L - (size % 512L)) % 512L)
-
-                    when (typeFlag) {
-                        'L' -> {
-                            // GNU long filename entry for next tar member
-                            val nameBytes = readExactBytes(gzis, size.toInt().coerceAtMost(8192))
-                            skipExact(gzis, (size - nameBytes.size).coerceAtLeast(0L) + paddedSkip)
-                            pendingLongName = String(nameBytes, StandardCharsets.UTF_8)
-                                .trimEnd('\u0000', '\n', '\r')
-                            continue
-                        }
-                        'K' -> {
-                            // GNU long linkname entry for next tar member
-                            val linkBytes = readExactBytes(gzis, size.toInt().coerceAtMost(8192))
-                            skipExact(gzis, (size - linkBytes.size).coerceAtLeast(0L) + paddedSkip)
-                            pendingLongLinkName = String(linkBytes, StandardCharsets.UTF_8)
-                                .trimEnd('\u0000', '\n', '\r')
-                            continue
-                        }
-                        'x' -> {
-                            // POSIX PAX extended header for next tar member
-                            val paxBytes = readExactBytes(gzis, size.toInt().coerceAtMost(16_384))
-                            skipExact(gzis, (size - paxBytes.size).coerceAtLeast(0L) + paddedSkip)
-                            val paxText = String(paxBytes, StandardCharsets.UTF_8)
-                            parsePaxField(paxText, "path")?.let { pendingLongName = it }
-                            parsePaxField(paxText, "linkpath")?.let { pendingLongLinkName = it }
-                            continue
-                        }
-                        'g' -> {
-                            // POSIX PAX global extended header — skip safely without aborting or clearing names
-                            skipExact(gzis, size + paddedSkip)
-                            continue
-                        }
-                    }
-
-                    val combinedName = pendingLongName ?: if (prefix.isNotEmpty()) {
-                        "$prefix/$rawName"
-                    } else {
-                        rawName
-                    }
-                    val rawLinkName = pendingLongLinkName ?: readTarString(header, 157, 100)
-                    pendingLongName = null
-                    pendingLongLinkName = null
-
-                    val cleanPath = normalizeTarEntryPath(combinedName)
-
-                    when (typeFlag) {
-                        '5' -> {
-                            // Directory
-                            skipExact(gzis, size + paddedSkip)
-                            if (cleanPath != null) {
-                                val target = File(canonicalRoot, cleanPath).canonicalFile
-                                if (target.path.startsWith(rootPrefix)) {
-                                    target.mkdirs()
-                                }
-                            }
-                        }
-                        '1', '2' -> {
-                            // Hardlink ('1') or Symlink ('2'): never abort; resolve strictly inside canonicalRoot
-                            skipExact(gzis, size + paddedSkip)
-                            if (cleanPath != null && rawLinkName.isNotEmpty() && !rawLinkName.contains('\u0000')) {
-                                val destFile = File(canonicalRoot, cleanPath).canonicalFile
-                                val resolvedTarget = if (typeFlag == '1') {
-                                    normalizeTarEntryPath(rawLinkName)?.let { File(canonicalRoot, it).canonicalFile }
-                                } else if (!rawLinkName.startsWith('/')) {
-                                    destFile.parentFile?.let { File(it, rawLinkName).canonicalFile }
-                                } else {
-                                    null
-                                }
-                                if (destFile.path.startsWith(rootPrefix) &&
-                                    resolvedTarget != null &&
-                                    resolvedTarget.path.startsWith(rootPrefix) &&
-                                    destFile != resolvedTarget
-                                ) {
-                                    deferredLinks += destFile to resolvedTarget
-                                }
-                            }
-                        }
-                        '\u0000', '0' -> {
-                            // Regular file
-                            val target = cleanPath?.let { File(canonicalRoot, it).canonicalFile }
-                            if (target != null && target.path.startsWith(rootPrefix)) {
-                                target.parentFile?.mkdirs()
-                                FileOutputStream(target).use { fos ->
-                                    var remaining = size
-                                    while (remaining > 0L) {
-                                        val toRead = minOf(remaining, copyBuf.size.toLong()).toInt()
-                                        val read = gzis.read(copyBuf, 0, toRead)
-                                        if (read <= 0) break
-                                        fos.write(copyBuf, 0, read)
-                                        remaining -= read.toLong()
-                                    }
-                                }
-                                skipExact(gzis, paddedSkip)
-                            } else {
-                                skipExact(gzis, size + paddedSkip)
-                            }
-                        }
-                        else -> {
-                            // Skip FIFOs, device nodes, or unknown extended tar types safely
-                            skipExact(gzis, size + paddedSkip)
-                        }
-                    }
-                }
-            }
-
-            // Materialize any confined symlinks/hardlinks as regular copies so Android filesDir always reads them
-            for ((destFile, targetFile) in deferredLinks) {
-                runCatching {
-                    val canonicalDest = destFile.canonicalFile
-                    val canonicalTarget = targetFile.canonicalFile
-                    if (canonicalDest.path.startsWith(rootPrefix) &&
-                        canonicalTarget.path.startsWith(rootPrefix) &&
-                        !canonicalDest.exists() &&
-                        canonicalTarget.exists()
-                    ) {
-                        canonicalDest.parentFile?.mkdirs()
-                        if (canonicalTarget.isFile) {
-                            canonicalTarget.copyTo(canonicalDest, overwrite = false)
-                        } else if (canonicalTarget.isDirectory) {
-                            canonicalTarget.copyRecursively(canonicalDest, overwrite = false)
-                        }
-                    }
-                }
-            }
-        }
-
-        private fun readFullyOrEof(input: InputStream, target: ByteArray): Boolean {
-            var offset = 0
-            while (offset < target.size) {
-                val read = input.read(target, offset, target.size - offset)
-                if (read < 0) return false
-                offset += read
-            }
-            return true
-        }
-
-        private fun readExactBytes(input: InputStream, length: Int): ByteArray {
-            if (length <= 0) return ByteArray(0)
-            val out = ByteArray(length)
-            var offset = 0
-            while (offset < length) {
-                val read = input.read(out, offset, length - offset)
-                if (read < 0) break
-                offset += read
-            }
-            return if (offset == length) out else out.copyOf(offset)
-        }
-
-        private fun skipExact(input: InputStream, bytesToSkip: Long) {
-            var remaining = bytesToSkip
-            val sink = ByteArray(4096)
-            while (remaining > 0L) {
-                val toRead = minOf(remaining, sink.size.toLong()).toInt()
-                val read = input.read(sink, 0, toRead)
-                if (read <= 0) break
-                remaining -= read.toLong()
-            }
-        }
-
-        private fun readTarString(header: ByteArray, offset: Int, maxLen: Int): String {
-            var end = offset
-            val limit = minOf(offset + maxLen, header.size)
-            while (end < limit && header[end] != 0.toByte()) {
-                end++
-            }
-            return String(header, offset, end - offset, StandardCharsets.UTF_8).trim()
-        }
-
-        private fun parseTarOctal(header: ByteArray, offset: Int, len: Int): Long {
-            val raw = readTarString(header, offset, len).trim()
-            if (raw.isEmpty()) return 0L
-            return raw.toLongOrNull(8) ?: 0L
-        }
-
-        private fun normalizeTarEntryPath(rawPath: String): String? {
-            if (rawPath.contains('\u0000')) return null
-            val parts = rawPath.replace('\\', '/')
-                .split('/')
-                .filter { it.isNotEmpty() && it != "." }
-            if (parts.isEmpty() || parts.any { it == ".." }) {
-                return null
-            }
-            return parts.joinToString("/")
-        }
-
-        private fun parsePaxField(paxText: String, key: String): String? {
-            val prefix = "$key="
-            paxText.lineSequence().forEach { line ->
-                val spaceIdx = line.indexOf(' ')
-                if (spaceIdx > 0 && spaceIdx + 1 < line.length) {
-                    val kv = line.substring(spaceIdx + 1)
-                    if (kv.startsWith(prefix)) {
-                        return kv.removePrefix(prefix).trim()
-                    }
-                }
-            }
-            return null
         }
 
         /**

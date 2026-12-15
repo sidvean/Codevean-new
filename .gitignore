@@ -22,5 +22,5 @@ app/google-services.json
 app/src/main/jniLibs/*/libtcc_cli.so
 app/src/main/jniLibs/*/libpython3_cli.so
 app/src/main/jniLibs/*/libpython3.so
-app/src/main/assets/offline_c_runtime.tar.gz
+app/src/main/assets/offline_c_runtime.zip
 app/src/main/assets/offline_python_stdlib.zip
