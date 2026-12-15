@@ -314,14 +314,14 @@ jobs:
             app/src/main/jniLibs/armeabi-v7a/libpython3.so
             app/src/main/assets/offline_c_runtime.tar.gz
             app/src/main/assets/offline_python_stdlib.zip
-          key: offline-runtimes-v1-${{ hashFiles('scripts/build_offline_runtimes.sh') }}
+          key: offline-runtimes-v2-${{ hashFiles('scripts/build_offline_runtimes.sh') }}
 
       - name: Cross-compile Offline C (TinyCC) & Python (CPython) runtimes
         if: steps.cache-offline-runtimes.outputs.cache-hit != 'true'
         run: |
           set -euo pipefail
           sudo apt-get update -qq
-          sudo apt-get install -y -qq patchelf zip unzip build-essential zlib1g-dev libffi-dev libssl-dev
+          sudo apt-get install -y -qq patchelf zip unzip build-essential pkg-config zlib1g-dev libffi-dev libssl-dev
           if [ -z "${ANDROID_NDK_HOME:-}" ] && [ -z "${ANDROID_NDK_ROOT:-}" ]; then
             NDK_FOUND=$(find "${ANDROID_HOME:-$ANDROID_SDK_ROOT}/ndk" -mindepth 1 -maxdepth 1 -type d 2>/dev/null | sort -V | tail -n 1 || true)
             if [ -z "${NDK_FOUND}" ]; then
@@ -356,6 +356,7 @@ jobs:
           VERSION_CODE: ${{ steps.version.outputs.version_code }}
           WHATS_NEW_INPUT: ${{ inputs.whats_new }}
           WHATS_FIXED_INPUT: ${{ inputs.whats_fixed }}
+          RELEASE_STORE_PASS: ${{ secrets.RELEASE_KEYSTORE_PASSWORD || secrets.STORE_PASSWORD }}
         run: |
           set -euo pipefail
           APK_PATH="app/build/outputs/apk/release/app-release.apk"
@@ -380,7 +381,39 @@ jobs:
             echo "::error::APK failed v2 signature verification."
             exit 1
           fi
+
+          # Verify APK signing certificate SHA-256 matches permanent release keystore (ensures in-place upgrade over previous APKs)
+          EXPECTED_CERT_SHA256=$(keytool -list -v -keystore my-upload-key.jks -storepass "${RELEASE_STORE_PASS}" -alias upload \
+            | awk -F'SHA256:' '/SHA256:/ {gsub(/[[:space:]:]/, "", $2); print tolower($2); exit}')
+          APK_CERT_SHA256=$(awk -F'SHA-256 digest:' '/Signer #1 certificate SHA-256 digest:/ {gsub(/[[:space:]:]/, "", $2); print tolower($2); exit}' apksigner-verify.log)
+          if [ -n "${EXPECTED_CERT_SHA256}" ] && [ "${APK_CERT_SHA256}" != "${EXPECTED_CERT_SHA256}" ]; then
+            echo "::error::APK signing cert SHA-256 (${APK_CERT_SHA256}) does not match permanent release keystore (${EXPECTED_CERT_SHA256}); upgrade over previous APKs would fail."
+            exit 1
+          fi
+          echo "Verified in-place upgrade signing key match (SHA-256: ${APK_CERT_SHA256})."
           rm -f apksigner-verify.log
+
+          # Verify package ID, monotonic versionCode, and universal ABIs (arm64-v8a + armeabi-v7a)
+          AAPT2_BIN=$(find "${ANDROID_HOME:-$ANDROID_SDK_ROOT}/build-tools" -name "aapt2" | sort -V | tail -n 1 || true)
+          if [ -n "${AAPT2_BIN}" ]; then
+            BADGING=$("${AAPT2_BIN}" dump badging "${APK_PATH}")
+            if ! grep -q "package: name='com.sidvean.codevean'" <<< "${BADGING}"; then
+              echo "::error::Unexpected package name in APK; expected com.sidvean.codevean."
+              exit 1
+            fi
+            if ! grep -q "versionCode='${VERSION_CODE}'" <<< "${BADGING}"; then
+              echo "::error::APK versionCode does not match expected monotonic VERSION_CODE=${VERSION_CODE}."
+              exit 1
+            fi
+            if grep -q "native-code:" <<< "${BADGING}"; then
+              if ! grep -q "arm64-v8a" <<< "${BADGING}" || ! grep -q "armeabi-v7a" <<< "${BADGING}"; then
+                echo "::error::Universal release APK must include both arm64-v8a and armeabi-v7a native libraries."
+                grep "native-code:" <<< "${BADGING}"
+                exit 1
+              fi
+            fi
+            echo "Verified APK badging: package=com.sidvean.codevean, versionCode=${VERSION_CODE}, ABIs=arm64-v8a+armeabi-v7a."
+          fi
 
           mkdir -p release-assets
           ASSET_NAME="Codevean-${RELEASE_TAG}-release.apk"

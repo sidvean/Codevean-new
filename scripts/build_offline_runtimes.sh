@@ -4,7 +4,7 @@
 # ------------------------------------------------------------------------------
 # Cross-compiles self-contained Android PIE executables and stdlib archives for
 # both arm64-v8a and armeabi-v7a (minSdk 24 / Android 7 through Android 16,
-# targetSdk 36 W^X compliant):
+# targetSdk 36 W^X & 16 KB page-size compliant):
 #   - app/src/main/jniLibs/<abi>/libtcc_cli.so
 #   - app/src/main/assets/offline_c_runtime.tar.gz
 #   - app/src/main/jniLibs/<abi>/libpython3_cli.so
@@ -76,12 +76,14 @@ fi
 # ------------------------------------------------------------------------------
 # Tool & NDK discovery
 # ------------------------------------------------------------------------------
-for tool in git curl tar zip make patchelf python3; do
+for tool in git curl tar zip make cc patchelf python3; do
   if ! command -v "${tool}" >/dev/null 2>&1; then
     echo "[offline-runtimes] ERROR: Required build tool '${tool}' is not installed." >&2
     exit 1
   fi
 done
+
+HOST_CC="$(command -v gcc || command -v cc)"
 
 find_ndk() {
   if [[ -n "${ANDROID_NDK_HOME:-}" && -d "${ANDROID_NDK_HOME}" ]]; then
@@ -140,7 +142,7 @@ for abi in "${TARGET_ABIS[@]}"; do
   mkdir -p "${JNI_ROOT}/${abi}"
 done
 
-echo "[offline-runtimes] Using NDK: ${NDK_DIR} (API ${ANDROID_API}, jobs=${JOBS})"
+echo "[offline-runtimes] Using NDK: ${NDK_DIR} (API ${ANDROID_API}, jobs=${JOBS}, host_cc=${HOST_CC})"
 echo "[offline-runtimes] Target ABIs: ${TARGET_ABIS[*]}"
 
 # ------------------------------------------------------------------------------
@@ -155,7 +157,8 @@ configure_abi_vars() {
       ABI_CXX="${TOOLCHAIN}/bin/aarch64-linux-android${ANDROID_API}-clang++"
       ABI_TCC_CPU="arm64"
       ABI_EXTRA_CFLAGS=""
-      ABI_EXTRA_LDFLAGS=""
+      ABI_EXTRA_LDFLAGS="-Wl,-z,max-page-size=16384"
+      ABI_ELF_MACHINE="AArch64"
       ;;
     armeabi-v7a)
       ABI_TRIPLE="arm-linux-androideabi"
@@ -164,12 +167,25 @@ configure_abi_vars() {
       ABI_TCC_CPU="arm"
       ABI_EXTRA_CFLAGS="-march=armv7-a -mfloat-abi=softfp -mfpu=vfpv3-d16"
       ABI_EXTRA_LDFLAGS="-Wl,--fix-cortex-a8"
+      ABI_ELF_MACHINE="ARM"
       ;;
     *)
       echo "[offline-runtimes] ERROR: Unsupported ABI '${abi}'" >&2
       exit 1
       ;;
   esac
+}
+
+verify_elf_binary() {
+  local bin_path="$1"
+  local expected_machine="$2"
+  local header
+  header="$("${LLVM_READELF}" -h "${bin_path}")"
+  if ! grep -q "Machine:.*${expected_machine}" <<< "${header}"; then
+    echo "[offline-runtimes] ERROR: ${bin_path} is not a valid ${expected_machine} ELF binary:" >&2
+    echo "${header}" >&2
+    exit 1
+  fi
 }
 
 # ------------------------------------------------------------------------------
@@ -236,6 +252,7 @@ build_tinycc() {
       cd "${tcc_build}"
       "${tcc_src}/configure" \
         --cpu="${ABI_TCC_CPU}" \
+        --triplet="${ABI_TRIPLE}" \
         --cc="${ABI_CLANG}" \
         --ar="${LLVM_AR}" \
         --strip="${LLVM_STRIP}" \
@@ -247,6 +264,13 @@ build_tinycc() {
         --config-uClibc=no \
         --config-musl=no
 
+      # Pre-build host c2str.exe and generate tccdefs_.h using the HOST C compiler so
+      # TinyCC's Makefile never builds c2str.exe with the Android cross-compiler and
+      # tries to execute an ARM binary on the x86_64 CI runner.
+      "${HOST_CC}" -O2 -DC2STR "${tcc_src}/conftest.c" -o "${tcc_build}/c2str.exe"
+      "${tcc_build}/c2str.exe" "${tcc_src}/include/tccdefs.h" "${tcc_build}/tccdefs_.h"
+      touch -c "${tcc_build}/c2str.exe" "${tcc_build}/tccdefs_.h"
+
       # Build the tcc PIE executable itself (libtcc1.a is cross-compiled with Clang below)
       make -j"${JOBS}" tcc
     )
@@ -254,6 +278,7 @@ build_tinycc() {
     cp -f "${tcc_build}/tcc" "${JNI_ROOT}/${abi}/libtcc_cli.so"
     "${LLVM_STRIP}" --strip-unneeded "${JNI_ROOT}/${abi}/libtcc_cli.so" || true
     chmod 0755 "${JNI_ROOT}/${abi}/libtcc_cli.so"
+    verify_elf_binary "${JNI_ROOT}/${abi}/libtcc_cli.so" "${ABI_ELF_MACHINE}"
 
     # Cross-compile libtcc1.a with NDK Clang so we never attempt to execute target tcc on host
     local libtcc_obj_dir="${WORK_DIR}/libtcc1-obj-${abi}"
@@ -261,7 +286,6 @@ build_tinycc() {
     local lib_objs=()
     local src_candidates=(
       "${tcc_src}/lib/libtcc1.c"
-      "${tcc_src}/lib/alloca.S"
       "${tcc_src}/lib/alloca-arm.S"
       "${tcc_src}/lib/armflush.c"
       "${tcc_src}/lib/va_list.c"
@@ -271,14 +295,11 @@ build_tinycc() {
     for src_file in "${src_candidates[@]}"; do
       [[ -f "${src_file}" ]] || continue
       base_name="$(basename "${src_file}")"
-      # Skip arch-mismatched assembly files
+      # Skip arch-mismatched runtime files
       if [[ "${abi}" == "arm64-v8a" && "${base_name}" == *"arm"* ]]; then
         continue
       fi
       if [[ "${abi}" == "armeabi-v7a" && "${base_name}" == "va_list.c" ]]; then
-        continue
-      fi
-      if [[ "${base_name}" == "alloca.S" ]]; then
         continue
       fi
       obj_file="${libtcc_obj_dir}/${base_name}.o"
@@ -315,7 +336,7 @@ build_cpython() {
   curl -fsSL "https://www.python.org/ftp/python/${PYTHON_VERSION}/Python-${PYTHON_VERSION}.tgz" -o "${py_tgz}"
   tar -xzf "${py_tgz}" -C "${WORK_DIR}"
 
-  # Build matching host Python needed by --with-build-python
+  # Build complete matching host Python needed by --with-build-python (for _freeze_module & install)
   mkdir -p "${host_py_build}"
   (
     cd "${host_py_build}"
@@ -324,7 +345,7 @@ build_cpython() {
       --disable-test-modules \
       --without-ensurepip \
       --quiet
-    make -j"${JOBS}" python
+    make -j"${JOBS}"
   )
   local host_python_bin="${host_py_build}/python"
 
@@ -352,50 +373,22 @@ ac_cv_have_long_long_format=yes
 ac_cv_working_tzset=yes
 ac_cv_func_gethostbyname_r=no
 ac_cv_func_faccessat=yes
-EOF
-
-    # Statically link common stdlib C extension modules into libpython3.so so
-    # Android 10-16 (targetSdk 36) W^X SELinux rules never block dlopen() from filesDir.
-    mkdir -p "${py_build}/Modules"
-    cat > "${py_build}/Modules/Setup.local" <<'EOF'
-*static*
-array arraymodule.c
-_bisect _bisectmodule.c
-_csv _csv.c
-_datetime _datetimemodule.c
-_heapq _heapqmodule.c
-_json _json.c
-_opcode _opcode.c
-_pickle _pickle.c
-_queue _queuemodule.c
-_random _randommodule.c
-_statistics _statisticsmodule.c
-_struct _struct.c
-_typing _typingmodule.c
-binascii binascii.c
-cmath cmathmodule.c -lm
-fcntl fcntlmodule.c
-math mathmodule.c -lm
-select selectmodule.c
-unicodedata unicodedata.c
-zlib zlibmodule.c -lz
-_md5 md5module.c -I$(srcdir)/Modules/_hacl/include _hacl/Hacl_Hash_MD5.c
-_sha1 sha1module.c -I$(srcdir)/Modules/_hacl/include _hacl/Hacl_Hash_SHA1.c
-_sha2 sha2module.c -I$(srcdir)/Modules/_hacl/include _hacl/Hacl_Hash_SHA2.c
-_sha3 sha3module.c -I$(srcdir)/Modules/_hacl/include _hacl/Hacl_Hash_SHA3.c
-_socket socketmodule.c
+ac_cv_little_endian_double=yes
 EOF
 
     (
       cd "${py_build}"
+      # NOTE: Do NOT put -pie in LDFLAGS when --enable-shared is used; Clang/LLD rejects
+      # combining -pie and -shared when linking libpython3.12.so. Android NDK Clang API 24+
+      # automatically links executables as PIE and shared libraries as PIC.
       CONFIG_SITE="${config_site}" \
       CC="${ABI_CLANG}" \
       CXX="${ABI_CXX}" \
       AR="${LLVM_AR}" \
       RANLIB="${LLVM_RANLIB}" \
       READELF="${LLVM_READELF}" \
-      CFLAGS="-fPIE -O2 ${ABI_EXTRA_CFLAGS}" \
-      LDFLAGS="-pie ${ABI_EXTRA_LDFLAGS} -Wl,-rpath,\$ORIGIN -lm -lz" \
+      CFLAGS="-fPIC -O2 ${ABI_EXTRA_CFLAGS}" \
+      LDFLAGS="${ABI_EXTRA_LDFLAGS} -Wl,-rpath,\$ORIGIN -lm -lz" \
       "${py_src}/configure" \
         --host="${ABI_TRIPLE}" \
         --build="${build_triple}" \
@@ -408,6 +401,44 @@ EOF
         --disable-ipv6 \
         --quiet
 
+      # Promote safe NDK-only stdlib C extension modules from CPython's own generated
+      # Modules/Setup.stdlib into Modules/Setup.local as *static* so they are compiled
+      # directly into libpython3.so (zero dlopen() from filesDir on Android 10-16 W^X).
+      python3 - "${py_build}/Modules/Setup.stdlib" "${py_build}/Modules/Setup.local" <<'PY'
+import os, sys
+
+stdlib_path, local_path = sys.argv[1], sys.argv[2]
+allowlist = {
+    "array", "_bisect", "_csv", "_datetime", "_heapq", "_json", "_opcode",
+    "_pickle", "_queue", "_random", "_statistics", "_struct", "_typing",
+    "binascii", "cmath", "fcntl", "math", "select", "unicodedata", "zlib",
+    "_md5", "_sha1", "_sha2", "_sha3", "_blake2", "_socket", "mmap",
+    "termios", "resource", "_posixsubprocess", "_contextvars",
+}
+
+static_lines = ["*static*"]
+updated_stdlib = []
+if os.path.isfile(stdlib_path):
+    with open(stdlib_path, "r", encoding="utf-8") as f:
+        for raw in f:
+            line = raw.strip()
+            if line and not line.startswith("#") and not line.startswith("*"):
+                mod_name = line.split()[0]
+                if mod_name in allowlist:
+                    static_lines.append(line)
+                    updated_stdlib.append(f"# promoted to Setup.local: {raw}")
+                    continue
+            updated_stdlib.append(raw)
+    with open(stdlib_path, "w", encoding="utf-8") as f:
+        f.writelines(updated_stdlib)
+
+with open(local_path, "w", encoding="utf-8") as f:
+    f.write("\n".join(static_lines) + "\n")
+print(f"[offline-runtimes] Promoted {len(static_lines) - 1} stdlib modules to static in Modules/Setup.local.")
+PY
+
+      # Regenerate Makefile & Modules/config.c via makesetup without clobbering edited Setup.stdlib
+      make Makefile
       make -j"${JOBS}"
       make DESTDIR="${py_install}" install
     )
@@ -438,11 +469,27 @@ EOF
     if [[ -n "${orig_soname}" && "${orig_soname}" != "libpython3.so" ]]; then
       patchelf --replace-needed "${orig_soname}" "libpython3.so" "${out_cli}"
     fi
+    # Also replace any unversioned libpython3.12.so reference if present
+    if "${LLVM_READELF}" -d "${out_cli}" | grep -q "libpython${PYTHON_MAJOR_MINOR}\.so"; then
+      local extra_needed
+      extra_needed="$("${LLVM_READELF}" -d "${out_cli}" | awk -F'[][]' "/NEEDED.*libpython${PYTHON_MAJOR_MINOR}/ {print \$2; exit}")"
+      if [[ -n "${extra_needed}" && "${extra_needed}" != "libpython3.so" ]]; then
+        patchelf --replace-needed "${extra_needed}" "libpython3.so" "${out_cli}"
+      fi
+    fi
     patchelf --set-rpath '$ORIGIN' "${out_cli}" || true
 
     "${LLVM_STRIP}" --strip-unneeded "${out_so}" || true
     "${LLVM_STRIP}" --strip-unneeded "${out_cli}" || true
     chmod 0755 "${out_so}" "${out_cli}"
+
+    verify_elf_binary "${out_so}" "${ABI_ELF_MACHINE}"
+    verify_elf_binary "${out_cli}" "${ABI_ELF_MACHINE}"
+    if ! "${LLVM_READELF}" -d "${out_cli}" | grep -q "\[libpython3\.so\]"; then
+      echo "[offline-runtimes] ERROR: ${out_cli} does not reference libpython3.so in DT_NEEDED" >&2
+      "${LLVM_READELF}" -d "${out_cli}" >&2
+      exit 1
+    fi
 
     # Package pruned pure-Python stdlib once (shared across ABIs)
     if [[ "${stdlib_staged}" -eq 0 ]]; then
