@@ -84,6 +84,8 @@ fun AiBrainKeysScreen(
     onNavigateBack: () -> Unit,
     onSelectProvider: (AiProvider) -> Unit,
     onSelectEffortLevel: (AiEffortLevel) -> Unit = {},
+    onToggleShowThinking: (Boolean) -> Unit = {},
+    onToggleProviderInCore: (AiProvider, Boolean) -> Unit = { _, _ -> },
     onCustomBaseUrlChanged: (String) -> Unit,
     onSaveCustomBaseUrl: () -> Unit = {},
     onModelSearchQueryChanged: (String) -> Unit,
@@ -204,17 +206,21 @@ fun AiBrainKeysScreen(
                     Spacer(modifier = Modifier.height(20.dp))
                 }
 
-                // AI PROVIDER selector (Gemini, OpenRouter, Claude, OpenAI, Custom)
+                // AI PROVIDER selector (GitHub Copilot first, then Codevean Cloud, Gemini, OpenRouter, Claude, OpenAI, Custom)
                 item(key = "provider_selector") {
                     CodeveanSectionLabel(text = stringResource(R.string.tools_ai_provider_label))
                     Spacer(modifier = Modifier.height(10.dp))
+                    val orderedProviders = buildList {
+                        add(AiProvider.GITHUB_COPILOT)
+                        AiProvider.entries.forEach { if (it != AiProvider.GITHUB_COPILOT) add(it) }
+                    }
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
                             .horizontalScroll(rememberScrollState()),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        AiProvider.entries.forEach { provider ->
+                        orderedProviders.forEach { provider ->
                             val isSelected = provider == activeProvider
                             val hasSavedKey = provider in uiState.configuredAiProviders
                             Row(
@@ -248,6 +254,43 @@ fun AiBrainKeysScreen(
                                     maxLines = 1
                                 )
                             }
+                        }
+                    }
+
+                    // Explicit opt-in toggle to surface non-Copilot providers in Core's model dropdown
+                    if (!isGitHubCopilot) {
+                        val isShownInCore = activeProvider in uiState.settings.coreEnabledExtraProviders
+                        Spacer(modifier = Modifier.height(14.dp))
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .defaultMinSize(minHeight = 56.dp)
+                                .clip(colors.cardShape)
+                                .background(colors.surface)
+                                .border(0.5.dp, colors.hairline, colors.cardShape)
+                                .clickable(role = Role.Switch) {
+                                    onToggleProviderInCore(activeProvider, !isShownInCore)
+                                }
+                                .padding(horizontal = 16.dp, vertical = 12.dp)
+                                .testTag("ai_brain_show_in_core_row"),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = stringResource(R.string.tools_ai_show_in_core_title),
+                                style = MaterialTheme.typography.titleSmall,
+                                color = colors.textPrimary,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .padding(end = 12.dp)
+                            )
+                            CarbonWhiteSwitch(
+                                checked = isShownInCore,
+                                onCheckedChange = { checked ->
+                                    onToggleProviderInCore(activeProvider, checked)
+                                },
+                                modifier = Modifier.testTag("ai_brain_show_in_core_toggle")
+                            )
                         }
                     }
 
@@ -383,6 +426,35 @@ fun AiBrainKeysScreen(
                                 )
                             }
                         }
+                    }
+                    Spacer(modifier = Modifier.height(12.dp))
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .defaultMinSize(minHeight = 52.dp)
+                            .clip(colors.cardShape)
+                            .background(colors.surface)
+                            .border(0.5.dp, colors.hairline, colors.cardShape)
+                            .clickable(role = Role.Switch) {
+                                onToggleShowThinking(!uiState.settings.showThinking)
+                            }
+                            .padding(horizontal = 16.dp, vertical = 10.dp)
+                            .testTag("ai_brain_show_thinking_row"),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = stringResource(R.string.settings_show_thinking_title),
+                            style = MaterialTheme.typography.titleSmall,
+                            color = colors.textPrimary,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Spacer(modifier = Modifier.width(12.dp))
+                        CarbonWhiteSwitch(
+                            checked = uiState.settings.showThinking,
+                            onCheckedChange = onToggleShowThinking,
+                            modifier = Modifier.testTag("ai_brain_show_thinking_toggle")
+                        )
                     }
                     Spacer(modifier = Modifier.height(22.dp))
                 }

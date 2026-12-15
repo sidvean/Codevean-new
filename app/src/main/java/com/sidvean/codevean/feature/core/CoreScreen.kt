@@ -54,6 +54,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -79,6 +80,7 @@ import androidx.compose.material.icons.rounded.Fullscreen
 import androidx.compose.material.icons.rounded.FullscreenExit
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.MoreHoriz
+import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Restore
 import androidx.compose.material.icons.rounded.Stop
@@ -128,6 +130,8 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontStyle
@@ -226,9 +230,11 @@ fun CoreScreen(
     onRestoreCheckpoint: (String) -> Unit = {},
     onDeleteCheckpoint: (String) -> Unit = {},
     onRegenerateMessage: (String) -> Unit = {},
+    onContinueTurn: () -> Unit = {},
     onEditUserMessage: (String) -> Unit = {},
     onCancelEditingMessage: () -> Unit = {},
     onNavigateToProjects: () -> Unit = {},
+    onOpenAiSettings: () -> Unit = {},
     onOpenFileInWeave: (String) -> Unit = {},
     isDockHidden: Boolean = false,
     onToggleDockVisibility: () -> Unit = {},
@@ -288,7 +294,7 @@ fun CoreScreen(
                 .imePadding()
         ) {
             CoreTopBar(
-                modelPillLabel = uiState.modelPillLabel,
+                uiState = uiState,
                 checkpointCount = uiState.checkpoints.size,
                 isDockHidden = isDockHidden,
                 onNavigateToProjects = onNavigateToProjects,
@@ -296,7 +302,13 @@ fun CoreScreen(
                     onSetDockHidden(false)
                     scope.launch { drawerState.open() }
                 },
-                onOpenModelSheet = onOpenModelSheet,
+                onOpenModelMenu = onOpenModelSheet,
+                onDismissModelMenu = onDismissModelSheet,
+                onSelectProvider = onSelectProvider,
+                onSelectModel = onSelectModel,
+                onSelectPermissionMode = onSelectPermissionMode,
+                onSignInWithCopilot = onSignInWithCopilot,
+                onOpenAiSettings = onOpenAiSettings,
                 onOpenCheckpointsSheet = onOpenCheckpointsSheet,
                 onOpenSplitView = onOpenSplitView,
                 onToggleDockVisibility = onToggleDockVisibility,
@@ -335,7 +347,7 @@ fun CoreScreen(
                         error = state,
                         isReconnectingGitHub = uiState.isReconnectingGitHub,
                         onRetry = onRetryAfterError,
-                        onCheckKey = onOpenModelSheet,
+                        onCheckKey = onOpenAiSettings,
                         onReconnectGitHub = onReconnectGitHub
                     )
                     is CoreScreenState.Content -> key(uiState.activeThreadId) {
@@ -347,6 +359,7 @@ fun CoreScreen(
                             onSetDockHidden = onSetDockHidden,
                             onQuickPromptClick = onQuickPromptClick,
                             onRegenerateMessage = onRegenerateMessage,
+                            onContinueTurn = onContinueTurn,
                             onEditUserMessage = onEditUserMessage,
                             onToggleWriteInlineExpand = onToggleWriteInlineExpand,
                             onOpenFullReviewEdit = onOpenFullReviewEdit,
@@ -397,7 +410,7 @@ fun CoreScreen(
                             error = inlineError,
                             isReconnectingGitHub = uiState.isReconnectingGitHub,
                             onRetry = onRetryAfterError,
-                            onCheckKey = onOpenModelSheet,
+                            onCheckKey = onOpenAiSettings,
                             onReconnectGitHub = onReconnectGitHub,
                             onDismiss = onDismissInlineError,
                             modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)
@@ -420,14 +433,20 @@ fun CoreScreen(
                         )
                     }
 
+                    if (uiState.activePlanSteps.isNotEmpty()) {
+                        CoreActivePlanCard(
+                            steps = uiState.activePlanSteps,
+                            isStreaming = uiState.isStreaming,
+                            modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 6.dp)
+                        )
+                    }
+
                     CoreComposerBar(
                         input = uiState.composerInput,
                         selectedChips = uiState.selectedContextChips,
                         showExtraChips = uiState.showAttachmentChips,
                         hasAttachments = uiState.pendingAttachments.isNotEmpty(),
                         isStreaming = uiState.isStreaming,
-                        effortLevel = uiState.aiEffortLevel,
-                        onSelectEffortLevel = onSelectEffortLevel,
                         onInputChanged = onComposerInputChanged,
                         onToggleExtraChips = onToggleAttachmentChips,
                         onToggleContextChip = onToggleContextChip,
@@ -457,23 +476,6 @@ fun CoreScreen(
         onToggleContextChip = onToggleContextChip,
         onAttachmentStatus = onAttachmentStatus
     )
-
-    if (uiState.isModelSheetVisible) {
-        ModelPermissionsSheet(
-            uiState = uiState,
-            onDismiss = onDismissModelSheet,
-            onSelectProvider = onSelectProvider,
-            onSaveCustomBaseUrl = onSaveCustomBaseUrl,
-            onSelectModel = onSelectModel,
-            onRefreshModels = onRefreshModels,
-            onSelectPermissionMode = onSelectPermissionMode,
-            onToggleShowThinking = onToggleShowThinking,
-            onSaveLocalApiKey = onSaveLocalApiKey,
-            onClearLocalApiKey = onClearLocalApiKey,
-            onConnectGitHub = onConnectGitHub,
-            onSignInWithCopilot = onSignInWithCopilot
-        )
-    }
 
     if (uiState.isCheckpointsSheetVisible) {
         CheckpointsBottomSheet(
@@ -615,12 +617,18 @@ private fun CoreInlineErrorBar(
  */
 @Composable
 private fun CoreTopBar(
-    modelPillLabel: String,
+    uiState: CoreUiState,
     checkpointCount: Int,
     isDockHidden: Boolean,
     onNavigateToProjects: () -> Unit,
     onOpenDrawer: () -> Unit,
-    onOpenModelSheet: () -> Unit,
+    onOpenModelMenu: () -> Unit,
+    onDismissModelMenu: () -> Unit,
+    onSelectProvider: (AiProvider) -> Unit,
+    onSelectModel: (CoreModelOption) -> Unit,
+    onSelectPermissionMode: (CorePermissionMode) -> Unit,
+    onSignInWithCopilot: () -> Unit,
+    onOpenAiSettings: () -> Unit,
     onOpenCheckpointsSheet: () -> Unit,
     onOpenSplitView: () -> Unit,
     onToggleDockVisibility: () -> Unit,
@@ -628,6 +636,12 @@ private fun CoreTopBar(
 ) {
     val colors = LocalCodeveanColors.current
     var isOverflowExpanded by remember { mutableStateOf(false) }
+    val isModelMenuExpanded = uiState.isModelSheetVisible
+    val chevronRotation by animateFloatAsState(
+        targetValue = if (isModelMenuExpanded) 180f else 0f,
+        animationSpec = tween(180),
+        label = "core_model_pill_chevron_rotation"
+    )
 
     Row(
         modifier = Modifier
@@ -670,35 +684,56 @@ private fun CoreTopBar(
                 .padding(horizontal = 6.dp),
             contentAlignment = Alignment.Center
         ) {
-            Row(
-                modifier = Modifier
-                    .height(36.dp)
-                    .widthIn(max = 260.dp)
-                    .clip(colors.pillShape)
-                    .background(colors.surface)
-                    .border(1.dp, colors.hairline, colors.pillShape)
-                    .clickable(role = Role.Button, onClick = onOpenModelSheet)
-                    .padding(horizontal = 14.dp)
-                    .testTag("core_model_pill_button"),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(5.dp)
-            ) {
-                Text(
-                    text = modelPillLabel,
-                    style = MaterialTheme.typography.labelLarge.copy(
-                        fontSize = 13.5.sp,
-                        fontWeight = FontWeight.Medium
-                    ),
-                    color = colors.textPrimary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f, fill = false)
-                )
-                Icon(
-                    imageVector = Icons.Rounded.KeyboardArrowDown,
-                    contentDescription = null,
-                    tint = colors.textMuted,
-                    modifier = Modifier.size(16.dp)
+            Box(contentAlignment = Alignment.Center) {
+                Row(
+                    modifier = Modifier
+                        .height(36.dp)
+                        .widthIn(max = 260.dp)
+                        .clip(colors.pillShape)
+                        .background(colors.surface)
+                        .border(1.dp, colors.hairline, colors.pillShape)
+                        .clickable(role = Role.Button) {
+                            if (isModelMenuExpanded) {
+                                onDismissModelMenu()
+                            } else {
+                                onOpenModelMenu()
+                            }
+                        }
+                        .padding(horizontal = 14.dp)
+                        .testTag("core_model_pill_button"),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                ) {
+                    Text(
+                        text = uiState.modelPillLabel,
+                        style = MaterialTheme.typography.labelLarge.copy(
+                            fontSize = 13.5.sp,
+                            fontWeight = FontWeight.Medium
+                        ),
+                        color = colors.textPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false)
+                    )
+                    Icon(
+                        imageVector = Icons.Rounded.KeyboardArrowDown,
+                        contentDescription = null,
+                        tint = colors.textMuted,
+                        modifier = Modifier
+                            .size(16.dp)
+                            .rotate(chevronRotation)
+                    )
+                }
+
+                CoreModelDropdownMenu(
+                    expanded = isModelMenuExpanded,
+                    uiState = uiState,
+                    onDismiss = onDismissModelMenu,
+                    onSelectProvider = onSelectProvider,
+                    onSelectModel = onSelectModel,
+                    onSelectPermissionMode = onSelectPermissionMode,
+                    onSignInWithCopilot = onSignInWithCopilot,
+                    onOpenAiSettings = onOpenAiSettings
                 )
             }
         }
@@ -1137,6 +1172,7 @@ private fun CoreConversationFeed(
     onSetDockHidden: (Boolean) -> Unit = {},
     onQuickPromptClick: (String) -> Unit,
     onRegenerateMessage: (String) -> Unit,
+    onContinueTurn: () -> Unit = {},
     onEditUserMessage: (String) -> Unit,
     onToggleWriteInlineExpand: (String) -> Unit,
     onOpenFullReviewEdit: (String) -> Unit,
@@ -1244,12 +1280,15 @@ private fun CoreConversationFeed(
                         val hasPreviousUserPrompt = remember(messages, index) {
                             messages.take(index).any { it.role == CoreMessageRole.USER && it.text.isNotBlank() }
                         }
+                        val isLastMessage = index == messages.lastIndex
                         AssistantMessageBlock(
                             message = message,
                             showThinking = showThinking,
                             canTriggerFollowUp = !isStreaming,
                             canRegenerate = hasPreviousUserPrompt,
+                            showContinueAction = isLastMessage && !isStreaming && message.hasReachedMaxToolTurns,
                             onRegenerate = { onRegenerateMessage(message.id) },
+                            onContinueTurn = onContinueTurn,
                             onQuizMe = {
                                 onQuickPromptClick(
                                     "Give me a 1-question interactive ```quiz``` check on the topic above."
@@ -1468,7 +1507,9 @@ private fun AssistantMessageBlock(
     showThinking: Boolean,
     canTriggerFollowUp: Boolean,
     canRegenerate: Boolean,
+    showContinueAction: Boolean = false,
     onRegenerate: () -> Unit,
+    onContinueTurn: () -> Unit = {},
     onQuizMe: () -> Unit,
     onToggleWriteInlineExpand: (String) -> Unit,
     onOpenFullReviewEdit: (String) -> Unit,
@@ -1516,6 +1557,26 @@ private fun AssistantMessageBlock(
             }
             SelectionContainer {
                 CoreBlockList(rawMarkdown = renderMarkdown)
+            }
+        }
+
+        if (showContinueAction) {
+            val haptics = LocalHapticFeedback.current
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.Start
+            ) {
+                PrimaryPillButton(
+                    text = stringResource(R.string.core_continue_turn_cta),
+                    leadingIcon = Icons.Rounded.PlayArrow,
+                    enabled = canTriggerFollowUp,
+                    minHeight = 48.dp,
+                    onClick = {
+                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onContinueTurn()
+                    },
+                    testTag = "core_continue_turn_button"
+                )
             }
         }
 
@@ -2813,6 +2874,227 @@ private fun EditingMessageBanner(
     }
 }
 
+@Composable
+private fun CoreActivePlanCard(
+    steps: List<CorePlanStep>,
+    isStreaming: Boolean,
+    modifier: Modifier = Modifier
+) {
+    val colors = LocalCodeveanColors.current
+    val shape = if (colors.isPaperTheme) RoundedCornerShape(6.dp) else RoundedCornerShape(14.dp)
+    val completedCount = steps.count { it.status == PlanStepStatus.COMPLETED }
+    val allCompleted = steps.isNotEmpty() && completedCount == steps.size
+    val activeStep = steps.firstOrNull { it.status == PlanStepStatus.IN_PROGRESS }
+        ?: steps.firstOrNull { it.status == PlanStepStatus.PENDING }
+        ?: steps.last()
+
+    var isExpanded by rememberSaveable { mutableStateOf(false) }
+    var previousAllCompleted by remember { mutableStateOf(allCompleted) }
+    LaunchedEffect(allCompleted) {
+        if (allCompleted && !previousAllCompleted) {
+            isExpanded = false
+        }
+        previousAllCompleted = allCompleted
+    }
+
+    val chevronRotation by animateFloatAsState(
+        targetValue = if (isExpanded) 180f else 0f,
+        animationSpec = tween(durationMillis = 180, easing = FastOutSlowInEasing),
+        label = "core_plan_chevron"
+    )
+    val completedCd = stringResource(R.string.core_plan_step_completed_cd)
+    val inProgressCd = stringResource(R.string.core_plan_step_in_progress_cd)
+    val pendingCd = stringResource(R.string.core_plan_step_pending_cd)
+
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(shape)
+            .background(colors.surface)
+            .border(1.dp, colors.hairline, shape)
+            .animateContentSize(animationSpec = codeveanQuickSpring())
+            .testTag("core_active_plan_card")
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .defaultMinSize(minHeight = 48.dp)
+                .clickable(role = Role.Button) { isExpanded = !isExpanded }
+                .padding(horizontal = 12.dp, vertical = 8.dp)
+                .testTag("core_plan_header"),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Box(
+                modifier = Modifier.size(18.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                when {
+                    allCompleted -> {
+                        Icon(
+                            imageVector = Icons.Rounded.Check,
+                            contentDescription = completedCd,
+                            tint = colors.success,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
+                    steps.any { it.status == PlanStepStatus.IN_PROGRESS } && isStreaming -> {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(14.dp),
+                            strokeWidth = 1.8.dp,
+                            color = colors.redDot,
+                            trackColor = colors.redDot.copy(alpha = 0.22f)
+                        )
+                    }
+                    steps.any { it.status == PlanStepStatus.IN_PROGRESS } -> {
+                        Box(
+                            modifier = Modifier
+                                .size(8.dp)
+                                .clip(CircleShape)
+                                .background(colors.redDot)
+                                .semantics { contentDescription = inProgressCd }
+                        )
+                    }
+                    else -> {
+                        Box(
+                            modifier = Modifier
+                                .size(10.dp)
+                                .border(1.5.dp, colors.textMuted, CircleShape)
+                                .semantics { contentDescription = pendingCd }
+                        )
+                    }
+                }
+            }
+
+            Box(
+                modifier = Modifier
+                    .clip(colors.chipShape)
+                    .background(colors.surfaceElevated)
+                    .padding(horizontal = 7.dp, vertical = 2.dp)
+            ) {
+                Text(
+                    text = stringResource(
+                        R.string.core_plan_progress_format,
+                        completedCount,
+                        steps.size
+                    ),
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontFamily = RobotoMonoFontFamily,
+                        fontWeight = FontWeight.SemiBold
+                    ),
+                    color = if (allCompleted) colors.success else colors.textSecondary,
+                    maxLines = 1
+                )
+            }
+
+            Text(
+                text = activeStep.label,
+                style = MaterialTheme.typography.labelMedium.copy(
+                    fontWeight = if (allCompleted) FontWeight.Normal else FontWeight.Medium
+                ),
+                color = if (allCompleted) colors.textSecondary else colors.textPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
+            )
+
+            Icon(
+                imageVector = Icons.Rounded.KeyboardArrowDown,
+                contentDescription = stringResource(R.string.core_plan_toggle_cd),
+                tint = colors.textSecondary,
+                modifier = Modifier
+                    .size(18.dp)
+                    .rotate(chevronRotation)
+            )
+        }
+
+        AnimatedVisibility(visible = isExpanded) {
+            Column(modifier = Modifier.fillMaxWidth()) {
+                HairlineDivider()
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 180.dp)
+                        .verticalScroll(rememberScrollState())
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    steps.forEach { step ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("core_plan_step_${step.id}"),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier.size(16.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                when (step.status) {
+                                    PlanStepStatus.COMPLETED -> {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Check,
+                                            contentDescription = completedCd,
+                                            tint = colors.success,
+                                            modifier = Modifier.size(14.dp)
+                                        )
+                                    }
+                                    PlanStepStatus.IN_PROGRESS -> {
+                                        if (isStreaming) {
+                                            CircularProgressIndicator(
+                                                modifier = Modifier.size(12.dp),
+                                                strokeWidth = 1.6.dp,
+                                                color = colors.redDot,
+                                                trackColor = colors.redDot.copy(alpha = 0.22f)
+                                            )
+                                        } else {
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(8.dp)
+                                                    .clip(CircleShape)
+                                                    .background(colors.redDot)
+                                                    .semantics { contentDescription = inProgressCd }
+                                            )
+                                        }
+                                    }
+                                    PlanStepStatus.PENDING -> {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(10.dp)
+                                                .border(1.5.dp, colors.textMuted, CircleShape)
+                                                .semantics { contentDescription = pendingCd }
+                                        )
+                                    }
+                                }
+                            }
+
+                            Text(
+                                text = step.label,
+                                style = MaterialTheme.typography.bodySmall.copy(
+                                    fontWeight = if (step.status == PlanStepStatus.IN_PROGRESS) {
+                                        FontWeight.Medium
+                                    } else {
+                                        FontWeight.Normal
+                                    }
+                                ),
+                                color = when (step.status) {
+                                    PlanStepStatus.IN_PROGRESS -> colors.textPrimary
+                                    PlanStepStatus.COMPLETED -> colors.textSecondary
+                                    PlanStepStatus.PENDING -> colors.textMuted
+                                },
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 /**
  * Two-row floating rounded composer card (24dp radius in Carbon OLED, 8dp in Ryoku Paper):
  * - Top row: auto-growing 16.sp input field (up to 6 lines).
@@ -2845,7 +3127,6 @@ fun CoreComposerBar(
     } else {
         ComposerContextChip.entries.filter { it in selectedChips }
     }
-    var isEffortMenuExpanded by remember { mutableStateOf(false) }
 
     Column(
         modifier = modifier
@@ -2892,7 +3173,7 @@ fun CoreComposerBar(
             }
         )
 
-        // Row 2: Attach (+), Effort pill, scrollable @context chips, and Send/Stop morph button
+        // Row 2: Attach (+), scrollable @context chips, and Send/Stop morph button
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -2921,102 +3202,6 @@ fun CoreComposerBar(
                             .align(Alignment.TopEnd)
                             .padding(top = 6.dp, end = 6.dp)
                     )
-                }
-            }
-
-            if (!compact && onSelectEffortLevel != null) {
-                Box {
-                    val isElevatedEffort = effortLevel != AiEffortLevel.STANDARD
-                    Row(
-                        modifier = Modifier
-                            .height(32.dp)
-                            .clip(colors.pillShape)
-                            .background(colors.canvas)
-                            .border(
-                                width = 1.dp,
-                                color = if (isElevatedEffort) colors.redDot else colors.hairline,
-                                shape = colors.pillShape
-                            )
-                            .clickable(role = Role.Button) { isEffortMenuExpanded = true }
-                            .padding(horizontal = 10.dp)
-                            .testTag("core_effort_pill_button"),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp)
-                    ) {
-                        if (isElevatedEffort) {
-                            RedDotIndicator(size = 5.dp)
-                        }
-                        Text(
-                            text = effortLevel.compactLabel,
-                            style = MaterialTheme.typography.labelMedium.copy(
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.SemiBold
-                            ),
-                            color = if (isElevatedEffort) colors.textPrimary else colors.textSecondary,
-                            maxLines = 1
-                        )
-                        Icon(
-                            imageVector = Icons.Rounded.KeyboardArrowDown,
-                            contentDescription = stringResource(R.string.ai_effort_selector_cd),
-                            tint = colors.textMuted,
-                            modifier = Modifier.size(14.dp)
-                        )
-                    }
-
-                    DropdownMenu(
-                        expanded = isEffortMenuExpanded,
-                        onDismissRequest = { isEffortMenuExpanded = false },
-                        containerColor = colors.surface,
-                        shape = RoundedCornerShape(12.dp),
-                        border = BorderStroke(1.dp, colors.hairline),
-                        modifier = Modifier.testTag("core_effort_dropdown_menu")
-                    ) {
-                        AiEffortLevel.entries.forEach { level ->
-                            val isSelected = level == effortLevel
-                            val descRes = when (level) {
-                                AiEffortLevel.STANDARD -> R.string.ai_effort_standard_desc
-                                AiEffortLevel.HIGH -> R.string.ai_effort_high_desc
-                                AiEffortLevel.MAX -> R.string.ai_effort_max_desc
-                            }
-                            DropdownMenuItem(
-                                text = {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                                    ) {
-                                        Box(
-                                            modifier = Modifier.size(8.dp),
-                                            contentAlignment = Alignment.Center
-                                        ) {
-                                            if (isSelected) {
-                                                RedDotIndicator(size = 6.dp)
-                                            }
-                                        }
-                                        Column {
-                                            Text(
-                                                text = level.label,
-                                                style = MaterialTheme.typography.labelLarge.copy(
-                                                    fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium
-                                                ),
-                                                color = if (isSelected) colors.textPrimary else colors.textSecondary
-                                            )
-                                            Text(
-                                                text = stringResource(descRes),
-                                                style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.sp),
-                                                color = colors.textMuted
-                                            )
-                                        }
-                                    }
-                                },
-                                onClick = {
-                                    isEffortMenuExpanded = false
-                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    onSelectEffortLevel(level)
-                                },
-                                modifier = Modifier.testTag("core_effort_option_${level.name.lowercase()}")
-                            )
-                        }
-                    }
                 }
             }
 

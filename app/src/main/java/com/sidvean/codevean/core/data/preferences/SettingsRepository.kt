@@ -53,7 +53,8 @@ data class CodeveanSettings(
     val themeFamily: ThemeFamily = ThemeFamily.DEFAULT,
     val themeSurfaceMode: ThemeSurfaceMode = ThemeSurfaceMode.TRUE_DARK,
     val defaultPermissionMode: CorePermissionMode = CorePermissionMode.DEFAULT,
-    val selectedAiProvider: AiProvider = AiProvider.GEMINI,
+    val selectedAiProvider: AiProvider = AiProvider.GITHUB_COPILOT,
+    val coreEnabledExtraProviders: Set<AiProvider> = emptySet(),
     val customProviderBaseUrl: String = AiProvider.CUSTOM_OPENAI.defaultBaseUrl,
     val selectedModelId: String = DEFAULT_MODEL_ID,
     val aiEffortLevel: AiEffortLevel = AiEffortLevel.STANDARD,
@@ -83,7 +84,8 @@ data class CodeveanSettings(
     val hasSeenStarHint: Boolean = false,
     val founderServerAlertsEnabled: Boolean = true,
     val terminalFontSizeSp: Int = DEFAULT_TERMINAL_FONT_SIZE_SP,
-    val preferOfflineRunner: Boolean = true
+    val preferOfflineRunner: Boolean = true,
+    val developerModeEnabled: Boolean = false
 ) {
     companion object {
         const val DEFAULT_FONT_SIZE_SP = 14
@@ -92,7 +94,7 @@ data class CodeveanSettings(
         const val DEFAULT_WORD_WRAP = true
         const val DEFAULT_AUTO_SAVE = true
         const val DEFAULT_SHOW_THINKING = true
-        const val DEFAULT_MODEL_ID = "gemini-2.5-flash"
+        const val DEFAULT_MODEL_ID = AiProvider.COPILOT_AUTO_MODEL_ID
     }
 }
 
@@ -182,6 +184,7 @@ class SettingsRepository(context: Context) {
         val THEME_SURFACE_MODE = stringPreferencesKey("theme_surface_mode")
         val PERMISSION_MODE = stringPreferencesKey("default_permission_mode")
         val SELECTED_AI_PROVIDER = stringPreferencesKey("selected_ai_provider")
+        val CORE_ENABLED_EXTRA_PROVIDERS = stringSetPreferencesKey("core_enabled_extra_providers")
         val CUSTOM_PROVIDER_BASE_URL = stringPreferencesKey("custom_provider_base_url")
         val SELECTED_MODEL_ID = stringPreferencesKey("selected_model_id")
         val AI_EFFORT_LEVEL = stringPreferencesKey("ai_effort_level")
@@ -225,6 +228,7 @@ class SettingsRepository(context: Context) {
         val FOUNDER_SERVER_ALERTS_ENABLED = booleanPreferencesKey("founder_server_alerts_enabled")
         val TERMINAL_FONT_SIZE = intPreferencesKey("terminal_font_size_sp")
         val PREFER_OFFLINE_RUNNER = booleanPreferencesKey("prefer_offline_runner")
+        val DEVELOPER_MODE_ENABLED = booleanPreferencesKey("developer_mode_enabled")
     }
 
     val settingsFlow: Flow<CodeveanSettings> = dataStore.data
@@ -258,6 +262,7 @@ class SettingsRepository(context: Context) {
                     ?.let { raw -> runCatching { CorePermissionMode.valueOf(raw) }.getOrNull() }
                     ?: CorePermissionMode.DEFAULT,
                 selectedAiProvider = provider,
+                coreEnabledExtraProviders = parseCoreEnabledExtraProviders(prefs[Keys.CORE_ENABLED_EXTRA_PROVIDERS]),
                 customProviderBaseUrl = prefs[Keys.CUSTOM_PROVIDER_BASE_URL]
                     ?.let { sanitizeCustomProviderBaseUrl(it) }
                     ?: AiProvider.CUSTOM_OPENAI.defaultBaseUrl,
@@ -290,7 +295,8 @@ class SettingsRepository(context: Context) {
                 founderServerAlertsEnabled = prefs[Keys.FOUNDER_SERVER_ALERTS_ENABLED] ?: true,
                 terminalFontSizeSp = (prefs[Keys.TERMINAL_FONT_SIZE] ?: CodeveanSettings.DEFAULT_TERMINAL_FONT_SIZE_SP)
                     .coerceIn(12, 24),
-                preferOfflineRunner = prefs[Keys.PREFER_OFFLINE_RUNNER] ?: true
+                preferOfflineRunner = prefs[Keys.PREFER_OFFLINE_RUNNER] ?: true,
+                developerModeEnabled = prefs[Keys.DEVELOPER_MODE_ENABLED] ?: false
             )
         }
 
@@ -502,6 +508,26 @@ class SettingsRepository(context: Context) {
         }
     }
 
+    suspend fun setCoreExtraProviderEnabled(provider: AiProvider, enabled: Boolean) {
+        if (provider == AiProvider.GITHUB_COPILOT) return
+        dataStore.edit { prefs ->
+            val current = parseCoreEnabledExtraProviders(prefs[Keys.CORE_ENABLED_EXTRA_PROVIDERS])
+            val updated = if (enabled) current + provider else current - provider
+            if (updated.isEmpty()) {
+                prefs.remove(Keys.CORE_ENABLED_EXTRA_PROVIDERS)
+            } else {
+                prefs[Keys.CORE_ENABLED_EXTRA_PROVIDERS] = updated.map { it.name }.toSet()
+            }
+            if (!enabled) {
+                val activeProvider = AiProvider.fromNameOrDefault(prefs[Keys.SELECTED_AI_PROVIDER])
+                if (activeProvider == provider) {
+                    prefs[Keys.SELECTED_AI_PROVIDER] = AiProvider.GITHUB_COPILOT.name
+                    prefs[Keys.SELECTED_MODEL_ID] = AiProvider.GITHUB_COPILOT.defaultModelId
+                }
+            }
+        }
+    }
+
     suspend fun setCustomProviderBaseUrl(baseUrl: String) {
         val validated = sanitizeCustomProviderBaseUrl(baseUrl)
         dataStore.edit { prefs ->
@@ -551,6 +577,16 @@ class SettingsRepository(context: Context) {
     }
 
     companion object {
+        internal fun parseCoreEnabledExtraProviders(raw: Set<String>?): Set<AiProvider> {
+            if (raw.isNullOrEmpty()) return emptySet()
+            return raw.mapNotNull { entry ->
+                val trimmed = entry.trim()
+                AiProvider.entries.firstOrNull {
+                    it != AiProvider.GITHUB_COPILOT && it.name.equals(trimmed, ignoreCase = true)
+                }
+            }.toSet()
+        }
+
         internal fun normalizeTabWidth(width: Int): Int = width.coerceIn(2, 8)
 
         internal fun resolveThemeSelection(
@@ -1078,6 +1114,12 @@ class SettingsRepository(context: Context) {
     suspend fun setPreferOfflineRunner(enabled: Boolean) {
         dataStore.edit { prefs ->
             prefs[Keys.PREFER_OFFLINE_RUNNER] = enabled
+        }
+    }
+
+    suspend fun setDeveloperModeEnabled(enabled: Boolean) {
+        dataStore.edit { prefs ->
+            prefs[Keys.DEVELOPER_MODE_ENABLED] = enabled
         }
     }
 }

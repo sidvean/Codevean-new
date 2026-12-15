@@ -39,6 +39,9 @@ import com.sidvean.codevean.feature.weave.CodeDiagnosticsEngine
 import com.sidvean.codevean.feature.weave.DiagnosticSeverity
 import com.sidvean.codevean.feature.weave.EditorLanguage
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
@@ -54,12 +57,14 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
 import android.util.Base64
 import java.io.File
 import java.util.Locale
+import java.util.concurrent.CopyOnWriteArraySet
 import java.util.concurrent.atomic.AtomicLong
 
 data class ContextTruncationResult(
@@ -180,7 +185,8 @@ data class AgentRunResult(
     val finalText: String,
     val totalTokens: Int,
     val cumulativeTokens: Int = totalTokens,
-    val apiRequestCount: Int = 1
+    val apiRequestCount: Int = 1,
+    val reachedMaxToolTurns: Boolean = false
 )
 
 enum class ToolIntent {
@@ -451,6 +457,7 @@ interface AgentGateCallbacks {
     suspend fun onWorkspaceFilePatched(relativePath: String)
     fun onProjectRenamed(newName: String) {}
     fun onCheckpointsRestored(restoredPaths: List<String>) {}
+    fun onPlanUpdated(steps: List<CorePlanStep>) {}
 }
 
 /**
@@ -567,7 +574,13 @@ class AgentEngine(
         var latestTotalTokens = 0
         var cumulativeBilledTokens = 0
         var completedApiRequests = 0
-        val inspectedPaths = linkedSetOf<String>()
+        val inspectedPaths: MutableSet<String> = CopyOnWriteArraySet()
+        val seenReadCalls = mutableMapOf<Pair<String, String>, Int>()
+        val toolResponseContentIndices = mutableListOf<Int>()
+        var workspaceEditedThisTurn = false
+        var verifiedAfterLastEdit = false
+        var autoVerifyTriggeredThisTurn = false
+        val editedPathsThisTurn = linkedSetOf<String>()
 
         var isCurrentlyThinking = false
         var thinkingStartedAtMs: Long? = null
@@ -734,57 +747,224 @@ class AgentEngine(
                     )
                 }
 
-                // Stop looping if model finished without invoking tools
+                // Stop looping if model finished without invoking tools — except run one
+                // lightweight post-edit diagnostics verification pass when edits are unverified.
                 if (normalizedTurnCalls.isEmpty()) {
+                    val remainingTurns = (maxToolTurns - 1) - turn
+                    val canAutoVerify = workspaceEditedThisTurn &&
+                        !verifiedAfterLastEdit &&
+                        !autoVerifyTriggeredThisTurn &&
+                        remainingTurns >= 2 &&
+                        permissionMode != CorePermissionMode.PLAN_READ_ONLY &&
+                        !workspacePath.isNullOrBlank() &&
+                        workingContents.lastOrNull()?.role == "model"
+                    if (canAutoVerify) {
+                        autoVerifyTriggeredThisTurn = true
+                        verifiedAfterLastEdit = true
+                        val verifyReport = runAutoVerifyDiagnostics(
+                            workspacePath = workspacePath!!,
+                            editedPaths = editedPathsThisTurn.toList(),
+                            activeFilePath = activeFilePath,
+                            inspectedPaths = inspectedPaths,
+                            callbacks = callbacks
+                        )
+                        if (verifyReport.errorCount > 0) {
+                            workingContents += GeminiContent(
+                                role = "user",
+                                parts = listOf(
+                                    GeminiPart(text = formatAutoVerifyFeedbackPrompt(verifyReport))
+                                )
+                            )
+                            continue
+                        }
+                    }
                     break
                 }
 
-                // Execute each tool call through the strict 3-gate policy
+                // Execute tool calls: run contiguous pure read-only batches concurrently while
+                // keeping writes, git mutations, and execute-gated tools strictly sequential.
+                val currentToolRoundIndex = toolResponseContentIndices.size
                 val responseParts = mutableListOf<GeminiPart>()
-                for (call in normalizedTurnCalls) {
-                    currentCoroutineContext().ensureActive()
-                    val toolOutput = executeToolCall(
-                        call = call,
-                        projectId = projectId,
+                val onWorkspaceNameUpdated: (String) -> Unit = { updated ->
+                    currentWorkspaceName = updated
+                    baseSystemPromptText = buildSystemPrompt(
                         workspaceName = currentWorkspaceName,
-                        workspacePath = workspacePath,
-                        activeFilePath = activeFilePath,
                         permissionMode = permissionMode,
-                        sessionAllowedCommands = sessionAllowedCommands,
-                        inspectedPaths = inspectedPaths,
-                        callbacks = callbacks,
-                        onWorkspaceNameUpdated = { updated ->
-                            currentWorkspaceName = updated
-                            baseSystemPromptText = buildSystemPrompt(
-                                workspaceName = currentWorkspaceName,
-                                permissionMode = permissionMode,
-                                projectTemplate = projectTemplate,
-                                topWorkspaceFiles = topWorkspaceFiles,
-                                activeFilePath = activeFilePath,
-                                executionBackend = effectiveBackend,
-                                hasRawShellTool = hasRawShellInTurn,
-                                compactForSmallContext = isSmallContextProvider
-                            )
-                        },
-                        remoteSlug = remoteSlug,
-                        branch = branch
-                    )
-                    responseParts += GeminiPart(
-                        functionResponse = GeminiFunctionResponse(
-                            name = call.name,
-                            response = toolOutput,
-                            callId = call.callId
-                        )
+                        projectTemplate = projectTemplate,
+                        topWorkspaceFiles = topWorkspaceFiles,
+                        activeFilePath = activeFilePath,
+                        executionBackend = effectiveBackend,
+                        hasRawShellTool = hasRawShellInTurn,
+                        compactForSmallContext = isSmallContextProvider,
+                        userMemoryProfile = userMemoryProfile,
+                        includeMemoryTools = includeMemoryTools
                     )
                 }
 
+                var callIndex = 0
+                while (callIndex < normalizedTurnCalls.size) {
+                    currentCoroutineContext().ensureActive()
+                    val firstCall = normalizedTurnCalls[callIndex]
+                    if (isReadOnlyTool(firstCall.name)) {
+                        val readBatch = mutableListOf<GeminiFunctionCall>()
+                        while (callIndex < normalizedTurnCalls.size &&
+                            isReadOnlyTool(normalizedTurnCalls[callIndex].name)
+                        ) {
+                            readBatch += normalizedTurnCalls[callIndex]
+                            callIndex++
+                        }
+
+                        // Pre-check duplicate-read loop guard before launching parallel tasks
+                        val seenInBatch = mutableSetOf<Pair<String, String>>()
+                        val plannedBatch = readBatch.map { call ->
+                            val key = call.name to canonicalArgsHash(call.args)
+                            val isDuplicate = key in seenReadCalls || !seenInBatch.add(key)
+                            Triple(call, key, isDuplicate)
+                        }
+
+                        val batchOutputs: List<JsonObject> = if (plannedBatch.count { !it.third } > 1) {
+                            coroutineScope {
+                                plannedBatch.map { (call, _, isDuplicate) ->
+                                    async {
+                                        if (isDuplicate) {
+                                            duplicateReadHintResponse()
+                                        } else {
+                                            executeToolCall(
+                                                call = call,
+                                                projectId = projectId,
+                                                workspaceName = currentWorkspaceName,
+                                                workspacePath = workspacePath,
+                                                activeFilePath = activeFilePath,
+                                                permissionMode = permissionMode,
+                                                sessionAllowedCommands = sessionAllowedCommands,
+                                                inspectedPaths = inspectedPaths,
+                                                callbacks = callbacks,
+                                                onWorkspaceNameUpdated = onWorkspaceNameUpdated,
+                                                remoteSlug = remoteSlug,
+                                                branch = branch
+                                            )
+                                        }
+                                    }
+                                }.awaitAll()
+                            }
+                        } else {
+                            plannedBatch.map { (call, _, isDuplicate) ->
+                                currentCoroutineContext().ensureActive()
+                                if (isDuplicate) {
+                                    duplicateReadHintResponse()
+                                } else {
+                                    executeToolCall(
+                                        call = call,
+                                        projectId = projectId,
+                                        workspaceName = currentWorkspaceName,
+                                        workspacePath = workspacePath,
+                                        activeFilePath = activeFilePath,
+                                        permissionMode = permissionMode,
+                                        sessionAllowedCommands = sessionAllowedCommands,
+                                        inspectedPaths = inspectedPaths,
+                                        callbacks = callbacks,
+                                        onWorkspaceNameUpdated = onWorkspaceNameUpdated,
+                                        remoteSlug = remoteSlug,
+                                        branch = branch
+                                    )
+                                }
+                            }
+                        }
+
+                        plannedBatch.forEachIndexed { idx, (call, key, isDuplicate) ->
+                            val toolOutput = batchOutputs[idx]
+                            val resultStatus = toolOutput["status"]?.jsonPrimitive?.contentOrNull
+                            if (!isDuplicate && resultStatus != "error") {
+                                seenReadCalls[key] = currentToolRoundIndex
+                                if (call.name == TOOL_GET_DIAGNOSTICS && workspaceEditedThisTurn) {
+                                    verifiedAfterLastEdit = true
+                                }
+                            }
+                            responseParts += GeminiPart(
+                                functionResponse = GeminiFunctionResponse(
+                                    name = call.name,
+                                    response = toolOutput,
+                                    callId = call.callId
+                                )
+                            )
+                        }
+                    } else {
+                        val call = firstCall
+                        callIndex++
+                        val toolOutput = executeToolCall(
+                            call = call,
+                            projectId = projectId,
+                            workspaceName = currentWorkspaceName,
+                            workspacePath = workspacePath,
+                            activeFilePath = activeFilePath,
+                            permissionMode = permissionMode,
+                            sessionAllowedCommands = sessionAllowedCommands,
+                            inspectedPaths = inspectedPaths,
+                            callbacks = callbacks,
+                            onWorkspaceNameUpdated = onWorkspaceNameUpdated,
+                            remoteSlug = remoteSlug,
+                            branch = branch
+                        )
+                        val resultStatus = toolOutput["status"]?.jsonPrimitive?.contentOrNull
+                        if (call.name in WORKSPACE_MUTATING_TOOLS &&
+                            resultStatus !in NON_MUTATING_RESULT_STATUSES
+                        ) {
+                            seenReadCalls.clear()
+                        }
+                        if (call.name in EDIT_VERIFICATION_TRACKED_TOOLS &&
+                            resultStatus in EDIT_SUCCESS_STATUSES
+                        ) {
+                            workspaceEditedThisTurn = true
+                            verifiedAfterLastEdit = false
+                            recordEditedPathsFromToolOutput(
+                                toolName = call.name,
+                                toolArgs = call.args,
+                                toolOutput = toolOutput,
+                                editedPaths = editedPathsThisTurn
+                            )
+                        } else if (call.name == TOOL_RUN_CODE &&
+                            resultStatus !in NON_MUTATING_RESULT_STATUSES &&
+                            workspaceEditedThisTurn
+                        ) {
+                            verifiedAfterLastEdit = true
+                        }
+                        responseParts += GeminiPart(
+                            functionResponse = GeminiFunctionResponse(
+                                name = call.name,
+                                response = toolOutput,
+                                callId = call.callId
+                            )
+                        )
+                    }
+                }
+
+                // Graceful wind-up nudge when only 1 tool turn remains
+                if (maxToolTurns >= 2 && turn == maxToolTurns - 2) {
+                    responseParts += GeminiPart(text = WIND_UP_TURN_NUDGE)
+                }
+
                 workingContents += GeminiContent(role = "user", parts = responseParts)
+                toolResponseContentIndices += workingContents.lastIndex
+
+                // Compact stale read-only outputs once the turn exceeds 6 tool rounds
+                compactStaleToolResponsesInPlace(
+                    workingContents = workingContents,
+                    toolResponseContentIndices = toolResponseContentIndices
+                )
+                if (toolResponseContentIndices.size > STALE_COMPACTION_TRIGGER_ROUNDS) {
+                    val compactedUpToRound = (toolResponseContentIndices.size - STALE_COMPACTION_KEEP_RECENT_ROUNDS)
+                        .coerceAtLeast(0)
+                    seenReadCalls.entries.removeAll { (key, recordedRound) ->
+                        key.first in COMPACTABLE_READ_TOOLS && recordedRound < compactedUpToRound
+                    }
+                }
+
                 if (turn == maxToolTurns - 1) {
                     exhaustedToolTurns = true
                 }
             }
             if (exhaustedToolTurns) {
-                val notice = "> [!WARNING] Reached maximum tool-calling steps ($maxToolTurns) for this turn."
+                val notice = "> [!WARNING] $MAX_TOOL_TURNS_WARNING_MARKER$maxToolTurns) for this turn."
                 if (accumulatedAssistantText.isNotEmpty()) {
                     accumulatedAssistantText.append("\n\n")
                 }
@@ -799,7 +979,8 @@ class AgentEngine(
             finalText = accumulatedAssistantText.toString().trim(),
             totalTokens = latestTotalTokens,
             cumulativeTokens = cumulativeBilledTokens.coerceAtLeast(latestTotalTokens),
-            apiRequestCount = completedApiRequests.coerceAtLeast(1)
+            apiRequestCount = completedApiRequests.coerceAtLeast(1),
+            reachedMaxToolTurns = exhaustedToolTurns
         )
     }
 
@@ -883,6 +1064,12 @@ class AgentEngine(
                 callbacks = callbacks
             )
         }
+        if (call.name == TOOL_UPDATE_PLAN) {
+            return handleUpdatePlan(
+                args = call.args,
+                callbacks = callbacks
+            )
+        }
 
         if (workspacePath.isNullOrBlank()) {
             return buildJsonObject {
@@ -899,6 +1086,12 @@ class AgentEngine(
                 callbacks = callbacks
             )
             TOOL_READ_FILE -> handleReadFile(
+                args = call.args,
+                workspacePath = workspacePath,
+                inspectedPaths = inspectedPaths,
+                callbacks = callbacks
+            )
+            TOOL_READ_FILES -> handleReadFiles(
                 args = call.args,
                 workspacePath = workspacePath,
                 inspectedPaths = inspectedPaths,
@@ -954,6 +1147,12 @@ class AgentEngine(
                 activeFilePath = activeFilePath,
                 permissionMode = permissionMode,
                 sessionAllowedCommands = sessionAllowedCommands,
+                callbacks = callbacks
+            )
+            TOOL_PATCH_FILE -> handlePatchFile(
+                args = call.args,
+                workspacePath = workspacePath,
+                permissionMode = permissionMode,
                 callbacks = callbacks
             )
             TOOL_PROPOSE_EDIT -> handleProposeEdit(
@@ -1173,6 +1372,289 @@ class AgentEngine(
         }
     }
 
+    private suspend fun handleReadFiles(
+        args: JsonObject,
+        workspacePath: String,
+        inspectedPaths: MutableSet<String>,
+        callbacks: AgentGateCallbacks
+    ): JsonObject {
+        val rawPaths = runCatching {
+            args["relativePaths"]?.jsonArray?.mapNotNull { el ->
+                el.jsonPrimitive.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
+            }
+        }.getOrNull().orEmpty()
+        if (rawPaths.isEmpty()) {
+            return buildJsonObject {
+                put("status", "error")
+                put("error", "relativePaths must be a non-empty array of workspace-relative file paths.")
+            }
+        }
+        val uniquePaths = rawPaths.distinct()
+        val cappedPaths = uniquePaths.take(MAX_BATCH_READ_FILES)
+        val omittedCount = (uniquePaths.size - cappedPaths.size).coerceAtLeast(0)
+        val maxCharsPerFile = (args["maxCharsPerFile"]?.jsonPrimitive?.intOrNull
+            ?: DEFAULT_BATCH_READ_CHARS_PER_FILE)
+            .coerceIn(MIN_BATCH_READ_CHARS_PER_FILE, CoreContextBudget.MAX_TOOL_READ_CHARS)
+
+        val results = mutableListOf<JsonObject>()
+        var succeededCount = 0
+        var failedCount = 0
+
+        for (relativePath in cappedPaths) {
+            currentCoroutineContext().ensureActive()
+            val targetFile = suspendRunCatching {
+                workspaceFileManager.resolveConfinedFile(workspacePath, relativePath)
+            }.getOrElse { err ->
+                failedCount++
+                results += buildJsonObject {
+                    put("relativePath", relativePath)
+                    put("status", "error")
+                    put("error", err.message ?: "Invalid path outside workspace boundary.")
+                }
+                continue
+            }
+
+            when (val load = workspaceFileManager.readEditorFileSafe(workspacePath, relativePath)) {
+                is EditorFileLoadResult.Success -> {
+                    succeededCount++
+                    inspectedPaths += relativePath
+                    val sha256 = UnifiedDiffEngine.sha256Hex(targetFile)
+                    val allLines = if (load.text.isEmpty()) {
+                        emptyList()
+                    } else {
+                        load.text.replace("\r\n", "\n").split("\n")
+                    }
+                    val totalFileLines = allLines.size
+                    val bounded = CoreContextBudget.truncate(
+                        rawText = load.text,
+                        maxLines = CoreContextBudget.MAX_TOOL_READ_LINES,
+                        maxChars = maxCharsPerFile,
+                        unitLabel = "lines"
+                    )
+                    callbacks.onTraceStepAdded(
+                        AgentTraceStep.ReadFile(
+                            path = relativePath,
+                            lineCount = bounded.includedLines
+                        )
+                    )
+                    results += buildJsonObject {
+                        put("relativePath", relativePath)
+                        put("status", "ok")
+                        put("sha256", sha256)
+                        put("truncated", bounded.wasTruncated)
+                        put("totalLines", totalFileLines)
+                        put("includedLines", bounded.includedLines)
+                        bounded.notice?.let { put("truncationNotice", it) }
+                        put("content", bounded.content)
+                    }
+                }
+                is EditorFileLoadResult.TooLarge -> {
+                    failedCount++
+                    val kb = (load.sizeBytes / 1024L).coerceAtLeast(1L)
+                    val limitKb = (load.limitBytes / 1024L).coerceAtLeast(1L)
+                    results += buildJsonObject {
+                        put("relativePath", relativePath)
+                        put("status", "error")
+                        put("error", "File '$relativePath' is too large to read ($kb KB exceeds ${limitKb} KB safety cap).")
+                    }
+                }
+                is EditorFileLoadResult.BinaryOrInvalidUtf8 -> {
+                    failedCount++
+                    results += buildJsonObject {
+                        put("relativePath", relativePath)
+                        put("status", "error")
+                        put("error", "File '$relativePath' appears to be binary or non-UTF-8 (${load.reason}).")
+                    }
+                }
+                is EditorFileLoadResult.Error -> {
+                    failedCount++
+                    results += buildJsonObject {
+                        put("relativePath", relativePath)
+                        put("status", "error")
+                        put("error", load.message)
+                    }
+                }
+            }
+        }
+
+        if (succeededCount > 0) {
+            callbacks.onReadActivity(inspectedPaths.toList())
+        }
+
+        return buildJsonObject {
+            put("status", if (succeededCount > 0) "ok" else "error")
+            put("requestedCount", cappedPaths.size)
+            put("succeededCount", succeededCount)
+            put("failedCount", failedCount)
+            put("maxCharsPerFile", maxCharsPerFile)
+            if (omittedCount > 0) {
+                put(
+                    "truncationNotice",
+                    "Read first $MAX_BATCH_READ_FILES files; $omittedCount additional path(s) omitted due to per-call cap."
+                )
+            }
+            put("files", JsonArray(results))
+        }
+    }
+
+    private suspend fun handlePatchFile(
+        args: JsonObject,
+        workspacePath: String,
+        permissionMode: CorePermissionMode,
+        callbacks: AgentGateCallbacks
+    ): JsonObject {
+        val relativePath = args["relativePath"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+        val oldString = args["oldString"]?.jsonPrimitive?.contentOrNull
+        val newString = args["newString"]?.jsonPrimitive?.contentOrNull
+        val replaceAll = args["replaceAll"]?.jsonPrimitive?.booleanOrNull ?: false
+        val explanation = args["explanation"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+
+        if (relativePath.isEmpty() || oldString == null || newString == null) {
+            return buildJsonObject {
+                put("status", "error")
+                put("error", "relativePath, oldString, and newString are required.")
+            }
+        }
+        if (oldString.isEmpty()) {
+            return buildJsonObject {
+                put("status", "error")
+                put("relativePath", relativePath)
+                put("error", "oldString must be non-empty. Use propose_edit to create a new file or overwrite an entire file.")
+            }
+        }
+
+        if (permissionMode == CorePermissionMode.PLAN_READ_ONLY) {
+            return buildJsonObject {
+                put("status", "blocked")
+                put("relativePath", relativePath)
+                put("reason", "Plan / Read-Only mode is active. Explain the edit in markdown instead of modifying files.")
+            }
+        }
+
+        val targetFile = suspendRunCatching {
+            workspaceFileManager.resolveConfinedFile(workspacePath, relativePath)
+        }.getOrElse { err ->
+            return buildJsonObject {
+                put("status", "error")
+                put("error", err.message ?: "Invalid path outside workspace boundary.")
+            }
+        }
+
+        if (!targetFile.exists()) {
+            return buildJsonObject {
+                put("status", "error")
+                put("relativePath", relativePath)
+                put("error", "File '$relativePath' does not exist. Use propose_edit to create a new file.")
+            }
+        }
+        if (!targetFile.isFile) {
+            return buildJsonObject {
+                put("status", "error")
+                put("error", "'$relativePath' is a directory, not an editable file.")
+            }
+        }
+
+        val existingContent = when (val load = workspaceFileManager.readEditorFileSafe(workspacePath, relativePath)) {
+            is EditorFileLoadResult.Success -> load.text
+            is EditorFileLoadResult.TooLarge -> {
+                val kb = (load.sizeBytes / 1024L).coerceAtLeast(1L)
+                return buildJsonObject {
+                    put("status", "error")
+                    put("error", "Cannot patch '$relativePath' ($kb KB exceeds 1 MB safe edit limit).")
+                }
+            }
+            is EditorFileLoadResult.BinaryOrInvalidUtf8 -> {
+                return buildJsonObject {
+                    put("status", "error")
+                    put("error", "Cannot patch binary or non-UTF-8 file '$relativePath'.")
+                }
+            }
+            is EditorFileLoadResult.Error -> {
+                return buildJsonObject {
+                    put("status", "error")
+                    put("error", load.message)
+                }
+            }
+        }
+
+        val matchOffsets = findVerbatimMatchOffsets(existingContent, oldString)
+        if (matchOffsets.isEmpty()) {
+            val hints = findNearbyLineHints(existingContent, oldString)
+            val totalLines = if (existingContent.isEmpty()) 0 else existingContent.replace("\r\n", "\n").split("\n").size
+            return buildJsonObject {
+                put("status", "error")
+                put("relativePath", relativePath)
+                put("totalLines", totalLines)
+                if (hints.isNotEmpty()) {
+                    put(
+                        "nearbyLines",
+                        buildJsonArray { hints.forEach { add(JsonPrimitive(it)) } }
+                    )
+                    put(
+                        "error",
+                        "oldString was not found verbatim in '$relativePath'. Check exact whitespace/indentation and retry. Nearby candidate lines: ${hints.joinToString(" | ")}"
+                    )
+                } else {
+                    put(
+                        "error",
+                        "oldString was not found verbatim in '$relativePath'. Re-read the target line range with read_file and provide an exact snippet."
+                    )
+                }
+            }
+        }
+
+        if (matchOffsets.size > 1 && !replaceAll) {
+            val matchLines = matchOffsets.take(8).map { offset ->
+                1 + existingContent.substring(0, offset).count { it == '\n' }
+            }
+            return buildJsonObject {
+                put("status", "error")
+                put("relativePath", relativePath)
+                put("matchCount", matchOffsets.size)
+                put(
+                    "matchLines",
+                    buildJsonArray { matchLines.forEach { add(JsonPrimitive(it)) } }
+                )
+                put(
+                    "error",
+                    "oldString matched ${matchOffsets.size} locations in '$relativePath' (lines ${matchLines.joinToString(", ")}). Include more surrounding context in oldString to make the match unique, or pass replaceAll=true."
+                )
+            }
+        }
+
+        if (oldString == newString) {
+            return buildJsonObject {
+                put("status", "no_op")
+                put("relativePath", relativePath)
+                put("message", "oldString and newString are identical; no changes needed.")
+            }
+        }
+
+        val updatedContent = if (replaceAll) {
+            existingContent.replace(oldString, newString)
+        } else {
+            val matchStart = matchOffsets.first()
+            buildString(existingContent.length - oldString.length + newString.length) {
+                append(existingContent, 0, matchStart)
+                append(newString)
+                append(existingContent, matchStart + oldString.length, existingContent.length)
+            }
+        }
+
+        val exactDiskHash = UnifiedDiffEngine.sha256Hex(targetFile)
+        return executeWriteApprovalFlow(
+            relativePath = relativePath,
+            targetFile = targetFile,
+            existingContent = existingContent,
+            proposedContent = updatedContent,
+            exactDiskHash = exactDiskHash,
+            originalFileExisted = true,
+            explanation = explanation,
+            permissionMode = permissionMode,
+            callbacks = callbacks
+        )
+    }
+
     private suspend fun handleProposeEdit(
         args: JsonObject,
         workspacePath: String,
@@ -1243,6 +1725,30 @@ class AgentEngine(
         }
         val exactDiskHash = UnifiedDiffEngine.sha256Hex(targetFile)
 
+        return executeWriteApprovalFlow(
+            relativePath = relativePath,
+            targetFile = targetFile,
+            existingContent = existingContent,
+            proposedContent = proposedContent,
+            exactDiskHash = exactDiskHash,
+            originalFileExisted = originalFileExisted,
+            explanation = explanation,
+            permissionMode = permissionMode,
+            callbacks = callbacks
+        )
+    }
+
+    private suspend fun executeWriteApprovalFlow(
+        relativePath: String,
+        targetFile: File,
+        existingContent: String,
+        proposedContent: String,
+        exactDiskHash: String,
+        originalFileExisted: Boolean,
+        explanation: String,
+        permissionMode: CorePermissionMode,
+        callbacks: AgentGateCallbacks
+    ): JsonObject {
         val diffResult = UnifiedDiffEngine.generateDiff(existingContent, proposedContent)
         if (originalFileExisted && !diffResult.hasChanges) {
             return buildJsonObject {
@@ -2216,6 +2722,135 @@ class AgentEngine(
                 put("error", err.message ?: "Unable to run code diagnostics.")
             }
         }
+    }
+
+    private fun handleUpdatePlan(
+        args: JsonObject,
+        callbacks: AgentGateCallbacks
+    ): JsonObject {
+        val rawSteps = runCatching { args["steps"]?.jsonArray }.getOrNull()
+            ?: return buildJsonObject {
+                put("status", "error")
+                put("error", "steps must be an array of {id, label, status} objects.")
+            }
+
+        if (rawSteps.isEmpty()) {
+            callbacks.onPlanUpdated(emptyList())
+            return buildJsonObject {
+                put("status", "ok")
+                put("totalSteps", 0)
+                put("completedSteps", 0)
+                put("inProgressSteps", 0)
+            }
+        }
+
+        val parsedSteps = rawSteps.take(MAX_PLAN_STEPS).mapIndexedNotNull { index, el ->
+            val obj = runCatching { el.jsonObject }.getOrNull() ?: return@mapIndexedNotNull null
+            val label = obj["label"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+            if (label.isEmpty()) return@mapIndexedNotNull null
+            val id = obj["id"]?.jsonPrimitive?.contentOrNull?.trim()
+                ?.takeIf { it.isNotEmpty() }
+                ?: "step_${index + 1}"
+            val statusRaw = obj["status"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+            CorePlanStep(
+                id = id,
+                label = label,
+                status = parsePlanStepStatus(statusRaw)
+            )
+        }
+
+        if (parsedSteps.isEmpty()) {
+            return buildJsonObject {
+                put("status", "error")
+                put("error", "steps must contain at least one entry with a non-empty label.")
+            }
+        }
+
+        callbacks.onPlanUpdated(parsedSteps)
+        return buildJsonObject {
+            put("status", "ok")
+            put("totalSteps", parsedSteps.size)
+            put("completedSteps", parsedSteps.count { it.status == PlanStepStatus.COMPLETED })
+            put("inProgressSteps", parsedSteps.count { it.status == PlanStepStatus.IN_PROGRESS })
+        }
+    }
+
+    internal data class AutoVerifyDiagnosticsReport(
+        val scannedFiles: List<String>,
+        val errorCount: Int,
+        val warningCount: Int,
+        val errorLines: List<String>
+    )
+
+    internal suspend fun runAutoVerifyDiagnostics(
+        workspacePath: String,
+        editedPaths: List<String>,
+        activeFilePath: String?,
+        inspectedPaths: MutableSet<String>,
+        callbacks: AgentGateCallbacks
+    ): AutoVerifyDiagnosticsReport = suspendRunCatching {
+        val filesToCheck = editedPaths
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .distinct()
+            .take(MAX_DIAGNOSTIC_SCAN_FILES)
+            .ifEmpty {
+                linkedListOfPaths(
+                    requestedPath = null,
+                    activeFilePath = activeFilePath,
+                    workspacePath = workspacePath
+                )
+            }
+
+        val scanned = mutableListOf<String>()
+        val errorDiagnostics = mutableListOf<com.sidvean.codevean.feature.weave.CodeDiagnostic>()
+        var warningCount = 0
+
+        for (relPath in filesToCheck) {
+            when (val load = workspaceFileManager.readEditorFileSafe(workspacePath, relPath)) {
+                is EditorFileLoadResult.Success -> {
+                    scanned += relPath
+                    val found = CodeDiagnosticsEngine.analyze(relPath, load.text)
+                    found.forEach { diag ->
+                        when (diag.severity) {
+                            DiagnosticSeverity.ERROR -> errorDiagnostics += diag
+                            DiagnosticSeverity.WARNING -> warningCount++
+                            else -> Unit
+                        }
+                    }
+                }
+                else -> Unit
+            }
+        }
+
+        if (scanned.isNotEmpty()) {
+            val label = if (scanned.size == 1) scanned.first() else "${scanned.size} edited files"
+            inspectedPaths += "diagnostics:$label"
+            callbacks.onReadActivity(inspectedPaths.toList())
+            callbacks.onTraceStepAdded(
+                AgentTraceStep.FileOperation(
+                    actionLabel = "Verified diagnostics",
+                    path = "$label (${errorDiagnostics.size} error(s))",
+                    success = errorDiagnostics.isEmpty()
+                )
+            )
+        }
+
+        AutoVerifyDiagnosticsReport(
+            scannedFiles = scanned,
+            errorCount = errorDiagnostics.size,
+            warningCount = warningCount,
+            errorLines = errorDiagnostics.take(20).map { diag ->
+                "${diag.filePath}:${diag.line}:${diag.column}: [${diag.severity.name}] ${diag.message}"
+            }
+        )
+    }.getOrElse {
+        AutoVerifyDiagnosticsReport(
+            scannedFiles = emptyList(),
+            errorCount = 0,
+            warningCount = 0,
+            errorLines = emptyList()
+        )
     }
 
     private suspend fun linkedListOfPaths(
@@ -5075,11 +5710,11 @@ class AgentEngine(
     ): String {
         val modeGuidance = when (permissionMode) {
             CorePermissionMode.DEFAULT ->
-                "Ask before edits: inspect files with list_files/read_file/get_diagnostics first, then use native write tools (propose_edit, rename_file, delete_file, create_directory, rename_project, restore_checkpoint). Running code uses run_code, and long-running cloud tasks use dispatch_background_job."
+                "Ask before edits: inspect files with list_files/read_file/read_files/get_diagnostics first, then use native write tools (prefer patch_file for targeted edits on existing files; use propose_edit for new files or full rewrites; also rename_file, delete_file, create_directory, rename_project, restore_checkpoint). Running code uses run_code, and long-running cloud tasks use dispatch_background_job."
             CorePermissionMode.AUTO_EDIT ->
-                "Auto-edit mode: inspect files first, then call native write tools (propose_edit, rename_file, delete_file, create_directory, rename_project, restore_checkpoint) to apply verified changes. Code execution (run_code) and background cloud jobs (dispatch_background_job) still require explicit Execute approval."
+                "Auto-edit mode: inspect files first, then call native write tools (prefer patch_file for targeted edits on existing files; use propose_edit for new files or full rewrites; also rename_file, delete_file, create_directory, rename_project, restore_checkpoint) to apply verified changes. Code execution (run_code) and background cloud jobs (dispatch_background_job) still require explicit Execute approval."
             CorePermissionMode.PLAN_READ_ONLY ->
-                "Plan / Read-Only mode: inspect files with list_files/read_file/search_files/get_diagnostics/list_checkpoints and present clear plans without calling write or execute tools."
+                "Plan / Read-Only mode: inspect files with list_files/read_file/read_files/search_files/get_diagnostics/list_checkpoints and present clear plans without calling write or execute tools."
         }
         val stackLabel = projectTemplate?.takeIf { it.isNotBlank() } ?: "Unknown"
         val activeFileLabel = activeFilePath?.takeIf { it.isNotBlank() } ?: "(none open in Weave)"
@@ -5117,7 +5752,9 @@ class AgentEngine(
                 </active_workspace_context>
             """.trimIndent() + memorySection + "\n\n" + """
                 Rules:
-                - Always use native workspace tools (`read_file`, `list_files`, `search_files`, `get_file_symbols`, `propose_edit`, `replace_in_workspace`, `get_diagnostics`, `run_code`, `start_web_preview`, `git_status`, `git_diff`, `git_commit_and_push`) rather than shell file commands.
+                - Always use native workspace tools (`update_plan`, `read_file`, `read_files`, `list_files`, `search_files`, `get_file_symbols`, `patch_file`, `propose_edit`, `replace_in_workspace`, `get_diagnostics`, `run_code`, `start_web_preview`, `git_status`, `git_diff`, `git_commit_and_push`) rather than shell file commands.
+                - For multi-file or multi-step tasks (2+ files, new features, or debugging), call `update_plan` at the start and update step statuses (`pending` -> `in_progress` -> `completed`) as you progress; skip `update_plan` for simple 1-question chats.
+                - Prefer `patch_file` for targeted search-and-replace edits on existing files; reserve `propose_edit` for new files or full rewrites. Use `read_files` to inspect multiple related files in one turn.
                 - $shellAvailabilityNote
                 - Format clearly with Markdown headings, fenced code blocks with language tags, and concise bullet points. Never invent tool output.
             """.trimIndent() + memoryRuleLine
@@ -5141,7 +5778,9 @@ class AgentEngine(
             </active_workspace_context>
         """.trimIndent() + memorySection + "\n\n" + """
             Native workspace rules:
-            - NEVER use shell commands (`mv`, `echo >`, `cat >`, `rm`, `mkdir`) for project or file management—always use native workspace tools (`rename_project`, `create_directory`, `propose_edit`, `replace_in_workspace`, `rename_file`, `delete_file`, `list_files`, `read_file`, `get_file_symbols`, `search_files`, `get_diagnostics`, `git_status`, `git_diff`, `git_commit_and_push`, `get_build_logs`, `trigger_apk_build`, `manage_issues`, `start_web_preview`, `list_checkpoints`, `restore_checkpoint`, `run_code`).
+            - NEVER use shell commands (`mv`, `echo >`, `cat >`, `rm`, `mkdir`) for project or file management—always use native workspace tools (`update_plan`, `rename_project`, `create_directory`, `patch_file`, `propose_edit`, `replace_in_workspace`, `rename_file`, `delete_file`, `list_files`, `read_file`, `read_files`, `get_file_symbols`, `search_files`, `get_diagnostics`, `git_status`, `git_diff`, `git_commit_and_push`, `get_build_logs`, `trigger_apk_build`, `manage_issues`, `start_web_preview`, `list_checkpoints`, `restore_checkpoint`, `run_code`).
+            - Plan -> Execute -> Verify workflow: For any multi-file or multi-step task (2+ files, new features, refactors, or debugging), call `update_plan` at the start with a crisp step checklist and update step statuses (`pending`, `in_progress`, `completed`) as you progress; skip `update_plan` for simple 1-question chats. After editing files, verify your changes with `get_diagnostics` (or `run_code`) before finishing.
+            - Prefer `patch_file` for targeted edits on existing files and reserve `propose_edit` for creating new files or full rewrites. Use `read_files` when you need to inspect multiple related files in a single turn.
             - Use `get_file_symbols` to inspect large files' classes, structs, and functions before reading full files, `replace_in_workspace` for bulk refactoring, `git_status` / `git_diff` / `git_commit_and_push` for GitHub sync, `manage_issues` for project bug tracking, `start_web_preview` for live HTML previews, and `get_build_logs` / `trigger_apk_build` for GitHub Actions CI & APK builds.
             - To run `.c`, `.py`, or `.html` files, always call `run_code` or `start_web_preview` rather than shell commands.
             - $shellAvailabilityNote
@@ -5203,9 +5842,11 @@ class AgentEngine(
 
         var remaining = (budget - boundedSystem.length).coerceAtLeast(1_000)
 
-        // Identify the latest user prompt turn (not a functionResponse-only user message)
+        // Identify the latest user prompt turn (excluding tool-response turns even if they include a wind-up nudge)
         val latestUserIdx = contents.indexOfLast { content ->
-            content.role == "user" && content.parts.any { !it.text.isNullOrBlank() && it.functionResponse == null }
+            content.role == "user" &&
+                content.parts.none { it.functionResponse != null } &&
+                content.parts.any { !it.text.isNullOrBlank() }
         }.let { idx -> if (idx >= 0) idx else contents.lastIndex }
 
         val priorHistory = contents.subList(0, latestUserIdx)
@@ -5337,30 +5978,38 @@ class AgentEngine(
             ToolIntent.SEARCH_CODE -> setOf(TOOL_SEARCH_FILES, TOOL_LIST_FILES, TOOL_READ_FILE)
             ToolIntent.CHECKPOINT_OP -> setOf(TOOL_LIST_CHECKPOINTS, TOOL_RESTORE_CHECKPOINT)
             ToolIntent.GIT_OPS -> setOf(
+                TOOL_UPDATE_PLAN,
                 TOOL_GIT_STATUS,
                 TOOL_GIT_DIFF,
                 TOOL_GIT_COMMIT_AND_PUSH,
                 TOOL_READ_FILE,
+                TOOL_READ_FILES,
                 TOOL_LIST_FILES,
                 TOOL_GET_FILE_SYMBOLS
             )
             ToolIntent.BUILD_LOGS -> setOf(
+                TOOL_UPDATE_PLAN,
                 TOOL_GET_BUILD_LOGS,
                 TOOL_TRIGGER_APK_BUILD,
                 TOOL_GET_DIAGNOSTICS,
                 TOOL_GET_FILE_SYMBOLS,
                 TOOL_READ_FILE,
+                TOOL_READ_FILES,
                 TOOL_LIST_FILES,
                 TOOL_SEARCH_FILES,
+                TOOL_PATCH_FILE,
                 TOOL_PROPOSE_EDIT,
                 TOOL_REPLACE_IN_WORKSPACE
             )
             ToolIntent.DIAGNOSTICS_FIX -> setOf(
+                TOOL_UPDATE_PLAN,
                 TOOL_GET_DIAGNOSTICS,
                 TOOL_GET_FILE_SYMBOLS,
                 TOOL_READ_FILE,
+                TOOL_READ_FILES,
                 TOOL_LIST_FILES,
                 TOOL_SEARCH_FILES,
+                TOOL_PATCH_FILE,
                 TOOL_PROPOSE_EDIT,
                 TOOL_REPLACE_IN_WORKSPACE,
                 TOOL_RUN_CODE,
@@ -5368,12 +6017,15 @@ class AgentEngine(
                 TOOL_RESTORE_CHECKPOINT
             )
             ToolIntent.RUN_CODE -> setOf(
+                TOOL_UPDATE_PLAN,
                 TOOL_RUN_CODE,
                 TOOL_START_WEB_PREVIEW,
                 TOOL_READ_FILE,
+                TOOL_READ_FILES,
                 TOOL_LIST_FILES,
                 TOOL_GET_DIAGNOSTICS,
                 TOOL_GET_FILE_SYMBOLS,
+                TOOL_PATCH_FILE,
                 TOOL_PROPOSE_EDIT,
                 TOOL_REPLACE_IN_WORKSPACE,
                 TOOL_DISPATCH_BACKGROUND_JOB
@@ -5397,6 +6049,70 @@ class AgentEngine(
         includeRunCommand: Boolean = true,
         includeMemoryTools: Boolean = (userMemoryStore != null)
     ): List<GeminiFunctionDeclaration> = buildList {
+        add(
+            GeminiFunctionDeclaration(
+                name = TOOL_UPDATE_PLAN,
+                description = "Publish or update a live Plan -> Execute -> Verify checklist shown to the user for multi-file or multi-step coding tasks (non-destructive, no approval required). Skip for simple 1-question chats.",
+                parameters = buildJsonObject {
+                    put("type", "OBJECT")
+                    put(
+                        "properties",
+                        buildJsonObject {
+                            put(
+                                "steps",
+                                buildJsonObject {
+                                    put("type", "ARRAY")
+                                    put(
+                                        "items",
+                                        buildJsonObject {
+                                            put("type", "OBJECT")
+                                            put(
+                                                "properties",
+                                                buildJsonObject {
+                                                    put(
+                                                        "id",
+                                                        buildJsonObject {
+                                                            put("type", "STRING")
+                                                            put("description", "Short unique step identifier, e.g. '1' or 'patch_ui'.")
+                                                        }
+                                                    )
+                                                    put(
+                                                        "label",
+                                                        buildJsonObject {
+                                                            put("type", "STRING")
+                                                            put("description", "Concise plain-English step description.")
+                                                        }
+                                                    )
+                                                    put(
+                                                        "status",
+                                                        buildJsonObject {
+                                                            put("type", "STRING")
+                                                            put("description", "Step status: 'pending', 'in_progress', or 'completed'.")
+                                                        }
+                                                    )
+                                                }
+                                            )
+                                            put(
+                                                "required",
+                                                JsonArray(
+                                                    listOf(
+                                                        JsonPrimitive("id"),
+                                                        JsonPrimitive("label"),
+                                                        JsonPrimitive("status")
+                                                    )
+                                                )
+                                            )
+                                        }
+                                    )
+                                    put("description", "Ordered list of plan steps.")
+                                }
+                            )
+                        }
+                    )
+                    put("required", JsonArray(listOf(JsonPrimitive("steps"))))
+                }
+            )
+        )
         add(
             GeminiFunctionDeclaration(
                 name = TOOL_LIST_FILES,
@@ -5451,6 +6167,39 @@ class AgentEngine(
                         }
                     )
                     put("required", JsonArray(listOf(JsonPrimitive("relativePath"))))
+                }
+            )
+        )
+        add(
+            GeminiFunctionDeclaration(
+                name = TOOL_READ_FILES,
+                description = "Batch-read up to 8 UTF-8 text files inside the active workspace in a single turn. Use this instead of multiple separate read_file calls when inspecting related files.",
+                parameters = buildJsonObject {
+                    put("type", "OBJECT")
+                    put(
+                        "properties",
+                        buildJsonObject {
+                            put(
+                                "relativePaths",
+                                buildJsonObject {
+                                    put("type", "ARRAY")
+                                    put(
+                                        "items",
+                                        buildJsonObject { put("type", "STRING") }
+                                    )
+                                    put("description", "Array of up to 8 workspace-relative file paths to read.")
+                                }
+                            )
+                            put(
+                                "maxCharsPerFile",
+                                buildJsonObject {
+                                    put("type", "INTEGER")
+                                    put("description", "Optional maximum characters per file (default 6000).")
+                                }
+                            )
+                        }
+                    )
+                    put("required", JsonArray(listOf(JsonPrimitive("relativePaths"))))
                 }
             )
         )
@@ -5513,8 +6262,68 @@ class AgentEngine(
         )
         add(
             GeminiFunctionDeclaration(
+                name = TOOL_PATCH_FILE,
+                description = "Apply a surgical search-and-replace edit to an existing file inside the active workspace. Prefer this over propose_edit for targeted changes on existing files. Generates a unified diff and follows the Write approval gate.",
+                parameters = buildJsonObject {
+                    put("type", "OBJECT")
+                    put(
+                        "properties",
+                        buildJsonObject {
+                            put(
+                                "relativePath",
+                                buildJsonObject {
+                                    put("type", "STRING")
+                                    put("description", "Workspace-relative path of the existing file to patch.")
+                                }
+                            )
+                            put(
+                                "oldString",
+                                buildJsonObject {
+                                    put("type", "STRING")
+                                    put("description", "Exact verbatim text snippet to locate in the file (include surrounding lines if needed to make it unique).")
+                                }
+                            )
+                            put(
+                                "newString",
+                                buildJsonObject {
+                                    put("type", "STRING")
+                                    put("description", "Replacement text to substitute for oldString.")
+                                }
+                            )
+                            put(
+                                "replaceAll",
+                                buildJsonObject {
+                                    put("type", "BOOLEAN")
+                                    put("description", "Optional. Set true to replace every exact occurrence of oldString; defaults to false (requires unique match).")
+                                }
+                            )
+                            put(
+                                "explanation",
+                                buildJsonObject {
+                                    put("type", "STRING")
+                                    put("description", "Concise one-line summary of the patch.")
+                                }
+                            )
+                        }
+                    )
+                    put(
+                        "required",
+                        JsonArray(
+                            listOf(
+                                JsonPrimitive("relativePath"),
+                                JsonPrimitive("oldString"),
+                                JsonPrimitive("newString"),
+                                JsonPrimitive("explanation")
+                            )
+                        )
+                    )
+                }
+            )
+        )
+        add(
+            GeminiFunctionDeclaration(
                 name = TOOL_PROPOSE_EDIT,
-                description = "Propose a full-file edit or create a new file inside the active workspace. Generates a real unified diff and requests Write approval.",
+                description = "Create a new file or propose a full-file rewrite inside the active workspace (for targeted edits on existing files, prefer patch_file). Generates a real unified diff and requests Write approval.",
                 parameters = buildJsonObject {
                     put("type", "OBJECT")
                     put(
@@ -6142,6 +6951,7 @@ class AgentEngine(
     companion object {
         private const val TOOL_LIST_FILES = "list_files"
         private const val TOOL_READ_FILE = "read_file"
+        internal const val TOOL_READ_FILES = "read_files"
         private const val TOOL_SEARCH_FILES = "search_files"
         internal const val TOOL_GET_FILE_SYMBOLS = "get_file_symbols"
         internal const val TOOL_REPLACE_IN_WORKSPACE = "replace_in_workspace"
@@ -6154,6 +6964,8 @@ class AgentEngine(
         internal const val TOOL_TRIGGER_APK_BUILD = "trigger_apk_build"
         internal const val TOOL_SAVE_USER_MEMORY = "save_user_memory"
         internal const val TOOL_DELETE_USER_MEMORY = "delete_user_memory"
+        internal const val TOOL_UPDATE_PLAN = "update_plan"
+        internal const val TOOL_PATCH_FILE = "patch_file"
         internal const val TOOL_PROPOSE_EDIT = "propose_edit"
         internal const val TOOL_DELETE_FILE = "delete_file"
         internal const val TOOL_RENAME_FILE = "rename_file"
@@ -6165,9 +6977,275 @@ class AgentEngine(
         internal const val TOOL_RUN_CODE = "run_code"
         internal const val TOOL_RUN_COMMAND = "run_command"
         internal const val TOOL_DISPATCH_BACKGROUND_JOB = "dispatch_background_job"
-        private const val MAX_TOOL_TURNS = 12
-        internal const val CODEVEAN_CLOUD_MAX_TOOL_TURNS = 4
+        internal const val MAX_TOOL_TURNS = 25
+        internal const val CODEVEAN_CLOUD_MAX_TOOL_TURNS = 8
         internal const val CODEVEAN_CLOUD_MAX_PROMPT_CHARS = 24_000
+        internal const val MAX_BATCH_READ_FILES = 8
+        internal const val MAX_PLAN_STEPS = 12
+        internal const val DEFAULT_BATCH_READ_CHARS_PER_FILE = 6_000
+        private const val MIN_BATCH_READ_CHARS_PER_FILE = 500
+        internal const val STALE_COMPACTION_TRIGGER_ROUNDS = 6
+        internal const val STALE_COMPACTION_KEEP_RECENT_ROUNDS = 4
+        internal const val DUPLICATE_READ_LOOP_HINT =
+            "Already inspected earlier in this turn with no file changes; proceed directly to editing or answering."
+        internal const val WIND_UP_TURN_NUDGE =
+            "[System notice: You have 1 tool turn remaining in this request. Finalize your edit now or summarize any remaining steps concisely.]"
+        internal const val MAX_TOOL_TURNS_WARNING_MARKER =
+            "Reached maximum tool-calling steps ("
+        private val READ_ONLY_TOOLS = setOf(
+            TOOL_READ_FILE,
+            TOOL_READ_FILES,
+            TOOL_LIST_FILES,
+            TOOL_SEARCH_FILES,
+            TOOL_GET_DIAGNOSTICS,
+            TOOL_GET_FILE_SYMBOLS,
+            TOOL_GIT_STATUS,
+            TOOL_GIT_DIFF,
+            TOOL_LIST_CHECKPOINTS
+        )
+        private val WORKSPACE_MUTATING_TOOLS = setOf(
+            TOOL_PATCH_FILE,
+            TOOL_PROPOSE_EDIT,
+            TOOL_REPLACE_IN_WORKSPACE,
+            TOOL_DELETE_FILE,
+            TOOL_RENAME_FILE,
+            TOOL_CREATE_DIRECTORY,
+            TOOL_RESTORE_CHECKPOINT,
+            TOOL_RUN_CODE,
+            TOOL_RUN_COMMAND,
+            TOOL_GIT_COMMIT_AND_PUSH
+        )
+        internal val EDIT_VERIFICATION_TRACKED_TOOLS = setOf(
+            TOOL_PATCH_FILE,
+            TOOL_PROPOSE_EDIT,
+            TOOL_REPLACE_IN_WORKSPACE,
+            TOOL_DELETE_FILE,
+            TOOL_RENAME_FILE
+        )
+        private val EDIT_SUCCESS_STATUSES = setOf("applied", "deleted", "renamed")
+        private val NON_MUTATING_RESULT_STATUSES = setOf("blocked", "rejected", "no_op", "error", "denied")
+        private val COMPACTABLE_READ_TOOLS = setOf(TOOL_READ_FILE, TOOL_READ_FILES, TOOL_LIST_FILES)
+
+        internal fun parsePlanStepStatus(raw: String): PlanStepStatus = when (raw.trim().lowercase(Locale.US)) {
+            "completed", "done" -> PlanStepStatus.COMPLETED
+            "in_progress", "in-progress", "active", "running" -> PlanStepStatus.IN_PROGRESS
+            else -> PlanStepStatus.PENDING
+        }
+
+        internal fun recordEditedPathsFromToolOutput(
+            toolName: String,
+            toolArgs: JsonObject,
+            toolOutput: JsonObject,
+            editedPaths: MutableSet<String>
+        ) {
+            when (toolName) {
+                TOOL_PATCH_FILE, TOOL_PROPOSE_EDIT -> {
+                    toolOutput["relativePath"]?.jsonPrimitive?.contentOrNull?.trim()
+                        ?.takeIf { it.isNotEmpty() }
+                        ?.let { editedPaths += it }
+                }
+                TOOL_REPLACE_IN_WORKSPACE -> {
+                    runCatching { toolOutput["filesModified"]?.jsonArray }.getOrNull()
+                        ?.mapNotNull { it.jsonPrimitive.contentOrNull?.trim()?.takeIf { p -> p.isNotEmpty() } }
+                        ?.forEach { editedPaths += it }
+                }
+                TOOL_DELETE_FILE -> {
+                    toolOutput["relativePath"]?.jsonPrimitive?.contentOrNull?.trim()
+                        ?.takeIf { it.isNotEmpty() }
+                        ?.let { editedPaths.remove(it) }
+                }
+                TOOL_RENAME_FILE -> {
+                    toolArgs["oldRelativePath"]?.jsonPrimitive?.contentOrNull?.trim()
+                        ?.takeIf { it.isNotEmpty() }
+                        ?.let { editedPaths.remove(it) }
+                    toolOutput["newRelativePath"]?.jsonPrimitive?.contentOrNull?.trim()
+                        ?.takeIf { it.isNotEmpty() }
+                        ?.let { editedPaths += it }
+                }
+            }
+        }
+
+        internal fun formatAutoVerifyFeedbackPrompt(report: AutoVerifyDiagnosticsReport): String = buildString {
+            appendLine("[Automatic post-edit verification found ${report.errorCount} diagnostic error(s) in your edited file(s):]")
+            report.errorLines.forEach { line ->
+                appendLine("- $line")
+            }
+            append("Fix these diagnostic errors now with `patch_file` and then summarize your final changes cleanly.")
+        }
+
+        internal fun isReadOnlyTool(toolName: String): Boolean = toolName in READ_ONLY_TOOLS
+
+        internal fun canonicalArgsHash(args: JsonObject): String =
+            UnifiedDiffEngine.sha256Hex(canonicalJsonElement(args))
+
+        private fun canonicalJsonElement(element: JsonElement): String = when (element) {
+            is JsonObject -> element.entries
+                .sortedBy { it.key }
+                .joinToString(prefix = "{", postfix = "}", separator = ",") { (k, v) ->
+                    "${JsonPrimitive(k)}:${canonicalJsonElement(v)}"
+                }
+            is JsonArray -> element.joinToString(prefix = "[", postfix = "]", separator = ",") {
+                canonicalJsonElement(it)
+            }
+            else -> element.toString()
+        }
+
+        private fun duplicateReadHintResponse(): JsonObject = buildJsonObject {
+            put("status", "cached")
+            put("hint", DUPLICATE_READ_LOOP_HINT)
+        }
+
+        internal fun findVerbatimMatchOffsets(text: String, needle: String): List<Int> {
+            if (needle.isEmpty()) return emptyList()
+            val offsets = mutableListOf<Int>()
+            var searchFrom = 0
+            while (searchFrom <= text.length - needle.length) {
+                val found = text.indexOf(needle, startIndex = searchFrom)
+                if (found < 0) break
+                offsets += found
+                searchFrom = found + needle.length
+            }
+            return offsets
+        }
+
+        internal fun findNearbyLineHints(fileContent: String, oldString: String, maxHints: Int = 5): List<String> {
+            val fileLines = if (fileContent.isEmpty()) {
+                emptyList()
+            } else {
+                fileContent.replace("\r\n", "\n").split("\n")
+            }
+            if (fileLines.isEmpty()) return emptyList()
+
+            val needleLines = oldString.replace("\r\n", "\n")
+                .split("\n")
+                .map { it.trim() }
+                .filter { it.isNotEmpty() }
+            if (needleLines.isEmpty()) return emptyList()
+
+            val anchorLine = needleLines.first()
+            val rawTokens = needleLines.take(3)
+                .flatMap { it.split(Regex("[^A-Za-z0-9_]+")) }
+                .filter { it.isNotEmpty() }
+                .map { it.lowercase(Locale.US) }
+                .distinct()
+            val needleTokens = rawTokens.filter { it.length >= 3 }
+                .ifEmpty { rawTokens.filter { it.length >= 2 } }
+                .ifEmpty { rawTokens }
+
+            val scored = fileLines.mapIndexedNotNull { idx, rawLine ->
+                val trimmed = rawLine.trim()
+                if (trimmed.isEmpty()) return@mapIndexedNotNull null
+                var score = 0
+                if (trimmed.equals(anchorLine, ignoreCase = true)) {
+                    score += 100
+                } else if (trimmed.contains(anchorLine, ignoreCase = true) ||
+                    (trimmed.length >= 6 && anchorLine.contains(trimmed, ignoreCase = true))
+                ) {
+                    score += 50
+                }
+                val commonPrefixLen = trimmed.commonPrefixWith(anchorLine, ignoreCase = true).length
+                if (commonPrefixLen >= 3) {
+                    score += minOf(commonPrefixLen * 4, 40)
+                }
+                if (needleTokens.isNotEmpty()) {
+                    val lower = trimmed.lowercase(Locale.US)
+                    score += needleTokens.count { token -> lower.contains(token) } * 10
+                }
+                if (score > 0) Triple(idx + 1, score, trimmed.take(120)) else null
+            }
+
+            return scored
+                .sortedWith(compareByDescending<Triple<Int, Int, String>> { it.second }.thenBy { it.first })
+                .take(maxHints)
+                .sortedBy { it.first }
+                .map { (lineNum, _, snippet) -> "L$lineNum: $snippet" }
+        }
+
+        internal fun compactStaleToolResponsesInPlace(
+            workingContents: MutableList<GeminiContent>,
+            toolResponseContentIndices: List<Int>,
+            triggerRounds: Int = STALE_COMPACTION_TRIGGER_ROUNDS,
+            keepRecentRounds: Int = STALE_COMPACTION_KEEP_RECENT_ROUNDS
+        ) {
+            if (toolResponseContentIndices.size <= triggerRounds) return
+            val staleCount = (toolResponseContentIndices.size - keepRecentRounds).coerceAtLeast(0)
+            for (i in 0 until staleCount) {
+                val contentIndex = toolResponseContentIndices[i]
+                if (contentIndex in workingContents.indices) {
+                    workingContents[contentIndex] = compactStaleToolResponseContent(workingContents[contentIndex])
+                }
+            }
+        }
+
+        internal fun compactStaleToolResponseContent(content: GeminiContent): GeminiContent {
+            var changed = false
+            val compactedParts = content.parts.map { part ->
+                val fnResp = part.functionResponse ?: return@map part
+                if (fnResp.name !in COMPACTABLE_READ_TOOLS) return@map part
+                val resp = fnResp.response
+                val status = resp["status"]?.jsonPrimitive?.contentOrNull
+                if (status == "error" || status == "compacted" || status == "cached") {
+                    return@map part
+                }
+                val stub = when (fnResp.name) {
+                    TOOL_READ_FILE -> {
+                        val path = resp["relativePath"]?.jsonPrimitive?.contentOrNull ?: "(unknown)"
+                        val totalLines = resp["totalLines"]?.jsonPrimitive?.intOrNull
+                        val includedLines = resp["includedLines"]?.jsonPrimitive?.intOrNull
+                        val startLine = resp["startLine"]?.jsonPrimitive?.intOrNull
+                        val endLine = resp["endLine"]?.jsonPrimitive?.intOrNull
+                        val rangeSuffix = if (startLine != null && endLine != null) " L$startLine-$endLine" else ""
+                        val linesInfo = if (includedLines != null && totalLines != null) {
+                            "$includedLines/$totalLines lines$rangeSuffix"
+                        } else {
+                            "read earlier"
+                        }
+                        buildJsonObject {
+                            put("status", "compacted")
+                            put("relativePath", path)
+                            put(
+                                "summary",
+                                "read_file($path): $linesInfo (compacted stale output; re-read only if needed)"
+                            )
+                        }
+                    }
+                    TOOL_READ_FILES -> {
+                        val filesArr = runCatching { resp["files"]?.jsonArray }.getOrNull().orEmpty()
+                        val paths = filesArr.mapNotNull { el ->
+                            runCatching { el.jsonObject["relativePath"]?.jsonPrimitive?.contentOrNull }.getOrNull()
+                        }
+                        val succeeded = resp["succeededCount"]?.jsonPrimitive?.intOrNull ?: paths.size
+                        val requested = resp["requestedCount"]?.jsonPrimitive?.intOrNull ?: paths.size
+                        buildJsonObject {
+                            put("status", "compacted")
+                            put(
+                                "summary",
+                                "read_files(${paths.joinToString(", ")}): $succeeded/$requested files (compacted stale output)"
+                            )
+                        }
+                    }
+                    TOOL_LIST_FILES -> {
+                        val basePath = resp["basePath"]?.jsonPrimitive?.contentOrNull ?: "."
+                        val included = resp["includedEntries"]?.jsonPrimitive?.intOrNull
+                        val total = resp["totalEntries"]?.jsonPrimitive?.intOrNull
+                        val countInfo = if (included != null && total != null) "$included/$total entries" else "listed"
+                        buildJsonObject {
+                            put("status", "compacted")
+                            put("basePath", basePath)
+                            put(
+                                "summary",
+                                "list_files($basePath): $countInfo (compacted stale output)"
+                            )
+                        }
+                    }
+                    else -> return@map part
+                }
+                changed = true
+                part.copy(functionResponse = fnResp.copy(response = stub))
+            }
+            return if (changed) content.copy(parts = compactedParts) else content
+        }
+
         internal val TRANSIENT_RETRYABLE_HTTP_CODES = setOf(502, 503, 504)
         internal const val MAX_TRANSIENT_STREAM_RETRIES = 2
 

@@ -36,6 +36,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.ModalBottomSheetProperties
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
@@ -63,6 +64,8 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.SecureFlagPolicy
+import com.sidvean.codevean.core.ui.SecureWindowEffect
 import androidx.compose.ui.unit.sp
 import android.content.ClipData
 import android.content.ClipboardManager
@@ -667,9 +670,12 @@ internal fun CustomRunnerModalSheet(
     val runnerStatus = resolveCustomRunnerStatus(uiState)
     val inputShape = colors.inputShape
 
+    SecureWindowEffect(enabled = true)
+
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
+        properties = ModalBottomSheetProperties(securePolicy = SecureFlagPolicy.SecureOn),
         containerColor = colors.surface,
         contentColor = colors.textPrimary,
         scrimColor = Color.Black.copy(alpha = if (colors.isLightSurface) 0.36f else 0.72f),

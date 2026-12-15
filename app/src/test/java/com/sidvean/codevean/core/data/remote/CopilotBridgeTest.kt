@@ -771,18 +771,23 @@ class CopilotBridgeTest {
     }
 
     @Test
-    fun quickSwitcherHidesUnconfiguredByokProvidersAndShowsConfiguredOnes() {
+    fun quickSwitcherDefaultsStrictlyToCopilotAndRevealsOptedInExtraProviders() {
         val defaultState = com.sidvean.codevean.feature.core.CoreUiState(
-            selectedProvider = AiProvider.CODEVEAN_CLOUD,
-            configuredProviders = setOf(AiProvider.GITHUB_COPILOT)
+            configuredProviders = setOf(
+                AiProvider.GITHUB_COPILOT,
+                AiProvider.GEMINI,
+                AiProvider.OPENROUTER
+            )
         )
+        assertEquals(AiProvider.GITHUB_COPILOT, defaultState.selectedProvider)
         assertEquals(
-            listOf(AiProvider.CODEVEAN_CLOUD, AiProvider.GITHUB_COPILOT),
+            listOf(AiProvider.GITHUB_COPILOT),
             defaultState.quickSwitcherProviders
         )
 
-        val withGeminiAndOpenRouter = com.sidvean.codevean.feature.core.CoreUiState(
-            selectedProvider = AiProvider.GEMINI,
+        val withOptInExtras = com.sidvean.codevean.feature.core.CoreUiState(
+            selectedProvider = AiProvider.GITHUB_COPILOT,
+            enabledExtraProviders = setOf(AiProvider.GEMINI, AiProvider.OPENROUTER),
             configuredProviders = setOf(
                 AiProvider.GITHUB_COPILOT,
                 AiProvider.GEMINI,
@@ -791,12 +796,11 @@ class CopilotBridgeTest {
         )
         assertEquals(
             listOf(
-                AiProvider.CODEVEAN_CLOUD,
                 AiProvider.GITHUB_COPILOT,
                 AiProvider.GEMINI,
                 AiProvider.OPENROUTER
             ),
-            withGeminiAndOpenRouter.quickSwitcherProviders
+            withOptInExtras.quickSwitcherProviders
         )
     }
 

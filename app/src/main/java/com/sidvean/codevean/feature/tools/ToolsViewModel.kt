@@ -742,6 +742,28 @@ class ToolsViewModel(
         }
     }
 
+    fun setShowThinking(enabled: Boolean) {
+        viewModelScope.launch {
+            settingsRepository.setShowThinking(enabled)
+        }
+    }
+
+    fun setCoreExtraProviderEnabled(provider: AiProvider, enabled: Boolean) {
+        if (provider == AiProvider.GITHUB_COPILOT) return
+        viewModelScope.launch {
+            settingsRepository.setCoreExtraProviderEnabled(provider, enabled)
+            _uiState.update {
+                it.copy(
+                    statusMessage = if (enabled) {
+                        "${provider.shortLabel} enabled in Core dropdown."
+                    } else {
+                        "${provider.shortLabel} hidden from Core dropdown."
+                    }
+                )
+            }
+        }
+    }
+
     fun refreshApiKeyState(fetchModelsIfKeyPresent: Boolean = false) {
         apiKeyRefreshJob?.cancel()
         apiKeyRefreshJob = viewModelScope.launch {
@@ -986,6 +1008,9 @@ class ToolsViewModel(
         viewModelScope.launch {
             if (validatedCustomBaseUrl != null) {
                 settingsRepository.setCustomProviderBaseUrl(validatedCustomBaseUrl)
+            }
+            if (provider != AiProvider.GITHUB_COPILOT) {
+                settingsRepository.setCoreExtraProviderEnabled(provider, true)
             }
             settingsRepository.setSelectedAiProvider(provider, resetModelToDefault = false)
             settingsRepository.setSelectedModelId(targetModelId)
@@ -5609,6 +5634,12 @@ class ToolsViewModel(
     fun setPreferOfflineRunner(enabled: Boolean) {
         viewModelScope.launch {
             settingsRepository.setPreferOfflineRunner(enabled)
+        }
+    }
+
+    fun setDeveloperModeEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            settingsRepository.setDeveloperModeEnabled(enabled)
         }
     }
 

@@ -149,6 +149,7 @@ data class RunBuildState(
     val apkVersionLabel: String? = null,
     val apkFileSizeLabel: String? = null,
     val cloudRunNumber: Int? = null,
+    val activeWorkflowPath: String? = null,
     val runtimeNotice: String? = null,
     val runnerEngineLabel: String? = null,
     val isVeanterLocalPty: Boolean = false,

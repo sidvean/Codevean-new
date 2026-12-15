@@ -76,6 +76,7 @@ import com.sidvean.codevean.BuildConfig
 import com.sidvean.codevean.R
 import com.sidvean.codevean.core.data.preferences.ThemeFamily
 import com.sidvean.codevean.core.data.preferences.ThemeSurfaceMode
+import com.sidvean.codevean.core.data.remote.AiEffortLevel
 import com.sidvean.codevean.core.data.runtime.ExecutionRuntimeManager
 import com.sidvean.codevean.core.data.runtime.UpdateUiState
 import com.sidvean.codevean.core.designsystem.CodeveanIcons
@@ -165,6 +166,8 @@ fun AppSettingsScreen(
     onCheckForUpdates: () -> Unit = {},
     onOpenUpdatePrompt: () -> Unit = {},
     onOpenAiBrainKeys: () -> Unit = {},
+    onShowThinkingChanged: (Boolean) -> Unit = {},
+    onAiEffortLevelChanged: (AiEffortLevel) -> Unit = {},
     onOpenCoreMemory: () -> Unit = {},
     onReplayIntro: () -> Unit = {},
     onReplayFeatureTour: () -> Unit = {},
@@ -192,6 +195,7 @@ fun AppSettingsScreen(
     onRefreshFounderServerHealth: () -> Unit = {},
     onFounderServerAlertsEnabledChanged: (Boolean) -> Unit = {},
     onPreferOfflineRunnerChanged: (Boolean) -> Unit = {},
+    onDeveloperModeChanged: (Boolean) -> Unit = {},
     privacySettings: PrivacySettingsUiState = PrivacySettingsUiState(),
     onLoadPrivacySettings: () -> Unit = {},
     onToggleHideFollowLists: (Boolean) -> Unit = {},
@@ -204,6 +208,7 @@ fun AppSettingsScreen(
     val context = LocalContext.current
     val haptics = rememberCodeveanHaptics()
     val settings = uiState.settings
+    val isDeveloperMode = settings.developerModeEnabled
     var showCustomRunnerSheet by rememberSaveable { mutableStateOf(false) }
     var showTermuxSheet by rememberSaveable { mutableStateOf(false) }
     var showAdminToolsSheet by rememberSaveable { mutableStateOf(false) }
@@ -218,6 +223,12 @@ fun AppSettingsScreen(
     LaunchedEffect(isGitHubConnected) {
         if (isGitHubConnected) {
             onLoadPrivacySettings()
+        }
+    }
+    LaunchedEffect(isDeveloperMode) {
+        if (!isDeveloperMode) {
+            showCustomRunnerSheet = false
+            showTermuxSheet = false
         }
     }
     LaunchedEffect(accountState?.isFounderAccount) {
@@ -270,15 +281,22 @@ fun AppSettingsScreen(
     val showCoreMemorySection = (selectedCategory == SettingsCategoryFilter.ALL ||
         selectedCategory == SettingsCategoryFilter.AI_RUNTIME) &&
         matchesAny(
-            "ai", "brain", "byok", "api", "key", "gemini", "openai", "anthropic", "claude", "model",
-            "memory", "profile", "name", "remember", "core"
+            "ai", "brain", "byok", "api", "key", "copilot", "provider", "providers", "gemini",
+            "openai", "openrouter", "anthropic", "claude", "custom", "base url", "model",
+            "thinking", "reasoning", "effort", "memory", "profile", "name", "remember", "core"
         )
 
     val showRunnerSection = (selectedCategory == SettingsCategoryFilter.ALL ||
         selectedCategory == SettingsCategoryFilter.AI_RUNTIME) &&
-        matchesAny(
-            "execution", "runner", "custom runner", "cloud", "termux", "python", "c", "endpoint", "local", "offline", "tinycc", "tcc"
-        )
+        if (isDeveloperMode) {
+            matchesAny(
+                "execution", "runner", "custom runner", "cloud", "termux", "python", "c", "endpoint", "local", "offline", "tinycc", "tcc"
+            )
+        } else {
+            matchesAny(
+                "execution", "runner", "python", "c", "local", "offline", "tinycc", "tcc"
+            )
+        }
 
     val showPrivacySection = isGitHubConnected &&
         (selectedCategory == SettingsCategoryFilter.ALL ||
@@ -293,6 +311,13 @@ fun AppSettingsScreen(
             "support", "about", "email", "contact", "instagram", "bug", "issue", "feature", "website", "privacy", "terms", "legal", "policy", "keystore",
             "storage", "cache", "offline", "clear", "update", "updates", "ota", "version", "check", "install",
             "intro", "replay", "onboarding", "welcome", "tour", "spotlight", "spotlights", "coach"
+        )
+
+    val showAdvancedSection = (selectedCategory == SettingsCategoryFilter.ALL ||
+        selectedCategory == SettingsCategoryFilter.SYSTEM) &&
+        matchesAny(
+            "advanced", "developer", "developer mode", "dev", "git", "branch", "actions",
+            "codespaces", "termux", "veanter", "custom runner", "experimental"
         )
 
     val activeThemeSummary = remember(settings.themeFamily, settings.themeSurfaceMode) {
@@ -628,12 +653,10 @@ fun AppSettingsScreen(
                                             },
                                             testTag = "settings_font_minus"
                                         )
-                                        Text(
-                                            text = "${settings.editorFontSizeSp} sp",
-                                            style = MaterialTheme.typography.titleSmall.copy(
-                                                fontFamily = JetBrainsMonoFontFamily
-                                            ),
-                                            color = colors.textPrimary,
+                                        SettingsStatePill(
+                                            label = "${settings.editorFontSizeSp} sp",
+                                            dotColor = null,
+                                            textColor = colors.textPrimary,
                                             modifier = Modifier.testTag("settings_font_value")
                                         )
                                         StepperIconButton(
@@ -650,7 +673,7 @@ fun AppSettingsScreen(
                                 }
                                 HairlineDivider(modifier = Modifier.padding(horizontal = 16.dp))
 
-                                // Tab width segmented pill (2 / 4)
+                                // Tab width segmented pill (2 spaces / 4 spaces)
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
@@ -666,7 +689,7 @@ fun AppSettingsScreen(
                                     )
                                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                         SettingsSegmentChip(
-                                            label = "2",
+                                            label = "2 spaces",
                                             selected = settings.tabWidth == 2,
                                             onClick = {
                                                 haptics.navTick()
@@ -675,7 +698,7 @@ fun AppSettingsScreen(
                                             testTag = "settings_tab_width_2"
                                         )
                                         SettingsSegmentChip(
-                                            label = "4",
+                                            label = "4 spaces",
                                             selected = settings.tabWidth == 4,
                                             onClick = {
                                                 haptics.navTick()
@@ -732,13 +755,10 @@ fun AppSettingsScreen(
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                                     ) {
-                                        Text(
-                                            text = "$activeAccessoryCount/6 active",
-                                            style = MaterialTheme.typography.labelSmall.copy(
-                                                fontFamily = JetBrainsMonoFontFamily,
-                                                fontSize = 11.sp
-                                            ),
-                                            color = colors.textMuted
+                                        SettingsStatePill(
+                                            label = "$activeAccessoryCount/6 active",
+                                            dotColor = null,
+                                            textColor = colors.textMuted
                                         )
                                         Icon(
                                             imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
@@ -776,7 +796,7 @@ fun AppSettingsScreen(
                                 title = stringResource(R.string.settings_section_core_memory)
                             )
                             CarbonSettingsCard {
-                                // AI Brain & BYOK Keys shortcut row
+                                // AI Providers & BYOK Keys shortcut row
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
@@ -799,7 +819,7 @@ fun AppSettingsScreen(
                                         )
                                         Spacer(modifier = Modifier.width(12.dp))
                                         Text(
-                                            text = stringResource(R.string.account_byok_title),
+                                            text = stringResource(R.string.settings_ai_providers_row_title),
                                             style = MaterialTheme.typography.titleSmall,
                                             color = colors.textPrimary,
                                             maxLines = 1,
@@ -822,6 +842,89 @@ fun AppSettingsScreen(
                                             tint = colors.textSubtle,
                                             modifier = Modifier.size(20.dp)
                                         )
+                                    }
+                                }
+
+                                HairlineDivider(modifier = Modifier.padding(horizontal = 16.dp))
+
+                                // Show Thinking toggle
+                                SettingsToggleRow(
+                                    title = stringResource(R.string.settings_show_thinking_title),
+                                    checked = settings.showThinking,
+                                    onCheckedChange = { enabled ->
+                                        haptics.navTick()
+                                        onShowThinkingChanged(enabled)
+                                    },
+                                    testTag = "settings_show_thinking_toggle"
+                                )
+
+                                HairlineDivider(modifier = Modifier.padding(horizontal = 16.dp))
+
+                                // AI Effort Level selector (Standard / High / Max)
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    Text(
+                                        text = stringResource(R.string.settings_ai_effort_title),
+                                        style = MaterialTheme.typography.titleSmall,
+                                        color = colors.textPrimary
+                                    )
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(colors.pillShape)
+                                            .background(colors.canvas)
+                                            .border(1.dp, colors.hairline, colors.pillShape)
+                                            .padding(3.dp)
+                                            .testTag("settings_ai_effort_selector"),
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        AiEffortLevel.entries.forEach { level ->
+                                            val isSelected = level == settings.aiEffortLevel
+                                            val showCrimsonAccent = isSelected && level != AiEffortLevel.STANDARD
+                                            Row(
+                                                modifier = Modifier
+                                                    .weight(1f)
+                                                    .defaultMinSize(minHeight = 36.dp)
+                                                    .clip(colors.pillShape)
+                                                    .background(if (isSelected) colors.surface else Color.Transparent)
+                                                    .border(
+                                                        width = 1.dp,
+                                                        color = when {
+                                                            showCrimsonAccent -> colors.redDot
+                                                            isSelected -> colors.textPrimary
+                                                            else -> Color.Transparent
+                                                        },
+                                                        shape = colors.pillShape
+                                                    )
+                                                    .clickable(role = Role.RadioButton) {
+                                                        if (!isSelected) {
+                                                            haptics.navTick()
+                                                            onAiEffortLevelChanged(level)
+                                                        }
+                                                    }
+                                                    .padding(horizontal = 8.dp, vertical = 6.dp)
+                                                    .testTag("settings_ai_effort_${level.name.lowercase(Locale.US)}"),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.Center
+                                            ) {
+                                                if (isSelected) {
+                                                    RedDotIndicator(size = 5.dp)
+                                                    Spacer(modifier = Modifier.width(5.dp))
+                                                }
+                                                Text(
+                                                    text = level.label,
+                                                    style = MaterialTheme.typography.labelMedium.copy(
+                                                        fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium
+                                                    ),
+                                                    color = if (isSelected) colors.textPrimary else colors.textMuted,
+                                                    maxLines = 1
+                                                )
+                                            }
+                                        }
                                     }
                                 }
 
@@ -894,103 +997,109 @@ fun AppSettingsScreen(
                         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                             CarbonSettingsSectionHeader(
                                 index = "04",
-                                title = stringResource(R.string.settings_section_runner_termux)
+                                title = if (isDeveloperMode) {
+                                    stringResource(R.string.settings_section_runner_termux)
+                                } else {
+                                    stringResource(R.string.settings_section_execution_basic)
+                                }
                             )
                             CarbonSettingsCard {
-                                // Cloud Code Runner row -> opens CustomRunnerModalSheet
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .defaultMinSize(minHeight = 56.dp)
-                                        .clickable(role = Role.Button) { showCustomRunnerSheet = true }
-                                        .padding(horizontal = 16.dp, vertical = 14.dp)
-                                        .testTag("settings_cloud_runner_card"),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.SpaceBetween
-                                ) {
-                                    Text(
-                                        text = stringResource(R.string.settings_custom_runner_title),
-                                        style = MaterialTheme.typography.titleSmall,
-                                        color = colors.textPrimary,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.weight(1f)
-                                    )
-                                    Spacer(modifier = Modifier.width(10.dp))
+                                if (isDeveloperMode) {
+                                    // Cloud Code Runner row -> opens CustomRunnerModalSheet
                                     Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .defaultMinSize(minHeight = 56.dp)
+                                            .clickable(role = Role.Button) { showCustomRunnerSheet = true }
+                                            .padding(horizontal = 16.dp, vertical = 14.dp)
+                                            .testTag("settings_cloud_runner_card"),
                                         verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                        horizontalArrangement = Arrangement.SpaceBetween
                                     ) {
-                                        if (isBuiltInRunner) {
-                                            SettingsStatePill(
-                                                label = "Codevean Cloud",
-                                                dotColor = if (runnerStatus == CustomRunnerStatus.HEALTHY) colors.success else colors.redDot,
-                                                textColor = if (runnerStatus == CustomRunnerStatus.HEALTHY) colors.success else colors.textSecondary,
-                                                modifier = Modifier.testTag("settings_cloud_runner_status_pill")
-                                            )
-                                        } else if (runnerHost != null) {
-                                            SettingsStatePill(
-                                                label = runnerHost,
-                                                dotColor = if (runnerStatus == CustomRunnerStatus.HEALTHY) colors.success else colors.redDot,
-                                                textColor = if (runnerStatus == CustomRunnerStatus.HEALTHY) colors.success else colors.textSecondary,
-                                                modifier = Modifier.testTag("settings_cloud_runner_status_pill")
-                                            )
-                                        } else {
-                                            RunnerStatusPill(
-                                                status = runnerStatus,
-                                                modifier = Modifier.testTag("settings_cloud_runner_status_pill")
+                                        Text(
+                                            text = stringResource(R.string.settings_custom_runner_title),
+                                            style = MaterialTheme.typography.titleSmall,
+                                            color = colors.textPrimary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                        Spacer(modifier = Modifier.width(10.dp))
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            if (isBuiltInRunner) {
+                                                SettingsStatePill(
+                                                    label = "Codevean Cloud",
+                                                    dotColor = if (runnerStatus == CustomRunnerStatus.HEALTHY) colors.success else colors.redDot,
+                                                    textColor = if (runnerStatus == CustomRunnerStatus.HEALTHY) colors.success else colors.textSecondary,
+                                                    modifier = Modifier.testTag("settings_cloud_runner_status_pill")
+                                                )
+                                            } else if (runnerHost != null) {
+                                                SettingsStatePill(
+                                                    label = runnerHost,
+                                                    dotColor = if (runnerStatus == CustomRunnerStatus.HEALTHY) colors.success else colors.redDot,
+                                                    textColor = if (runnerStatus == CustomRunnerStatus.HEALTHY) colors.success else colors.textSecondary,
+                                                    modifier = Modifier.testTag("settings_cloud_runner_status_pill")
+                                                )
+                                            } else {
+                                                RunnerStatusPill(
+                                                    status = runnerStatus,
+                                                    modifier = Modifier.testTag("settings_cloud_runner_status_pill")
+                                                )
+                                            }
+                                            Icon(
+                                                imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                                                contentDescription = null,
+                                                tint = colors.textSubtle,
+                                                modifier = Modifier.size(20.dp)
                                             )
                                         }
-                                        Icon(
-                                            imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
-                                            contentDescription = null,
-                                            tint = colors.textSubtle,
-                                            modifier = Modifier.size(20.dp)
-                                        )
                                     }
-                                }
 
-                                HairlineDivider(modifier = Modifier.padding(horizontal = 16.dp))
+                                    HairlineDivider(modifier = Modifier.padding(horizontal = 16.dp))
 
-                                // Termux & Local Runner row -> opens TermuxRunnerModalSheet
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .defaultMinSize(minHeight = 56.dp)
-                                        .clickable(role = Role.Button) { showTermuxSheet = true }
-                                        .padding(horizontal = 16.dp, vertical = 14.dp)
-                                        .testTag("settings_termux_runner_row"),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.SpaceBetween
-                                ) {
-                                    Text(
-                                        text = stringResource(R.string.settings_termux_runner_title),
-                                        style = MaterialTheme.typography.titleSmall,
-                                        color = colors.textPrimary,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.weight(1f)
-                                    )
-                                    Spacer(modifier = Modifier.width(10.dp))
+                                    // Termux & Local Runner row -> opens TermuxRunnerModalSheet
                                     Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .defaultMinSize(minHeight = 56.dp)
+                                            .clickable(role = Role.Button) { showTermuxSheet = true }
+                                            .padding(horizontal = 16.dp, vertical = 14.dp)
+                                            .testTag("settings_termux_runner_row"),
                                         verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                        horizontalArrangement = Arrangement.SpaceBetween
                                     ) {
-                                        SettingsStatePill(
-                                            label = termuxLabel,
-                                            dotColor = if (uiState.isTermuxInstalled) termuxDotColor else null,
-                                            textColor = if (uiState.isTermuxInstalled && uiState.hasTermuxPermission) colors.success else colors.textMuted
+                                        Text(
+                                            text = stringResource(R.string.settings_termux_runner_title),
+                                            style = MaterialTheme.typography.titleSmall,
+                                            color = colors.textPrimary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f)
                                         )
-                                        Icon(
-                                            imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
-                                            contentDescription = null,
-                                            tint = colors.textSubtle,
-                                            modifier = Modifier.size(20.dp)
-                                        )
+                                        Spacer(modifier = Modifier.width(10.dp))
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            SettingsStatePill(
+                                                label = termuxLabel,
+                                                dotColor = if (uiState.isTermuxInstalled) termuxDotColor else null,
+                                                textColor = if (uiState.isTermuxInstalled && uiState.hasTermuxPermission) colors.success else colors.textMuted
+                                            )
+                                            Icon(
+                                                imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                                                contentDescription = null,
+                                                tint = colors.textSubtle,
+                                                modifier = Modifier.size(20.dp)
+                                            )
+                                        }
                                     }
-                                }
 
-                                HairlineDivider(modifier = Modifier.padding(horizontal = 16.dp))
+                                    HairlineDivider(modifier = Modifier.padding(horizontal = 16.dp))
+                                }
 
                                 // Prefer Offline Runner toggle (single-file C & Python)
                                 Row(
@@ -1005,25 +1114,14 @@ fun AppSettingsScreen(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.SpaceBetween
                                 ) {
-                                    Column(
-                                        modifier = Modifier.weight(1f),
-                                        verticalArrangement = Arrangement.spacedBy(2.dp)
-                                    ) {
-                                        Text(
-                                            text = stringResource(R.string.settings_prefer_offline_runner_title),
-                                            style = MaterialTheme.typography.titleSmall,
-                                            color = colors.textPrimary,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                        Text(
-                                            text = stringResource(R.string.settings_prefer_offline_runner_subtitle),
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = colors.textMuted,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                    }
+                                    Text(
+                                        text = stringResource(R.string.settings_prefer_offline_runner_title),
+                                        style = MaterialTheme.typography.titleSmall,
+                                        color = colors.textPrimary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f)
+                                    )
                                     Spacer(modifier = Modifier.width(12.dp))
                                     CarbonWhiteSwitch(
                                         checked = settings.preferOfflineRunner,
@@ -1358,13 +1456,10 @@ fun AppSettingsScreen(
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.spacedBy(10.dp)
                                     ) {
-                                        Text(
-                                            text = uiState.cacheSizeLabel,
-                                            style = MaterialTheme.typography.labelSmall.copy(
-                                                fontFamily = JetBrainsMonoFontFamily,
-                                                fontSize = 11.sp
-                                            ),
-                                            color = colors.textMuted,
+                                        SettingsStatePill(
+                                            label = uiState.cacheSizeLabel,
+                                            dotColor = null,
+                                            textColor = colors.textMuted,
                                             modifier = Modifier.testTag("settings_cache_size_value")
                                         )
                                         SettingsCompactActionPill(
@@ -1473,13 +1568,70 @@ fun AppSettingsScreen(
                     }
                 }
 
+                // 07 / ADVANCED (Developer Mode)
+                if (showAdvancedSection) {
+                    item(key = "section_advanced") {
+                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            CarbonSettingsSectionHeader(
+                                index = if (isGitHubConnected) "07" else "06",
+                                title = stringResource(R.string.settings_section_advanced)
+                            )
+                            CarbonSettingsCard {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .defaultMinSize(minHeight = 56.dp)
+                                        .clickable(role = Role.Switch) {
+                                            haptics.navTick()
+                                            onDeveloperModeChanged(!isDeveloperMode)
+                                        }
+                                        .padding(horizontal = 16.dp, vertical = 12.dp)
+                                        .testTag("settings_developer_mode_row"),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Column(
+                                        modifier = Modifier.weight(1f),
+                                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                                    ) {
+                                        Text(
+                                            text = stringResource(R.string.settings_developer_mode_title),
+                                            style = MaterialTheme.typography.titleSmall,
+                                            color = colors.textPrimary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = stringResource(R.string.settings_developer_mode_subtitle),
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = colors.textMuted,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                    Spacer(modifier = Modifier.width(12.dp))
+                                    CarbonWhiteSwitch(
+                                        checked = isDeveloperMode,
+                                        onCheckedChange = { enabled ->
+                                            haptics.navTick()
+                                            onDeveloperModeChanged(enabled)
+                                        },
+                                        modifier = Modifier.testTag("settings_developer_mode_toggle")
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
                 if (!showAccountSection &&
                     !showAppearanceSection &&
                     !showEditorSection &&
                     !showCoreMemorySection &&
                     !showRunnerSection &&
                     !showPrivacySection &&
-                    !showSystemSection
+                    !showSystemSection &&
+                    !showAdvancedSection
                 ) {
                     item(key = "settings_search_empty") {
                         CarbonSettingsCard {
@@ -1503,7 +1655,7 @@ fun AppSettingsScreen(
         }
     }
 
-    if (showCustomRunnerSheet) {
+    if (isDeveloperMode && showCustomRunnerSheet) {
         CustomRunnerModalSheet(
             uiState = uiState,
             onDismiss = {
@@ -1528,7 +1680,7 @@ fun AppSettingsScreen(
         )
     }
 
-    if (showTermuxSheet) {
+    if (isDeveloperMode && showTermuxSheet) {
         TermuxRunnerModalSheet(
             isTermuxInstalled = uiState.isTermuxInstalled,
             hasTermuxPermission = uiState.hasTermuxPermission,
@@ -1805,10 +1957,17 @@ private fun SettingsStatePill(
     textColor: Color,
     modifier: Modifier = Modifier
 ) {
+    val colors = LocalCodeveanColors.current
+    val shape = colors.chipShape
     Row(
-        modifier = modifier.widthIn(max = 180.dp),
+        modifier = modifier
+            .widthIn(max = 188.dp)
+            .clip(shape)
+            .background(colors.canvas)
+            .border(0.5.dp, colors.hairline, shape)
+            .padding(horizontal = 8.dp, vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp)
+        horizontalArrangement = Arrangement.spacedBy(5.dp)
     ) {
         if (dotColor != null) {
             Box(
@@ -1979,7 +2138,7 @@ private fun SettingsSegmentChip(
                     color = if (selected) colors.textPrimary else colors.hairline,
                     shape = shape
                 )
-                .padding(horizontal = 14.dp, vertical = 6.dp),
+                .padding(horizontal = 10.dp, vertical = 6.dp),
             contentAlignment = Alignment.Center
         ) {
             Text(

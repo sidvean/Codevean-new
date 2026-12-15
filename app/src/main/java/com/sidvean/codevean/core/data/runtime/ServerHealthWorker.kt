@@ -23,6 +23,7 @@ import com.sidvean.codevean.R
 import com.sidvean.codevean.core.data.social.FounderServerHealthReport
 import com.sidvean.codevean.core.notifications.CodeveanMessagingService
 import com.sidvean.codevean.feature.profile.ProfileIdentityPolicy
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.first
 import java.util.concurrent.TimeUnit
 
@@ -265,7 +266,13 @@ class ServerHealthWorker(
                 return Result.success()
             }
 
-            val report = runCatching { fetchReport() }.getOrElse {
+            val report = try {
+                fetchReport()
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (err: Throwable) {
+                val detail = err.message?.takeIf { it.isNotBlank() } ?: err.javaClass.simpleName
+                notifyIssues(listOf("Server health check failed: $detail"), nowEpochMs)
                 return Result.success()
             }
             val issues = ServerHealthAlertEvaluator.evaluateAlertIssues(report)

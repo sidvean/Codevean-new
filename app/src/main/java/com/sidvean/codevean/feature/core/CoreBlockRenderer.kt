@@ -4,8 +4,10 @@ import android.annotation.SuppressLint
 import android.graphics.Color as AndroidColor
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import java.io.ByteArrayInputStream
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -1426,6 +1428,11 @@ fun SvgBlockCard(
                                 domStorageEnabled = false
                                 allowFileAccess = false
                                 allowContentAccess = false
+                                blockNetworkLoads = true
+                                @Suppress("DEPRECATION")
+                                allowFileAccessFromFileURLs = false
+                                @Suppress("DEPRECATION")
+                                allowUniversalAccessFromFileURLs = false
                                 builtInZoomControls = false
                                 displayZoomControls = false
                             }
@@ -1434,10 +1441,20 @@ fun SvgBlockCard(
                                     view: WebView?,
                                     request: WebResourceRequest?
                                 ): Boolean = true
+
+                                override fun shouldInterceptRequest(
+                                    view: WebView?,
+                                    request: WebResourceRequest?
+                                ): WebResourceResponse? {
+                                    if (shouldBlockCoreWebViewRequest(request?.url?.toString())) {
+                                        return blockedWebViewResourceResponse()
+                                    }
+                                    return super.shouldInterceptRequest(view, request)
+                                }
                             }
                             tag = html
                             loadDataWithBaseURL(
-                                "https://codevean.local/",
+                                CORE_WEBVIEW_BASE_URL,
                                 html,
                                 "text/html",
                                 "UTF-8",
@@ -2383,11 +2400,26 @@ fun MermaidBlockCard(
                         settings.domStorageEnabled = false
                         settings.allowFileAccess = false
                         settings.allowContentAccess = false
+                        settings.blockNetworkLoads = true
+                        @Suppress("DEPRECATION")
+                        settings.allowFileAccessFromFileURLs = false
+                        @Suppress("DEPRECATION")
+                        settings.allowUniversalAccessFromFileURLs = false
                         webViewClient = object : WebViewClient() {
                             override fun shouldOverrideUrlLoading(
                                 view: WebView?,
                                 request: WebResourceRequest?
                             ): Boolean = true
+
+                            override fun shouldInterceptRequest(
+                                view: WebView?,
+                                request: WebResourceRequest?
+                            ): WebResourceResponse? {
+                                if (shouldBlockCoreWebViewRequest(request?.url?.toString())) {
+                                    return blockedWebViewResourceResponse()
+                                }
+                                return super.shouldInterceptRequest(view, request)
+                            }
 
                             override fun onReceivedError(
                                 view: WebView?,
@@ -2401,7 +2433,7 @@ fun MermaidBlockCard(
                         }
                         tag = html
                         loadDataWithBaseURL(
-                            "https://codevean.local/",
+                            CORE_WEBVIEW_BASE_URL,
                             html,
                             "text/html",
                             "UTF-8",
@@ -2432,6 +2464,26 @@ fun MermaidBlockCard(
         }
     }
 }
+
+private const val CORE_WEBVIEW_BASE_URL = "https://codevean.local/"
+
+internal fun shouldBlockCoreWebViewRequest(url: String?): Boolean {
+    val normalized = url?.trim()?.lowercase() ?: return false
+    if (!normalized.startsWith("http://") && !normalized.startsWith("https://")) {
+        return false
+    }
+    return !normalized.startsWith(CORE_WEBVIEW_BASE_URL)
+}
+
+private fun blockedWebViewResourceResponse(): WebResourceResponse =
+    WebResourceResponse(
+        "text/plain",
+        "utf-8",
+        403,
+        "Blocked",
+        emptyMap(),
+        ByteArrayInputStream(ByteArray(0))
+    )
 
 private fun escapeJsStringLiteral(raw: String): String = buildString(raw.length + 16) {
     append('"')

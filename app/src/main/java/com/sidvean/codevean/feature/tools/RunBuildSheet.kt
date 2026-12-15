@@ -711,6 +711,36 @@ private fun RunBuildSheetContent(
                                     logBlock.takeIf { it.isNotBlank() }
                                 ).joinToString("\n")
                             }
+                            val fixWithCorePrompt = remember(
+                                errorSummary,
+                                state.logs,
+                                state.activeWorkflowPath,
+                                state.targetFilePath,
+                                activeFilePath,
+                                resolvedRuntime,
+                                project.workspacePath
+                            ) {
+                                val allLogsText = state.logs.takeLast(60).joinToString("\n") { it.text }
+                                val jumpHints = state.logs
+                                    .mapNotNull { line ->
+                                        line.jumpFilePath?.takeIf { it.isNotBlank() }?.let { path ->
+                                            com.sidvean.codevean.core.data.runtime.ErrorFileHint(
+                                                path = path,
+                                                line = line.jumpLine
+                                            )
+                                        }
+                                    }
+                                ExecutionRuntimeManager.buildSmartFixWithCorePrompt(
+                                    errorSummary = errorSummary,
+                                    allLogsText = allLogsText,
+                                    workspacePath = project.workspacePath,
+                                    activeWorkflowPath = state.activeWorkflowPath,
+                                    targetFilePath = state.targetFilePath,
+                                    activeFilePath = activeFilePath,
+                                    resolvedRuntime = resolvedRuntime,
+                                    preParsedFileHints = jumpHints
+                                )
+                            }
                             Column(
                                 modifier = Modifier.fillMaxWidth(),
                                 verticalArrangement = Arrangement.spacedBy(8.dp)
@@ -722,7 +752,7 @@ private fun RunBuildSheetContent(
                                     PrimaryPillButton(
                                         text = stringResource(R.string.weave_fix_with_core),
                                         onClick = {
-                                            onAskCoreToFixBuild(errorSummary)
+                                            onAskCoreToFixBuild(fixWithCorePrompt)
                                         },
                                         modifier = Modifier.weight(1f),
                                         testTag = "run_build_fix_with_core_button"

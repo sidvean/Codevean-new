@@ -52,9 +52,11 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.ModalBottomSheetProperties
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.material3.ripple
+import androidx.compose.ui.window.SecureFlagPolicy
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -353,6 +355,7 @@ fun OnboardingScreen(
         ModalBottomSheet(
             onDismissRequest = { showPatSheet = false },
             sheetState = sheetState,
+            properties = ModalBottomSheetProperties(securePolicy = SecureFlagPolicy.SecureOn),
             containerColor = palette.surface,
             contentColor = palette.textPrimary,
             scrimColor = Color.Black.copy(alpha = 0.72f),

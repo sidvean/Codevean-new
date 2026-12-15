@@ -308,7 +308,8 @@ fun PullPreviewSheet(
     items: List<RemotePullPreviewItem>,
     errorMessage: String?,
     onApplyRemoteChanges: () -> Unit,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    isDeveloperMode: Boolean = true
 ) {
     val colors = LocalCodeveanColors.current
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -339,12 +340,12 @@ fun PullPreviewSheet(
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "Pull & preview remote changes",
+                        text = if (isDeveloperMode) "Pull & preview remote changes" else "Get Latest",
                         style = MaterialTheme.typography.headlineSmall,
                         color = colors.textPrimary
                     )
                     Text(
-                        text = "$repoSlug · $branch",
+                        text = if (isDeveloperMode) "$repoSlug · $branch" else repoSlug,
                         style = MaterialTheme.typography.labelSmall.copy(
                             fontFamily = RobotoMonoFontFamily
                         ),
@@ -381,7 +382,11 @@ fun PullPreviewSheet(
                                 modifier = Modifier.size(24.dp)
                             )
                             Text(
-                                text = "Comparing remote branch with local workspace…",
+                                text = if (isDeveloperMode) {
+                                    "Comparing remote branch with local workspace…"
+                                } else {
+                                    "Checking GitHub for updates…"
+                                },
                                 style = MaterialTheme.typography.bodySmall,
                                 color = colors.textMuted
                             )
@@ -415,7 +420,11 @@ fun PullPreviewSheet(
                         contentAlignment = Alignment.Center
                     ) {
                         Text(
-                            text = "Local workspace is up to date with $repoSlug ($branch).",
+                            text = if (isDeveloperMode) {
+                                "Local workspace is up to date with $repoSlug ($branch)."
+                            } else {
+                                "Your workspace is already up to date."
+                            },
                             style = MaterialTheme.typography.bodyMedium,
                             color = colors.success
                         )
@@ -423,7 +432,11 @@ fun PullPreviewSheet(
                 }
                 else -> {
                     Text(
-                        text = "${changedItems.size} file${if (changedItems.size == 1) "" else "s"} differ on GitHub. Applying will snapshot a checkpoint first so you can roll back anytime.",
+                        text = if (isDeveloperMode) {
+                            "${changedItems.size} file${if (changedItems.size == 1) "" else "s"} differ on GitHub. Applying will snapshot a checkpoint first so you can roll back anytime."
+                        } else {
+                            "${changedItems.size} updated file${if (changedItems.size == 1) "" else "s"} ready to download. A backup is saved automatically first."
+                        },
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.textSecondary
                     )
@@ -490,7 +503,12 @@ fun PullPreviewSheet(
                             testTag = "pull_preview_cancel_button"
                         )
                         PrimaryPillButton(
-                            text = if (isApplying) "Pulling…" else "Apply ${changedItems.size} file${if (changedItems.size == 1) "" else "s"}",
+                            text = when {
+                                isApplying && isDeveloperMode -> "Pulling…"
+                                isApplying -> "Downloading…"
+                                isDeveloperMode -> "Apply ${changedItems.size} file${if (changedItems.size == 1) "" else "s"}"
+                                else -> "Download ${changedItems.size} file${if (changedItems.size == 1) "" else "s"}"
+                            },
                             onClick = onApplyRemoteChanges,
                             enabled = !isApplying,
                             modifier = Modifier.weight(1.1f),

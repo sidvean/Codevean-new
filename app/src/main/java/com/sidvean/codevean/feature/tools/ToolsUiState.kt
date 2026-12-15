@@ -194,12 +194,12 @@ data class ToolsUiState(
     val settings: CodeveanSettings = CodeveanSettings(),
 
     // AI Brain & API keys (Screen 15 — multi-provider BYOK)
-    val selectedAiProvider: AiProvider = AiProvider.GEMINI,
+    val selectedAiProvider: AiProvider = AiProvider.GITHUB_COPILOT,
     val configuredAiProviders: Set<AiProvider> = emptySet(),
     val customBaseUrlInput: String = AiProvider.CUSTOM_OPENAI.defaultBaseUrl,
     val customBaseUrlError: String? = null,
     val modelSearchQuery: String = "",
-    val availableModels: List<CoreModelOption> = CoreModelOption.FALLBACK_MODELS,
+    val availableModels: List<CoreModelOption> = AiProvider.GITHUB_COPILOT.fallbackModels(),
     val draftSelectedModelId: String = CodeveanSettings.DEFAULT_MODEL_ID,
     val customModelIdInput: String = "",
     val isFetchingModels: Boolean = false,

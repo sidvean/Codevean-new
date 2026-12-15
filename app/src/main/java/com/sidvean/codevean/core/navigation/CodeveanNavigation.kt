@@ -1759,6 +1759,9 @@ private fun CodeveanNavHost(
                                     toolsViewModel.refreshGitHubTokenState()
                                     onNavigateToTab(WorkspaceTab.GITHUB)
                                 },
+                                onOpenAiSettings = {
+                                    navController.navigate(ROUTE_TOOLS_AI_BRAIN) { launchSingleTop = true }
+                                },
                                 onReconnectGitHub = {
                                     val activity = context.findActivity()
                                     if (activity != null) {
@@ -1776,6 +1779,7 @@ private fun CodeveanNavHost(
                                 onRestoreCheckpoint = coreViewModel::restoreCheckpoint,
                                 onDeleteCheckpoint = coreViewModel::deleteCheckpoint,
                                 onRegenerateMessage = coreViewModel::regenerateAssistantMessage,
+                                onContinueTurn = coreViewModel::continueAgentTurn,
                                 onEditUserMessage = coreViewModel::startEditingUserMessage,
                                 onCancelEditingMessage = coreViewModel::cancelEditingUserMessage,
                                 onNavigateToProjects = onExitWorkspace,
@@ -1924,6 +1928,8 @@ private fun CodeveanNavHost(
                 onNavigateBack = { popRouteSafely(ROUTE_TOOLS_AI_BRAIN) },
                 onSelectProvider = toolsViewModel::selectAiProvider,
                 onSelectEffortLevel = toolsViewModel::setAiEffortLevel,
+                onToggleShowThinking = toolsViewModel::setShowThinking,
+                onToggleProviderInCore = toolsViewModel::setCoreExtraProviderEnabled,
                 onCustomBaseUrlChanged = toolsViewModel::onCustomBaseUrlChanged,
                 onSaveCustomBaseUrl = toolsViewModel::saveCustomBaseUrl,
                 onModelSearchQueryChanged = toolsViewModel::onModelSearchQueryChanged,
@@ -2009,6 +2015,8 @@ private fun CodeveanNavHost(
                 onOpenAiBrainKeys = {
                     navController.navigate(ROUTE_TOOLS_AI_BRAIN) { launchSingleTop = true }
                 },
+                onShowThinkingChanged = toolsViewModel::setShowThinking,
+                onAiEffortLevelChanged = toolsViewModel::setAiEffortLevel,
                 onOpenCoreMemory = {
                     navController.navigate(ROUTE_TOOLS_CORE_MEMORY) { launchSingleTop = true }
                 },
@@ -2072,6 +2080,7 @@ private fun CodeveanNavHost(
                 onRefreshFounderServerHealth = toolsViewModel::refreshFounderServerHealth,
                 onFounderServerAlertsEnabledChanged = toolsViewModel::setFounderServerAlertsEnabled,
                 onPreferOfflineRunnerChanged = toolsViewModel::setPreferOfflineRunner,
+                onDeveloperModeChanged = toolsViewModel::setDeveloperModeEnabled,
                 privacySettings = socialUiState.privacySettings,
                 onLoadPrivacySettings = {
                     socialViewModel.loadPrivacySettings(projectsUiState.account.isGitHubConnected)
@@ -2664,7 +2673,9 @@ private fun GitHubBuildsContent(
         onDismissExecutionRuntime = toolsViewModel::dismissRuntimeInfoSheet,
         onRefreshBackgroundJobs = toolsViewModel::refreshBackgroundJobs,
         onApproveBackgroundJob = { jobId -> toolsViewModel.respondToBackgroundJobApproval(jobId, approved = true) },
-        onRejectBackgroundJob = { jobId -> toolsViewModel.respondToBackgroundJobApproval(jobId, approved = false) }
+        onRejectBackgroundJob = { jobId -> toolsViewModel.respondToBackgroundJobApproval(jobId, approved = false) },
+        onOpenAppSettings = { navController.navigate(ROUTE_TOOLS_APP_SETTINGS) { launchSingleTop = true } },
+        onEnableDeveloperMode = { toolsViewModel.setDeveloperModeEnabled(true) }
     )
 }
 

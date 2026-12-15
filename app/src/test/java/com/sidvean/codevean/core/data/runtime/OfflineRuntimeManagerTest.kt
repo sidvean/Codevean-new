@@ -172,14 +172,29 @@ class OfflineRuntimeManagerTest {
         )
 
         val cFile = File(workDir, "main.c").apply { writeText("int main(){return 0;}") }
-        val cPb = manager.buildCProcessBuilder(sourceFile = cFile, workingDir = workDir)
+        val helperCFile = File(workDir, "math_helper.c").apply { writeText("double f(double x){return x;}") }
+        val cPb = manager.buildCProcessBuilder(
+            sourceFile = cFile,
+            extraCFiles = listOf(helperCFile),
+            workingDir = workDir
+        )
         val cCmd = cPb.command()
         assertEquals(File(nativeLibDir, OfflineRuntimeManager.TINYCC_BINARY_NAME).absolutePath, cCmd[0])
-        assertTrue(cCmd.contains("-run"))
-        assertTrue(cCmd.contains("-I${File(filesDir, "offline_c/compat").absolutePath}"))
-        assertTrue(cCmd.contains("-I${File(filesDir, "offline_c/include").absolutePath}"))
-        assertTrue(cCmd.contains("-L${File(filesDir, "offline_c/lib").absolutePath}"))
-        assertEquals(cFile.absolutePath, cCmd.last())
+        val runIndex = cCmd.indexOf("-run")
+        assertTrue("Expected -run in command: $cCmd", runIndex > 0)
+        assertEquals(cCmd.size - 2, runIndex)
+        assertEquals(cFile.absolutePath, cCmd[runIndex + 1])
+
+        val compatIdx = cCmd.indexOf("-I${File(filesDir, "offline_c/compat").absolutePath}")
+        val includeIdx = cCmd.indexOf("-I${File(filesDir, "offline_c/include").absolutePath}")
+        val libIdx = cCmd.indexOf("-L${File(filesDir, "offline_c/lib").absolutePath}")
+        val mathIdx = cCmd.indexOf("-lm")
+        val helperIdx = cCmd.indexOf(helperCFile.absolutePath)
+        assertTrue(compatIdx in 1 until runIndex)
+        assertTrue(includeIdx in 1 until runIndex)
+        assertTrue(libIdx in 1 until runIndex)
+        assertTrue(mathIdx in 1 until runIndex)
+        assertTrue(helperIdx in 1 until runIndex)
         assertTrue(cPb.environment()["LD_LIBRARY_PATH"].orEmpty().contains(nativeLibDir.absolutePath))
 
         val pyFile = File(workDir, "main.py").apply { writeText("print('hi')") }
@@ -279,6 +294,58 @@ class OfflineRuntimeManagerTest {
         val stoppedResult = deferred.await()
         assertTrue(stoppedResult is CustomRunnerResult.Completed)
         assertFalse((stoppedResult as CustomRunnerResult.Completed).timedOut)
+    }
+
+    @Test
+    fun `executeInteractive caps live output at 128 KB with single notice and kills flood above 512 KB`() = runBlocking {
+        val nativeLibDir = tempFolder.newFolder("nativeLibsFlood")
+        val filesDir = tempFolder.newFolder("filesFlood")
+
+        // Shell stub simulating an infinite printf loop (> 512 KB output)
+        val floodStub = File(nativeLibDir, OfflineRuntimeManager.PYTHON_BINARY_NAME)
+        floodStub.writeText(
+            """
+            #!/bin/sh
+            LINE="0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+            while true; do
+              printf '%s%s%s%s%s%s%s%s\n' "${'$'}LINE" "${'$'}LINE" "${'$'}LINE" "${'$'}LINE" "${'$'}LINE" "${'$'}LINE" "${'$'}LINE" "${'$'}LINE"
+            done
+            """.trimIndent() + "\n",
+            StandardCharsets.UTF_8
+        )
+        floodStub.setExecutable(true)
+
+        val manager = OfflineRuntimeManager(
+            nativeLibDir = nativeLibDir,
+            filesDir = filesDir,
+            openAsset = { null }
+        )
+
+        val emittedChunks = Collections.synchronizedList(mutableListOf<String>())
+        val statuses = Collections.synchronizedList(mutableListOf<String>())
+
+        val result = manager.executeInteractive(
+            language = "python",
+            code = "while True: print('x')",
+            timeoutMs = 15_000L,
+            onStatus = { statuses.add(it) },
+            onOutput = { chunk, _ -> emittedChunks.add(chunk) }
+        )
+
+        assertTrue(result is CustomRunnerResult.Completed)
+        val completed = result as CustomRunnerResult.Completed
+        assertEquals(-15, completed.exitCode)
+        assertFalse(completed.timedOut)
+
+        val combinedLive = emittedChunks.joinToString("")
+        val notice = "[Output truncated at 128 KB]"
+        val noticeOccurrences = Regex(Regex.escape(notice)).findAll(combinedLive).count()
+        assertEquals("Expected truncation notice exactly once", 1, noticeOccurrences)
+        assertTrue(
+            "Expected live emitted output to be capped near 128 KB + notice, got ${combinedLive.length}",
+            combinedLive.length <= OfflineRuntimeManager.MAX_LIVE_EMIT_CHARS + OfflineRuntimeManager.OUTPUT_TRUNCATED_NOTICE.length
+        )
+        assertTrue(statuses.any { it.contains("512 KB") })
     }
 
     @Test

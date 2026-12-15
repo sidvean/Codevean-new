@@ -74,6 +74,7 @@ import com.sidvean.codevean.core.designsystem.PrimaryPillButton
 import com.sidvean.codevean.core.designsystem.RobotoMonoFontFamily
 import com.sidvean.codevean.core.designsystem.SecondaryPillButton
 import com.sidvean.codevean.core.designsystem.cardShape
+import com.sidvean.codevean.core.designsystem.chipShape
 import com.sidvean.codevean.core.designsystem.innerCardShape
 import com.sidvean.codevean.core.designsystem.sheetTopShape
 import com.sidvean.codevean.core.ui.ReportBugButton
@@ -241,6 +242,7 @@ fun ToolsScreen(
             }
 
             ToolsScreenState.Content -> {
+                val isDeveloperMode = uiState.settings.developerModeEnabled
                 val githubLogin = uiState.github.gitHubUserLogin
                 val aiStatusLabel = if (uiState.hasGeminiApiKey) {
                     "${uiState.selectedAiProvider.shortLabel} · ${uiState.selectedModelDisplayName}"
@@ -264,14 +266,14 @@ fun ToolsScreen(
                 val runtimeStatusLabel = when {
                     uiState.github.hasGitHubToken && uiState.github.isLinkedToGitHub ->
                         "Cloud · ${uiState.github.repoSlug.substringAfterLast('/').ifBlank { "Ready" }}"
-                    uiState.isTermuxInstalled && uiState.hasTermuxPermission -> "Termux · Ready"
-                    uiState.isTermuxInstalled -> "Termux · Setup"
+                    isDeveloperMode && uiState.isTermuxInstalled && uiState.hasTermuxPermission -> "Termux · Ready"
+                    isDeveloperMode && uiState.isTermuxInstalled -> "Termux · Setup"
                     else -> "Local"
                 }
                 val runtimeStatusGlyph = when {
                     (uiState.github.hasGitHubToken && uiState.github.isLinkedToGitHub) ||
-                        (uiState.isTermuxInstalled && uiState.hasTermuxPermission) -> CodeveanStatusGlyph.ACTIVE
-                    uiState.isTermuxInstalled -> CodeveanStatusGlyph.ATTENTION
+                        (isDeveloperMode && uiState.isTermuxInstalled && uiState.hasTermuxPermission) -> CodeveanStatusGlyph.ACTIVE
+                    isDeveloperMode && uiState.isTermuxInstalled -> CodeveanStatusGlyph.ATTENTION
                     else -> CodeveanStatusGlyph.IDLE
                 }
                 val issuesStatusLabel = if (uiState.openIssuesCount > 0) "${uiState.openIssuesCount} Open" else "Clear"
@@ -334,7 +336,11 @@ fun ToolsScreen(
                         ToolsNavigationRow(
                             icon = CodeveanIcons.GitBranch,
                             iconTint = colors.textPrimary,
-                            title = stringResource(R.string.tools_row_github_title),
+                            title = if (isDeveloperMode) {
+                                stringResource(R.string.tools_row_github_title)
+                            } else {
+                                stringResource(R.string.github_simple_title)
+                            },
                             statusLabel = githubStatusLabel,
                             statusGlyph = githubStatusGlyph,
                             onClick = onOpenGitHubBuilds,
@@ -342,8 +348,10 @@ fun ToolsScreen(
                         )
                         val liveWorkflow = uiState.github.liveWorkflowStatus
                         val latestBuild = uiState.github.latestBuild
-                        val showWorkflowCard = liveWorkflow != null ||
-                            (latestBuild.runId != null && (!latestBuild.isPassed || latestBuild.isRunning))
+                        val showWorkflowCard = isDeveloperMode && (
+                            liveWorkflow != null ||
+                                (latestBuild.runId != null && (!latestBuild.isPassed || latestBuild.isRunning))
+                            )
                         if (showWorkflowCard) {
                             Spacer(modifier = Modifier.height(8.dp))
                             LiveWorkflowStatusCard(
@@ -373,36 +381,38 @@ fun ToolsScreen(
                         )
                         HairlineDivider()
 
-                        ToolsNavigationRow(
-                            icon = Icons.Outlined.CheckCircle,
-                            iconTint = colors.textPrimary,
-                            title = stringResource(R.string.tools_row_issues_title),
-                            statusLabel = issuesStatusLabel,
-                            statusGlyph = issuesStatusGlyph,
-                            onClick = onOpenIssuesMilestones,
-                            testTag = "tools_row_issues"
-                        )
-                        HairlineDivider()
-
-                        if (uiState.settings.customRunnerUrl.isNotBlank() || uiState.backgroundJobs.isNotEmpty()) {
-                            Spacer(modifier = Modifier.height(16.dp))
-                            BackgroundAgentJobsCard(
-                                isRunnerConfigured = uiState.settings.customRunnerUrl.isNotBlank(),
-                                jobs = uiState.backgroundJobs,
-                                isLoading = uiState.isLoadingBackgroundJobs,
-                                errorMessage = uiState.backgroundJobsError,
-                                activeApprovalJobId = uiState.activeApprovalJobId,
-                                showNotificationPrompt = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-                                    !uiState.hasNotificationPermission,
-                                onEnableNotifications = requestNotificationPermissionIfNeeded,
-                                onConfigureRunner = onOpenAppSettings,
-                                onRefresh = onRefreshBackgroundJobs,
-                                onApprove = { jobId ->
-                                    requestNotificationPermissionIfNeeded()
-                                    onApproveBackgroundJob(jobId)
-                                },
-                                onReject = onRejectBackgroundJob
+                        if (isDeveloperMode) {
+                            ToolsNavigationRow(
+                                icon = Icons.Outlined.CheckCircle,
+                                iconTint = colors.textPrimary,
+                                title = stringResource(R.string.tools_row_issues_title),
+                                statusLabel = issuesStatusLabel,
+                                statusGlyph = issuesStatusGlyph,
+                                onClick = onOpenIssuesMilestones,
+                                testTag = "tools_row_issues"
                             )
+                            HairlineDivider()
+
+                            if (uiState.settings.customRunnerUrl.isNotBlank() || uiState.backgroundJobs.isNotEmpty()) {
+                                Spacer(modifier = Modifier.height(16.dp))
+                                BackgroundAgentJobsCard(
+                                    isRunnerConfigured = uiState.settings.customRunnerUrl.isNotBlank(),
+                                    jobs = uiState.backgroundJobs,
+                                    isLoading = uiState.isLoadingBackgroundJobs,
+                                    errorMessage = uiState.backgroundJobsError,
+                                    activeApprovalJobId = uiState.activeApprovalJobId,
+                                    showNotificationPrompt = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                                        !uiState.hasNotificationPermission,
+                                    onEnableNotifications = requestNotificationPermissionIfNeeded,
+                                    onConfigureRunner = onOpenAppSettings,
+                                    onRefresh = onRefreshBackgroundJobs,
+                                    onApprove = { jobId ->
+                                        requestNotificationPermissionIfNeeded()
+                                        onApproveBackgroundJob(jobId)
+                                    },
+                                    onReject = onRejectBackgroundJob
+                                )
+                            }
                         }
                         Spacer(modifier = Modifier.height(20.dp))
                     }
@@ -425,6 +435,7 @@ fun ToolsScreen(
             activeCodespaceName = uiState.github.codespaceSession?.name,
             isStoppingCodespace = uiState.github.isStoppingCodespace,
             errorBanner = uiState.github.errorBanner,
+            isDeveloperMode = uiState.settings.developerModeEnabled,
             onOpenCloudShell = onOpenCloudShell,
             onStopCodespace = onStopCodespace,
             onOpenGitHubBuilds = onOpenGitHubBuilds,
@@ -476,9 +487,14 @@ private fun ToolsNavigationRow(
         if (statusLabel != null && statusGlyph != null) {
             Spacer(modifier = Modifier.width(10.dp))
             Row(
-                modifier = Modifier.widthIn(max = 176.dp),
+                modifier = Modifier
+                    .widthIn(max = 180.dp)
+                    .clip(colors.chipShape)
+                    .background(colors.surface)
+                    .border(0.5.dp, colors.hairline, colors.chipShape)
+                    .padding(horizontal = 8.dp, vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                horizontalArrangement = Arrangement.spacedBy(5.dp)
             ) {
                 if (statusDotColor != null) {
                     Box(
@@ -561,6 +577,7 @@ internal fun ExecutionRuntimeInfoSheet(
     activeCodespaceName: String?,
     isStoppingCodespace: Boolean,
     errorBanner: String?,
+    isDeveloperMode: Boolean = false,
     onOpenCloudShell: () -> Unit,
     onStopCodespace: (String) -> Unit,
     onOpenGitHubBuilds: () -> Unit,
@@ -668,57 +685,63 @@ internal fun ExecutionRuntimeInfoSheet(
             }
 
             HairlineDivider()
-            RuntimeModeInfoCard(
-                title = stringResource(R.string.tools_runtime_cloud_title),
-                badge = cloudBadge,
-                isActive = hasGitHubToken,
-                description = cloudDesc
-            )
-            HairlineDivider()
+            if (isDeveloperMode) {
+                RuntimeModeInfoCard(
+                    title = stringResource(R.string.tools_runtime_cloud_title),
+                    badge = cloudBadge,
+                    isActive = hasGitHubToken,
+                    description = cloudDesc
+                )
+                HairlineDivider()
+            }
             RuntimeModeInfoCard(
                 title = stringResource(R.string.tools_runtime_local_title),
-                badge = if (hasGitHubToken && isLinkedToGitHub) "Available" else "Active",
-                isActive = !(hasGitHubToken && isLinkedToGitHub),
+                badge = if (isDeveloperMode && hasGitHubToken && isLinkedToGitHub) "Available" else "Active",
+                isActive = !(isDeveloperMode && hasGitHubToken && isLinkedToGitHub),
                 description = stringResource(R.string.tools_runtime_local_desc)
             )
             HairlineDivider()
-            RuntimeModeInfoCard(
-                title = stringResource(R.string.tools_runtime_termux_title),
-                badge = termuxBadge,
-                isActive = isTermuxInstalled && hasTermuxPermission,
-                description = termuxDesc
-            )
-            HairlineDivider()
-            Spacer(modifier = Modifier.height(18.dp))
-            PrimaryPillButton(
-                text = cloudButtonLabel,
-                onClick = {
-                    if (hasGitHubToken) {
-                        onOpenCloudShell()
-                    } else {
-                        onDismiss()
-                        onOpenGitHubBuilds()
-                    }
-                },
-                enabled = !isStartingCodespace,
-                modifier = Modifier.fillMaxWidth(),
-                testTag = "tools_runtime_open_cloud_shell"
-            )
-            if (!activeCodespaceName.isNullOrBlank()) {
-                Spacer(modifier = Modifier.height(10.dp))
-                SecondaryPillButton(
-                    text = if (isStoppingCodespace) {
-                        stringResource(R.string.cloud_shell_stopping_container)
-                    } else {
-                        stringResource(R.string.cloud_shell_stop_container)
-                    },
-                    onClick = { onStopCodespace(activeCodespaceName) },
-                    enabled = !isStoppingCodespace,
-                    modifier = Modifier.fillMaxWidth(),
-                    testTag = "tools_runtime_stop_codespace"
+            if (isDeveloperMode) {
+                RuntimeModeInfoCard(
+                    title = stringResource(R.string.tools_runtime_termux_title),
+                    badge = termuxBadge,
+                    isActive = isTermuxInstalled && hasTermuxPermission,
+                    description = termuxDesc
                 )
+                HairlineDivider()
+                Spacer(modifier = Modifier.height(18.dp))
+                PrimaryPillButton(
+                    text = cloudButtonLabel,
+                    onClick = {
+                        if (hasGitHubToken) {
+                            onOpenCloudShell()
+                        } else {
+                            onDismiss()
+                            onOpenGitHubBuilds()
+                        }
+                    },
+                    enabled = !isStartingCodespace,
+                    modifier = Modifier.fillMaxWidth(),
+                    testTag = "tools_runtime_open_cloud_shell"
+                )
+                if (!activeCodespaceName.isNullOrBlank()) {
+                    Spacer(modifier = Modifier.height(10.dp))
+                    SecondaryPillButton(
+                        text = if (isStoppingCodespace) {
+                            stringResource(R.string.cloud_shell_stopping_container)
+                        } else {
+                            stringResource(R.string.cloud_shell_stop_container)
+                        },
+                        onClick = { onStopCodespace(activeCodespaceName) },
+                        enabled = !isStoppingCodespace,
+                        modifier = Modifier.fillMaxWidth(),
+                        testTag = "tools_runtime_stop_codespace"
+                    )
+                }
+                Spacer(modifier = Modifier.height(10.dp))
+            } else {
+                Spacer(modifier = Modifier.height(18.dp))
             }
-            Spacer(modifier = Modifier.height(10.dp))
             SecondaryPillButton(
                 text = stringResource(R.string.core_done_cta),
                 onClick = onDismiss,

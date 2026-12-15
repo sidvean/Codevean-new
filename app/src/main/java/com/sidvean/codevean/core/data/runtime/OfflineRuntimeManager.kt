@@ -257,9 +257,6 @@ class OfflineRuntimeManager internal constructor(
 
         val command = buildList {
             add(tccExecutable.absolutePath)
-            // Extra translation units (if any) must appear before `-run <entry>` in TinyCC
-            extraCFiles.forEach { add(it.absolutePath) }
-            add("-run")
             add("-I${offlineCCompatDir.absolutePath}")
             add("-I${offlineCIncludeDir.absolutePath}")
             if (abiIncludeDir != null && abiIncludeDir.isDirectory) {
@@ -272,6 +269,10 @@ class OfflineRuntimeManager internal constructor(
                 add("-L${abiLibDir.absolutePath}")
             }
             add("-L${offlineCLibDir.absolutePath}")
+            add("-lm")
+            // All compiler/linker flags and extra translation units must precede `-run <entry>` in TinyCC
+            extraCFiles.forEach { add(it.absolutePath) }
+            add("-run")
             add(sourceFile.absolutePath)
         }
 
@@ -384,9 +385,16 @@ class OfflineRuntimeManager internal constructor(
 
         val stoppedByUser = AtomicBoolean(false)
         val timedOut = AtomicBoolean(false)
+        val killedForOutputFlood = AtomicBoolean(false)
+        val outputStreamsDone = AtomicBoolean(false)
         val stdinLock = Any()
+        val outputLock = Any()
         val stdoutBuf = StringBuilder()
         val stderrBuf = StringBuilder()
+        var totalRawOutputChars = 0
+        var totalLiveQueuedChars = 0
+        var truncationNoticeQueued = false
+        val pendingLiveSegments = ArrayDeque<Pair<Boolean, StringBuilder>>()
 
         val sessionHandle = object : InteractiveCloudRunnerSession {
             override fun sendLine(text: String): Boolean = sendRaw(text + "\n")
@@ -441,23 +449,99 @@ class OfflineRuntimeManager internal constructor(
             }
         }
 
-        val stdoutJob = async(Dispatchers.IO) {
-            readStreamChunks(process.inputStream) { chunk ->
-                val clean = ExecutionRuntimeManager.stripAnsiEscapes(chunk)
-                if (clean.isNotEmpty()) {
-                    synchronized(stdoutBuf) { appendCapped(stdoutBuf, clean) }
-                    onOutput(clean, false)
+        fun enqueueLiveTextLocked(isError: Boolean, text: String) {
+            if (text.isEmpty()) return
+            val last = pendingLiveSegments.lastOrNull()
+            if (last != null && last.first == isError) {
+                last.second.append(text)
+            } else {
+                pendingLiveSegments.addLast(isError to StringBuilder(text))
+            }
+        }
+
+        fun drainPendingLiveOutput() {
+            val batch: List<Pair<Boolean, String>> = synchronized(outputLock) {
+                if (pendingLiveSegments.isEmpty()) {
+                    emptyList()
+                } else {
+                    val drained = ArrayList<Pair<Boolean, String>>(pendingLiveSegments.size)
+                    while (pendingLiveSegments.isNotEmpty()) {
+                        val (err, sb) = pendingLiveSegments.removeFirst()
+                        if (sb.isNotEmpty()) {
+                            drained.add(err to sb.toString())
+                        }
+                    }
+                    drained
                 }
+            }
+            batch.forEach { (isError, text) ->
+                onOutput(text, isError)
+            }
+        }
+
+        fun handleStreamChunk(chunk: String, isError: Boolean) {
+            val clean = ExecutionRuntimeManager.stripAnsiEscapes(chunk)
+            if (clean.isEmpty()) return
+
+            var shouldKillForFlood = false
+            synchronized(outputLock) {
+                totalRawOutputChars += clean.length
+                val targetBuf = if (isError) stderrBuf else stdoutBuf
+                appendCapped(targetBuf, clean)
+
+                val liveRemaining = MAX_LIVE_EMIT_CHARS - totalLiveQueuedChars
+                if (liveRemaining > 0) {
+                    val toEmit = if (clean.length <= liveRemaining) {
+                        clean
+                    } else {
+                        clean.substring(0, liveRemaining)
+                    }
+                    enqueueLiveTextLocked(isError, toEmit)
+                    totalLiveQueuedChars += toEmit.length
+                    if (clean.length > liveRemaining && !truncationNoticeQueued) {
+                        truncationNoticeQueued = true
+                        enqueueLiveTextLocked(isError = false, text = OUTPUT_TRUNCATED_NOTICE)
+                    }
+                } else if (!truncationNoticeQueued) {
+                    truncationNoticeQueued = true
+                    enqueueLiveTextLocked(isError = false, text = OUTPUT_TRUNCATED_NOTICE)
+                }
+
+                if (totalRawOutputChars > MAX_RAW_OUTPUT_CHARS &&
+                    killedForOutputFlood.compareAndSet(false, true)
+                ) {
+                    shouldKillForFlood = true
+                }
+            }
+
+            if (shouldKillForFlood) {
+                onStatus("Offline program exceeded 512 KB output limit — stopping...")
+                runCatching { process.destroyForcibly() }
+            }
+        }
+
+        val outputFlushJob = launch(Dispatchers.IO) {
+            while (!outputStreamsDone.get()) {
+                delay(OUTPUT_COALESCE_INTERVAL_MS)
+                drainPendingLiveOutput()
+            }
+        }
+
+        val stdoutJob = async(Dispatchers.IO) {
+            readStreamChunks(
+                input = process.inputStream,
+                shouldStop = { killedForOutputFlood.get() }
+            ) { chunk ->
+                handleStreamChunk(chunk, isError = false)
             }
         }
 
         val stderrJob = async(Dispatchers.IO) {
-            readStreamChunks(process.errorStream) { chunk ->
-                val clean = ExecutionRuntimeManager.stripAnsiEscapes(chunk)
-                if (clean.isNotEmpty()) {
-                    synchronized(stderrBuf) { appendCapped(stderrBuf, clean) }
-                    onOutput(clean, true)
-                }
+            readStreamChunks(
+                input = process.errorStream,
+                shouldStop = { killedForOutputFlood.get() }
+            ) { chunk ->
+                handleStreamChunk(chunk, isError = true)
             }
         }
 
@@ -467,29 +551,41 @@ class OfflineRuntimeManager internal constructor(
             }
             stdoutJob.await()
             stderrJob.await()
+            outputStreamsDone.set(true)
+            outputFlushJob.cancel()
+            runCatching { outputFlushJob.join() }
+            drainPendingLiveOutput()
             watchdogJob.cancel()
 
             val effectiveExit = when {
                 timedOut.get() -> 124
-                stoppedByUser.get() -> -15
+                stoppedByUser.get() || killedForOutputFlood.get() -> -15
                 else -> rawExitCode
+            }
+
+            val (finalStdout, finalStderr) = synchronized(outputLock) {
+                stdoutBuf.toString() to stderrBuf.toString()
             }
 
             CustomRunnerResult.Completed(
                 exitCode = effectiveExit,
-                stdout = stdoutBuf.toString(),
-                stderr = stderrBuf.toString(),
+                stdout = finalStdout,
+                stderr = finalStderr,
                 timedOut = timedOut.get(),
                 streamedLive = true
             )
         } catch (ce: CancellationException) {
             stoppedByUser.set(true)
+            outputStreamsDone.set(true)
+            outputFlushJob.cancel()
             watchdogJob.cancel()
             runCatching { process.destroyForcibly() }
             stdoutJob.cancel()
             stderrJob.cancel()
             throw ce
         } finally {
+            outputStreamsDone.set(true)
+            outputFlushJob.cancel()
             watchdogJob.cancel()
             if (process.isAlive) {
                 runCatching { process.destroyForcibly() }
@@ -502,11 +598,12 @@ class OfflineRuntimeManager internal constructor(
 
     private fun readStreamChunks(
         input: InputStream,
+        shouldStop: () -> Boolean = { false },
         onChunk: (String) -> Unit
     ) {
         val buffer = ByteArray(1024)
         try {
-            while (true) {
+            while (!shouldStop()) {
                 val count = input.read(buffer)
                 if (count <= 0) break
                 val text = String(buffer, 0, count, StandardCharsets.UTF_8)
@@ -539,6 +636,10 @@ class OfflineRuntimeManager internal constructor(
         private const val OFFLINE_RUNS_DIR_NAME = "offline_runs"
         private const val MARKER_PREFIX = ".extracted_"
         private const val MAX_OUTPUT_BUFFER_CHARS = 256 * 1024
+        internal const val MAX_LIVE_EMIT_CHARS = 128 * 1024
+        internal const val MAX_RAW_OUTPUT_CHARS = 512 * 1024
+        internal const val OUTPUT_COALESCE_INTERVAL_MS = 50L
+        internal const val OUTPUT_TRUNCATED_NOTICE = "\n[Output truncated at 128 KB]\n"
 
         private val INT_MAIN_REGEX = Regex("""\bint\s+main\s*\(""")
         private val VOID_MAIN_REGEX = Regex("""(^|[^\w])void(\s+main\s*\()""", RegexOption.MULTILINE)

@@ -53,15 +53,40 @@ class SettingsRepositoryTest {
     }
 
     @Test
-    fun codeveanCloudProviderResolvesByNameAndUnknownFallsBackToGemini() {
+    fun codeveanCloudProviderResolvesByNameAndUnknownFallsBackToCopilot() {
         assertEquals(
             AiProvider.CODEVEAN_CLOUD,
             AiProvider.fromNameOrDefault("CODEVEAN_CLOUD")
         )
         assertEquals(
-            AiProvider.GEMINI,
+            AiProvider.GITHUB_COPILOT,
             AiProvider.fromNameOrDefault("UNKNOWN_PROVIDER")
         )
+        assertEquals(
+            AiProvider.GITHUB_COPILOT,
+            AiProvider.fromNameOrDefault(null)
+        )
+    }
+
+    @Test
+    fun defaultSettingsStrictToGitHubCopilotWithNoExtraProvidersInCore() {
+        val defaults = CodeveanSettings()
+        assertEquals(AiProvider.GITHUB_COPILOT, defaults.selectedAiProvider)
+        assertEquals(AiProvider.COPILOT_AUTO_MODEL_ID, defaults.selectedModelId)
+        assertTrue(defaults.coreEnabledExtraProviders.isEmpty())
+        assertFalse(defaults.developerModeEnabled)
+    }
+
+    @Test
+    fun parseCoreEnabledExtraProvidersFiltersCopilotAndUnknownNames() {
+        val parsed = SettingsRepository.parseCoreEnabledExtraProviders(
+            setOf("GEMINI", "CODEVEAN_CLOUD", "GITHUB_COPILOT", "NOT_A_PROVIDER")
+        )
+        assertEquals(
+            setOf(AiProvider.GEMINI, AiProvider.CODEVEAN_CLOUD),
+            parsed
+        )
+        assertTrue(SettingsRepository.parseCoreEnabledExtraProviders(null).isEmpty())
     }
 
     @Test

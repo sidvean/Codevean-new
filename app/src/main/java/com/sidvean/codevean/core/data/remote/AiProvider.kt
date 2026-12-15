@@ -275,7 +275,7 @@ enum class AiProvider(
 
         fun fromNameOrDefault(raw: String?): AiProvider {
             val cleaned = raw?.trim()
-            return entries.firstOrNull { it.name.equals(cleaned, ignoreCase = true) } ?: GEMINI
+            return entries.firstOrNull { it.name.equals(cleaned, ignoreCase = true) } ?: GITHUB_COPILOT
         }
 
         fun isCopilotFusionModelId(modelId: String): Boolean {

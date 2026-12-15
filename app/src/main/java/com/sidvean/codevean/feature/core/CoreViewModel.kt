@@ -100,7 +100,6 @@ class CoreViewModel(
     private var observedProvider: AiProvider? = null
     private var observedSettingsModelId: String? = null
     private var hasInitializedFirstThread: Boolean = false
-    private var hasEvaluatedDefaultCodeveanCloud: Boolean = false
 
     private val deltaLock = Any()
     private var pendingDeltaStreamToken: String? = null
@@ -162,7 +161,6 @@ class CoreViewModel(
                     AiProvider.entries.any { it.vaultKey == changedKey }
                 ) {
                     if (changedKey == SecretVault.KEY_GITHUB_OAUTH_TOKEN) {
-                        maybeDefaultToCodeveanCloud()
                         withContext(Dispatchers.IO) {
                             val accountKey = resolveCloudAccountKey()
                             cachedCloudAccountKey = accountKey
@@ -175,35 +173,6 @@ class CoreViewModel(
                     val fetchModels = affectsActiveProvider && hasProviderCredential(activeProvider)
                     refreshLocalApiKeyStatus(fetchModelsIfKeyPresent = fetchModels)
                 }
-            }
-        }
-    }
-
-    private suspend fun maybeDefaultToCodeveanCloud(currentProviderOverride: AiProvider? = null) {
-        val (hasGitHub, hasByok) = withContext(Dispatchers.IO) {
-            secretVault.hasGitHubToken() to secretVault.hasAnyByokApiKey()
-        }
-        val currentProvider = currentProviderOverride ?: _uiState.value.selectedProvider
-        if (hasGitHub && !hasByok &&
-            currentProvider != AiProvider.CODEVEAN_CLOUD &&
-            currentProvider != AiProvider.GITHUB_COPILOT &&
-            currentProvider != AiProvider.CUSTOM_OPENAI
-        ) {
-            settingsRepository.setSelectedAiProvider(
-                AiProvider.CODEVEAN_CLOUD,
-                resetModelToDefault = true
-            )
-            settingsRepository.setSelectedModelId(AiProvider.CODEVEAN_CLOUD.defaultModelId)
-            _uiState.update { state ->
-                val recoveredState = if (state.screenState is CoreScreenState.Error && state.screenState.isKeyIssue) {
-                    if (state.activeMessages.isEmpty()) CoreScreenState.Empty else CoreScreenState.Content
-                } else {
-                    state.screenState
-                }
-                state.copy(
-                    screenState = recoveredState,
-                    inlineError = state.inlineError?.takeUnless { it.isKeyIssue }
-                )
             }
         }
     }
@@ -258,6 +227,7 @@ class CoreViewModel(
                         workspaceName = name,
                         workspacePathLabel = sanitizedPath,
                         selectedProvider = settings.selectedAiProvider,
+                        enabledExtraProviders = settings.coreEnabledExtraProviders,
                         customBaseUrl = settings.customProviderBaseUrl,
                         availableModels = candidateModels,
                         permissionMode = settings.defaultPermissionMode,
@@ -269,11 +239,6 @@ class CoreViewModel(
 
                 if (providerChanged) {
                     refreshLocalApiKeyStatus(fetchModelsIfKeyPresent = true)
-                }
-
-                if (!hasEvaluatedDefaultCodeveanCloud) {
-                    hasEvaluatedDefaultCodeveanCloud = true
-                    maybeDefaultToCodeveanCloud(currentProviderOverride = settings.selectedAiProvider)
                 }
 
                 val nextProjectId = project?.id
@@ -810,14 +775,15 @@ class CoreViewModel(
                 customReviewWriteApproval = null,
                 isReviewSideBySideOverride = null,
                 learnState = LearnWalkthroughState(),
-                isCheckpointsSheetVisible = false
+                isCheckpointsSheetVisible = false,
+                activePlanSteps = emptyList()
             )
         }
     }
 
     fun selectThread(threadId: String) {
         stopStreaming()
-        _uiState.update { it.copy(editingUserMessageId = null) }
+        _uiState.update { it.copy(editingUserMessageId = null, activePlanSteps = emptyList()) }
         loadThreadFromRoom(threadId)
     }
 
@@ -1426,6 +1392,22 @@ class CoreViewModel(
     fun sendQuickPrompt(prompt: String) {
         _uiState.update { it.copy(composerInput = prompt) }
         sendMessage()
+    }
+
+    /**
+     * One-tap seamless continuation when an agent turn reaches `maxToolTurns`.
+     */
+    fun continueAgentTurn() {
+        recoverStaleStreamIfNeeded()
+        val stateSnapshot = _uiState.value
+        if (stateSnapshot.isStreaming || activeStreamToken != null) return
+        _uiState.update {
+            it.copy(
+                editingUserMessageId = null,
+                inlineError = null
+            )
+        }
+        sendQuickPrompt(CONTINUE_AGENT_TURN_PROMPT)
     }
 
     /**
@@ -2075,6 +2057,11 @@ class CoreViewModel(
                             )
                         }
                     }
+
+                    override fun onPlanUpdated(steps: List<CorePlanStep>) {
+                        if (!isCurrentStream()) return
+                        _uiState.update { it.copy(activePlanSteps = steps) }
+                    }
                 }
 
                 val runResult = agentEngine.runAgentTurn(
@@ -2109,8 +2096,12 @@ class CoreViewModel(
                 _uiState.update { state ->
                     val updatedMessages = state.activeMessages.map { msg ->
                         if (msg.id == createdAssistantMsgId) {
-                            msg.copy(text = finalText, isThinking = false, isStreaming = false)
-                                .also { completedSnapshot = it }
+                            msg.copy(
+                                text = finalText,
+                                isThinking = false,
+                                isStreaming = false,
+                                reachedMaxToolTurns = runResult.reachedMaxToolTurns
+                            ).also { completedSnapshot = it }
                         } else {
                             msg
                         }
@@ -3330,19 +3321,40 @@ class CoreViewModel(
                     .ifBlank { "conclusion=${report.conclusion ?: "failure"}" }
             }
 
+            val extractedFiles = com.sidvean.codevean.core.data.runtime.ExecutionRuntimeManager
+                .extractErrorFileReferences(errorText = safeExcerpt)
+
             return buildString {
                 appendLine("GitHub Actions workflow **${report.workflowName}** failed on `${report.owner}/${report.repo}` ($runLabel, branch `${report.branch}`$shaSuffix).")
                 appendLine("Failed job / step: **$failedStepsSummary**")
+                if (extractedFiles.isNotEmpty()) {
+                    appendLine()
+                    appendLine("Referenced file(s) from failure logs:")
+                    extractedFiles.forEach { hint ->
+                        val lineSuffix = hint.line?.let { " (line $it)" }.orEmpty()
+                        appendLine("- `${hint.path}`$lineSuffix")
+                    }
+                }
                 appendLine()
                 appendLine("Extracted failure logs:")
                 appendLine("```text")
                 appendLine(safeExcerpt)
                 appendLine("```")
                 appendLine()
-                append("Please inspect the referenced files in this workspace (`read_file` / `search_files`), identify the root cause of the build failure, and propose targeted edits (`propose_edit`) to fix it.")
+                if (extractedFiles.size == 1) {
+                    val only = extractedFiles.first()
+                    append("Open `${only.path}` immediately on Turn 1 with `read_file` (do not scan the entire workspace), identify the root cause, and apply targeted edits (`patch_file`) to fix it.")
+                } else if (extractedFiles.size > 1) {
+                    val paths = extractedFiles.joinToString(", ") { "`${it.path}`" }
+                    append("Open $paths immediately on Turn 1 with `read_files` (do not scan the entire workspace), identify the root cause, and apply targeted edits (`patch_file`) to fix it.")
+                } else {
+                    append("Please inspect the referenced files in this workspace (`read_file` / `read_files` / `search_files`), identify the root cause of the build failure, and propose targeted edits (`patch_file` / `propose_edit`) to fix it.")
+                }
             }
         }
 
+        internal const val CONTINUE_AGENT_TURN_PROMPT =
+            "Continue from where you stopped and finish the remaining edits without re-reading already inspected files."
         internal const val GITHUB_SESSION_EXPIRED_TITLE = "GitHub session expired"
         internal const val GITHUB_SESSION_EXPIRED_MESSAGE =
             "Your GitHub session expired — tap below to reconnect."

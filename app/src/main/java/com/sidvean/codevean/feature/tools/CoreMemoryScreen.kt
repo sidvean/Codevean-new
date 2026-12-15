@@ -161,29 +161,22 @@ fun CoreMemoryScreen(
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .defaultMinSize(minHeight = 64.dp)
+                                    .defaultMinSize(minHeight = 56.dp)
                                     .clickable(role = Role.Switch) {
                                         haptics.navTick()
                                         onToggleEnabled(!memoryProfile.enabled)
                                     }
-                                    .padding(horizontal = 16.dp, vertical = 14.dp)
+                                    .padding(horizontal = 16.dp, vertical = 12.dp)
                                     .testTag("core_memory_toggle_row"),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.SpaceBetween
                             ) {
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = stringResource(R.string.core_memory_toggle_title),
-                                        style = MaterialTheme.typography.titleSmall,
-                                        color = colors.textPrimary
-                                    )
-                                    Spacer(modifier = Modifier.height(3.dp))
-                                    Text(
-                                        text = stringResource(R.string.core_memory_toggle_subtitle),
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = colors.textMuted
-                                    )
-                                }
+                                Text(
+                                    text = stringResource(R.string.core_memory_toggle_title),
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = colors.textPrimary,
+                                    modifier = Modifier.weight(1f)
+                                )
                                 Spacer(modifier = Modifier.width(12.dp))
                                 Switch(
                                     checked = memoryProfile.enabled,

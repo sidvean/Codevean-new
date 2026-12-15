@@ -119,6 +119,11 @@ sealed interface CodespaceStartOutcome {
     ) : CodespaceStartOutcome
 }
 
+data class ErrorFileHint(
+    val path: String,
+    val line: Int? = null
+)
+
 sealed interface AndroidBuildOutcome {
     data class ApkReady(
         val apkFile: File,
@@ -129,7 +134,8 @@ sealed interface AndroidBuildOutcome {
 
     data class BuildFailed(
         val message: String,
-        val runId: Long? = null
+        val runId: Long? = null,
+        val workflowPath: String? = null
     ) : AndroidBuildOutcome
 
     data class StillRunning(
@@ -667,7 +673,9 @@ class ExecutionRuntimeManager(
             ?: 0L
         val dispatchStartedEpochSec = (System.currentTimeMillis() / 1000L) - 5L
 
-        onLog("> Triggering workflow '${activeWorkflow.name}' on $branch...", false, false)
+        val activeWorkflowPath = activeWorkflow.path.trim().takeIf { it.isNotEmpty() }
+        val activeWorkflowTag = activeWorkflowPath?.let { " ($it)" }.orEmpty()
+        onLog("> Triggering workflow '${activeWorkflow.name}'$activeWorkflowTag on $branch...", false, false)
         gitHubApiClient.triggerWorkflowDispatch(
             owner = owner,
             repo = repo,
@@ -679,8 +687,11 @@ class ExecutionRuntimeManager(
             val detail = (err as? GitHubApiException)?.userMessage
                 ?: err.message
                 ?: "Failed to dispatch GitHub Actions workflow."
-            onLog("✗ Workflow dispatch failed: $detail", true, false)
-            return AndroidBuildOutcome.BuildFailed(detail)
+            onLog("✗ Workflow dispatch failed$activeWorkflowTag: $detail", true, false)
+            return AndroidBuildOutcome.BuildFailed(
+                message = detail,
+                workflowPath = activeWorkflowPath
+            )
         }
 
         onProgress(0.45f)
@@ -760,7 +771,8 @@ class ExecutionRuntimeManager(
                     val reason = run.conclusion ?: "failed"
                     return AndroidBuildOutcome.BuildFailed(
                         message = "GitHub Actions Run #${run.runNumber} finished with status '$reason'.",
-                        runId = run.id
+                        runId = run.id,
+                        workflowPath = activeWorkflowPath
                     )
                 }
             }
@@ -773,7 +785,8 @@ class ExecutionRuntimeManager(
         val activeRunId = latchedRunId
         if (activeRunId == null) {
             return AndroidBuildOutcome.BuildFailed(
-                message = "Dispatched workflow '${activeWorkflow.name}' on '$branch', but no matching workflow_dispatch run appeared within the polling window."
+                message = "Dispatched workflow '${activeWorkflow.name}' on '$branch', but no matching workflow_dispatch run appeared within the polling window.",
+                workflowPath = activeWorkflowPath
             )
         }
 
@@ -2731,6 +2744,353 @@ class ExecutionRuntimeManager(
                 else ->
                     "Cloud runner request failed."
             }
+        }
+
+        internal const val MAX_FIX_WITH_CORE_FILE_HINTS = 3
+
+        private val WORKFLOW_PATH_REGEX = Regex(
+            """\.github/workflows/[A-Za-z0-9._\-]+\.ya?ml""",
+            RegexOption.IGNORE_CASE
+        )
+        private val WORKFLOW_DISPATCH_TRIGGER_REGEX = Regex(
+            """(?i)workflow\s+does\s+not\s+have\s+['"]?workflow_dispatch['"]?\s+trigger"""
+        )
+        private val HTTP_422_WORKFLOW_REGEX = Regex(
+            """(?i)(?:http\s*422|status\s*(?:code\s*)?422|\(422\)|error\s*422|api\s*422|422\s+unprocessable|workflow[^:\n]*\b422\b|\b422\b[^:\n]*workflow)"""
+        )
+        private val STANDALONE_422_REGEX = Regex("""(?<![:\w])422(?![:\w])""")
+        private val PYTHON_TRACEBACK_FILE_REGEX = Regex(
+            """File\s+"([^"\r\n]+\.py)",\s*line\s+(\d+)""",
+            RegexOption.IGNORE_CASE
+        )
+        private val COMPILER_FILE_LINE_REGEX = Regex(
+            """(?:file://)?((?:[A-Za-z]:)?[A-Za-z0-9_./\\\-]+\.(?:kt|kts|java|c|cc|cpp|cxx|h|hh|hpp|py)):(\d+)(?::\d+)?""",
+            RegexOption.IGNORE_CASE
+        )
+        private val JVM_STACKTRACE_FILE_LINE_REGEX = Regex(
+            """\(([A-Za-z0-9_.\-]+\.(?:kt|java)):(\d+)\)"""
+        )
+
+        internal fun isWorkflowDispatchTriggerError(
+            errorText: String,
+            activeWorkflowPath: String? = null,
+            resolvedRuntime: ExecutionRuntime? = null
+        ): Boolean {
+            if (errorText.isBlank()) return false
+            if (WORKFLOW_DISPATCH_TRIGGER_REGEX.containsMatchIn(errorText)) return true
+            if (HTTP_422_WORKFLOW_REGEX.containsMatchIn(errorText)) return true
+            val isWorkflowContext = errorText.contains("workflow_dispatch", ignoreCase = true) ||
+                errorText.contains("github actions", ignoreCase = true) ||
+                !activeWorkflowPath.isNullOrBlank() ||
+                resolvedRuntime == ExecutionRuntime.ANDROID_APK
+            return isWorkflowContext && STANDALONE_422_REGEX.containsMatchIn(errorText)
+        }
+
+        internal fun resolveActiveWorkflowPath(
+            errorText: String,
+            activeWorkflowPath: String? = null,
+            workspacePath: String? = null
+        ): String? {
+            normalizeWorkflowPath(activeWorkflowPath)?.let { return it }
+            WORKFLOW_PATH_REGEX.find(errorText)?.value?.let { match ->
+                normalizeWorkflowPath(match)?.let { return it }
+            }
+            if (!workspacePath.isNullOrBlank()) {
+                val workflowsDir = File(workspacePath, ".github/workflows")
+                if (workflowsDir.isDirectory) {
+                    val yamlFiles = workflowsDir.listFiles()
+                        ?.filter {
+                            it.isFile && (it.name.endsWith(".yml", ignoreCase = true) ||
+                                it.name.endsWith(".yaml", ignoreCase = true))
+                        }
+                        ?.sortedBy { it.name.lowercase(Locale.US) }
+                        .orEmpty()
+                    val preferred = yamlFiles.firstOrNull { f ->
+                        val lower = f.name.lowercase(Locale.US)
+                        lower.contains("apk") || lower.contains("android") || lower.contains("build")
+                    } ?: yamlFiles.firstOrNull()
+                    if (preferred != null) {
+                        return ".github/workflows/${preferred.name}"
+                    }
+                }
+            }
+            return null
+        }
+
+        private fun normalizeWorkflowPath(raw: String?): String? {
+            val cleaned = raw?.trim()?.replace('\\', '/')?.removePrefix("./")?.removePrefix("/")
+                ?.takeIf { it.isNotEmpty() } ?: return null
+            if (cleaned.contains("..")) return null
+            return if (cleaned.startsWith(".github/workflows/", ignoreCase = true)) {
+                ".github/workflows/" + cleaned.substringAfterLast('/')
+            } else if (cleaned.endsWith(".yml", ignoreCase = true) || cleaned.endsWith(".yaml", ignoreCase = true)) {
+                ".github/workflows/${cleaned.substringAfterLast('/')}"
+            } else {
+                null
+            }
+        }
+
+        internal fun extractErrorFileReferences(
+            errorText: String,
+            workspacePath: String? = null,
+            candidateRelativePaths: List<String> = emptyList(),
+            maxHints: Int = MAX_FIX_WITH_CORE_FILE_HINTS
+        ): List<ErrorFileHint> {
+            if (errorText.isBlank() || maxHints <= 0) return emptyList()
+
+            val normalizedRootPrefixes = buildList {
+                if (!workspacePath.isNullOrBlank()) {
+                    val rawNorm = workspacePath.replace('\\', '/').trimEnd('/') + "/"
+                    add(rawNorm)
+                    runCatching { File(workspacePath).canonicalPath }.getOrNull()?.let { canonical ->
+                        val canonNorm = canonical.replace('\\', '/').trimEnd('/') + "/"
+                        if (canonNorm != rawNorm) add(canonNorm)
+                    }
+                }
+            }
+            val cleanCandidates = candidateRelativePaths
+                .mapNotNull { it.trim().replace('\\', '/').removePrefix("./").takeIf { p -> p.isNotEmpty() } }
+                .distinct()
+
+            val found = linkedMapOf<String, ErrorFileHint>()
+
+            fun recordCandidate(rawPath: String, lineNum: Int?) {
+                if (found.size >= maxHints) return
+                val normalized = normalizeExtractedFilePath(
+                    rawPath = rawPath,
+                    rootPrefixes = normalizedRootPrefixes,
+                    workspacePath = workspacePath,
+                    candidateRelativePaths = cleanCandidates
+                ) ?: return
+                val key = normalized.lowercase(Locale.US)
+                val existing = found[key]
+                if (existing == null) {
+                    found[key] = ErrorFileHint(path = normalized, line = lineNum)
+                } else if (existing.line == null && lineNum != null) {
+                    found[key] = existing.copy(line = lineNum)
+                }
+            }
+
+            PYTHON_TRACEBACK_FILE_REGEX.findAll(errorText).forEach { match ->
+                recordCandidate(
+                    rawPath = match.groupValues[1],
+                    lineNum = match.groupValues[2].toIntOrNull()
+                )
+            }
+            COMPILER_FILE_LINE_REGEX.findAll(errorText).forEach { match ->
+                recordCandidate(
+                    rawPath = match.groupValues[1],
+                    lineNum = match.groupValues[2].toIntOrNull()
+                )
+            }
+            JVM_STACKTRACE_FILE_LINE_REGEX.findAll(errorText).forEach { match ->
+                recordCandidate(
+                    rawPath = match.groupValues[1],
+                    lineNum = match.groupValues[2].toIntOrNull()
+                )
+            }
+
+            return found.values.take(maxHints)
+        }
+
+        private fun normalizeExtractedFilePath(
+            rawPath: String,
+            rootPrefixes: List<String>,
+            workspacePath: String?,
+            candidateRelativePaths: List<String>
+        ): String? {
+            var p = rawPath.trim()
+                .removePrefix("file://")
+                .replace('\\', '/')
+            if (p.isEmpty() || p.startsWith("<")) return null
+
+            // Strip workspace root prefix when absolute path points inside workspace
+            var strippedWorkspaceRoot = false
+            for (prefix in rootPrefixes) {
+                if (p.startsWith(prefix, ignoreCase = false)) {
+                    p = p.removePrefix(prefix)
+                    strippedWorkspaceRoot = true
+                    break
+                }
+            }
+
+            // If still absolute (e.g., /usr/lib/python3.11/... or CI runner /home/runner/work/repo/repo/app/...),
+            // strip known GitHub runner / workspace prefix or reject external system paths.
+            if (!strippedWorkspaceRoot && p.startsWith("/")) {
+                val repoSubpath = Regex("""^/(?:home/runner/work/[^/]+/[^/]+|github/workspace)/(.+)$""")
+                    .find(p)
+                    ?.groupValues
+                    ?.getOrNull(1)
+                if (!repoSubpath.isNullOrBlank()) {
+                    p = repoSubpath
+                } else {
+                    val fileName = p.substringAfterLast('/')
+                    val matchedCandidate = candidateRelativePaths.firstOrNull {
+                        it.equals(fileName, ignoreCase = true) || it.endsWith("/$fileName", ignoreCase = true)
+                    }
+                    if (matchedCandidate != null) {
+                        p = matchedCandidate
+                    } else {
+                        return null
+                    }
+                }
+            }
+
+            p = p.removePrefix("./").trimStart('/')
+            if (p.isEmpty() || p.contains("..")) return null
+
+            // Resolve bare filename against known candidates or active workspace files
+            if (!p.contains('/')) {
+                val matchedCandidate = candidateRelativePaths.firstOrNull {
+                    it.equals(p, ignoreCase = true) || it.endsWith("/$p", ignoreCase = true)
+                }
+                if (matchedCandidate != null) {
+                    p = matchedCandidate
+                } else if (!workspacePath.isNullOrBlank()) {
+                    val direct = File(workspacePath, p)
+                    if (!direct.isFile) {
+                        // Keep the bare filename as a hint when not at workspace root
+                        return p
+                    }
+                }
+            }
+            return p
+        }
+
+        internal fun buildSmartFixWithCorePrompt(
+            errorSummary: String,
+            allLogsText: String = errorSummary,
+            workspacePath: String? = null,
+            activeWorkflowPath: String? = null,
+            targetFilePath: String? = null,
+            activeFilePath: String? = null,
+            resolvedRuntime: ExecutionRuntime? = null,
+            preParsedFileHints: List<ErrorFileHint> = emptyList()
+        ): String {
+            val cleanSummary = redactBuiltInRunnerUrl(
+                GitHubApiClient.redactSensitiveTokens(errorSummary.trim())
+            ).take(4_000)
+            val analysisText = buildString {
+                append(errorSummary)
+                if (allLogsText.isNotBlank() && allLogsText != errorSummary) {
+                    append('\n')
+                    append(allLogsText)
+                }
+            }
+
+            // 1. GitHub Actions missing workflow_dispatch / HTTP 422 trigger error
+            if (isWorkflowDispatchTriggerError(analysisText, activeWorkflowPath, resolvedRuntime)) {
+                val pinnedWorkflow = resolveActiveWorkflowPath(
+                    errorText = analysisText,
+                    activeWorkflowPath = activeWorkflowPath,
+                    workspacePath = workspacePath
+                )
+                return buildString {
+                    appendLine("GitHub Actions workflow dispatch failed (422 / missing `workflow_dispatch` trigger).")
+                    appendLine()
+                    if (pinnedWorkflow != null) {
+                        appendLine("Target workflow file: `$pinnedWorkflow` (in `.github/workflows/`).")
+                        appendLine("Inspect ONLY `$pinnedWorkflow` using `read_file` (do not scan other workspace files) and use `patch_file` to add `workflow_dispatch:` under `on:`.")
+                    } else {
+                        appendLine("Target workflow directory: `.github/workflows/`.")
+                        appendLine("List `.github/workflows/` with `list_files`, inspect ONLY the active workflow file with `read_file` (do not scan the rest of the workspace), and use `patch_file` to add `workflow_dispatch:` under `on:`.")
+                    }
+                    if (cleanSummary.isNotBlank()) {
+                        appendLine()
+                        appendLine("Error output:")
+                        appendLine("```text")
+                        appendLine(cleanSummary)
+                        append("```")
+                    }
+                }.trim()
+            }
+
+            // 2. Compiler / runtime logs containing exact file + line references
+            val candidates = listOfNotNull(targetFilePath, activeFilePath)
+            val combinedHints = linkedMapOf<String, ErrorFileHint>()
+            val normalizedRootPrefixes = buildList {
+                if (!workspacePath.isNullOrBlank()) {
+                    add(workspacePath.replace('\\', '/').trimEnd('/') + "/")
+                    runCatching { File(workspacePath).canonicalPath }.getOrNull()?.let { canon ->
+                        add(canon.replace('\\', '/').trimEnd('/') + "/")
+                    }
+                }
+            }
+            preParsedFileHints.forEach { hint ->
+                if (combinedHints.size < MAX_FIX_WITH_CORE_FILE_HINTS) {
+                    val norm = normalizeExtractedFilePath(
+                        rawPath = hint.path,
+                        rootPrefixes = normalizedRootPrefixes,
+                        workspacePath = workspacePath,
+                        candidateRelativePaths = candidates
+                    )
+                    if (norm != null) {
+                        combinedHints.putIfAbsent(norm.lowercase(Locale.US), ErrorFileHint(norm, hint.line))
+                    }
+                }
+            }
+            extractErrorFileReferences(
+                errorText = analysisText,
+                workspacePath = workspacePath,
+                candidateRelativePaths = candidates,
+                maxHints = MAX_FIX_WITH_CORE_FILE_HINTS
+            ).forEach { hint ->
+                if (combinedHints.size < MAX_FIX_WITH_CORE_FILE_HINTS) {
+                    val key = hint.path.lowercase(Locale.US)
+                    val existing = combinedHints[key]
+                    if (existing == null) {
+                        combinedHints[key] = hint
+                    } else if (existing.line == null && hint.line != null) {
+                        combinedHints[key] = existing.copy(line = hint.line)
+                    }
+                }
+            }
+
+            val finalHints = combinedHints.values.take(MAX_FIX_WITH_CORE_FILE_HINTS)
+            if (finalHints.isNotEmpty()) {
+                return buildString {
+                    appendLine("Fix this build/run error.")
+                    appendLine()
+                    appendLine("Referenced file(s) from error output:")
+                    finalHints.forEach { hint ->
+                        val lineSuffix = hint.line?.let { " (line $it)" }.orEmpty()
+                        appendLine("- `${hint.path}`$lineSuffix")
+                    }
+                    appendLine()
+                    if (finalHints.size == 1) {
+                        val only = finalHints.first()
+                        val aroundLine = only.line?.let { " around line $it" }.orEmpty()
+                        appendLine("Open `${only.path}` immediately on Turn 1 with `read_file`$aroundLine (do not scan the entire workspace), diagnose the root cause, and apply a targeted fix with `patch_file`.")
+                    } else {
+                        val pathList = finalHints.joinToString(", ") { "`${it.path}`" }
+                        appendLine("Open $pathList immediately on Turn 1 with `read_files` (do not scan the entire workspace), diagnose the root cause, and apply a targeted fix with `patch_file`.")
+                    }
+                    if (cleanSummary.isNotBlank()) {
+                        appendLine()
+                        appendLine("Error output:")
+                        appendLine("```text")
+                        appendLine(cleanSummary)
+                        append("```")
+                    }
+                }.trim()
+            }
+
+            // 3. Clean fallback when no specific file:line or workflow_dispatch error was found
+            val fallbackFile = targetFilePath?.takeIf { it.isNotBlank() }
+                ?: activeFilePath?.takeIf { it.isNotBlank() }
+            return buildString {
+                if (fallbackFile != null) {
+                    appendLine("Fix this build/run error while running `$fallbackFile`:")
+                } else {
+                    appendLine("Fix this build/run error:")
+                }
+                if (cleanSummary.isNotBlank()) {
+                    appendLine()
+                    appendLine("```text")
+                    appendLine(cleanSummary)
+                    append("```")
+                }
+            }.trim()
         }
     }
 }

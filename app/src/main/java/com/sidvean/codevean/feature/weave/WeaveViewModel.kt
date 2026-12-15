@@ -2836,6 +2836,7 @@ class WeaveViewModel(
                                         status = RunBuildStatus.FAILED,
                                         elapsedSeconds = elapsedSec,
                                         progressFraction = 1f,
+                                        activeWorkflowPath = outcome.workflowPath,
                                         runtimeNotice = outcome.message,
                                         logs = state.runBuild.logs + TerminalLine(
                                             text = "✗ ${outcome.message}",

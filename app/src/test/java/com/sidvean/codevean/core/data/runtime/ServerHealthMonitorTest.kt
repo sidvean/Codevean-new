@@ -15,6 +15,7 @@ import com.sidvean.codevean.core.data.social.AdminSystemHealthSnapshot
 import com.sidvean.codevean.core.data.social.FounderServerHealthReport
 import com.sidvean.codevean.core.data.social.ServiceHealthProbeResult
 import com.sidvean.codevean.core.data.social.SocialApiClient
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import okhttp3.OkHttpClient
@@ -31,6 +32,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows
 import org.robolectric.annotation.Config
 import java.io.BufferedReader
+import java.io.IOException
 import java.io.InputStreamReader
 import java.net.ServerSocket
 import java.nio.charset.StandardCharsets
@@ -412,5 +414,67 @@ class ServerHealthMonitorTest {
         )
         assertFalse(nullJson.isHealthy)
         assertNull(nullJson.sessionsSummary)
+    }
+
+    @Test
+    fun worker_alertsOnFetchReportException_withCooldown_andRethrowsCancellation() = runBlocking {
+        Shadows.shadowOf(app).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
+        val baseTime = 1_760_000_000_000L
+
+        val firstResult = ServerHealthWorker.executeServerHealthMonitorPass(
+            isGitHubConnected = true,
+            gitHubUsername = "Sidvean",
+            alertsEnabled = true,
+            fetchReport = { throw IOException("Unable to resolve host") },
+            nowEpochMs = baseTime,
+            cancelWork = { error("Should not cancel for active Founder") },
+            notifyIssues = { issues, nowMs ->
+                FounderServerHealthNotifier.maybeNotifyIssues(app, issues, nowMs)
+            }
+        )
+        assertEquals(ListenableWorker.Result.success(), firstResult)
+
+        val manager = app.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        val firstNotifications = Shadows.shadowOf(manager).allNotifications
+        assertEquals(1, firstNotifications.size)
+        assertEquals(
+            "Server health check failed: Unable to resolve host",
+            firstNotifications.first().extras.getString("android.text")
+        )
+
+        // Second failure inside 30-minute cooldown must be suppressed (keeps first notification text)
+        val secondResult = ServerHealthWorker.executeServerHealthMonitorPass(
+            isGitHubConnected = true,
+            gitHubUsername = "Sidvean",
+            alertsEnabled = true,
+            fetchReport = { throw IOException("Connection reset") },
+            nowEpochMs = baseTime + ServerHealthAlertCooldownStore.COOLDOWN_MS - 1_000L,
+            cancelWork = { error("Should not cancel for active Founder") },
+            notifyIssues = { issues, nowMs ->
+                FounderServerHealthNotifier.maybeNotifyIssues(app, issues, nowMs)
+            }
+        )
+        assertEquals(ListenableWorker.Result.success(), secondResult)
+        assertEquals(
+            "Server health check failed: Unable to resolve host",
+            Shadows.shadowOf(manager).allNotifications.first().extras.getString("android.text")
+        )
+
+        // CancellationException must still propagate without posting an alert
+        var cancellationRethrown = false
+        try {
+            ServerHealthWorker.executeServerHealthMonitorPass(
+                isGitHubConnected = true,
+                gitHubUsername = "Sidvean",
+                alertsEnabled = true,
+                fetchReport = { throw CancellationException("Worker stopped") },
+                nowEpochMs = baseTime + ServerHealthAlertCooldownStore.COOLDOWN_MS + 1_000L,
+                cancelWork = { error("Should not cancel for active Founder") },
+                notifyIssues = { _, _ -> error("CancellationException must not trigger alert") }
+            )
+        } catch (_: CancellationException) {
+            cancellationRethrown = true
+        }
+        assertTrue(cancellationRethrown)
     }
 }

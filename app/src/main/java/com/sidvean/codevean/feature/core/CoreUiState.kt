@@ -118,6 +118,18 @@ data class ExecuteApprovalData(
     val commandOutput: String? = null
 )
 
+enum class PlanStepStatus {
+    PENDING,
+    IN_PROGRESS,
+    COMPLETED
+}
+
+data class CorePlanStep(
+    val id: String,
+    val label: String,
+    val status: PlanStepStatus
+)
+
 sealed interface AgentTraceStep {
     data class ReadFile(val path: String, val lineCount: Int) : AgentTraceStep
     data class ListFiles(val path: String, val count: Int) : AgentTraceStep
@@ -157,8 +169,13 @@ data class CoreMessage(
     val readStatus: ReadStatusCardData? = null,
     val writeApproval: WriteApprovalData? = null,
     val executeApproval: ExecuteApprovalData? = null,
-    val isStreaming: Boolean = false
-)
+    val isStreaming: Boolean = false,
+    val reachedMaxToolTurns: Boolean = false
+) {
+    val hasReachedMaxToolTurns: Boolean
+        get() = reachedMaxToolTurns ||
+            text.contains(AgentEngine.MAX_TOOL_TURNS_WARNING_MARKER)
+}
 
 data class CoreThread(
     val id: String,
@@ -257,13 +274,14 @@ data class CoreUiState(
     val activeFileName: String = "MainScreen.kt",
     val activeFilePath: String? = null,
     val activeDiagnosticMessage: String? = null,
-    val selectedProvider: AiProvider = AiProvider.GEMINI,
+    val selectedProvider: AiProvider = AiProvider.GITHUB_COPILOT,
+    val enabledExtraProviders: Set<AiProvider> = emptySet(),
     val customBaseUrl: String = AiProvider.CUSTOM_OPENAI.defaultBaseUrl,
     val configuredProviders: Set<AiProvider> = emptySet(),
-    val availableModels: List<CoreModelOption> = CoreModelOption.FALLBACK_MODELS,
+    val availableModels: List<CoreModelOption> = AiProvider.GITHUB_COPILOT.fallbackModels(),
     val isFetchingModels: Boolean = false,
     val modelsLoadError: String? = null,
-    val selectedModel: CoreModelOption = CoreModelOption.DEFAULT,
+    val selectedModel: CoreModelOption = AiProvider.GITHUB_COPILOT.fallbackModels().first(),
     val aiEffortLevel: AiEffortLevel = AiEffortLevel.STANDARD,
     val showThinking: Boolean = true,
     val permissionMode: CorePermissionMode = CorePermissionMode.DEFAULT,
@@ -296,7 +314,8 @@ data class CoreUiState(
     val splitRatio: Float = 0.55f,
     val statusMessage: String? = null,
     val checkpoints: List<WorkspaceCheckpointItem> = emptyList(),
-    val isCheckpointsSheetVisible: Boolean = false
+    val isCheckpointsSheetVisible: Boolean = false,
+    val activePlanSteps: List<CorePlanStep> = emptyList()
 ) {
     val activeThread: CoreThread?
         get() = threads.firstOrNull { it.id == activeThreadId }
@@ -305,16 +324,20 @@ data class CoreUiState(
         get() = selectedProvider == AiProvider.CODEVEAN_CLOUD
 
     /**
-     * Providers visible in Core Chat's quick switcher: always includes Codevean Cloud and
-     * GitHub Copilot by default, plus any BYOK provider that has a configured credential
-     * (or is currently selected).
+     * Providers visible in Core Chat's anchored model dropdown:
+     * Defaults strictly to GitHub Copilot unless the user explicitly opts in extra
+     * providers in Settings (or currently has another provider active).
      */
     val quickSwitcherProviders: List<AiProvider>
-        get() = AiProvider.entries.filter { provider ->
-            provider == AiProvider.CODEVEAN_CLOUD ||
-                provider == AiProvider.GITHUB_COPILOT ||
-                provider in configuredProviders ||
-                provider == selectedProvider
+        get() = buildList {
+            add(AiProvider.GITHUB_COPILOT)
+            AiProvider.entries.forEach { provider ->
+                if (provider != AiProvider.GITHUB_COPILOT &&
+                    (provider in enabledExtraProviders || provider == selectedProvider)
+                ) {
+                    add(provider)
+                }
+            }
         }
 
     val usedTokens: Int
