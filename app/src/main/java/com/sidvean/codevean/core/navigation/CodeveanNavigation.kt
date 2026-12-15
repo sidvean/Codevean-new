@@ -116,6 +116,7 @@ import com.sidvean.codevean.core.designsystem.rememberCodeveanHaptics
 import com.sidvean.codevean.core.di.AppContainer
 import com.sidvean.codevean.core.notifications.CodeveanMessagingService
 import com.sidvean.codevean.core.ui.AppUpdateSheet
+import com.sidvean.codevean.core.ui.LastCrashRecoveryBanner
 import com.sidvean.codevean.feature.core.CoreScreen
 import com.sidvean.codevean.feature.core.CoreViewModel
 import com.sidvean.codevean.feature.core.EditorCoreSplitScreen
@@ -245,7 +246,10 @@ fun CodeveanAppShell(
     pendingPublicProfileHandle: String? = null,
     onConsumePendingPublicProfileHandle: () -> Unit = {},
     pendingOpenUpdatePopup: Boolean = false,
-    onConsumePendingOpenUpdatePopup: () -> Unit = {}
+    onConsumePendingOpenUpdatePopup: () -> Unit = {},
+    pendingCrashReport: String? = null,
+    onReportCrashReport: (String) -> Unit = {},
+    onDismissCrashReport: () -> Unit = {}
 ) {
     val navController = rememberNavController()
     val projectsFactory = remember(appContainer) { appContainer.provideProjectsViewModelFactory() }
@@ -709,8 +713,10 @@ fun CodeveanAppShell(
             }
         }
 
+        val hasPendingCrashBanner = !pendingCrashReport.isNullOrBlank()
         val canShowWorkspaceSpotlight = hasCompletedOnboarding == true &&
             hasSeenWorkspaceSpotlight == false &&
+            !hasPendingCrashBanner &&
             currentRoute == ROUTE_WORKSPACE &&
             pagerState.currentPage == WorkspaceTab.CODE.ordinal &&
             weaveUiState.activeProject != null &&
@@ -742,7 +748,7 @@ fun CodeveanAppShell(
             hasActiveSheet = projectsUiState.activeSheet != com.sidvean.codevean.feature.projects.ProjectsSheetState.None,
             hasPendingDialog = projectsUiState.pendingDeleteProject != null ||
                 projectsUiState.pendingPublishProject != null,
-            hasVisibleAnnouncement = visibleAnnouncement != null,
+            hasVisibleAnnouncement = visibleAnnouncement != null || hasPendingCrashBanner,
             showUpdateSheet = showUpdateSheet,
             isAnySocialOverlayOpen = isAnySocialOverlayOpen
         )
@@ -873,6 +879,17 @@ fun CodeveanAppShell(
                                 onRevealDock = { isImmersiveDockHidden = false },
                                 onCoreTabBoundsChanged = { workspaceCoreTabBounds = it },
                                 modifier = Modifier.align(Alignment.BottomCenter)
+                            )
+                        }
+
+                        if (!isOnboardingRoute && hasCompletedOnboarding == true && !pendingCrashReport.isNullOrBlank()) {
+                            LastCrashRecoveryBanner(
+                                onReportBug = { onReportCrashReport(pendingCrashReport) },
+                                onDismiss = onDismissCrashReport,
+                                modifier = Modifier
+                                    .align(Alignment.TopCenter)
+                                    .widthIn(max = 560.dp)
+                                    .padding(horizontal = 16.dp, vertical = 12.dp)
                             )
                         }
                     }
@@ -1580,6 +1597,7 @@ private fun CodeveanNavHost(
                                 onStopRunAndBuild = weaveViewModel::stopRunAndBuild,
                                 onSelectRunBuildTab = weaveViewModel::selectRunBuildTab,
                                 onDismissRunBuild = weaveViewModel::dismissRunBuildSheet,
+                                onSetTerminalFontSize = weaveViewModel::setTerminalFontSize,
                                 onRunStdinChanged = weaveViewModel::onRunStdinChanged,
                                 onInteractiveInputChanged = weaveViewModel::onInteractiveInputChanged,
                                 onSubmitInteractiveInput = weaveViewModel::submitInteractiveInput,

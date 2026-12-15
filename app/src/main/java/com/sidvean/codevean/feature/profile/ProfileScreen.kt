@@ -103,6 +103,9 @@ import com.sidvean.codevean.core.designsystem.innerCardShape
 import com.sidvean.codevean.core.designsystem.inputShape
 import com.sidvean.codevean.core.designsystem.pillShape
 import com.sidvean.codevean.core.designsystem.rememberCodeveanHaptics
+import com.sidvean.codevean.core.ui.LegalAgreementCaption
+import com.sidvean.codevean.core.ui.LegalInfoSheet
+import com.sidvean.codevean.core.ui.LegalTab
 import com.sidvean.codevean.feature.projects.AccountConnectionsState
 import com.sidvean.codevean.feature.projects.RemoteAvatarImage
 import com.sidvean.codevean.feature.projects.invalidateProfileAvatarCache
@@ -152,6 +155,7 @@ fun ProfileScreen(
     }
 
     var isSavingPhoto by remember { mutableStateOf(false) }
+    var legalSheetTab by rememberSaveable { mutableStateOf<LegalTab?>(null) }
 
     // Editable identity form state synced with persisted DataStore overrides
     var draftDisplayName by rememberSaveable { mutableStateOf(accountState.customDisplayName) }
@@ -551,7 +555,9 @@ fun ProfileScreen(
                             onDisconnectClick = {
                                 clearPatOnSignOut = accountState.gitHubTokenSource == GitHubTokenSource.PAT
                                 showSignOutDialog = true
-                            }
+                            },
+                            onOpenTerms = { legalSheetTab = LegalTab.TERMS },
+                            onOpenPrivacy = { legalSheetTab = LegalTab.PRIVACY }
                         )
                     }
                 }
@@ -732,6 +738,13 @@ fun ProfileScreen(
                     )
                 }
             }
+        )
+    }
+
+    legalSheetTab?.let { tab ->
+        LegalInfoSheet(
+            initialTab = tab,
+            onDismiss = { legalSheetTab = null }
         )
     }
 }
@@ -1327,7 +1340,9 @@ private fun ProfileGitHubAccountCard(
     onContinueWithGitHub: () -> Unit,
     onOpenGitHubPatFallback: () -> Unit,
     onEditGitIdentity: () -> Unit,
-    onDisconnectClick: () -> Unit
+    onDisconnectClick: () -> Unit,
+    onOpenTerms: () -> Unit,
+    onOpenPrivacy: () -> Unit
 ) {
     val colors = LocalCodeveanColors.current
     val isExpired = accountState.gitHubHealth == GitHubConnectionHealth.EXPIRED
@@ -1487,6 +1502,12 @@ private fun ProfileGitHubAccountCard(
                     minHeight = 46.dp,
                     modifier = Modifier.fillMaxWidth(),
                     testTag = "profile_continue_github_button"
+                )
+                LegalAgreementCaption(
+                    onOpenTerms = onOpenTerms,
+                    onOpenPrivacy = onOpenPrivacy,
+                    modifier = Modifier.fillMaxWidth(),
+                    testTag = "profile_legal_agreement_caption"
                 )
                 OutlinedButton(
                     onClick = onOpenGitHubPatFallback,

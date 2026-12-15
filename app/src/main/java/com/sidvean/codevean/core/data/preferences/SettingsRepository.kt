@@ -81,10 +81,12 @@ data class CodeveanSettings(
     val lastNotifiedVersionCode: Int = 0,
     val dismissedAnnouncementId: String? = null,
     val hasSeenStarHint: Boolean = false,
-    val founderServerAlertsEnabled: Boolean = true
+    val founderServerAlertsEnabled: Boolean = true,
+    val terminalFontSizeSp: Int = DEFAULT_TERMINAL_FONT_SIZE_SP
 ) {
     companion object {
         const val DEFAULT_FONT_SIZE_SP = 14
+        const val DEFAULT_TERMINAL_FONT_SIZE_SP = 15
         const val DEFAULT_TAB_WIDTH = 2
         const val DEFAULT_WORD_WRAP = true
         const val DEFAULT_AUTO_SAVE = true
@@ -220,6 +222,7 @@ class SettingsRepository(context: Context) {
         val COPILOT_AUTH_STATE_NONCE = stringPreferencesKey("copilot_auth_state_nonce")
         val COPILOT_AUTH_STATE_EXPIRES_AT_MS = longPreferencesKey("copilot_auth_state_expires_at_ms")
         val FOUNDER_SERVER_ALERTS_ENABLED = booleanPreferencesKey("founder_server_alerts_enabled")
+        val TERMINAL_FONT_SIZE = intPreferencesKey("terminal_font_size_sp")
     }
 
     val settingsFlow: Flow<CodeveanSettings> = dataStore.data
@@ -282,7 +285,9 @@ class SettingsRepository(context: Context) {
                 lastNotifiedVersionCode = (prefs[Keys.LAST_NOTIFIED_VERSION_CODE] ?: 0).coerceAtLeast(0),
                 dismissedAnnouncementId = prefs[Keys.DISMISSED_ANNOUNCEMENT_ID]?.trim()?.takeIf { it.isNotEmpty() },
                 hasSeenStarHint = prefs[Keys.HAS_SEEN_STAR_HINT] ?: false,
-                founderServerAlertsEnabled = prefs[Keys.FOUNDER_SERVER_ALERTS_ENABLED] ?: true
+                founderServerAlertsEnabled = prefs[Keys.FOUNDER_SERVER_ALERTS_ENABLED] ?: true,
+                terminalFontSizeSp = (prefs[Keys.TERMINAL_FONT_SIZE] ?: CodeveanSettings.DEFAULT_TERMINAL_FONT_SIZE_SP)
+                    .coerceIn(12, 24)
             )
         }
 
@@ -432,6 +437,10 @@ class SettingsRepository(context: Context) {
 
     suspend fun setEditorFontSize(sizeSp: Int) {
         dataStore.edit { it[Keys.EDITOR_FONT_SIZE] = sizeSp.coerceIn(10, 24) }
+    }
+
+    suspend fun setTerminalFontSize(sizeSp: Int) {
+        dataStore.edit { it[Keys.TERMINAL_FONT_SIZE] = sizeSp.coerceIn(12, 24) }
     }
 
     suspend fun setTabWidth(width: Int) {

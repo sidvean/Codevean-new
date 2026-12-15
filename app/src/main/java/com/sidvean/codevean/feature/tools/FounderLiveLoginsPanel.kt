@@ -36,6 +36,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.sidvean.codevean.R
 import com.sidvean.codevean.core.data.social.AdminLoginEvent
+import com.sidvean.codevean.core.data.social.deduplicateAdminLoginUsers
 import com.sidvean.codevean.core.designsystem.HairlineDivider
 import com.sidvean.codevean.core.designsystem.JetBrainsMonoFontFamily
 import com.sidvean.codevean.core.designsystem.LocalCodeveanColors
@@ -48,9 +49,10 @@ import com.sidvean.codevean.feature.projects.RemoteAvatarImage
 import java.util.Locale
 
 /**
- * Founder-only Live Logins feed inside [AdminToolsModalSheet].
- * Displays recent GitHub sign-ins with avatar, @handle / GitHub login, app version pill,
- * device model, relative timestamp, Refresh control, and Loading / Empty / Content / Error + Retry states.
+ * Founder-only Users feed inside [AdminToolsModalSheet].
+ * Displays deduplicated Codevean accounts sorted by last active timestamp, with avatar,
+ * @handle / GitHub login, single clean status line ("Active 3m ago · SM-A236E"), app version pill,
+ * Refresh control, and Loading / Empty / Content / Error + Retry states.
  */
 @Composable
 internal fun FounderLiveLoginsPanel(
@@ -59,7 +61,10 @@ internal fun FounderLiveLoginsPanel(
     modifier: Modifier = Modifier
 ) {
     val colors = LocalCodeveanColors.current
-    val nowMs = remember(state.lastRefreshedEpochMs, state.events.size) {
+    val displayEvents = remember(state.events) {
+        deduplicateAdminLoginUsers(state.events)
+    }
+    val nowMs = remember(state.lastRefreshedEpochMs, displayEvents.size) {
         System.currentTimeMillis()
     }
 
@@ -77,32 +82,16 @@ internal fun FounderLiveLoginsPanel(
                 modifier = Modifier.weight(1f),
                 verticalArrangement = Arrangement.spacedBy(2.dp)
             ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    RedDotIndicator(size = 6.dp)
-                    Text(
-                        text = stringResource(R.string.settings_admin_live_logins_eyebrow),
-                        style = MaterialTheme.typography.labelSmall.copy(
-                            fontFamily = JetBrainsMonoFontFamily,
-                            fontSize = 11.sp,
-                            letterSpacing = 1.sp,
-                            fontWeight = FontWeight.Medium
-                        ),
-                        color = colors.textPrimary
-                    )
-                    if (state.events.isNotEmpty()) {
-                        Text(
-                            text = "· ${state.events.size}",
-                            style = MaterialTheme.typography.labelSmall.copy(
-                                fontFamily = JetBrainsMonoFontFamily,
-                                fontSize = 11.sp
-                            ),
-                            color = colors.textMuted
-                        )
-                    }
-                }
+                Text(
+                    text = "${stringResource(R.string.settings_admin_live_logins_eyebrow)} · ${displayEvents.size}",
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontFamily = JetBrainsMonoFontFamily,
+                        fontSize = 11.sp,
+                        letterSpacing = 1.sp,
+                        fontWeight = FontWeight.Medium
+                    ),
+                    color = colors.textPrimary
+                )
                 Text(
                     text = stringResource(R.string.settings_admin_live_logins_subtitle),
                     style = MaterialTheme.typography.bodySmall,
@@ -153,8 +142,8 @@ internal fun FounderLiveLoginsPanel(
             }
         }
 
-        // Inline non-blocking error banner if we already have cached events on screen
-        if (!state.errorMessage.isNullOrBlank() && state.events.isNotEmpty()) {
+        // Inline non-blocking error banner if we already have cached users on screen
+        if (!state.errorMessage.isNullOrBlank() && displayEvents.isNotEmpty()) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -182,7 +171,7 @@ internal fun FounderLiveLoginsPanel(
         }
 
         when {
-            state.isLoading && state.events.isEmpty() -> {
+            state.isLoading && displayEvents.isEmpty() -> {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -210,7 +199,7 @@ internal fun FounderLiveLoginsPanel(
                 }
             }
 
-            !state.errorMessage.isNullOrBlank() && state.events.isEmpty() -> {
+            !state.errorMessage.isNullOrBlank() && displayEvents.isEmpty() -> {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -247,7 +236,7 @@ internal fun FounderLiveLoginsPanel(
                 }
             }
 
-            state.events.isEmpty() -> {
+            displayEvents.isEmpty() -> {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -287,7 +276,7 @@ internal fun FounderLiveLoginsPanel(
                         .border(1.dp, colors.hairline, colors.cardShape)
                         .testTag("admin_live_logins_list")
                 ) {
-                    state.events.forEachIndexed { index, event ->
+                    displayEvents.forEachIndexed { index, event ->
                         if (index > 0) {
                             HairlineDivider()
                         }
@@ -316,10 +305,6 @@ private fun FounderLiveLoginRow(
             else -> "unknown"
         }
     }
-    val deviceLine = remember(event.deviceModel, event.androidApi) {
-        val model = event.deviceModel.trim().ifEmpty { "Android device" }
-        if (event.androidApi > 0) "$model · API ${event.androidApi}" else model
-    }
     val handleLine = remember(event.handle, event.githubLogin) {
         val handle = event.normalizedHandle
         val gh = event.githubLogin.trim().removePrefix("@")
@@ -331,8 +316,8 @@ private fun FounderLiveLoginRow(
             else -> "@unknown"
         }
     }
-    val relativeTime = remember(event.createdAtEpochMs, nowMs) {
-        formatRelativeLoginTimestamp(event.createdAtEpochMs, nowMs)
+    val statusLine = remember(event.createdAtEpochMs, event.deviceModel, nowMs) {
+        formatUserLastActiveStatusLine(event, nowMs)
     }
 
     Row(
@@ -376,7 +361,7 @@ private fun FounderLiveLoginRow(
                 overflow = TextOverflow.Ellipsis
             )
             Text(
-                text = deviceLine,
+                text = statusLine,
                 style = MaterialTheme.typography.labelSmall.copy(
                     fontFamily = JetBrainsMonoFontFamily,
                     fontSize = 10.5.sp
@@ -387,38 +372,42 @@ private fun FounderLiveLoginRow(
             )
         }
 
-        Column(
-            horizontalAlignment = Alignment.End,
-            verticalArrangement = Arrangement.spacedBy(5.dp)
+        Box(
+            modifier = Modifier
+                .clip(colors.pillShape)
+                .background(colors.surface)
+                .border(1.dp, colors.hairline, colors.pillShape)
+                .padding(horizontal = 8.dp, vertical = 4.dp)
         ) {
-            Box(
-                modifier = Modifier
-                    .clip(colors.pillShape)
-                    .background(colors.surface)
-                    .border(1.dp, colors.hairline, colors.pillShape)
-                    .padding(horizontal = 8.dp, vertical = 3.dp)
-            ) {
-                Text(
-                    text = versionPillLabel,
-                    style = MaterialTheme.typography.labelSmall.copy(
-                        fontFamily = JetBrainsMonoFontFamily,
-                        fontSize = 10.5.sp,
-                        fontWeight = FontWeight.Medium
-                    ),
-                    color = colors.textPrimary,
-                    maxLines = 1
-                )
-            }
             Text(
-                text = relativeTime,
+                text = versionPillLabel,
                 style = MaterialTheme.typography.labelSmall.copy(
                     fontFamily = JetBrainsMonoFontFamily,
-                    fontSize = 10.5.sp
+                    fontSize = 10.5.sp,
+                    fontWeight = FontWeight.Medium
                 ),
-                color = colors.textMuted,
+                color = colors.textPrimary,
                 maxLines = 1
             )
         }
+    }
+}
+
+internal fun formatUserLastActiveStatusLine(
+    event: AdminLoginEvent,
+    nowEpochMs: Long = System.currentTimeMillis()
+): String {
+    val relative = formatRelativeLoginTimestamp(event.createdAtEpochMs, nowEpochMs)
+    val activityLabel = when (relative) {
+        "Unknown" -> "Active recently"
+        "Just now" -> "Active just now"
+        else -> "Active $relative"
+    }
+    val device = event.deviceModel.trim()
+    return if (device.isNotEmpty()) {
+        "$activityLabel · $device"
+    } else {
+        activityLabel
     }
 }
 

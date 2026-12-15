@@ -76,6 +76,7 @@ import com.sidvean.codevean.core.designsystem.SecondaryPillButton
 import com.sidvean.codevean.core.designsystem.cardShape
 import com.sidvean.codevean.core.designsystem.innerCardShape
 import com.sidvean.codevean.core.designsystem.sheetTopShape
+import com.sidvean.codevean.core.ui.ReportBugButton
 import com.sidvean.codevean.feature.projects.CodeveanSheetDragHandle
 
 /**
@@ -172,11 +173,23 @@ fun ToolsScreen(
                         textAlign = TextAlign.Center
                     )
                     Spacer(modifier = Modifier.height(20.dp))
-                    PrimaryPillButton(
-                        text = stringResource(R.string.projects_error_retry),
-                        onClick = onRetryLoad,
-                        testTag = "tools_error_retry_button"
-                    )
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        PrimaryPillButton(
+                            text = stringResource(R.string.projects_error_retry),
+                            onClick = onRetryLoad,
+                            testTag = "tools_error_retry_button"
+                        )
+                        ReportBugButton(
+                            area = "Tools",
+                            errorDetails = "${state.title}\n${state.message}",
+                            summaryTitle = state.title,
+                            minHeight = 48.dp,
+                            testTag = "tools_error_report_bug_button"
+                        )
+                    }
                 }
             }
 
@@ -431,12 +444,17 @@ private fun ToolsNavigationRow(
     statusGlyph: CodeveanStatusGlyph? = null
 ) {
     val colors = LocalCodeveanColors.current
+    val statusDotColor = when (statusGlyph) {
+        CodeveanStatusGlyph.ACTIVE -> colors.success
+        CodeveanStatusGlyph.ATTENTION -> colors.error
+        else -> null
+    }
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .defaultMinSize(minHeight = 56.dp)
             .clickable(role = Role.Button, onClick = onClick)
-            .padding(vertical = 12.dp)
+            .padding(vertical = 14.dp)
             .testTag(testTag),
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -456,12 +474,35 @@ private fun ToolsNavigationRow(
             modifier = Modifier.weight(1f)
         )
         if (statusLabel != null && statusGlyph != null) {
-            Spacer(modifier = Modifier.width(8.dp))
-            CodeveanStatusBadge(
-                label = statusLabel,
-                state = statusGlyph,
-                modifier = Modifier.widthIn(max = 176.dp)
-            )
+            Spacer(modifier = Modifier.width(10.dp))
+            Row(
+                modifier = Modifier.widthIn(max = 176.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                if (statusDotColor != null) {
+                    Box(
+                        modifier = Modifier
+                            .size(5.dp)
+                            .clip(CircleShape)
+                            .background(statusDotColor)
+                    )
+                }
+                Text(
+                    text = statusLabel,
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontFamily = RobotoMonoFontFamily,
+                        fontSize = 11.sp
+                    ),
+                    color = if (statusGlyph == CodeveanStatusGlyph.IDLE) {
+                        colors.textMuted
+                    } else {
+                        colors.textSecondary
+                    },
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
             Spacer(modifier = Modifier.width(6.dp))
         }
         Icon(
@@ -606,38 +647,48 @@ internal fun ExecutionRuntimeInfoSheet(
                         .fillMaxWidth()
                         .clip(colors.innerCardShape)
                         .background(colors.canvas)
-                        .border(1.dp, colors.error.copy(alpha = 0.6f), colors.innerCardShape)
-                        .padding(12.dp)
+                        .border(0.5.dp, colors.hairline, colors.innerCardShape)
+                        .padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Text(
                         text = errorBanner,
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.error
                     )
+                    ReportBugButton(
+                        area = "Cloud Runner",
+                        errorDetails = errorBanner,
+                        summaryTitle = "Execution runtime error",
+                        minHeight = 40.dp,
+                        testTag = "runtime_info_report_bug_button"
+                    )
                 }
                 Spacer(modifier = Modifier.height(10.dp))
             }
 
+            HairlineDivider()
             RuntimeModeInfoCard(
                 title = stringResource(R.string.tools_runtime_cloud_title),
                 badge = cloudBadge,
                 isActive = hasGitHubToken,
                 description = cloudDesc
             )
-            Spacer(modifier = Modifier.height(10.dp))
+            HairlineDivider()
             RuntimeModeInfoCard(
                 title = stringResource(R.string.tools_runtime_local_title),
-                badge = if (hasGitHubToken && isLinkedToGitHub) "AVAILABLE" else "ACTIVE",
+                badge = if (hasGitHubToken && isLinkedToGitHub) "Available" else "Active",
                 isActive = !(hasGitHubToken && isLinkedToGitHub),
                 description = stringResource(R.string.tools_runtime_local_desc)
             )
-            Spacer(modifier = Modifier.height(10.dp))
+            HairlineDivider()
             RuntimeModeInfoCard(
                 title = stringResource(R.string.tools_runtime_termux_title),
                 badge = termuxBadge,
                 isActive = isTermuxInstalled && hasTermuxPermission,
                 description = termuxDesc
             )
+            HairlineDivider()
             Spacer(modifier = Modifier.height(18.dp))
             PrimaryPillButton(
                 text = cloudButtonLabel,
@@ -686,19 +737,17 @@ private fun RuntimeModeInfoCard(
     description: String
 ) {
     val colors = LocalCodeveanColors.current
-    val badgeState = when {
-        isActive -> CodeveanStatusGlyph.ACTIVE
-        badge.contains("SETUP", ignoreCase = true) || badge.contains("SIGN", ignoreCase = true) ->
-            CodeveanStatusGlyph.ATTENTION
-        else -> CodeveanStatusGlyph.IDLE
+    val isAttention = !isActive &&
+        (badge.contains("SETUP", ignoreCase = true) || badge.contains("SIGN", ignoreCase = true))
+    val dotColor = when {
+        isActive -> colors.success
+        isAttention -> colors.error
+        else -> null
     }
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(colors.cardShape)
-            .background(colors.canvas)
-            .border(1.dp, colors.hairlineStrong, colors.cardShape)
-            .padding(14.dp)
+            .padding(vertical = 14.dp)
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -712,12 +761,29 @@ private fun RuntimeModeInfoCard(
                 modifier = Modifier.weight(1f)
             )
             Spacer(modifier = Modifier.width(8.dp))
-            CodeveanStatusBadge(
-                label = badge,
-                state = badgeState
-            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                if (dotColor != null) {
+                    Box(
+                        modifier = Modifier
+                            .size(5.dp)
+                            .clip(CircleShape)
+                            .background(dotColor)
+                    )
+                }
+                Text(
+                    text = badge,
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontFamily = RobotoMonoFontFamily,
+                        fontSize = 11.sp
+                    ),
+                    color = if (isActive || isAttention) colors.textSecondary else colors.textMuted
+                )
+            }
         }
-        Spacer(modifier = Modifier.height(6.dp))
+        Spacer(modifier = Modifier.height(4.dp))
         Text(
             text = description,
             style = MaterialTheme.typography.bodySmall,
@@ -760,7 +826,7 @@ private fun BackgroundAgentJobsCard(
             .fillMaxWidth()
             .clip(colors.cardShape)
             .background(colors.surface)
-            .border(1.dp, colors.hairlineStrong, colors.cardShape)
+            .border(0.5.dp, colors.hairline, colors.cardShape)
             .padding(14.dp)
             .testTag("tools_bg_jobs_card")
     ) {
@@ -814,7 +880,6 @@ private fun BackgroundAgentJobsCard(
                     .fillMaxWidth()
                     .clip(colors.innerCardShape)
                     .background(colors.canvas)
-                    .border(1.dp, colors.hairlineStrong, colors.innerCardShape)
                     .padding(horizontal = 12.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -859,18 +924,27 @@ private fun BackgroundAgentJobsCard(
             }
 
             !errorMessage.isNullOrBlank() -> {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    CodeveanStatusBadge(
-                        label = "ERR",
-                        state = CodeveanStatusGlyph.ATTENTION
-                    )
-                    Text(
-                        text = errorMessage,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = colors.error
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        CodeveanStatusBadge(
+                            label = "ERR",
+                            state = CodeveanStatusGlyph.ATTENTION
+                        )
+                        Text(
+                            text = errorMessage,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.error
+                        )
+                    }
+                    ReportBugButton(
+                        area = "Cloud Runner",
+                        errorDetails = errorMessage,
+                        summaryTitle = "Background runner error",
+                        minHeight = 40.dp,
+                        testTag = "tools_bg_jobs_report_bug_button"
                     )
                 }
             }
@@ -1043,7 +1117,7 @@ private fun LiveWorkflowStatusCard(
             .fillMaxWidth()
             .clip(colors.cardShape)
             .background(colors.surface)
-            .border(1.dp, colors.hairline, colors.cardShape)
+            .border(0.5.dp, colors.hairline, colors.cardShape)
             .clickable(role = Role.Button, onClick = onOpenGitHubBuilds)
             .padding(14.dp)
             .testTag("tools_live_workflow_card")

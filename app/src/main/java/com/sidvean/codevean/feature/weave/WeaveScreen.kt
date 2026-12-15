@@ -36,6 +36,7 @@ import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.rounded.Redo
 import androidx.compose.material.icons.automirrored.rounded.Undo
 import androidx.compose.material.icons.outlined.AutoStories
+import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.FindReplace
 import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.rounded.Close
@@ -132,10 +133,11 @@ fun WeaveScreen(
     onSelectTerminalTab: (WeaveTerminalTab) -> Unit,
     onShellInputChanged: (String) -> Unit,
     onSubmitShellCommand: () -> Unit,
-    onStartRunAndBuild: () -> Unit,
+    onStartRunAndBuild: (RunExecutionScope) -> Unit,
     onStopRunAndBuild: () -> Unit,
     onSelectRunBuildTab: (RunBuildTab) -> Unit,
     onDismissRunBuild: () -> Unit,
+    onSetTerminalFontSize: (Int) -> Unit = {},
     onRunStdinChanged: (String) -> Unit = {},
     onInteractiveInputChanged: (String) -> Unit = {},
     onSubmitInteractiveInput: () -> Unit = {},
@@ -201,9 +203,9 @@ fun WeaveScreen(
         editorController.flushPendingContentEmit()
         onFormatActiveFile()
     }
-    val flushAndStartRunAndBuild: () -> Unit = {
+    val flushAndStartRunAndBuild: (RunExecutionScope) -> Unit = { scope ->
         editorController.flushPendingContentEmit()
-        onStartRunAndBuild()
+        onStartRunAndBuild(scope)
     }
     val flushAndConfirmUnsavedSave: () -> Unit = {
         editorController.flushPendingContentEmit()
@@ -353,6 +355,8 @@ fun WeaveScreen(
             isStartingCodespace = isStartingCodespace,
             recentCommands = uiState.recentTerminalCommands,
             presetCommands = uiState.terminalPresets,
+            terminalFontSizeSp = uiState.settings.terminalFontSizeSp,
+            onTerminalFontSizeChange = onSetTerminalFontSize,
             onDismiss = onDismissTerminal,
             onSelectTab = onSelectTerminalTab,
             onShellInputChanged = onShellInputChanged,
@@ -364,7 +368,7 @@ fun WeaveScreen(
                 onFixProblemWithCore(diag)
             },
             onOpenCloudShell = onOpenCloudShell,
-            onRunCheckClick = flushAndStartRunAndBuild,
+            onRunCheckClick = { flushAndStartRunAndBuild(RunExecutionScope.WHOLE_PROJECT) },
             onJumpToFileLine = { filePath, line, col ->
                 onOpenFile(filePath, line, col)
             }
@@ -379,7 +383,8 @@ fun WeaveScreen(
             onDismiss = onDismissRunBuild,
             onSelectTab = onSelectRunBuildTab,
             onStopBuild = onStopRunAndBuild,
-            onRerunCheck = flushAndStartRunAndBuild,
+            onRerunCheck = { flushAndStartRunAndBuild(uiState.runBuild.executionScope) },
+            onRunWithScope = { scope -> flushAndStartRunAndBuild(scope) },
             onInstallDebugApk = onInstallDebugApk,
             onShareApk = onShareApk,
             onJumpToFileLine = { filePath, line ->
@@ -393,7 +398,9 @@ fun WeaveScreen(
             onStdinChanged = onRunStdinChanged,
             onInteractiveInputChanged = onInteractiveInputChanged,
             onSubmitInteractiveInput = onSubmitInteractiveInput,
-            activeFilePath = uiState.activeTab?.relativePath
+            activeFilePath = uiState.activeTab?.relativePath,
+            terminalFontSizeSp = uiState.settings.terminalFontSizeSp,
+            onTerminalFontSizeChange = onSetTerminalFontSize
         )
     }
 
@@ -413,7 +420,7 @@ private fun WeaveEditorContent(
     editorController: SoraEditorController,
     onNavigateToProjects: () -> Unit,
     onOpenFiles: () -> Unit,
-    onRunClick: () -> Unit,
+    onRunClick: (RunExecutionScope) -> Unit,
     onOpenTerminal: (WeaveTerminalTab) -> Unit,
     onSelectTab: (String) -> Unit,
     onCloseTab: (String) -> Unit,
@@ -535,16 +542,93 @@ private fun WeaveEditorContent(
                     )
                 }
 
-                PrimaryPillButton(
-                    text = stringResource(R.string.weave_run_button),
-                    onClick = onRunClick,
-                    modifier = Modifier.onGloballyPositioned { coords ->
-                        onRunButtonBoundsChanged(coords.boundsInRoot())
-                    },
-                    leadingIcon = Icons.Rounded.PlayArrow,
-                    minHeight = 36.dp,
-                    testTag = "weave_run_button"
-                )
+                var showRunOptionsMenu by remember { mutableStateOf(false) }
+                Box {
+                    PrimaryPillButton(
+                        text = stringResource(R.string.weave_run_button),
+                        onClick = { showRunOptionsMenu = true },
+                        modifier = Modifier.onGloballyPositioned { coords ->
+                            onRunButtonBoundsChanged(coords.boundsInRoot())
+                        },
+                        leadingIcon = Icons.Rounded.PlayArrow,
+                        minHeight = 36.dp,
+                        testTag = "weave_run_button"
+                    )
+                    DropdownMenu(
+                        expanded = showRunOptionsMenu,
+                        onDismissRequest = { showRunOptionsMenu = false },
+                        containerColor = colors.surfaceElevated,
+                        modifier = Modifier.testTag("weave_run_options_menu")
+                    ) {
+                        DropdownMenuItem(
+                            text = {
+                                Column {
+                                    Text(
+                                        text = stringResource(R.string.weave_run_this_file),
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = if (activeTab != null) colors.textPrimary else colors.textMuted
+                                    )
+                                    Text(
+                                        text = activeTab?.fileName ?: stringResource(R.string.weave_run_no_file_open),
+                                        style = MaterialTheme.typography.labelSmall.copy(
+                                            fontFamily = RobotoMonoFontFamily
+                                        ),
+                                        color = colors.textMuted,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = Icons.Outlined.Description,
+                                    contentDescription = null,
+                                    tint = if (activeTab != null) colors.textPrimary else colors.textMuted,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            },
+                            enabled = activeTab != null,
+                            onClick = {
+                                showRunOptionsMenu = false
+                                onRunClick(RunExecutionScope.THIS_FILE)
+                            },
+                            modifier = Modifier.testTag("weave_run_this_file_option")
+                        )
+                        DropdownMenuItem(
+                            text = {
+                                Column {
+                                    Text(
+                                        text = stringResource(R.string.weave_run_whole_project),
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = colors.textPrimary
+                                    )
+                                    Text(
+                                        text = uiState.activeProject?.name.orEmpty(),
+                                        style = MaterialTheme.typography.labelSmall.copy(
+                                            fontFamily = RobotoMonoFontFamily
+                                        ),
+                                        color = colors.textMuted,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = Icons.Outlined.Folder,
+                                    contentDescription = null,
+                                    tint = colors.textPrimary,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            },
+                            onClick = {
+                                showRunOptionsMenu = false
+                                onRunClick(RunExecutionScope.WHOLE_PROJECT)
+                            },
+                            modifier = Modifier.testTag("weave_run_whole_project_option")
+                        )
+                    }
+                }
 
                 IconButton(
                     onClick = { onOpenTerminal(WeaveTerminalTab.LOCAL_SHELL) },

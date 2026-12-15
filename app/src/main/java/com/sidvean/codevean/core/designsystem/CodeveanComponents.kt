@@ -47,16 +47,17 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
 /**
- * Standard 1dp ink-alpha hairline divider used across all Codevean surfaces and lists.
+ * Standard hairline divider used across all Codevean surfaces and lists.
  */
 @Composable
 fun HairlineDivider(
     modifier: Modifier = Modifier,
-    color: Color = LocalCodeveanColors.current.hairline
+    color: Color = LocalCodeveanColors.current.hairline,
+    thickness: Dp = 0.5.dp
 ) {
     HorizontalDivider(
         modifier = modifier,
-        thickness = 1.dp,
+        thickness = thickness,
         color = color
     )
 }

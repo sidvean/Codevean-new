@@ -56,9 +56,9 @@ import com.sidvean.codevean.core.designsystem.CodeveanSectionLabel
 import com.sidvean.codevean.core.designsystem.HairlineDivider
 import com.sidvean.codevean.core.designsystem.LocalCodeveanColors
 import com.sidvean.codevean.core.designsystem.PrimaryPillButton
-import com.sidvean.codevean.core.designsystem.RedDotIndicator
 import com.sidvean.codevean.core.designsystem.RobotoMonoFontFamily
 import com.sidvean.codevean.core.designsystem.SecondaryPillButton
+import com.sidvean.codevean.core.ui.ReportBugButton
 import com.sidvean.codevean.feature.projects.CodeveanSheetDragHandle
 
 enum class RemotePullChangeKind(val badge: String) {
@@ -122,17 +122,11 @@ fun CreateGitHubRepoSheet(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    RedDotIndicator(size = 7.dp)
-                    Text(
-                        text = "Create GitHub repository",
-                        style = MaterialTheme.typography.headlineSmall,
-                        color = colors.textPrimary
-                    )
-                }
+                Text(
+                    text = "Create GitHub repository",
+                    style = MaterialTheme.typography.headlineSmall,
+                    color = colors.textPrimary
+                )
                 IconButton(
                     onClick = onDismiss,
                     modifier = Modifier.testTag("create_repo_sheet_close")
@@ -146,7 +140,7 @@ fun CreateGitHubRepoSheet(
             }
 
             Text(
-                text = "Create a remote repository on your GitHub account, link this workspace, and push your local files.",
+                text = "Push this workspace to a new GitHub repo.",
                 style = MaterialTheme.typography.bodySmall,
                 color = colors.textMuted
             )
@@ -279,6 +273,13 @@ fun CreateGitHubRepoSheet(
                     style = MaterialTheme.typography.bodySmall,
                     color = colors.error
                 )
+                ReportBugButton(
+                    area = "GitHub Sync",
+                    errorDetails = errorMessage,
+                    summaryTitle = "Create repository failed",
+                    minHeight = 38.dp,
+                    testTag = "create_repo_report_bug_button"
+                )
             }
 
             PrimaryPillButton(
@@ -336,25 +337,19 @@ fun PullPreviewSheet(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    RedDotIndicator(size = 7.dp)
-                    Column {
-                        Text(
-                            text = "Pull & preview remote changes",
-                            style = MaterialTheme.typography.headlineSmall,
-                            color = colors.textPrimary
-                        )
-                        Text(
-                            text = "$repoSlug · $branch",
-                            style = MaterialTheme.typography.labelSmall.copy(
-                                fontFamily = RobotoMonoFontFamily
-                            ),
-                            color = colors.textMuted
-                        )
-                    }
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Pull & preview remote changes",
+                        style = MaterialTheme.typography.headlineSmall,
+                        color = colors.textPrimary
+                    )
+                    Text(
+                        text = "$repoSlug · $branch",
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontFamily = RobotoMonoFontFamily
+                        ),
+                        color = colors.textMuted
+                    )
                 }
                 IconButton(
                     onClick = onDismiss,
@@ -394,11 +389,20 @@ fun PullPreviewSheet(
                     }
                 }
                 !errorMessage.isNullOrBlank() -> {
-                    Text(
-                        text = errorMessage,
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = colors.error
-                    )
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            text = errorMessage,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = colors.error
+                        )
+                        ReportBugButton(
+                            area = "GitHub Sync",
+                            errorDetails = errorMessage,
+                            summaryTitle = "Pull preview failed",
+                            minHeight = 40.dp,
+                            testTag = "pull_preview_report_bug_button"
+                        )
+                    }
                 }
                 changedItems.isEmpty() -> {
                     Box(
@@ -540,17 +544,11 @@ fun CreateBranchSheet(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    RedDotIndicator(size = 7.dp)
-                    Text(
-                        text = "Create branch",
-                        style = MaterialTheme.typography.headlineSmall,
-                        color = colors.textPrimary
-                    )
-                }
+                Text(
+                    text = "Create branch",
+                    style = MaterialTheme.typography.headlineSmall,
+                    color = colors.textPrimary
+                )
                 IconButton(
                     onClick = onDismiss,
                     modifier = Modifier.testTag("create_branch_sheet_close")
@@ -564,7 +562,7 @@ fun CreateBranchSheet(
             }
 
             Text(
-                text = "Create a new Git branch on GitHub from '$sourceBranch' and switch to it immediately.",
+                text = "Branch off '$sourceBranch' and switch immediately.",
                 style = MaterialTheme.typography.bodySmall,
                 color = colors.textMuted
             )
@@ -614,6 +612,13 @@ fun CreateBranchSheet(
                     text = errorMessage,
                     style = MaterialTheme.typography.bodySmall,
                     color = colors.error
+                )
+                ReportBugButton(
+                    area = "GitHub Sync",
+                    errorDetails = errorMessage,
+                    summaryTitle = "Create branch failed",
+                    minHeight = 38.dp,
+                    testTag = "create_branch_report_bug_button"
                 )
             }
 
@@ -676,25 +681,19 @@ fun CreatePullRequestSheet(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    RedDotIndicator(size = 7.dp)
-                    Column {
-                        Text(
-                            text = "Create pull request",
-                            style = MaterialTheme.typography.headlineSmall,
-                            color = colors.textPrimary
-                        )
-                        Text(
-                            text = "$headBranch  ->  $baseBranch",
-                            style = MaterialTheme.typography.labelSmall.copy(
-                                fontFamily = RobotoMonoFontFamily
-                            ),
-                            color = colors.textMuted
-                        )
-                    }
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Create pull request",
+                        style = MaterialTheme.typography.headlineSmall,
+                        color = colors.textPrimary
+                    )
+                    Text(
+                        text = "$headBranch  ->  $baseBranch",
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontFamily = RobotoMonoFontFamily
+                        ),
+                        color = colors.textMuted
+                    )
                 }
                 IconButton(
                     onClick = onDismiss,
@@ -818,6 +817,13 @@ fun CreatePullRequestSheet(
                     text = errorMessage,
                     style = MaterialTheme.typography.bodySmall,
                     color = colors.error
+                )
+                ReportBugButton(
+                    area = "GitHub Sync",
+                    errorDetails = errorMessage,
+                    summaryTitle = "Create pull request failed",
+                    minHeight = 38.dp,
+                    testTag = "create_pr_report_bug_button"
                 )
             }
 

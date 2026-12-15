@@ -907,7 +907,7 @@ class WeaveViewModel(
             }
             is UnsavedChangesPrompt.RunBuild -> {
                 _uiState.update { it.copy(unsavedChangesPrompt = UnsavedChangesPrompt.None) }
-                executeRunAndBuild(saveDirtyTabsFirst = true)
+                executeRunAndBuild(saveDirtyTabsFirst = true, scope = prompt.scope)
             }
             is UnsavedChangesPrompt.SwitchWorkspace -> {
                 _uiState.update { it.copy(unsavedChangesPrompt = UnsavedChangesPrompt.None) }
@@ -940,7 +940,7 @@ class WeaveViewModel(
             }
             is UnsavedChangesPrompt.RunBuild -> {
                 _uiState.update { it.copy(unsavedChangesPrompt = UnsavedChangesPrompt.None) }
-                executeRunAndBuild(saveDirtyTabsFirst = false)
+                executeRunAndBuild(saveDirtyTabsFirst = false, scope = prompt.scope)
             }
             is UnsavedChangesPrompt.SwitchWorkspace -> {
                 _uiState.update { it.copy(unsavedChangesPrompt = UnsavedChangesPrompt.None) }
@@ -2459,22 +2459,55 @@ class WeaveViewModel(
 
     // --- Run & Build Sheet ---
 
-    fun startRunAndBuild() {
+    fun setTerminalFontSize(sizeSp: Int) {
+        val clamped = sizeSp.coerceIn(12, 24)
+        viewModelScope.launch {
+            settingsRepository.setTerminalFontSize(clamped)
+        }
+    }
+
+    fun startRunAndBuild(scope: RunExecutionScope = RunExecutionScope.WHOLE_PROJECT) {
         val snapshot = _uiState.value
-        if (snapshot.activeProject == null) return
-        if (snapshot.hasUnsavedChanges && !snapshot.settings.autoSave) {
-            val unsavedNames = snapshot.openTabs
-                .filter { it.hasUnsavedChanges }
-                .map { it.fileName }
-            _uiState.update {
-                it.copy(unsavedChangesPrompt = UnsavedChangesPrompt.RunBuild(unsavedNames))
+        val project = snapshot.activeProject ?: return
+        if (scope == RunExecutionScope.THIS_FILE && snapshot.activeTab == null) {
+            _uiState.update { state ->
+                state.copy(
+                    runBuild = RunBuildState(
+                        visible = true,
+                        activeTab = RunBuildTab.CONSOLE_OUTPUT,
+                        status = RunBuildStatus.FAILED,
+                        executionScope = scope,
+                        runtimeNotice = "Open a file in the editor first to run just that file.",
+                        logs = listOf(
+                            TerminalLine(
+                                text = "No active file open in ${project.name}. Open a file or choose 'Run whole project'.",
+                                isError = true
+                            )
+                        ),
+                        stdinInput = state.runBuild.stdinInput
+                    )
+                )
             }
             return
         }
-        executeRunAndBuild(saveDirtyTabsFirst = snapshot.settings.autoSave)
+        val dirtyTabsToConfirm = when (scope) {
+            RunExecutionScope.THIS_FILE -> listOfNotNull(snapshot.activeTab?.takeIf { it.hasUnsavedChanges })
+            RunExecutionScope.WHOLE_PROJECT -> snapshot.openTabs.filter { it.hasUnsavedChanges }
+        }
+        if (dirtyTabsToConfirm.isNotEmpty() && !snapshot.settings.autoSave) {
+            val unsavedNames = dirtyTabsToConfirm.map { it.fileName }
+            _uiState.update {
+                it.copy(unsavedChangesPrompt = UnsavedChangesPrompt.RunBuild(unsavedNames, scope = scope))
+            }
+            return
+        }
+        executeRunAndBuild(saveDirtyTabsFirst = snapshot.settings.autoSave, scope = scope)
     }
 
-    private fun executeRunAndBuild(saveDirtyTabsFirst: Boolean) {
+    private fun executeRunAndBuild(
+        saveDirtyTabsFirst: Boolean,
+        scope: RunExecutionScope = RunExecutionScope.WHOLE_PROJECT
+    ) {
         val snapshot = _uiState.value
         val project = snapshot.activeProject ?: return
         val expectedProjectId = project.id
@@ -2485,7 +2518,17 @@ class WeaveViewModel(
 
         runBuildJob = viewModelScope.launch {
             if (saveDirtyTabsFirst && _uiState.value.hasUnsavedChanges) {
-                val savedAll = persistDirtyTabs(expectedProjectId, project.workspacePath, _uiState.value.openTabs)
+                val tabsToSave = when (scope) {
+                    RunExecutionScope.THIS_FILE -> _uiState.value.openTabs.filter {
+                        it.relativePath == activeFilePath && it.hasUnsavedChanges
+                    }
+                    RunExecutionScope.WHOLE_PROJECT -> _uiState.value.openTabs
+                }
+                val savedAll = if (tabsToSave.isEmpty()) {
+                    true
+                } else {
+                    persistDirtyTabs(expectedProjectId, project.workspacePath, tabsToSave)
+                }
                 if (!savedAll) {
                     _uiState.update { state ->
                         if (state.activeProject?.id != expectedProjectId) return@update state
@@ -2498,13 +2541,18 @@ class WeaveViewModel(
             val workspaceDir = File(project.workspacePath)
             val resolvedRuntime = withContext(Dispatchers.IO) {
                 executionRuntimeManager.resolveRuntime(
-                    activeFilePath = activeFilePath,
+                    activeFilePath = if (scope == RunExecutionScope.THIS_FILE) activeFilePath else null,
                     workspaceDir = workspaceDir,
                     projectTemplate = project.template.name
                 )
             }
 
-            val startTargetLabel = activeFilePath ?: project.name
+            val startTargetLabel = if (scope == RunExecutionScope.THIS_FILE) {
+                activeFilePath ?: project.name
+            } else {
+                project.name
+            }
+            val scopeSlug = if (scope == RunExecutionScope.THIS_FILE) "this-file" else "whole-project"
             _uiState.update { state ->
                 if (state.activeProject?.id != expectedProjectId) return@update state
                 state.copy(
@@ -2512,16 +2560,23 @@ class WeaveViewModel(
                         visible = true,
                         activeTab = RunBuildTab.CONSOLE_OUTPUT,
                         status = RunBuildStatus.RUNNING,
+                        executionScope = scope,
                         resolvedRuntime = resolvedRuntime,
-                        targetFilePath = activeFilePath,
+                        targetFilePath = if (scope == RunExecutionScope.THIS_FILE) activeFilePath else null,
                         elapsedSeconds = 0,
                         progressFraction = 0.25f,
                         logs = listOf(
                             TerminalLine(
-                                text = "$ codevean run --target $startTargetLabel (${resolvedRuntime.runnerLabel})",
+                                text = "$ codevean run --scope $scopeSlug --target $startTargetLabel (${resolvedRuntime.runnerLabel})",
                                 isCommand = true
                             ),
-                            TerminalLine(text = "> Scanning workspace directory on disk...")
+                            TerminalLine(
+                                text = if (scope == RunExecutionScope.THIS_FILE) {
+                                    "> Preparing active file ${activeFilePath.orEmpty()}..."
+                                } else {
+                                    "> Scanning workspace directory on disk..."
+                                }
+                            )
                         ),
                         stdinInput = state.runBuild.stdinInput
                     )
@@ -2533,6 +2588,11 @@ class WeaveViewModel(
                 workspaceFileManager.listWorkspaceTree(project.workspacePath)
             }.getOrDefault(emptyList())
             val files = tree.filterNot { it.isDirectory }
+            val filesToAnalyze = if (scope == RunExecutionScope.THIS_FILE && activeFilePath != null) {
+                files.filter { it.relativePath == activeFilePath }.ifEmpty { files }
+            } else {
+                files
+            }
 
             _uiState.update { state ->
                 if (state.activeProject?.id != expectedProjectId) return@update state
@@ -2541,7 +2601,13 @@ class WeaveViewModel(
                     runBuild = state.runBuild.copy(
                         progressFraction = 0.6f,
                         elapsedSeconds = ((System.currentTimeMillis() - startMs) / 1000L).toInt(),
-                        logs = state.runBuild.logs + TerminalLine("> Found ${files.size} workspace file(s); running static analyzer...")
+                        logs = state.runBuild.logs + TerminalLine(
+                            if (scope == RunExecutionScope.THIS_FILE) {
+                                "> Running static check on ${filesToAnalyze.firstOrNull()?.relativePath ?: startTargetLabel}..."
+                            } else {
+                                "> Found ${files.size} workspace file(s); running static analyzer..."
+                            }
+                        )
                     )
                 )
             }
@@ -2555,7 +2621,7 @@ class WeaveViewModel(
             val (diagnostics, symbols) = withContext(Dispatchers.Default) {
                 val diagList = mutableListOf<CodeDiagnostic>()
                 val symList = mutableListOf<CodeSymbol>()
-                files.forEach { node ->
+                filesToAnalyze.forEach { node ->
                     val content = openTabsByPath[node.relativePath]?.content
                         ?: when (
                             val res = workspaceFileManager.readEditorFileSafe(project.workspacePath, node.relativePath)
@@ -2592,7 +2658,7 @@ class WeaveViewModel(
             } else {
                 listOf(
                     TerminalLine(
-                        text = "✓ Static syntax check passed (${files.size} files, 0 errors).",
+                        text = "✓ Static syntax check passed (${filesToAnalyze.size} ${if (filesToAnalyze.size == 1) "file" else "files"}, 0 errors).",
                         isSuccess = true
                     )
                 )
@@ -2600,12 +2666,22 @@ class WeaveViewModel(
 
             _uiState.update { state ->
                 if (state.activeProject?.id != expectedProjectId) return@update state
+                val mergedDiagnostics = if (scope == RunExecutionScope.THIS_FILE && activeFilePath != null) {
+                    state.diagnostics.filterNot { it.filePath == activeFilePath } + diagnostics
+                } else {
+                    diagnostics
+                }
+                val mergedSymbols = if (scope == RunExecutionScope.THIS_FILE && activeFilePath != null) {
+                    state.symbols.filterNot { it.filePath == activeFilePath } + symbols
+                } else {
+                    symbols
+                }
                 state.copy(
-                    diagnostics = diagnostics,
-                    symbols = symbols,
+                    diagnostics = mergedDiagnostics,
+                    symbols = mergedSymbols,
                     runBuild = state.runBuild.copy(
                         progressFraction = 0.72f,
-                        filesCheckedCount = files.size,
+                        filesCheckedCount = filesToAnalyze.size,
                         logs = state.runBuild.logs + staticLogs
                     )
                 )
@@ -2615,7 +2691,7 @@ class WeaveViewModel(
                 ExecutionRuntime.WEB_PREVIEW -> {
                     val webHandle = executionRuntimeManager.resolveWebPreview(
                         project = project,
-                        activeFilePath = activeFilePath
+                        activeFilePath = if (scope == RunExecutionScope.THIS_FILE) activeFilePath else null
                     )
                     val elapsedSec = ((System.currentTimeMillis() - startMs) / 1000L).toInt().coerceAtLeast(1)
                     val previewLogs = if (webHandle != null) {
@@ -2765,9 +2841,20 @@ class WeaveViewModel(
                 ExecutionRuntime.C_RUNNER, ExecutionRuntime.PYTHON_RUNNER -> {
                     val isC = resolvedRuntime == ExecutionRuntime.C_RUNNER
                     val ext = if (isC) ".c" else ".py"
-                    val targetFile = activeFilePath?.takeIf { it.endsWith(ext, ignoreCase = true) }
-                        ?: files.firstOrNull { it.relativePath.endsWith(ext, ignoreCase = true) }?.relativePath
-                        ?: if (isC) "main.c" else "main.py"
+                    val defaultEntryName = if (isC) "main.c" else "main.py"
+                    val targetFile = if (scope == RunExecutionScope.THIS_FILE) {
+                        activeFilePath?.takeIf { it.endsWith(ext, ignoreCase = true) }
+                            ?: files.firstOrNull { it.relativePath.endsWith(ext, ignoreCase = true) }?.relativePath
+                            ?: defaultEntryName
+                    } else {
+                        files.firstOrNull { it.relativePath.equals(defaultEntryName, ignoreCase = true) }?.relativePath
+                            ?: files.filter {
+                                it.relativePath.substringAfterLast('/').equals(defaultEntryName, ignoreCase = true)
+                            }.minByOrNull { it.depth }?.relativePath
+                            ?: activeFilePath?.takeIf { it.endsWith(ext, ignoreCase = true) }
+                            ?: files.firstOrNull { it.relativePath.endsWith(ext, ignoreCase = true) }?.relativePath
+                            ?: defaultEntryName
+                    }
 
                     val customRunnerUrl = _uiState.value.settings.customRunnerUrl.trim()
                         .ifEmpty { executionRuntimeManager.getConfiguredCustomRunnerUrl() }
@@ -2828,28 +2915,36 @@ class WeaveViewModel(
 
                         val activeEntryPath = ExecutionRuntimeManager.normalizeRunnerRelativePath(targetFile)
                             ?: targetFile
-                        val openTabBuffers = if (saveDirtyTabsFirst) {
-                            currentTabsSnapshot.associate { it.relativePath to it.content }
-                        } else {
+                        val workspaceFiles = if (scope == RunExecutionScope.THIS_FILE) {
                             emptyMap()
+                        } else {
+                            val openTabBuffers = if (saveDirtyTabsFirst) {
+                                currentTabsSnapshot.associate { it.relativePath to it.content }
+                            } else {
+                                emptyMap()
+                            }
+                            withContext(Dispatchers.IO) {
+                                ExecutionRuntimeManager.collectCustomRunnerWorkspaceFiles(
+                                    workspaceDir = workspaceDir,
+                                    runtime = resolvedRuntime,
+                                    activeEntryPath = activeEntryPath,
+                                    activeEntryContent = fileContent,
+                                    openTabBuffers = openTabBuffers
+                                )
+                            }
                         }
-                        val workspaceFiles = withContext(Dispatchers.IO) {
-                            ExecutionRuntimeManager.collectCustomRunnerWorkspaceFiles(
-                                workspaceDir = workspaceDir,
-                                runtime = resolvedRuntime,
-                                activeEntryPath = activeEntryPath,
-                                activeEntryContent = fileContent,
-                                openTabBuffers = openTabBuffers
-                            )
-                        }
+                        val runnerEntryArg = if (scope == RunExecutionScope.THIS_FILE) "" else activeEntryPath
                         val stdinPayload = _uiState.value.runBuild.stdinInput
 
                         val runnerCmdPrefix = if (isVeanterLocal) "veanter-pty" else "cloud-runner"
                         val runHeaderLine = TerminalLine(
-                            text = if (workspaceFiles.size > 1) {
-                                "$ $runnerCmdPrefix $languageKey \"$activeEntryPath\" (${workspaceFiles.size} files)"
-                            } else {
-                                "$ $runnerCmdPrefix $languageKey \"$activeEntryPath\""
+                            text = when {
+                                scope == RunExecutionScope.THIS_FILE ->
+                                    "$ $runnerCmdPrefix $languageKey \"$activeEntryPath\" (this file)"
+                                workspaceFiles.size > 1 ->
+                                    "$ $runnerCmdPrefix $languageKey \"$activeEntryPath\" (whole project · ${workspaceFiles.size} files)"
+                                else ->
+                                    "$ $runnerCmdPrefix $languageKey \"$activeEntryPath\" (whole project)"
                             },
                             isCommand = true
                         )
@@ -2890,7 +2985,7 @@ class WeaveViewModel(
                                 code = fileContent,
                                 initialStdin = stdinPayload,
                                 files = workspaceFiles,
-                                entry = activeEntryPath,
+                                entry = runnerEntryArg,
                                 customRunnerUrlOverride = customRunnerUrl,
                                 resolvedTargetOverride = resolvedTarget,
                                 onRunnerBackendResolved = { resolvedLocal ->
@@ -3243,7 +3338,8 @@ class WeaveViewModel(
                     }
                     WeaveCommandAction.OPEN_FILES -> setSurfaceMode(WeaveSurfaceMode.FILES)
                     WeaveCommandAction.OPEN_TERMINAL -> openTerminal(WeaveTerminalTab.LOCAL_SHELL)
-                    WeaveCommandAction.RUN_WORKSPACE_CHECK -> startRunAndBuild()
+                    WeaveCommandAction.RUN_CURRENT_FILE -> startRunAndBuild(RunExecutionScope.THIS_FILE)
+                    WeaveCommandAction.RUN_WORKSPACE_CHECK -> startRunAndBuild(RunExecutionScope.WHOLE_PROJECT)
                     WeaveCommandAction.NEW_FILE -> {
                         setSurfaceMode(WeaveSurfaceMode.FILES)
                         openNewFileDialog()
@@ -3312,9 +3408,15 @@ class WeaveViewModel(
                     actionId = WeaveCommandAction.FIND_IN_FILE
                 ),
                 QuickAccessItem.ActionItem(
+                    id = "cmd:run_file",
+                    title = "Run this file",
+                    subtitle = "Weave · Execute active file only",
+                    actionId = WeaveCommandAction.RUN_CURRENT_FILE
+                ),
+                QuickAccessItem.ActionItem(
                     id = "cmd:run",
-                    title = "Run workspace check",
-                    subtitle = "Weave · Static check & preview",
+                    title = "Run whole project",
+                    subtitle = "Weave · Build or run entire workspace",
                     actionId = WeaveCommandAction.RUN_WORKSPACE_CHECK
                 ),
                 QuickAccessItem.ActionItem(

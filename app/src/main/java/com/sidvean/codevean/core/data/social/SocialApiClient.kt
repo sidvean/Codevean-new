@@ -975,7 +975,8 @@ class SocialApiClient internal constructor(
             val array: JsonArray = when (root) {
                 is JsonArray -> root
                 is JsonObject -> {
-                    val candidate = root["logins"]
+                    val candidate = root["users"]
+                        ?: root["logins"]
                         ?: root["events"]
                         ?: root["items"]
                         ?: root["data"]
@@ -998,11 +999,11 @@ class SocialApiClient internal constructor(
                 }
                 return ""
             }
-            fun lng(vararg keys: String): Long {
+            fun positiveLng(vararg keys: String): Long {
                 for (key in keys) {
                     val prim = obj[key] as? JsonPrimitive ?: continue
-                    prim.longOrNull?.let { return it }
-                    prim.contentOrNull?.trim()?.toLongOrNull()?.let { return it }
+                    val parsed = prim.longOrNull ?: prim.contentOrNull?.trim()?.toLongOrNull() ?: continue
+                    if (parsed > 0L) return parsed
                 }
                 return 0L
             }
@@ -1015,18 +1016,42 @@ class SocialApiClient internal constructor(
                 return 0
             }
 
-            val rawEpochMs = lng("createdAtEpochMs", "created_at_epoch_ms", "timestampMs", "timestamp_ms")
+            val rawEpochMs = positiveLng(
+                "lastActiveEpochMs",
+                "last_active_epoch_ms",
+                "lastActiveAtEpochMs",
+                "last_active_at_epoch_ms",
+                "createdAtEpochMs",
+                "created_at_epoch_ms",
+                "timestampMs",
+                "timestamp_ms"
+            )
             val resolvedEpochMs = if (rawEpochMs > 0L) {
                 rawEpochMs
             } else {
-                val iso = str("createdAt", "created_at", "loggedInAt", "logged_in_at")
-                if (iso.isNotEmpty()) {
-                    runCatching { Instant.parse(iso).toEpochMilli() }
+                val isoKeys = arrayOf(
+                    "lastActiveAt",
+                    "last_active_at",
+                    "lastActive",
+                    "last_active",
+                    "createdAt",
+                    "created_at",
+                    "loggedInAt",
+                    "logged_in_at"
+                )
+                var parsedIsoEpoch = 0L
+                for (key in isoKeys) {
+                    val iso = str(key)
+                    if (iso.isEmpty()) continue
+                    val millis = runCatching { Instant.parse(iso).toEpochMilli() }
                         .recoverCatching { OffsetDateTime.parse(iso).toInstant().toEpochMilli() }
                         .getOrDefault(0L)
-                } else {
-                    0L
+                    if (millis > 0L) {
+                        parsedIsoEpoch = millis
+                        break
+                    }
                 }
+                parsedIsoEpoch
             }
 
             val login = str("githubLogin", "github_login", "login").removePrefix("@")
@@ -1035,7 +1060,7 @@ class SocialApiClient internal constructor(
 
             return AdminLoginEvent(
                 id = str("id", "eventId", "event_id"),
-                githubId = lng("githubId", "github_id"),
+                githubId = positiveLng("githubId", "github_id"),
                 githubLogin = login,
                 handle = handle,
                 displayName = displayName,

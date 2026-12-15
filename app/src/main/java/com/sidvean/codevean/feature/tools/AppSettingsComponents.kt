@@ -138,24 +138,15 @@ internal fun CarbonSettingsSectionHeader(
             )
         }
         if (!trailingSummary.isNullOrBlank()) {
-            val badgeShape = colors.chipShape
-            Box(
-                modifier = Modifier
-                    .clip(badgeShape)
-                    .background(colors.surface)
-                    .border(1.dp, colors.hairline, badgeShape)
-                    .padding(horizontal = 8.dp, vertical = 2.dp)
-            ) {
-                Text(
-                    text = trailingSummary,
-                    style = MaterialTheme.typography.labelSmall.copy(
-                        fontFamily = JetBrainsMonoFontFamily,
-                        fontSize = 10.sp,
-                        letterSpacing = 0.3.sp
-                    ),
-                    color = colors.textSecondary
-                )
-            }
+            Text(
+                text = trailingSummary,
+                style = MaterialTheme.typography.labelSmall.copy(
+                    fontFamily = JetBrainsMonoFontFamily,
+                    fontSize = 10.5.sp,
+                    letterSpacing = 0.2.sp
+                ),
+                color = colors.textMuted
+            )
         }
     }
 }
@@ -172,7 +163,7 @@ internal fun CarbonSettingsCard(
             .fillMaxWidth()
             .clip(shape)
             .background(colors.surface)
-            .border(1.dp, colors.hairline, shape),
+            .border(0.5.dp, colors.hairline, shape),
         content = content
     )
 }
@@ -256,7 +247,7 @@ internal fun LiveEditorPreviewCard(
             .fillMaxWidth()
             .clip(shape)
             .background(preview.canvas)
-            .border(1.dp, preview.hairline, shape)
+            .border(0.5.dp, preview.hairline, shape)
             .testTag("settings_editor_preview_card")
     ) {
         Row(
@@ -369,38 +360,16 @@ internal fun ThemeMatrixPicker(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Text(
-                    text = "Theme",
-                    style = MaterialTheme.typography.titleSmall,
-                    color = colors.textPrimary
-                )
-                Box(
-                    modifier = Modifier
-                        .clip(trackShape)
-                        .background(colors.canvas)
-                        .border(1.dp, colors.hairline, trackShape)
-                        .padding(horizontal = 8.dp, vertical = 3.dp)
-                ) {
-                    Text(
-                        text = if (selectedFamily == ThemeFamily.PAPER) "Paper" else "Carbon",
-                        style = MaterialTheme.typography.labelSmall.copy(
-                            fontFamily = JetBrainsMonoFontFamily,
-                            fontSize = 10.sp
-                        ),
-                        color = colors.textSecondary,
-                        maxLines = 1
-                    )
-                }
-            }
+            Text(
+                text = "Theme",
+                style = MaterialTheme.typography.titleSmall,
+                color = colors.textPrimary
+            )
             Row(
                 modifier = Modifier
                     .clip(trackShape)
                     .background(colors.canvas)
-                    .border(1.dp, colors.hairline, trackShape)
+                    .border(0.5.dp, colors.hairline, trackShape)
                     .padding(3.dp),
                 horizontalArrangement = Arrangement.spacedBy(4.dp)
             ) {
@@ -500,7 +469,7 @@ private fun ThemeSwatchCard(
     val windowShape = if (isPaperPreview) RoundedCornerShape(2.dp) else RoundedCornerShape(9.dp)
     val innerBlockShape = if (isPaperPreview) RoundedCornerShape(2.dp) else RoundedCornerShape(4.dp)
     val borderColor = if (selected) colors.accent else colors.hairline
-    val borderWidth = if (selected) 1.5.dp else 1.dp
+    val borderWidth = if (selected) 1.5.dp else 0.5.dp
 
     Column(
         modifier = modifier
@@ -520,7 +489,7 @@ private fun ThemeSwatchCard(
                 .height(48.dp)
                 .clip(windowShape)
                 .background(preview.canvas)
-                .border(1.dp, preview.hairline, windowShape)
+                .border(0.5.dp, preview.hairline, windowShape)
                 .padding(7.dp),
             verticalArrangement = Arrangement.SpaceBetween
         ) {
@@ -630,37 +599,25 @@ internal fun RunnerStatusPill(
             colors.success
         )
     }
-    val shape = colors.chipShape
-
     Row(
-        modifier = modifier
-            .clip(shape)
-            .background(colors.canvas)
-            .border(
-                width = 1.dp,
-                color = if (status == CustomRunnerStatus.HEALTHY) {
-                    colors.success.copy(alpha = 0.45f)
-                } else {
-                    colors.hairline
-                },
-                shape = shape
-            )
-            .padding(horizontal = 9.dp, vertical = 4.dp),
+        modifier = modifier,
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(5.dp)
+        horizontalArrangement = Arrangement.spacedBy(6.dp)
     ) {
-        Box(
-            modifier = Modifier
-                .size(5.dp)
-                .clip(CircleShape)
-                .background(dotColor)
-        )
+        if (status != CustomRunnerStatus.OFF) {
+            Box(
+                modifier = Modifier
+                    .size(5.dp)
+                    .clip(CircleShape)
+                    .background(dotColor)
+            )
+        }
         Text(
             text = label,
             style = MaterialTheme.typography.labelSmall.copy(
                 fontFamily = JetBrainsMonoFontFamily,
-                fontSize = 10.5.sp,
-                letterSpacing = 0.3.sp,
+                fontSize = 11.sp,
+                letterSpacing = 0.2.sp,
                 fontWeight = FontWeight.Medium
             ),
             color = textColor,
@@ -786,7 +743,6 @@ internal fun CustomRunnerModalSheet(
                         .fillMaxWidth()
                         .clip(inputShape)
                         .background(colors.canvas)
-                        .border(1.dp, colors.hairline, inputShape)
                         .padding(horizontal = 12.dp, vertical = 10.dp)
                         .testTag("settings_cloud_runner_builtin_banner"),
                     verticalAlignment = Alignment.Top,
@@ -795,7 +751,7 @@ internal fun CustomRunnerModalSheet(
                     Box(
                         modifier = Modifier
                             .padding(top = 5.dp)
-                            .size(7.dp)
+                            .size(6.dp)
                             .clip(CircleShape)
                             .background(colors.success)
                     )
@@ -1119,32 +1075,23 @@ internal fun TermuxRunnerModalSheet(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    modifier = Modifier.weight(1f)
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
                 ) {
                     Text(
                         text = stringResource(R.string.settings_termux_runner_title),
                         style = MaterialTheme.typography.headlineMedium,
                         color = colors.textPrimary
                     )
-                    Box(
-                        modifier = Modifier
-                            .clip(colors.chipShape)
-                            .background(colors.canvas)
-                            .border(1.dp, colors.hairline, colors.chipShape)
-                            .padding(horizontal = 9.dp, vertical = 4.dp)
-                    ) {
-                        Text(
-                            text = badgeLabel,
-                            style = MaterialTheme.typography.labelSmall.copy(
-                                fontFamily = JetBrainsMonoFontFamily,
-                                fontSize = 10.5.sp
-                            ),
-                            color = if (isTermuxInstalled && hasTermuxPermission) colors.success else colors.textSecondary
-                        )
-                    }
+                    Text(
+                        text = badgeLabel,
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontFamily = JetBrainsMonoFontFamily,
+                            fontSize = 11.sp
+                        ),
+                        color = if (isTermuxInstalled && hasTermuxPermission) colors.success else colors.textMuted
+                    )
                 }
                 IconButton(
                     onClick = onDismiss,
@@ -1159,13 +1106,10 @@ internal fun TermuxRunnerModalSheet(
                 }
             }
 
+            HairlineDivider()
+
             Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(colors.cardShape)
-                    .background(colors.canvas)
-                    .border(1.dp, colors.hairline, colors.cardShape)
-                    .padding(14.dp),
+                modifier = Modifier.fillMaxWidth(),
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 Text(
@@ -1312,24 +1256,14 @@ internal fun AdminToolsModalSheet(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                Text(
+                    text = stringResource(R.string.settings_admin_tools_title),
+                    style = MaterialTheme.typography.headlineMedium,
+                    color = colors.textPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f)
-                ) {
-                    Text(
-                        text = stringResource(R.string.settings_admin_tools_title),
-                        style = MaterialTheme.typography.headlineMedium,
-                        color = colors.textPrimary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    AdminPillBadge(
-                        label = stringResource(R.string.settings_admin_tools_pill),
-                        dotColor = colors.redDot,
-                        textColor = colors.textSecondary
-                    )
-                }
+                )
                 IconButton(
                     onClick = onDismiss,
                     modifier = Modifier.testTag("settings_admin_tools_close_button")
@@ -1389,14 +1323,14 @@ internal fun AdminToolsModalSheet(
                         )
                     }
 
-                    Row(
+                    Box(
                         modifier = Modifier
                             .weight(1f)
                             .defaultMinSize(minHeight = 40.dp)
                             .clip(colors.pillShape)
                             .background(if (loginsSelected) colors.surface else Color.Transparent)
                             .border(
-                                width = if (loginsSelected) 1.dp else 0.dp,
+                                width = if (loginsSelected) 0.5.dp else 0.dp,
                                 color = if (loginsSelected) colors.hairlineStrong else Color.Transparent,
                                 shape = colors.pillShape
                             )
@@ -1406,10 +1340,8 @@ internal fun AdminToolsModalSheet(
                             }
                             .padding(horizontal = 8.dp, vertical = 8.dp)
                             .testTag("admin_tools_tab_live_logins"),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp, Alignment.CenterHorizontally)
+                        contentAlignment = Alignment.Center
                     ) {
-                        RedDotIndicator(size = 5.dp)
                         Text(
                             text = stringResource(R.string.settings_admin_tab_live_logins),
                             style = MaterialTheme.typography.labelMedium.copy(
@@ -1493,14 +1425,14 @@ internal fun AdminToolsModalSheet(
                     .fillMaxWidth()
                     .clip(colors.cardShape)
                     .background(colors.canvas)
-                    .border(1.dp, colors.hairline, colors.cardShape)
+                    .border(0.5.dp, colors.hairline, colors.cardShape)
             ) {
                 // 1. Replay Onboarding
                 AdminActionRow(
                     title = stringResource(R.string.settings_admin_replay_onboarding_title),
                     pillLabel = stringResource(R.string.settings_admin_replay_onboarding_pill),
-                    pillDotColor = colors.redDot,
-                    pillTextColor = colors.textPrimary,
+                    pillDotColor = null,
+                    pillTextColor = colors.textMuted,
                     showArrow = true,
                     onClick = {
                         haptics.navTick()
@@ -1553,17 +1485,24 @@ internal fun AdminToolsModalSheet(
                                     strokeWidth = 2.dp,
                                     modifier = Modifier.size(14.dp)
                                 )
-                                AdminPillBadge(
-                                    label = stringResource(R.string.settings_admin_pinging_cta),
-                                    dotColor = null,
-                                    textColor = colors.textMuted
+                                Text(
+                                    text = stringResource(R.string.settings_admin_pinging_cta),
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontFamily = JetBrainsMonoFontFamily,
+                                        fontSize = 11.sp
+                                    ),
+                                    color = colors.textMuted
                                 )
                             }
                         } else {
-                            AdminPillBadge(
-                                label = stringResource(R.string.settings_admin_ping_cta),
-                                dotColor = colors.redDot,
-                                textColor = colors.textPrimary
+                            Text(
+                                text = stringResource(R.string.settings_admin_ping_cta),
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontFamily = JetBrainsMonoFontFamily,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Medium
+                                ),
+                                color = colors.accent
                             )
                         }
                     }
@@ -1614,7 +1553,7 @@ internal fun AdminToolsModalSheet(
                                 onForceOtaCheck()
                             }
                         )
-                        .padding(horizontal = 16.dp, vertical = 12.dp)
+                        .padding(horizontal = 16.dp, vertical = 14.dp)
                         .testTag("admin_force_ota_row"),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
@@ -1647,7 +1586,7 @@ internal fun AdminToolsModalSheet(
                             }
                             AdminPillBadge(
                                 label = otaStatus.first,
-                                dotColor = otaStatus.second,
+                                dotColor = if (updateUiState is UpdateUiState.Idle) null else otaStatus.second,
                                 textColor = otaStatus.second,
                                 modifier = Modifier.testTag("admin_force_ota_pill")
                             )
@@ -1660,7 +1599,6 @@ internal fun AdminToolsModalSheet(
                                 .fillMaxWidth()
                                 .clip(colors.innerCardShape)
                                 .background(colors.surface)
-                                .border(1.dp, colors.hairline, colors.innerCardShape)
                                 .let { base ->
                                     if (updateUiState is UpdateUiState.UpdateAvailable ||
                                         updateUiState is UpdateUiState.ReadyToInstall
@@ -1716,14 +1654,14 @@ internal fun AdminToolsModalSheet(
                                 onReceiveNightlyCiBuildsChanged(!nightlyEnabled)
                             }
                         )
-                        .padding(horizontal = 16.dp, vertical = 10.dp)
+                        .padding(horizontal = 16.dp, vertical = 14.dp)
                         .testTag("admin_nightly_ci_builds_row"),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
                     Column(
                         modifier = Modifier.weight(1f),
-                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
                     ) {
                         Text(
                             text = stringResource(R.string.settings_admin_nightly_ci_title),
@@ -1732,13 +1670,16 @@ internal fun AdminToolsModalSheet(
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
-                        AdminPillBadge(
-                            label = stringResource(
+                        Text(
+                            text = stringResource(
                                 if (nightlyEnabled) R.string.settings_admin_nightly_ci_pill_on
                                 else R.string.settings_admin_nightly_ci_pill_off
                             ),
-                            dotColor = if (nightlyEnabled) colors.redDot else colors.textDim,
-                            textColor = if (nightlyEnabled) colors.textPrimary else colors.textMuted,
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontFamily = JetBrainsMonoFontFamily,
+                                fontSize = 10.5.sp
+                            ),
+                            color = if (nightlyEnabled) colors.accent else colors.textMuted,
                             modifier = Modifier.testTag("admin_nightly_ci_builds_pill")
                         )
                     }
@@ -1898,38 +1839,21 @@ private fun FounderSendOtaCard(
     val colors = LocalCodeveanColors.current
     val isBusy = state.isDraftingWithCopilot || state.isPublishing
 
-    Column(
+        Column(
         modifier = modifier
             .clip(colors.cardShape)
             .background(colors.canvas)
-            .border(1.dp, colors.hairline, colors.cardShape)
+            .border(0.5.dp, colors.hairline, colors.cardShape)
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
-        ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                modifier = Modifier.weight(1f)
-            ) {
-                Text(
-                    text = stringResource(R.string.settings_admin_ota_title),
-                    style = MaterialTheme.typography.titleSmall,
-                    color = colors.textPrimary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                AdminPillBadge(
-                    label = stringResource(R.string.settings_admin_runner_telemetry_founder_pill),
-                    dotColor = colors.redDot,
-                    textColor = colors.textPrimary
-                )
-            }
-        }
+        Text(
+            text = stringResource(R.string.settings_admin_ota_title),
+            style = MaterialTheme.typography.titleSmall,
+            color = colors.textPrimary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
 
         // Version Tag + Draft with Copilot button
         Row(
@@ -2119,7 +2043,6 @@ private fun AdminRunnerTelemetryCard(
         modifier = modifier
             .clip(colors.innerCardShape)
             .background(colors.surface)
-            .border(1.dp, colors.hairline, colors.innerCardShape)
             .padding(horizontal = 12.dp, vertical = 10.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
@@ -2140,10 +2063,13 @@ private fun AdminRunnerTelemetryCard(
             )
             Spacer(modifier = Modifier.width(8.dp))
             when (telemetryState) {
-                AdminRunnerTelemetryState.Idle -> AdminPillBadge(
-                    label = stringResource(R.string.settings_admin_runner_telemetry_founder_pill),
-                    dotColor = colors.redDot,
-                    textColor = colors.textSecondary
+                AdminRunnerTelemetryState.Idle -> Text(
+                    text = "Idle",
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontFamily = JetBrainsMonoFontFamily,
+                        fontSize = 10.5.sp
+                    ),
+                    color = colors.textMuted
                 )
                 AdminRunnerTelemetryState.Loading -> AdminPillBadge(
                     label = stringResource(R.string.settings_admin_pinging_cta),
@@ -2157,7 +2083,7 @@ private fun AdminRunnerTelemetryCard(
                 )
                 is AdminRunnerTelemetryState.Unavailable -> AdminPillBadge(
                     label = telemetryState.reason,
-                    dotColor = colors.textDim,
+                    dotColor = null,
                     textColor = colors.textMuted
                 )
                 is AdminRunnerTelemetryState.Failed -> AdminPillBadge(
@@ -2233,7 +2159,6 @@ private fun AdminTelemetryMetricPill(
         modifier = modifier
             .clip(colors.chipShape)
             .background(colors.canvas)
-            .border(1.dp, colors.hairline, colors.chipShape)
             .padding(horizontal = 8.dp, vertical = 6.dp),
         verticalArrangement = Arrangement.spacedBy(2.dp)
     ) {
@@ -2278,7 +2203,7 @@ private fun AdminActionRow(
             .fillMaxWidth()
             .defaultMinSize(minHeight = 56.dp)
             .clickable(role = Role.Button, onClick = onClick)
-            .padding(horizontal = 16.dp, vertical = 10.dp)
+            .padding(horizontal = 16.dp, vertical = 14.dp)
             .testTag(testTag),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween
@@ -2294,7 +2219,7 @@ private fun AdminActionRow(
         Spacer(modifier = Modifier.width(8.dp))
         Row(
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             AdminPillBadge(
                 label = pillLabel,
@@ -2333,7 +2258,6 @@ private fun AdminEndpointStatusCard(
         modifier = modifier
             .clip(colors.innerCardShape)
             .background(colors.surface)
-            .border(1.dp, colors.hairline, colors.innerCardShape)
             .padding(horizontal = 10.dp, vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(5.dp)
     ) {
@@ -2352,12 +2276,14 @@ private fun AdminEndpointStatusCard(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(5.dp)
         ) {
-            Box(
-                modifier = Modifier
-                    .size(5.dp)
-                    .clip(CircleShape)
-                    .background(dotColor)
-            )
+            if (status != AdminEndpointPingStatus.Idle) {
+                Box(
+                    modifier = Modifier
+                        .size(5.dp)
+                        .clip(CircleShape)
+                        .background(dotColor)
+                )
+            }
             Text(
                 text = label,
                 style = MaterialTheme.typography.labelSmall.copy(
@@ -2380,14 +2306,8 @@ private fun AdminPillBadge(
     textColor: Color,
     modifier: Modifier = Modifier
 ) {
-    val colors = LocalCodeveanColors.current
-    val pillShape = colors.pillShape
     Row(
-        modifier = modifier
-            .clip(pillShape)
-            .background(colors.surface)
-            .border(1.dp, colors.hairline, pillShape)
-            .padding(horizontal = 9.dp, vertical = 4.dp),
+        modifier = modifier,
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(5.dp)
     ) {
@@ -2403,7 +2323,7 @@ private fun AdminPillBadge(
             text = label,
             style = MaterialTheme.typography.labelSmall.copy(
                 fontFamily = JetBrainsMonoFontFamily,
-                fontSize = 10.5.sp,
+                fontSize = 11.sp,
                 letterSpacing = 0.2.sp
             ),
             color = textColor,

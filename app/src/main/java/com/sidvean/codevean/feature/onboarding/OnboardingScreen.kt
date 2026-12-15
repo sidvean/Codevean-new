@@ -93,6 +93,9 @@ import com.sidvean.codevean.core.designsystem.JetBrainsMonoFontFamily
 import com.sidvean.codevean.core.designsystem.LocalCodeveanColors
 import com.sidvean.codevean.core.designsystem.NewsreaderFontFamily
 import com.sidvean.codevean.core.designsystem.resolveCodeveanColors
+import com.sidvean.codevean.core.ui.LegalAgreementCaption
+import com.sidvean.codevean.core.ui.LegalInfoSheet
+import com.sidvean.codevean.core.ui.LegalTab
 import com.sidvean.codevean.core.ui.SecureWindowEffect
 import com.sidvean.codevean.feature.projects.AccountConnectionsState
 import com.sidvean.codevean.feature.projects.CloneRepoSheet
@@ -155,6 +158,7 @@ fun OnboardingScreen(
     val scope = rememberCoroutineScope()
     val pagerState = rememberPagerState(initialPage = 0, pageCount = { ONBOARDING_PAGE_COUNT })
     var showPatSheet by rememberSaveable { mutableStateOf(false) }
+    var legalSheetTab by rememberSaveable { mutableStateOf<LegalTab?>(null) }
 
     // Tactile tick on page settle (skipping initial mount)
     var lastHapticPage by rememberSaveable { mutableStateOf(0) }
@@ -290,7 +294,9 @@ fun OnboardingScreen(
                                     )
                                 )
                             }
-                        }
+                        },
+                        onOpenTerms = { legalSheetTab = LegalTab.TERMS },
+                        onOpenPrivacy = { legalSheetTab = LegalTab.PRIVACY }
                     )
                     else -> OnboardingStep3StarterPage(
                         palette = palette,
@@ -489,6 +495,13 @@ fun OnboardingScreen(
             onRetryGlobalSearch = onRetryGlobalSearch,
             onSelectGlobalSearchRepo = onSelectGlobalSearchRepo,
             onQuickCloneGlobalSearchRepo = onQuickCloneGlobalSearchRepo
+        )
+    }
+
+    legalSheetTab?.let { tab ->
+        LegalInfoSheet(
+            initialTab = tab,
+            onDismiss = { legalSheetTab = null }
         )
     }
 }
@@ -713,7 +726,9 @@ private fun OnboardingStep2GitHubPage(
     heroParallaxModifier: Modifier,
     onContinueWithGitHub: () -> Unit,
     onUsePat: () -> Unit,
-    onContinueOffline: () -> Unit
+    onContinueOffline: () -> Unit,
+    onOpenTerms: () -> Unit,
+    onOpenPrivacy: () -> Unit
 ) {
     var ctaRevealed by remember { mutableStateOf(false) }
     LaunchedEffect(isPageActive) {
@@ -902,6 +917,19 @@ private fun OnboardingStep2GitHubPage(
                             }
                         }
                     }
+                }
+
+                if (!isConnected) {
+                    LegalAgreementCaption(
+                        onOpenTerms = onOpenTerms,
+                        onOpenPrivacy = onOpenPrivacy,
+                        textColor = palette.textMuted,
+                        linkColor = palette.textSecondary,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 8.dp),
+                        testTag = "onboarding_legal_agreement_caption"
+                    )
                 }
 
                 if (!accountState.authErrorMessage.isNullOrBlank() && !isConnected) {

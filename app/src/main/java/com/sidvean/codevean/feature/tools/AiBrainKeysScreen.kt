@@ -179,15 +179,10 @@ fun AiBrainKeysScreen(
                         style = MaterialTheme.typography.displayMedium,
                         color = colors.textPrimary
                     )
-                    Spacer(modifier = Modifier.height(8.dp))
+                    Spacer(modifier = Modifier.height(6.dp))
                     Row(
-                        modifier = Modifier
-                            .clip(colors.chipShape)
-                            .background(colors.surface)
-                            .border(1.dp, colors.hairline, colors.chipShape)
-                            .padding(horizontal = 10.dp, vertical = 5.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        horizontalArrangement = Arrangement.spacedBy(7.dp)
                     ) {
                         Box(
                             modifier = Modifier
@@ -199,9 +194,9 @@ fun AiBrainKeysScreen(
                             text = "${uiState.settings.selectedAiProvider.shortLabel} · $activeModelId",
                             style = MaterialTheme.typography.labelSmall.copy(
                                 fontFamily = JetBrainsMonoFontFamily,
-                                fontSize = 11.sp
+                                fontSize = 11.5.sp
                             ),
-                            color = colors.textSecondary,
+                            color = colors.textMuted,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
@@ -484,37 +479,28 @@ fun AiBrainKeysScreen(
                                 .fillMaxWidth()
                                 .clip(colors.cardShape)
                                 .background(colors.surface)
-                                .border(1.dp, colors.hairline, colors.cardShape)
+                                .border(0.5.dp, colors.hairline, colors.cardShape)
                                 .padding(14.dp)
                                 .testTag("ai_brain_copilot_models_sign_in_prompt"),
-                            verticalAlignment = Alignment.CenterVertically
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            Row(
+                            Box(
                                 modifier = Modifier
-                                    .clip(colors.chipShape)
-                                    .background(colors.canvas)
-                                    .border(1.dp, colors.hairline, colors.chipShape)
-                                    .padding(horizontal = 10.dp, vertical = 5.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(6.dp)
-                                        .clip(CircleShape)
-                                        .background(colors.textDim)
-                                )
-                                Text(
-                                    text = stringResource(R.string.tools_copilot_offline_pill),
-                                    style = MaterialTheme.typography.labelSmall.copy(
-                                        fontFamily = JetBrainsMonoFontFamily,
-                                        fontSize = 11.sp
-                                    ),
-                                    color = colors.textMuted,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
+                                    .size(6.dp)
+                                    .clip(CircleShape)
+                                    .background(colors.textDim)
+                            )
+                            Text(
+                                text = stringResource(R.string.tools_copilot_offline_pill),
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontFamily = JetBrainsMonoFontFamily,
+                                    fontSize = 11.sp
+                                ),
+                                color = colors.textMuted,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
                         }
                         Spacer(modifier = Modifier.height(22.dp))
                     }
@@ -569,7 +555,7 @@ fun AiBrainKeysScreen(
                                 .fillMaxWidth()
                                 .clip(colors.cardShape)
                                 .background(colors.surface)
-                                .border(1.dp, colors.hairline, colors.cardShape)
+                                .border(0.5.dp, colors.hairline, colors.cardShape)
                                 .padding(16.dp)
                                 .testTag("ai_brain_codevean_cloud_card")
                         ) {
@@ -610,14 +596,9 @@ fun AiBrainKeysScreen(
                                 }
                             } else {
                                 Row(
-                                    modifier = Modifier
-                                        .clip(colors.chipShape)
-                                        .background(colors.canvas)
-                                        .border(1.dp, colors.hairline, colors.chipShape)
-                                        .padding(horizontal = 10.dp, vertical = 5.dp)
-                                        .testTag("ai_brain_codevean_cloud_not_connected_text"),
+                                    modifier = Modifier.testTag("ai_brain_codevean_cloud_not_connected_text"),
                                     verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    horizontalArrangement = Arrangement.spacedBy(7.dp)
                                 ) {
                                     Box(
                                         modifier = Modifier
@@ -629,7 +610,7 @@ fun AiBrainKeysScreen(
                                         text = stringResource(R.string.tools_github_offline_pill),
                                         style = MaterialTheme.typography.labelSmall.copy(
                                             fontFamily = JetBrainsMonoFontFamily,
-                                            fontSize = 11.sp
+                                            fontSize = 11.5.sp
                                         ),
                                         color = colors.textMuted,
                                         maxLines = 1,
@@ -660,7 +641,7 @@ fun AiBrainKeysScreen(
                                 .fillMaxWidth()
                                 .clip(colors.cardShape)
                                 .background(colors.surface)
-                                .border(1.dp, colors.hairline, colors.cardShape)
+                                .border(0.5.dp, colors.hairline, colors.cardShape)
                                 .padding(16.dp)
                                 .testTag("ai_brain_copilot_card")
                         ) {
@@ -699,14 +680,11 @@ fun AiBrainKeysScreen(
                                 }
 
                                 if (!uiState.maskedGeminiKeyDisplay.isNullOrBlank()) {
+                                    Spacer(modifier = Modifier.height(12.dp))
+                                    HairlineDivider()
                                     Spacer(modifier = Modifier.height(10.dp))
                                     Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .clip(colors.innerCardShape)
-                                            .background(colors.canvas)
-                                            .border(1.dp, colors.hairline, colors.innerCardShape)
-                                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                                        modifier = Modifier.fillMaxWidth(),
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.SpaceBetween
                                     ) {
@@ -879,14 +857,9 @@ fun AiBrainKeysScreen(
                                 }
                             } else {
                                 Row(
-                                    modifier = Modifier
-                                        .clip(colors.chipShape)
-                                        .background(colors.canvas)
-                                        .border(1.dp, colors.hairline, colors.chipShape)
-                                        .padding(horizontal = 10.dp, vertical = 5.dp)
-                                        .testTag("ai_brain_copilot_not_connected_text"),
+                                    modifier = Modifier.testTag("ai_brain_copilot_not_connected_text"),
                                     verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    horizontalArrangement = Arrangement.spacedBy(7.dp)
                                 ) {
                                     Box(
                                         modifier = Modifier
@@ -898,7 +871,7 @@ fun AiBrainKeysScreen(
                                         text = stringResource(R.string.tools_copilot_offline_pill),
                                         style = MaterialTheme.typography.labelSmall.copy(
                                             fontFamily = JetBrainsMonoFontFamily,
-                                            fontSize = 11.sp
+                                            fontSize = 11.5.sp
                                         ),
                                         color = colors.textMuted,
                                         maxLines = 1,
@@ -937,7 +910,7 @@ fun AiBrainKeysScreen(
                                 .fillMaxWidth()
                                 .clip(colors.cardShape)
                                 .background(colors.surface)
-                                .border(1.dp, colors.hairline, colors.cardShape)
+                                .border(0.5.dp, colors.hairline, colors.cardShape)
                                 .padding(16.dp)
                                 .testTag("ai_brain_byok_card")
                         ) {
@@ -982,16 +955,11 @@ fun AiBrainKeysScreen(
                             }
 
                             Spacer(modifier = Modifier.height(12.dp))
+                            HairlineDivider()
+                            Spacer(modifier = Modifier.height(12.dp))
 
-                            // Strictly masked saved key box (NEVER raw plaintext)
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(colors.innerCardShape)
-                                    .background(colors.canvas)
-                                    .border(1.dp, colors.hairline, colors.innerCardShape)
-                                    .padding(horizontal = 12.dp, vertical = 10.dp)
-                            ) {
+                            // Strictly masked saved key row (NEVER raw plaintext)
+                            Column(modifier = Modifier.fillMaxWidth()) {
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
                                     verticalAlignment = Alignment.CenterVertically,
@@ -1211,9 +1179,9 @@ fun AiBrainKeysScreen(
                                 .fillMaxWidth()
                                 .clip(colors.cardShape)
                                 .background(colors.surface)
-                                .border(1.dp, colors.hairline, colors.cardShape)
+                                .border(0.5.dp, colors.hairline, colors.cardShape)
                                 .clickable(role = Role.Button, onClick = onOpenCoreMemory)
-                                .padding(horizontal = 16.dp, vertical = 10.dp)
+                                .padding(horizontal = 16.dp, vertical = 12.dp)
                                 .testTag("ai_brain_core_memory_row")
                         ) {
                             Row(
@@ -1237,11 +1205,6 @@ fun AiBrainKeysScreen(
                                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
                                     Row(
-                                        modifier = Modifier
-                                            .clip(colors.chipShape)
-                                            .background(colors.canvas)
-                                            .border(1.dp, colors.hairline, colors.chipShape)
-                                            .padding(horizontal = 9.dp, vertical = 4.dp),
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.spacedBy(5.dp)
                                     ) {
@@ -1259,7 +1222,7 @@ fun AiBrainKeysScreen(
                                             },
                                             style = MaterialTheme.typography.labelSmall.copy(
                                                 fontFamily = JetBrainsMonoFontFamily,
-                                                fontSize = 10.5.sp
+                                                fontSize = 11.sp
                                             ),
                                             color = if (memoryProfile.enabled) colors.success else colors.textMuted
                                         )
@@ -1311,7 +1274,7 @@ private fun ModelRadioRow(
             .fillMaxWidth()
             .defaultMinSize(minHeight = 56.dp)
             .clickable(role = Role.RadioButton, onClick = onClick)
-            .padding(vertical = 10.dp)
+            .padding(vertical = 14.dp)
             .testTag("ai_brain_model_${model.id}"),
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -1326,25 +1289,17 @@ private fun ModelRadioRow(
                 overflow = TextOverflow.Ellipsis
             )
             if (!model.id.equals(model.displayName, ignoreCase = true)) {
-                Spacer(modifier = Modifier.height(4.dp))
-                Box(
-                    modifier = Modifier
-                        .clip(colors.chipShape)
-                        .background(colors.surface)
-                        .border(1.dp, colors.hairline, colors.chipShape)
-                        .padding(horizontal = 8.dp, vertical = 2.dp)
-                ) {
-                    Text(
-                        text = model.id,
-                        style = MaterialTheme.typography.labelSmall.copy(
-                            fontFamily = JetBrainsMonoFontFamily,
-                            fontSize = 10.sp
-                        ),
-                        color = colors.textMuted,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
+                Spacer(modifier = Modifier.height(3.dp))
+                Text(
+                    text = model.id,
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontFamily = JetBrainsMonoFontFamily,
+                        fontSize = 11.sp
+                    ),
+                    color = colors.textMuted,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
             }
         }
         Spacer(modifier = Modifier.width(12.dp))

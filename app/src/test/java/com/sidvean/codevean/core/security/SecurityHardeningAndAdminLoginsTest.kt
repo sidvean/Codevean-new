@@ -8,10 +8,13 @@ import android.content.pm.Signature
 import android.view.WindowManager
 import androidx.test.core.app.ApplicationProvider
 import com.sidvean.codevean.core.data.runtime.AppUpdateManager
+import com.sidvean.codevean.core.data.social.AdminLoginEvent
 import com.sidvean.codevean.core.data.social.LoginEventRequest
 import com.sidvean.codevean.core.data.social.SocialApiClient
+import com.sidvean.codevean.core.data.social.deduplicateAdminLoginUsers
 import com.sidvean.codevean.core.ui.SecureWindowGuard
 import com.sidvean.codevean.feature.tools.formatRelativeLoginTimestamp
+import com.sidvean.codevean.feature.tools.formatUserLastActiveStatusLine
 import kotlinx.coroutines.runBlocking
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
@@ -397,5 +400,79 @@ class SecurityHardeningAndAdminLoginsTest {
         assertEquals("5m ago", formatRelativeLoginTimestamp(now - 5 * 60_000L, now))
         assertEquals("3h ago", formatRelativeLoginTimestamp(now - 3 * 3_600_000L, now))
         assertEquals("4d ago", formatRelativeLoginTimestamp(now - 4 * 86_400_000L, now))
+    }
+
+    @Test
+    fun `formatUserLastActiveStatusLine formats single clean activity and device line`() {
+        val now = 1_800_000_000_000L
+        val activeThreeMin = AdminLoginEvent(
+            id = "u1",
+            githubId = 101L,
+            githubLogin = "alice",
+            deviceModel = "SM-A236E",
+            createdAtEpochMs = now - 3 * 60_000L
+        )
+        assertEquals("Active 3m ago · SM-A236E", formatUserLastActiveStatusLine(activeThreeMin, now))
+
+        val activeJustNow = activeThreeMin.copy(
+            deviceModel = "Pixel 9",
+            createdAtEpochMs = now - 10_000L
+        )
+        assertEquals("Active just now · Pixel 9", formatUserLastActiveStatusLine(activeJustNow, now))
+
+        val noDevice = activeThreeMin.copy(deviceModel = "  ")
+        assertEquals("Active 3m ago", formatUserLastActiveStatusLine(noDevice, now))
+
+        val unknownTime = activeThreeMin.copy(createdAtEpochMs = 0L)
+        assertEquals("Active recently · SM-A236E", formatUserLastActiveStatusLine(unknownTime, now))
+    }
+
+    @Test
+    fun `deduplicateAdminLoginUsers keeps most recent record per githubId or githubLogin`() {
+        val events = listOf(
+            AdminLoginEvent(id = "e1", githubId = 100L, githubLogin = "Alice", deviceModel = "OldPhone", createdAtEpochMs = 1_000L),
+            AdminLoginEvent(id = "e2", githubId = 200L, githubLogin = "bob", deviceModel = "Pixel 8", createdAtEpochMs = 3_000L),
+            AdminLoginEvent(id = "e3", githubId = 100L, githubLogin = "alice", deviceModel = "SM-A236E", createdAtEpochMs = 5_000L),
+            AdminLoginEvent(id = "e4", githubId = 0L, githubLogin = "BOB", deviceModel = "OldBob", createdAtEpochMs = 2_000L),
+            AdminLoginEvent(id = "e5", githubId = 0L, githubLogin = "charlie", deviceModel = "OnePlus 13", createdAtEpochMs = 4_000L)
+        )
+
+        val deduped = deduplicateAdminLoginUsers(events)
+        assertEquals(3, deduped.size)
+        assertEquals("e3", deduped[0].id)
+        assertEquals("e5", deduped[1].id)
+        assertEquals("e2", deduped[2].id)
+    }
+
+    @Test
+    fun `parseAdminLoginEventsResponse parses users envelope and lastActive timestamps`() {
+        val raw = """
+            {
+              "users": [
+                {
+                  "id": "usr_1",
+                  "githubId": 555,
+                  "githubLogin": "devone",
+                  "deviceModel": "SM-A236E",
+                  "lastActiveEpochMs": 1766000000000,
+                  "createdAtEpochMs": 1765000000000
+                },
+                {
+                  "id": "usr_2",
+                  "github_id": 556,
+                  "github_login": "devtwo",
+                  "device_model": "Pixel 9",
+                  "last_active_at": "2026-12-11T10:00:00Z"
+                }
+              ]
+            }
+        """.trimIndent()
+
+        val parsed = SocialApiClient.parseAdminLoginEventsResponse(raw)
+        assertEquals(2, parsed.size)
+        assertEquals(1766000000000L, parsed[0].createdAtEpochMs)
+        assertEquals("SM-A236E", parsed[0].deviceModel)
+        assertTrue(parsed[1].createdAtEpochMs > 1_765_000_000_000L)
+        assertEquals("Pixel 9", parsed[1].deviceModel)
     }
 }

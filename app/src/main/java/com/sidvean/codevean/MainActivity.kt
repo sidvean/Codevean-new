@@ -15,6 +15,7 @@ import com.sidvean.codevean.core.data.preferences.CodeveanSettings
 import com.sidvean.codevean.core.data.preferences.ThemeSurfaceMode
 import com.sidvean.codevean.core.data.remote.AiProvider
 import com.sidvean.codevean.core.data.runtime.AppUpdateNotificationHelper
+import com.sidvean.codevean.core.data.runtime.BugReportHelper
 import com.sidvean.codevean.core.designsystem.CodeveanTheme
 import com.sidvean.codevean.core.navigation.CodeveanAppShell
 import com.sidvean.codevean.core.notifications.CodeveanMessagingService
@@ -38,6 +39,7 @@ class MainActivity : ComponentActivity() {
     private val pendingCopilotAuthMessage = MutableStateFlow<String?>(null)
     private val pendingPublicProfileHandle = MutableStateFlow<String?>(null)
     private val pendingOpenUpdatePopup = MutableStateFlow(false)
+    private val pendingCrashReport = MutableStateFlow<String?>(null)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -48,6 +50,7 @@ class MainActivity : ComponentActivity() {
         lifecycleScope.launch(Dispatchers.IO) {
             CodeveanMessagingService.ensureNotificationChannel(applicationContext)
             AppUpdateNotificationHelper.ensureNotificationChannel(applicationContext)
+            pendingCrashReport.value = BugReportHelper.readLastCrashReport(applicationContext.filesDir)
         }
         extractBackgroundJobId(intent)
         extractWorkflowRunId(intent)
@@ -79,6 +82,7 @@ class MainActivity : ComponentActivity() {
             val activeCopilotAuthMessage by pendingCopilotAuthMessage.collectAsStateWithLifecycle()
             val activePublicProfileHandle by pendingPublicProfileHandle.collectAsStateWithLifecycle()
             val activeOpenUpdatePopup by pendingOpenUpdatePopup.collectAsStateWithLifecycle()
+            val activeCrashReport by pendingCrashReport.collectAsStateWithLifecycle()
             CodeveanTheme(
                 themeFamily = settings.themeFamily,
                 themeSurfaceMode = settings.themeSurfaceMode
@@ -94,7 +98,26 @@ class MainActivity : ComponentActivity() {
                     pendingPublicProfileHandle = activePublicProfileHandle,
                     onConsumePendingPublicProfileHandle = { pendingPublicProfileHandle.value = null },
                     pendingOpenUpdatePopup = activeOpenUpdatePopup,
-                    onConsumePendingOpenUpdatePopup = { pendingOpenUpdatePopup.value = false }
+                    onConsumePendingOpenUpdatePopup = { pendingOpenUpdatePopup.value = false },
+                    pendingCrashReport = activeCrashReport,
+                    onReportCrashReport = { report ->
+                        BugReportHelper.openBugReport(
+                            context = this@MainActivity,
+                            area = "App Crash",
+                            errorDetails = report,
+                            summaryTitle = "Uncaught app crash"
+                        )
+                        pendingCrashReport.value = null
+                        lifecycleScope.launch(Dispatchers.IO) {
+                            BugReportHelper.clearLastCrashReport(applicationContext.filesDir)
+                        }
+                    },
+                    onDismissCrashReport = {
+                        pendingCrashReport.value = null
+                        lifecycleScope.launch(Dispatchers.IO) {
+                            BugReportHelper.clearLastCrashReport(applicationContext.filesDir)
+                        }
+                    }
                 )
             }
         }

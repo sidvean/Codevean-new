@@ -4996,7 +4996,7 @@ class ToolsViewModel(
                         isLoading = false,
                         hasLoadedOnce = true,
                         events = emptyList(),
-                        errorMessage = "Live Logins are restricted to the Founder account."
+                        errorMessage = "Users list is restricted to the Founder account."
                     )
                 )
             }
@@ -5030,13 +5030,13 @@ class ToolsViewModel(
             val result = client.getAdminLoginEvents(limit = limit)
             result.fold(
                 onSuccess = { events ->
-                    val sorted = events.sortedByDescending { it.createdAtEpochMs }
+                    val dedupedSorted = com.sidvean.codevean.core.data.social.deduplicateAdminLoginUsers(events)
                     _uiState.update {
                         it.copy(
                             adminLiveLogins = AdminLiveLoginsUiState(
                                 isLoading = false,
                                 hasLoadedOnce = true,
-                                events = sorted,
+                                events = dedupedSorted,
                                 errorMessage = null,
                                 lastRefreshedEpochMs = System.currentTimeMillis()
                             )
@@ -5045,7 +5045,7 @@ class ToolsViewModel(
                 },
                 onFailure = { err ->
                     val safeMessage = AdminDiagnosticsHelper.redactSensitiveTokens(
-                        err.message?.takeIf { it.isNotBlank() } ?: "Unable to load live login activity."
+                        err.message?.takeIf { it.isNotBlank() } ?: "Unable to load users."
                     )
                     _uiState.update {
                         it.copy(

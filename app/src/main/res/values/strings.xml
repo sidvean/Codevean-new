@@ -27,19 +27,19 @@
     <string name="projects_search_scope_github">GitHub</string>
     <string name="projects_search_switch_to_github">Search GitHub for \"%1$s\"</string>
     <string name="projects_search_github_hint_title">Search across GitHub</string>
-    <string name="projects_search_github_hint_subtitle">Type at least 2 characters to search public repositories and your connected GitHub repos.</string>
+    <string name="projects_search_github_hint_subtitle">Search public or connected GitHub repos</string>
     <string name="projects_search_github_your_repos_section">YOUR GITHUB REPOS</string>
     <string name="projects_search_github_all_repos_section">ALL GITHUB</string>
     <string name="projects_search_github_searching">Searching GitHub…</string>
     <string name="projects_search_github_empty_title">No GitHub repositories found</string>
-    <string name="projects_search_github_empty_subtitle">Try a broader keyword or clear the language filter.</string>
+    <string name="projects_search_github_empty_subtitle">Try another keyword or clear filters</string>
     <string name="projects_search_github_clone_cta">Clone</string>
     <string name="projects_account_cd">Account and connections</string>
     <string name="projects_clear_search_cd">Clear search</string>
     <string name="projects_empty_title">No workspaces yet</string>
-    <string name="projects_empty_subtitle">Create a local workspace or clone a GitHub repository to get started.</string>
+    <string name="projects_empty_subtitle">Create a project or clone a repo</string>
     <string name="projects_search_empty_title">No matching workspaces</string>
-    <string name="projects_search_empty_subtitle">Try a different project name, branch, or switch to GitHub search.</string>
+    <string name="projects_search_empty_subtitle">Try another keyword or GitHub search</string>
     <string name="projects_error_title">Could not load workspaces</string>
     <string name="projects_error_retry">Retry</string>
     <string name="projects_loading_label">Indexing local workspaces…</string>
@@ -49,7 +49,7 @@
     <string name="projects_hero_local_workspace">Local workspace</string>
     <string name="projects_start_hero_eyebrow">START A PROJECT</string>
     <string name="projects_start_hero_title">Create your first workspace</string>
-    <string name="projects_start_hero_subtitle">Pick a template to spin up an offline-ready workspace on this device, or clone any repo from GitHub.</string>
+    <string name="projects_start_hero_subtitle">Start locally or clone from GitHub.</string>
     <string name="projects_action_new_caption">Kotlin, Python, C, Web</string>
     <string name="projects_action_clone_github">Clone / Search GitHub</string>
     <string name="projects_action_clone_caption">My repos &amp; public search</string>
@@ -61,9 +61,9 @@
     <!-- Account & Connections Sheet -->
     <string name="sheet_close_cd">Close sheet</string>
     <string name="account_sheet_title">Account &amp; connections</string>
-    <string name="account_sheet_subtitle">Local-first &amp; private. Workspaces, Core chats, and API keys stay on this device.</string>
+    <string name="account_sheet_subtitle">Workspaces, chats, and keys stay local.</string>
     <string name="account_continue_offline">Local-only mode</string>
-    <string name="account_not_signed_in">No account needed. Connect GitHub for repos, Actions, or Codespaces.</string>
+    <string name="account_not_signed_in">Connect GitHub for repos and Actions</string>
     <string name="account_signed_in_title">Signed in</string>
     <string name="account_signed_in_github">Signed in with GitHub</string>
     <string name="account_signed_in_google">Signed in with Google</string>
@@ -82,10 +82,10 @@
     <string name="account_github_expired_badge">EXPIRED</string>
     <string name="account_github_offline_badge">OFFLINE</string>
     <string name="account_github_reconnect">Reconnect</string>
-    <string name="account_github_expired_subtitle">Token expired or revoked. Reconnect to resume GitHub sync &amp; Actions.</string>
-    <string name="account_github_offline_subtitle">Offline — saved GitHub token will verify when reconnected.</string>
+    <string name="account_github_expired_subtitle">Token expired. Reconnect GitHub.</string>
+    <string name="account_github_offline_subtitle">Offline · verifies on reconnect</string>
     <string name="account_github_ready_subtitle">Repos, Actions &amp; Codespaces ready</string>
-    <string name="account_github_not_linked_subtitle">Link GitHub to clone private repos, run Actions &amp; open Codespaces.</string>
+    <string name="account_github_not_linked_subtitle">Link for private repos and Actions</string>
     <string name="account_github_missing_scopes">Missing token scope(s): %1$s — private repos or Actions triggers may fail.</string>
     <string name="account_continue_google_to_link">Continue with Google to link</string>
     <string name="account_provider_google">Google</string>
@@ -95,7 +95,7 @@
     <string name="account_sign_in">Sign in</string>
     <string name="account_sign_out">Sign out</string>
     <string name="account_sign_out_dialog_title">Sign out of Codevean?</string>
-    <string name="account_sign_out_dialog_body">Your local workspaces, Core chat history, and encrypted API keys stay safely on this device.</string>
+    <string name="account_sign_out_dialog_body">Workspaces, chats, and keys stay on device.</string>
     <string name="account_sign_out_clear_pat">Also remove saved GitHub PAT</string>
     <string name="account_sign_out_cancel">Cancel</string>
     <string name="account_section_connections">CONNECTIONS</string>
@@ -109,13 +109,13 @@
     <string name="account_git_identity_save">Save</string>
     <string name="account_section_local_security">LOCAL SECURITY</string>
     <string name="account_byok_title">AI Brain &amp; BYOK keys</string>
-    <string name="account_byok_subtitle">Stored locally in Android Keystore (encrypted)</string>
+    <string name="account_byok_subtitle">Encrypted on device</string>
     <string name="account_app_settings">App settings</string>
     <string name="account_app_settings_subtitle">Theme, editor, keyboard bar &amp; app updates</string>
 
     <!-- Create Project Sheet -->
     <string name="create_sheet_title">Create a project</string>
-    <string name="create_sheet_subtitle">Start in a local workspace. No account required.</string>
+    <string name="create_sheet_subtitle">Start locally on this device.</string>
     <string name="sheet_tab_new_local">New Local Project</string>
     <string name="sheet_tab_clone_github">Clone from GitHub</string>
     <string name="create_label_template">LANGUAGE TEMPLATE</string>
@@ -125,7 +125,7 @@
 
     <!-- Clone Repo Sheet -->
     <string name="clone_sheet_title">Clone a repository</string>
-    <string name="clone_sheet_subtitle">Choose a repository and save a local working copy.</string>
+    <string name="clone_sheet_subtitle">Clone a repository to this device.</string>
     <string name="clone_label_repository">REPOSITORY</string>
     <string name="clone_label_branch">BRANCH</string>
     <string name="clone_label_workspace_path">WORKSPACE PATH</string>
@@ -153,10 +153,10 @@
     <string name="clone_placeholder_url">https://github.com/owner/repo</string>
     <string name="clone_cta_validate">Validate &amp; clone</string>
     <string name="clone_cta_cloning">Cloning…</string>
-    <string name="clone_public_or_pat_hint">Public repos work directly · Add GitHub PAT in Tools for private repos</string>
+    <string name="clone_public_or_pat_hint">Public repos open · PAT for private</string>
     <string name="clone_mode_my_repos">My repos</string>
     <string name="clone_mode_all_github">All GitHub</string>
-    <string name="clone_my_repos_empty_hint">Sign in with GitHub or add a PAT in Tools to browse your repositories, or switch to All GitHub.</string>
+    <string name="clone_my_repos_empty_hint">Sign in with GitHub or add a PAT to browse repos.</string>
     <string name="clone_global_search_placeholder">Search all GitHub repositories…</string>
     <string name="clone_global_search_clear_cd">Clear GitHub search</string>
     <string name="clone_global_search_min_chars">Type at least 2 characters to search GitHub</string>
@@ -181,7 +181,7 @@
     <string name="github_tab_action_codespaces">Codespaces</string>
     <string name="github_tab_local_card_eyebrow">LOCAL WORKSPACE</string>
     <string name="github_tab_local_card_title">Publish or link to GitHub</string>
-    <string name="github_tab_local_card_subtitle">Push this local workspace to a new GitHub repo or link an existing repository to unlock Actions builds, PRs, and Codespaces.</string>
+    <string name="github_tab_local_card_subtitle">Link a GitHub repo for Actions and sync.</string>
     <string name="github_tab_local_create_repo">+ Create Repo</string>
     <string name="github_tab_local_link_repo">Link Existing Repo</string>
     <string name="github_tab_local_run_build">Run / Local Build</string>
@@ -189,7 +189,7 @@
     <string name="weave_no_file_open">No file open</string>
     <string name="weave_browse_files">Browse files</string>
     <string name="weave_empty_title">No active workspace</string>
-    <string name="weave_empty_subtitle">Create or select a project in Projects to edit files, run checks, and preview Web workspaces.</string>
+    <string name="weave_empty_subtitle">Open a project to edit and run.</string>
     <string name="weave_open_projects_cta">Open Projects</string>
 
     <!-- Weave Files Explorer -->
@@ -231,7 +231,7 @@
     <string name="weave_run_rerun">Run check again</string>
     <string name="weave_live_preview_label">LIVE WEB PREVIEW</string>
     <string name="weave_local_summary_label">LOCAL WORKSPACE SUMMARY</string>
-    <string name="weave_native_build_note">Static syntax check runs locally on device. Full native compilation &amp; APK builds run via GitHub Actions CI.</string>
+    <string name="weave_native_build_note">Local static checks · APK builds via GitHub Actions</string>
 
     <!-- Weave Commands Quick Access -->
     <string name="weave_commands_title">Commands</string>
@@ -366,7 +366,7 @@
     <string name="core_manage_local_keys">Manage local API keys</string>
     <string name="core_key_stored_status">Key ••••%1$s</string>
     <string name="core_key_not_set_status">No local key</string>
-    <string name="core_byok_keystore_note">Encrypted locally with AES-256-GCM in Android Keystore. Sent directly to %1$s for live SSE streaming.</string>
+    <string name="core_byok_keystore_note">Encrypted on device · sent directly to %1$s</string>
     <string name="core_refresh_models_cd">Refresh available models</string>
     <string name="core_byok_placeholder">AIza…</string>
     <string name="core_byok_save">Save key</string>
@@ -379,7 +379,7 @@
     <string name="core_perm_read_only_title">Plan / Read-Only</string>
     <string name="core_perm_read_only_subtitle">Read-only</string>
     <string name="core_show_thinking_title">Show reasoning &amp; thinking</string>
-    <string name="core_show_thinking_subtitle">Stream live model thoughts and collapsible reasoning trace</string>
+    <string name="core_show_thinking_subtitle">Show model reasoning</string>
     <string name="core_thinking_live_label">Thinking… %1$s</string>
     <string name="core_thought_for_label">Thought for %1$s</string>
     <string name="core_trace_expand_cd">Toggle reasoning details</string>
@@ -390,14 +390,14 @@
     <string name="tools_subtitle_format">%1$s · connected services</string>
     <string name="tools_loading_label">Loading connected tools…</string>
     <string name="tools_empty_title">No active workspace</string>
-    <string name="tools_empty_subtitle">Create or open a workspace in Projects to manage GitHub builds, issues, and models.</string>
+    <string name="tools_empty_subtitle">Open a project to configure tools</string>
     <string name="tools_section_workspace">WORKSPACE</string>
     <string name="tools_section_experimental">EXPERIMENTAL</string>
     <string name="tools_section_app">APP</string>
     <string name="tools_row_ai_brain_title">AI Brain &amp; API keys</string>
     <string name="tools_row_github_title">GitHub &amp; CI/CD</string>
     <string name="tools_row_runtime_title">Execution runtime</string>
-    <string name="tools_row_runtime_subtitle">Offline local · Cloud: Render or Firebase</string>
+    <string name="tools_row_runtime_subtitle">Veanter local · Codevean Cloud</string>
     <string name="tools_row_issues_title">Issues &amp; milestones</string>
     <string name="tools_row_app_settings_subtitle">Editor, appearance, and storage</string>
     <string name="tools_row_keyboard_bar_title">Keyboard accessory bar</string>
@@ -411,9 +411,9 @@
     <string name="tools_exp_guided_vision_subtitle">On-screen guidance · Off</string>
     <string name="tools_runtime_sheet_subtitle">Execution backends available for %1$s.</string>
     <string name="tools_runtime_local_title">Offline local workspace</string>
-    <string name="tools_runtime_local_desc">Static diagnostics, file inspection, and sandboxed WebView previews run directly on device.</string>
+    <string name="tools_runtime_local_desc">Local checks, file tools, and WebView previews</string>
     <string name="tools_runtime_cloud_title">GitHub Codespaces &amp; Actions</string>
-    <string name="tools_runtime_cloud_desc">Remote Gradle builds, APK artifacts, and an interactive HTTPS Cloud Shell via GitHub.</string>
+    <string name="tools_runtime_cloud_desc">Remote builds, APKs, and Codespaces shell</string>
     <string name="tools_runtime_termux_title">Termux RUN_COMMAND bridge</string>
 
     <!-- Batch 4: AI Brain & API keys -->
@@ -432,7 +432,7 @@
     <string name="tools_byok_gemini_title">Gemini API key</string>
     <string name="tools_byok_saved_key_label">SAVED KEY</string>
     <string name="tools_byok_no_key_placeholder">Not configured</string>
-    <string name="tools_byok_privacy_note">Encrypted locally in Android Keystore (AES-256-GCM). Never printed or shared.</string>
+    <string name="tools_byok_privacy_note">Encrypted in Android Keystore</string>
     <string name="tools_byok_add_key">Add key</string>
     <string name="tools_byok_replace_key">Replace key</string>
     <string name="tools_byok_remove_key">Remove key</string>
@@ -443,7 +443,7 @@
     <string name="tools_codevean_cloud_section_label">CODEVEAN CLOUD BETA</string>
     <string name="tools_codevean_cloud_connected_handle">Connected via GitHub (@%1$s) · Free Beta (40 prompts/day)</string>
     <string name="tools_codevean_cloud_connected_generic">Connected via GitHub · Free Beta (40 prompts/day)</string>
-    <string name="tools_codevean_cloud_not_connected">Sign in with GitHub to use Codevean Cloud Beta (40 prompts/day).</string>
+    <string name="tools_codevean_cloud_not_connected">Sign in with GitHub (40 prompts/day)</string>
     <string name="tools_codevean_cloud_sign_in_github">Sign in with GitHub</string>
     <string name="tools_copilot_section_label">GITHUB COPILOT</string>
     <string name="tools_copilot_sign_in_cta">Sign in with GitHub Copilot</string>
@@ -452,8 +452,8 @@
     <string name="tools_copilot_reauth_cta">Refresh / Re-authorize Copilot</string>
     <string name="tools_copilot_reauth_short">Re-authorize</string>
     <string name="tools_copilot_disconnect_cta">Disconnect</string>
-    <string name="tools_copilot_not_connected">Connect your GitHub Copilot subscription to load your live Copilot models and quota.</string>
-    <string name="tools_copilot_models_sign_in_prompt">Sign in with GitHub Copilot below to load the live models available on your plan.</string>
+    <string name="tools_copilot_not_connected">Connect GitHub Copilot for models and quota</string>
+    <string name="tools_copilot_models_sign_in_prompt">Sign in with Copilot to load models</string>
     <string name="tools_copilot_usage_section_label">LIVE QUOTA &amp; LIMITS</string>
     <string name="tools_copilot_usage_refresh_cd">Refresh Copilot quota</string>
     <string name="tools_copilot_usage_loading">Loading live Copilot quota…</string>
@@ -480,7 +480,7 @@
     <string name="tools_issues_checklist_label">PROJECT CHECKLIST</string>
     <string name="tools_issues_empty_title">No issues logged yet</string>
     <string name="tools_issues_filter_empty_title">No issues match this filter</string>
-    <string name="tools_issues_empty_subtitle">Add an issue linked to any workspace file and line number.</string>
+    <string name="tools_issues_empty_subtitle">Link an issue to any file</string>
     <string name="tools_issues_add_cta">Add issue</string>
     <string name="tools_issues_add_sheet_title">New workspace issue</string>
     <string name="tools_issues_field_title">ISSUE TITLE</string>
@@ -524,7 +524,7 @@
     <string name="tools_github_add_pat">Add PAT</string>
     <string name="tools_github_pat_input_label">GITHUB PERSONAL ACCESS TOKEN</string>
     <string name="tools_github_pat_placeholder">github_pat_… or ghp_…</string>
-    <string name="tools_github_pat_scopes_hint">Stored encrypted via AES-256-GCM in Android Keystore. Required scopes: Contents (Read/Write), Actions (Read/Write), Codespaces.</string>
+    <string name="tools_github_pat_scopes_hint">Encrypted in Keystore · Needs Contents, Actions, Codespaces</string>
     <string name="tools_github_conflict_title">PULL / SYNC REQUIRED</string>
     <string name="tools_github_notice_title">GITHUB STATUS</string>
     <string name="tools_github_auth_expired_title">GITHUB SESSION EXPIRED</string>
@@ -576,7 +576,7 @@
     <string name="settings_theme_paper">Paper</string>
     <string name="settings_section_storage">STORAGE &amp; OFFLINE ENGINE</string>
     <string name="settings_cache_title">Offline engine cache</string>
-    <string name="settings_cache_subtitle">Temporary build &amp; parser cache only. Project files are never deleted.</string>
+    <string name="settings_cache_subtitle">Temporary cache only · keeps projects safe</string>
     <string name="settings_clear_cache_cta">Clear cache</string>
     <string name="settings_clearing_cache">Clearing cache…</string>
 
@@ -602,8 +602,8 @@
     <string name="run_sheet_meta_version">Version</string>
     <string name="run_sheet_meta_size">Artifact</string>
     <string name="run_sheet_meta_duration">Duration</string>
-    <string name="run_sheet_apk_honest_note">Local static checks passed. Link a GitHub repository in the GitHub tab to run Android CI and download APKs.</string>
-    <string name="run_sheet_apk_downloaded_note">APK downloaded and ready. Tap Install APK to launch Android Package Installer.</string>
+    <string name="run_sheet_apk_honest_note">Local checks passed · link GitHub for APKs</string>
+    <string name="run_sheet_apk_downloaded_note">APK downloaded and ready to install.</string>
     <string name="run_sheet_install_apk_cta">Install APK</string>
     <string name="run_sheet_share_apk_cta">Share APK</string>
     <string name="run_sheet_view_logs_cta">View Build Logs</string>
@@ -611,8 +611,8 @@
     <!-- Phase 1–4 Upgrades: Checkpoints, Search in Project, Format, GitHub Sync, ZIP Portability -->
     <string name="core_checkpoints_cd">Workspace checkpoints</string>
     <string name="core_checkpoints_title">Workspace Checkpoints</string>
-    <string name="core_checkpoints_subtitle">Auto-captured before Core edits or GitHub pulls (retains last 10 per project).</string>
-    <string name="core_checkpoints_empty">No checkpoints yet. Checkpoints are created automatically before AI edits.</string>
+    <string name="core_checkpoints_subtitle">Auto-saved before AI edits or pulls</string>
+    <string name="core_checkpoints_empty">Saved automatically before AI edits</string>
     <string name="core_checkpoints_restore">Restore</string>
     <string name="core_checkpoints_delete_cd">Delete checkpoint</string>
     <string name="weave_search_project_cd">Search in project</string>
@@ -628,13 +628,13 @@
     <!-- Custom Cloud Code Runner -->
     <string name="settings_section_cloud_runner">CLOUD CODE RUNNER</string>
     <string name="settings_cloud_runner_title">Cloud Code Runner</string>
-    <string name="settings_cloud_runner_subtitle">Run .c and .py files on an HTTPS endpoint (falls back to Termux when empty).</string>
+    <string name="settings_cloud_runner_subtitle">Run C and Python via HTTPS</string>
     <string name="settings_cloud_runner_active_badge">ACTIVE</string>
     <string name="settings_cloud_runner_url_label">Runner URL</string>
     <string name="settings_cloud_runner_url_placeholder">https://runner.example.com</string>
     <string name="settings_cloud_runner_builtin_active_subtitle">Codevean Cloud (GitHub)</string>
     <string name="settings_cloud_runner_builtin_banner_title">Codevean Cloud active</string>
-    <string name="settings_cloud_runner_builtin_banner_subtitle">Managed automatically via your GitHub login. Enter a custom URL below only if you want to override it.</string>
+    <string name="settings_cloud_runner_builtin_banner_subtitle">Active via GitHub · optional custom override below</string>
     <string name="settings_cloud_runner_override_placeholder">Custom HTTPS URL to override (optional)</string>
     <string name="settings_cloud_runner_token_label">Bearer Token (optional, encrypted)</string>
     <string name="settings_cloud_runner_token_placeholder">Optional bearer token</string>
@@ -661,10 +661,10 @@
     <string name="tools_bg_jobs_title">Background Agent Jobs</string>
     <string name="tools_bg_jobs_subtitle">Cloud worker queue · /jobs</string>
     <string name="tools_bg_jobs_refresh_cd">Refresh background jobs</string>
-    <string name="tools_bg_jobs_unconfigured">Configure a Cloud Code Runner URL in App settings to dispatch and monitor background agent jobs.</string>
+    <string name="tools_bg_jobs_unconfigured">Set a Cloud Runner URL in App settings</string>
     <string name="tools_bg_jobs_configure_cta">Configure</string>
-    <string name="tools_bg_jobs_empty">No recent background jobs yet. Ask Core to dispatch a long-running task.</string>
-    <string name="tools_bg_jobs_enable_alerts_hint">Enable notifications to get alerted when background jobs finish or need approval.</string>
+    <string name="tools_bg_jobs_empty">Ask Core to run a background task</string>
+    <string name="tools_bg_jobs_enable_alerts_hint">Enable notifications for job status alerts</string>
     <string name="tools_bg_jobs_enable_alerts_cta">Enable alerts</string>
     <string name="tools_bg_jobs_approve_cta">Approve</string>
     <string name="tools_bg_jobs_reject_cta">Reject</string>
@@ -731,20 +731,20 @@
     <string name="core_memory_row_subtitle">Name, coding style, and saved preferences</string>
     <string name="core_memory_section_engine">Memory Engine</string>
     <string name="core_memory_toggle_title">Remember across chats</string>
-    <string name="core_memory_toggle_subtitle">Core remembers your preferred name, coding style, and recurring preferences across workspaces and threads.</string>
-    <string name="core_memory_local_only_hint">Stored locally on this device · Never synced</string>
+    <string name="core_memory_toggle_subtitle">Remember name and coding preferences</string>
+    <string name="core_memory_local_only_hint">Stored locally on device</string>
     <string name="core_memory_section_profile">Profile</string>
     <string name="core_memory_preferred_name_label">Preferred name</string>
     <string name="core_memory_preferred_name_placeholder">How Core should address you</string>
-    <string name="core_memory_preferred_name_hint">Auto-filled from GitHub once unless customized here or in chat.</string>
+    <string name="core_memory_preferred_name_hint">Auto-filled from GitHub if left blank</string>
     <string name="core_memory_save_name_cta">Save</string>
     <string name="core_memory_section_items_count">Saved memories (%1$d / %2$d)</string>
     <string name="core_memory_clear_all_cta">Clear all</string>
     <string name="core_memory_empty_title">Nothing saved yet</string>
-    <string name="core_memory_empty_subtitle">Core quietly saves enduring preferences as you chat—or say “Remember that I prefer…” anytime.</string>
+    <string name="core_memory_empty_subtitle">Saved automatically as you chat</string>
     <string name="core_memory_delete_item_cd">Delete memory item</string>
     <string name="core_memory_clear_dialog_title">Clear all Core Memory?</string>
-    <string name="core_memory_clear_dialog_body">This removes your saved preferred name and all remembered preferences from this device.</string>
+    <string name="core_memory_clear_dialog_body">Removes your name and saved preferences</string>
 
     <!-- Flagship Read Pill & Diff Card -->
     <string name="core_gate_pending">Pending</string>
@@ -815,7 +815,7 @@
     <string name="profile_github_manage_pat">Manage PAT</string>
     <string name="profile_github_switch_account">Switch Account</string>
     <string name="profile_github_disconnect">Disconnect GitHub</string>
-    <string name="profile_github_disconnected_hint">Connect GitHub to sync repositories, Actions builds, and Copilot.</string>
+    <string name="profile_github_disconnected_hint">Connect GitHub for repos, Actions, and Copilot</string>
     <string name="settings_section_account">ACCOUNT &amp; PROFILE</string>
     <string name="settings_account_row_title">Account</string>
     <string name="settings_account_row_offline">Offline</string>
@@ -993,19 +993,19 @@
     <string name="social_qr_scan_title">Scan Developer QR</string>
     <string name="social_qr_scan_from_gallery">Scan from Gallery</string>
     <string name="social_qr_connect_github_title">Connect GitHub to share your QR</string>
-    <string name="social_qr_connect_github_body">Your Developer QR card links to your verified GitHub identity so other developers can follow you and clone your public repos.</string>
+    <string name="social_qr_connect_github_body">Link GitHub to share your Developer QR card.</string>
     <string name="social_retry_cta">Retry</string>
 
     <string name="settings_admin_tab_tools">Tools &amp; OTA</string>
-    <string name="settings_admin_tab_live_logins">Live Logins</string>
-    <string name="settings_admin_live_logins_eyebrow">LIVE LOGINS</string>
-    <string name="settings_admin_live_logins_subtitle">Recent GitHub sign-ins across Codevean devices</string>
+    <string name="settings_admin_tab_live_logins">Users</string>
+    <string name="settings_admin_live_logins_eyebrow">USERS</string>
+    <string name="settings_admin_live_logins_subtitle">All Codevean accounts · sorted by last active</string>
     <string name="settings_admin_live_logins_refresh">Refresh</string>
-    <string name="settings_admin_live_logins_refresh_cd">Refresh live logins</string>
-    <string name="settings_admin_live_logins_loading">Loading recent sign-ins…</string>
-    <string name="settings_admin_live_logins_empty_title">No login activity yet</string>
-    <string name="settings_admin_live_logins_empty_body">Sign-ins appear here automatically when developers connect GitHub in Codevean.</string>
-    <string name="settings_admin_live_logins_error_title">Could not load live logins</string>
+    <string name="settings_admin_live_logins_refresh_cd">Refresh</string>
+    <string name="settings_admin_live_logins_loading">Loading Codevean accounts…</string>
+    <string name="settings_admin_live_logins_empty_title">No users yet</string>
+    <string name="settings_admin_live_logins_empty_body">Appears when users connect GitHub</string>
+    <string name="settings_admin_live_logins_error_title">Could not load users</string>
     <string name="settings_admin_live_logins_retry">Retry</string>
 
     <string name="announcement_eyebrow">ANNOUNCEMENT · FOUNDER</string>
@@ -1044,7 +1044,7 @@
 
     <string name="settings_section_privacy_safety">PRIVACY &amp; SAFETY</string>
     <string name="settings_privacy_hide_follow_lists_title">Hide my Followers &amp; Following lists</string>
-    <string name="settings_privacy_hide_follow_lists_subtitle">Other developers will see a private empty state instead of your connections</string>
+    <string name="settings_privacy_hide_follow_lists_subtitle">Keep connections private</string>
     <string name="settings_privacy_hidden_stories_title">Hidden from my stories</string>
     <string name="settings_privacy_hidden_stories_empty">No one hidden</string>
     <string name="settings_privacy_hidden_stories_count">%1$d hidden</string>
@@ -1062,7 +1062,7 @@
 
     <string name="settings_admin_tab_reports">Reports</string>
     <string name="settings_admin_reports_eyebrow">MODERATION INBOX</string>
-    <string name="settings_admin_reports_subtitle">User and story reports submitted in Codevean</string>
+    <string name="settings_admin_reports_subtitle">Submitted user and story reports</string>
     <string name="settings_admin_reports_loading">Loading reports…</string>
     <string name="settings_admin_reports_empty_title">All clear</string>
     <string name="settings_admin_reports_empty_body">No reports waiting for review.</string>
@@ -1092,7 +1092,7 @@
     <string name="settings_admin_server_health_title">Server Health &amp; Capacity</string>
     <string name="settings_admin_server_health_refresh">Refresh</string>
     <string name="settings_admin_server_health_refreshing">Checking…</string>
-    <string name="settings_admin_server_health_idle">Tap Refresh to inspect services and host RAM/disk.</string>
+    <string name="settings_admin_server_health_idle">Tap Refresh to check services</string>
     <string name="settings_admin_server_health_ram_label">RAM Available</string>
     <string name="settings_admin_server_health_swap_label">Swap Used</string>
     <string name="settings_admin_server_health_disk_label">Disk Used</string>
@@ -1103,4 +1103,56 @@
     <string name="founder_server_alerts_channel_name">Founder Server Alerts</string>
     <string name="founder_server_alerts_channel_description">Founder-only alerts for Bridge, Social, and Runner outages or low host capacity.</string>
     <string name="founder_server_alerts_notification_title">Codevean Server Alert</string>
+
+    <!-- Bug Reporting & Crash Recovery -->
+    <string name="bug_report_cta">Report Bug</string>
+    <string name="bug_report_open_failed">No browser found to open GitHub issue.</string>
+    <string name="crash_banner_eyebrow">CRASH RECOVERY</string>
+    <string name="crash_banner_title">Codevean closed unexpectedly last time</string>
+    <string name="crash_banner_body">Send a redacted crash report on GitHub.</string>
+    <string name="crash_banner_dismiss">Dismiss</string>
+
+    <!-- Terms & Privacy Reader -->
+    <string name="settings_support_terms_privacy_title">Terms &amp; Privacy</string>
+    <string name="legal_sheet_eyebrow">LEGAL</string>
+    <string name="legal_sheet_title">Terms &amp; Privacy</string>
+    <string name="legal_tab_terms">Terms</string>
+    <string name="legal_tab_privacy">Privacy</string>
+
+    <string name="legal_terms_ownership_title">Ownership</string>
+    <string name="legal_terms_ownership_body">You retain 100% ownership of all code, local workspaces, and content you create.</string>
+    <string name="legal_terms_acceptable_use_title">Acceptable Use</string>
+    <string name="legal_terms_acceptable_use_body">No abuse, automated attacks, or unauthorized resource misuse on Codevean Cloud execution; no harassment, spam, or illegal content in Developer Profiles or Stories. Codevean may remove reported content or restrict abusive accounts.</string>
+    <string name="legal_terms_third_party_title">Third-Party Services</string>
+    <string name="legal_terms_third_party_body">GitHub authentication, GitHub Copilot, and any user-supplied API keys (BYOK) are governed by their respective provider terms.</string>
+    <string name="legal_terms_as_is_title">As-Is Software</string>
+    <string name="legal_terms_as_is_body">Codevean is provided \u201Cas is\u201D without warranty of uninterrupted availability.</string>
+    <string name="legal_terms_contact_title">Contact</string>
+    <string name="legal_terms_contact_body">Questions or legal requests can be sent to sidvean@gmail.com or via https://codevean.sidvean.me.</string>
+    <string name="legal_contact_email">sidvean@gmail.com</string>
+    <string name="legal_contact_website_label">codevean.sidvean.me</string>
+
+    <string name="legal_privacy_local_title">Local-First by Default</string>
+    <string name="legal_privacy_local_body">Source files, local workspaces, AI chat history, and BYOK API keys stay on your device (API keys encrypted via Android Keystore).</string>
+    <string name="legal_privacy_social_title">Optional Social &amp; Cloud Features</string>
+    <string name="legal_privacy_social_body">When you sign in with GitHub, Codevean stores your public GitHub profile details (ID, handle, name, avatar), follow/block/report records, and 24-hour expiring stories. Cloud code execution payloads are processed ephemerally and not permanently stored.</string>
+    <string name="legal_privacy_controls_title">Controls &amp; Deletion</string>
+    <string name="legal_privacy_controls_prefix">You can hide your followers/following lists, hide stories from specific users, delete stories anytime, sign out to clear local tokens, or email </string>
+    <string name="legal_privacy_controls_suffix"> to request full removal of your social profile data.</string>
+
+    <string name="legal_agreement_prefix">By continuing, you agree to the </string>
+    <string name="legal_agreement_terms">Terms</string>
+    <string name="legal_agreement_and"> &amp; </string>
+    <string name="legal_agreement_privacy">Privacy Policy</string>
+
+    <!-- Run Scope & Terminal Enhancements -->
+    <string name="weave_run_this_file">Run this file</string>
+    <string name="weave_run_whole_project">Run whole project</string>
+    <string name="weave_run_scope_this_file">This file</string>
+    <string name="weave_run_scope_whole_project">Whole project</string>
+    <string name="weave_run_no_file_open">No file open</string>
+    <string name="terminal_fullscreen_enter_cd">Fullscreen terminal</string>
+    <string name="terminal_fullscreen_exit_cd">Exit fullscreen terminal</string>
+    <string name="terminal_font_decrease_cd">Decrease terminal output font size</string>
+    <string name="terminal_font_increase_cd">Increase terminal output font size</string>
 </resources>

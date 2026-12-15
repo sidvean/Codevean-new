@@ -131,7 +131,7 @@ private fun SearchScopePill(
             .clip(RoundedCornerShape(9.dp))
             .background(if (selected) colors.surfaceElevated else colors.surface)
             .border(
-                width = 1.dp,
+                width = 0.5.dp,
                 color = if (selected) colors.hairlineStrong else colors.surface,
                 shape = RoundedCornerShape(9.dp)
             )
@@ -141,14 +141,11 @@ private fun SearchScopePill(
         horizontalArrangement = Arrangement.Center,
         verticalAlignment = Alignment.CenterVertically
     ) {
-        if (selected) {
-            RedDotIndicator(size = 6.dp)
-            Spacer(modifier = Modifier.width(6.dp))
-        } else if (showGitIcon) {
+        if (showGitIcon) {
             Icon(
                 imageVector = CodeveanIcons.GitBranch,
                 contentDescription = null,
-                tint = colors.textMuted,
+                tint = if (selected) colors.textPrimary else colors.textMuted,
                 modifier = Modifier.size(14.dp)
             )
             Spacer(modifier = Modifier.width(6.dp))

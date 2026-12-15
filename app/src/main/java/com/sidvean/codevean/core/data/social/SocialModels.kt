@@ -189,6 +189,32 @@ data class AdminLoginEvent(
             .ifEmpty { normalizedHandle.ifEmpty { "Developer" } }
 }
 
+/**
+ * Deduplicates Founder user-activity entries by `githubId` / normalized `githubLogin`,
+ * preserving only the most recently active record per user, sorted descending by timestamp.
+ */
+fun deduplicateAdminLoginUsers(events: List<AdminLoginEvent>): List<AdminLoginEvent> {
+    if (events.size <= 1) return events
+    val sorted = events.sortedByDescending { it.createdAtEpochMs }
+    val seenGithubIds = HashSet<Long>(sorted.size)
+    val seenLogins = HashSet<String>(sorted.size)
+    val result = ArrayList<AdminLoginEvent>(sorted.size)
+    for (event in sorted) {
+        val hasId = event.githubId > 0L
+        val loginKey = event.githubLogin
+            .trim()
+            .removePrefix("@")
+            .lowercase()
+            .ifEmpty { event.normalizedHandle.lowercase() }
+        if (hasId && seenGithubIds.contains(event.githubId)) continue
+        if (loginKey.isNotEmpty() && seenLogins.contains(loginKey)) continue
+        if (hasId) seenGithubIds.add(event.githubId)
+        if (loginKey.isNotEmpty()) seenLogins.add(loginKey)
+        result.add(event)
+    }
+    return result
+}
+
 @Serializable
 data class SocialAnnouncement(
     val id: String = "",

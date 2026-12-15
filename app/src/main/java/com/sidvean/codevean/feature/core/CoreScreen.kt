@@ -158,6 +158,7 @@ import com.sidvean.codevean.core.designsystem.cardShape
 import com.sidvean.codevean.core.designsystem.chipShape
 import com.sidvean.codevean.core.designsystem.codeveanQuickSpring
 import com.sidvean.codevean.core.designsystem.innerCardShape
+import com.sidvean.codevean.core.ui.ReportBugButton
 import com.sidvean.codevean.core.designsystem.pillShape
 import com.sidvean.codevean.core.designsystem.sheetTopShape
 import com.sidvean.codevean.feature.projects.CodeveanSheetDragHandle
@@ -535,50 +536,74 @@ private fun CoreInlineErrorBar(
             style = MaterialTheme.typography.bodySmall,
             color = colors.textMuted
         )
-        Row(
+        Column(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            if (error.requiresGitHubReconnect) {
-                PrimaryPillButton(
-                    text = stringResource(
-                        if (isReconnectingGitHub) {
-                            R.string.core_error_reconnecting_github
-                        } else {
-                            R.string.core_error_reconnect_github
-                        }
-                    ),
-                    onClick = onReconnectGitHub,
-                    enabled = !isReconnectingGitHub,
-                    minHeight = 40.dp,
-                    modifier = Modifier.weight(1.35f),
-                    testTag = "core_inline_error_reconnect_github"
-                )
-                SecondaryPillButton(
-                    text = stringResource(R.string.core_error_retry),
-                    onClick = onRetry,
-                    enabled = !isReconnectingGitHub,
-                    minHeight = 40.dp,
-                    modifier = Modifier.weight(0.85f),
-                    testTag = "core_inline_error_retry"
-                )
-            } else {
-                PrimaryPillButton(
-                    text = stringResource(R.string.core_error_retry),
-                    onClick = onRetry,
-                    minHeight = 40.dp,
-                    modifier = Modifier.weight(1f),
-                    testTag = "core_inline_error_retry"
-                )
-                if (error.isKeyIssue) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                if (error.requiresGitHubReconnect) {
+                    PrimaryPillButton(
+                        text = stringResource(
+                            if (isReconnectingGitHub) {
+                                R.string.core_error_reconnecting_github
+                            } else {
+                                R.string.core_error_reconnect_github
+                            }
+                        ),
+                        onClick = onReconnectGitHub,
+                        enabled = !isReconnectingGitHub,
+                        minHeight = 40.dp,
+                        modifier = Modifier.weight(1.35f),
+                        testTag = "core_inline_error_reconnect_github"
+                    )
                     SecondaryPillButton(
-                        text = stringResource(R.string.core_error_check_key),
-                        onClick = onCheckKey,
+                        text = stringResource(R.string.core_error_retry),
+                        onClick = onRetry,
+                        enabled = !isReconnectingGitHub,
+                        minHeight = 40.dp,
+                        modifier = Modifier.weight(0.85f),
+                        testTag = "core_inline_error_retry"
+                    )
+                } else {
+                    PrimaryPillButton(
+                        text = stringResource(R.string.core_error_retry),
+                        onClick = onRetry,
                         minHeight = 40.dp,
                         modifier = Modifier.weight(1f),
-                        testTag = "core_inline_error_check_key"
+                        testTag = "core_inline_error_retry"
                     )
+                    if (error.isKeyIssue) {
+                        SecondaryPillButton(
+                            text = stringResource(R.string.core_error_check_key),
+                            onClick = onCheckKey,
+                            minHeight = 40.dp,
+                            modifier = Modifier.weight(1f),
+                            testTag = "core_inline_error_check_key"
+                        )
+                    } else {
+                        ReportBugButton(
+                            area = "AI Chat",
+                            errorDetails = "${error.title}\n${error.message}",
+                            summaryTitle = error.title,
+                            minHeight = 40.dp,
+                            modifier = Modifier.weight(1f),
+                            testTag = "core_inline_error_report_bug"
+                        )
+                    }
                 }
+            }
+            if (error.requiresGitHubReconnect || error.isKeyIssue) {
+                ReportBugButton(
+                    area = "AI Chat",
+                    errorDetails = "${error.title}\n${error.message}",
+                    summaryTitle = error.title,
+                    minHeight = 40.dp,
+                    modifier = Modifier.fillMaxWidth(),
+                    testTag = "core_inline_error_report_bug"
+                )
             }
         }
     }
@@ -1029,50 +1054,74 @@ private fun CoreErrorRecoveryState(
                 color = colors.textMuted
             )
             Spacer(modifier = Modifier.height(4.dp))
-            Row(
+            Column(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                if (error.requiresGitHubReconnect) {
-                    PrimaryPillButton(
-                        text = stringResource(
-                            if (isReconnectingGitHub) {
-                                R.string.core_error_reconnecting_github
-                            } else {
-                                R.string.core_error_reconnect_github
-                            }
-                        ),
-                        onClick = onReconnectGitHub,
-                        enabled = !isReconnectingGitHub,
-                        minHeight = 48.dp,
-                        modifier = Modifier.weight(1.35f),
-                        testTag = "core_error_reconnect_github_button"
-                    )
-                    SecondaryPillButton(
-                        text = stringResource(R.string.core_error_retry),
-                        onClick = onRetry,
-                        enabled = !isReconnectingGitHub,
-                        minHeight = 48.dp,
-                        modifier = Modifier.weight(0.85f),
-                        testTag = "core_error_retry_button"
-                    )
-                } else {
-                    PrimaryPillButton(
-                        text = stringResource(R.string.core_error_retry),
-                        onClick = onRetry,
-                        minHeight = 48.dp,
-                        modifier = Modifier.weight(1f),
-                        testTag = "core_error_retry_button"
-                    )
-                    if (error.isKeyIssue) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    if (error.requiresGitHubReconnect) {
+                        PrimaryPillButton(
+                            text = stringResource(
+                                if (isReconnectingGitHub) {
+                                    R.string.core_error_reconnecting_github
+                                } else {
+                                    R.string.core_error_reconnect_github
+                                }
+                            ),
+                            onClick = onReconnectGitHub,
+                            enabled = !isReconnectingGitHub,
+                            minHeight = 48.dp,
+                            modifier = Modifier.weight(1.35f),
+                            testTag = "core_error_reconnect_github_button"
+                        )
                         SecondaryPillButton(
-                            text = stringResource(R.string.core_error_check_key),
-                            onClick = onCheckKey,
+                            text = stringResource(R.string.core_error_retry),
+                            onClick = onRetry,
+                            enabled = !isReconnectingGitHub,
+                            minHeight = 48.dp,
+                            modifier = Modifier.weight(0.85f),
+                            testTag = "core_error_retry_button"
+                        )
+                    } else {
+                        PrimaryPillButton(
+                            text = stringResource(R.string.core_error_retry),
+                            onClick = onRetry,
                             minHeight = 48.dp,
                             modifier = Modifier.weight(1f),
-                            testTag = "core_error_check_key_button"
+                            testTag = "core_error_retry_button"
                         )
+                        if (error.isKeyIssue) {
+                            SecondaryPillButton(
+                                text = stringResource(R.string.core_error_check_key),
+                                onClick = onCheckKey,
+                                minHeight = 48.dp,
+                                modifier = Modifier.weight(1f),
+                                testTag = "core_error_check_key_button"
+                            )
+                        } else {
+                            ReportBugButton(
+                                area = "AI Chat",
+                                errorDetails = "${error.title}\n${error.message}",
+                                summaryTitle = error.title,
+                                minHeight = 48.dp,
+                                modifier = Modifier.weight(1f),
+                                testTag = "core_error_report_bug_button"
+                            )
+                        }
                     }
+                }
+                if (error.requiresGitHubReconnect || error.isKeyIssue) {
+                    ReportBugButton(
+                        area = "AI Chat",
+                        errorDetails = "${error.title}\n${error.message}",
+                        summaryTitle = error.title,
+                        minHeight = 44.dp,
+                        modifier = Modifier.fillMaxWidth(),
+                        testTag = "core_error_report_bug_button"
+                    )
                 }
             }
         }

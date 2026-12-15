@@ -64,7 +64,7 @@ internal fun FounderServerHealthCard(
             .fillMaxWidth()
             .clip(colors.cardShape)
             .background(colors.canvas)
-            .border(1.dp, colors.hairline, colors.cardShape)
+            .border(0.5.dp, colors.hairline, colors.cardShape)
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
@@ -74,47 +74,14 @@ internal fun FounderServerHealthCard(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            Text(
+                text = stringResource(R.string.settings_admin_server_health_title),
+                style = MaterialTheme.typography.titleSmall,
+                color = colors.textPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f)
-            ) {
-                Text(
-                    text = stringResource(R.string.settings_admin_server_health_title),
-                    style = MaterialTheme.typography.titleSmall,
-                    color = colors.textPrimary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Box(
-                    modifier = Modifier
-                        .clip(colors.pillShape)
-                        .background(colors.surface)
-                        .border(1.dp, colors.hairline, colors.pillShape)
-                        .padding(horizontal = 8.dp, vertical = 3.dp)
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp)
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(5.dp)
-                                .clip(CircleShape)
-                                .background(colors.redDot)
-                        )
-                        Text(
-                            text = stringResource(R.string.settings_admin_runner_telemetry_founder_pill),
-                            style = MaterialTheme.typography.labelSmall.copy(
-                                fontFamily = JetBrainsMonoFontFamily,
-                                fontSize = 10.sp
-                            ),
-                            color = colors.textSecondary,
-                            maxLines = 1
-                        )
-                    }
-                }
-            }
+            )
 
             Row(
                 modifier = Modifier

@@ -91,7 +91,9 @@ internal fun FounderReportsPanel(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    RedDotIndicator(size = 6.dp)
+                    if (openCount > 0) {
+                        RedDotIndicator(size = 6.dp)
+                    }
                     Text(
                         text = stringResource(R.string.settings_admin_reports_eyebrow),
                         style = MaterialTheme.typography.labelSmall.copy(

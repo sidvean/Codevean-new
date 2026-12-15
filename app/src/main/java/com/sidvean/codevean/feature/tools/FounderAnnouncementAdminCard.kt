@@ -63,49 +63,17 @@ internal fun FounderBroadcastAnnouncementCard(
         modifier = modifier
             .clip(colors.cardShape)
             .background(colors.canvas)
-            .border(1.dp, colors.hairline, colors.cardShape)
+            .border(0.5.dp, colors.hairline, colors.cardShape)
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            Text(
-                text = stringResource(R.string.settings_admin_announcement_title),
-                style = MaterialTheme.typography.titleSmall,
-                color = colors.textPrimary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-            Row(
-                modifier = Modifier
-                    .clip(colors.chipShape)
-                    .background(colors.surface)
-                    .border(1.dp, colors.hairline, colors.chipShape)
-                    .padding(horizontal = 8.dp, vertical = 3.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(5.dp)
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(5.dp)
-                        .clip(CircleShape)
-                        .background(colors.redDot)
-                )
-                Text(
-                    text = stringResource(R.string.settings_admin_runner_telemetry_founder_pill),
-                    style = MaterialTheme.typography.labelSmall.copy(
-                        fontFamily = JetBrainsMonoFontFamily,
-                        fontSize = 10.sp,
-                        fontWeight = FontWeight.Medium
-                    ),
-                    color = colors.textPrimary,
-                    maxLines = 1
-                )
-            }
-        }
+        Text(
+            text = stringResource(R.string.settings_admin_announcement_title),
+            style = MaterialTheme.typography.titleSmall,
+            color = colors.textPrimary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
 
         // Title input
         AnnouncementFieldInput(

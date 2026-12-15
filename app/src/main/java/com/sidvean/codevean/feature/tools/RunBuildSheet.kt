@@ -7,6 +7,7 @@ import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.background
@@ -18,6 +19,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -25,6 +27,7 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -41,10 +44,11 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowForward
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.outlined.Android
+import androidx.compose.material.icons.outlined.Description
+import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.outlined.Terminal
 import androidx.compose.material.icons.rounded.CheckCircle
-import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DownloadDone
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.KeyboardArrowUp
@@ -56,6 +60,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
@@ -81,7 +86,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import com.sidvean.codevean.R
+import com.sidvean.codevean.core.data.preferences.CodeveanSettings
 import com.sidvean.codevean.core.data.runtime.ExecutionRuntime
 import com.sidvean.codevean.core.data.runtime.ExecutionRuntimeManager
 import com.sidvean.codevean.core.designsystem.CodeveanSectionLabel
@@ -94,11 +102,14 @@ import com.sidvean.codevean.core.designsystem.SecondaryPillButton
 import com.sidvean.codevean.core.designsystem.SheetTwoTabSwitcher
 import com.sidvean.codevean.core.designsystem.codeveanQuickSpring
 import com.sidvean.codevean.core.designsystem.rememberCodeveanHaptics
+import com.sidvean.codevean.core.ui.ReportBugButton
 import com.sidvean.codevean.feature.projects.CodeveanSheetDragHandle
 import com.sidvean.codevean.feature.projects.WorkspaceProject
 import com.sidvean.codevean.feature.weave.RunBuildState
 import com.sidvean.codevean.feature.weave.RunBuildStatus
 import com.sidvean.codevean.feature.weave.RunBuildTab
+import com.sidvean.codevean.feature.weave.RunExecutionScope
+import com.sidvean.codevean.feature.weave.TerminalHeaderActions
 import java.io.File
 import java.util.Locale
 
@@ -121,6 +132,7 @@ fun RunBuildSheet(
     onSelectTab: (RunBuildTab) -> Unit,
     onStopBuild: () -> Unit,
     onRerunCheck: () -> Unit,
+    onRunWithScope: (RunExecutionScope) -> Unit = { onRerunCheck() },
     onInstallDebugApk: () -> Unit,
     onShareApk: () -> Unit,
     onJumpToFileLine: (String, Int) -> Unit,
@@ -128,11 +140,14 @@ fun RunBuildSheet(
     onStdinChanged: (String) -> Unit = {},
     onInteractiveInputChanged: (String) -> Unit = {},
     onSubmitInteractiveInput: () -> Unit = {},
-    activeFilePath: String? = null
+    activeFilePath: String? = null,
+    terminalFontSizeSp: Int = CodeveanSettings.DEFAULT_TERMINAL_FONT_SIZE_SP,
+    onTerminalFontSizeChange: (Int) -> Unit = {}
 ) {
     val colors = LocalCodeveanColors.current
     val haptics = rememberCodeveanHaptics()
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    var isFullscreen by rememberSaveable { mutableStateOf(false) }
     var previousStatus by remember { mutableStateOf(state.status) }
     LaunchedEffect(state.status) {
         if (previousStatus == RunBuildStatus.RUNNING &&
@@ -144,11 +159,117 @@ fun RunBuildSheet(
     }
     val resolvedRuntime = state.resolvedRuntime ?: remember(activeFilePath, project.workspacePath, project.template) {
         ExecutionRuntimeManager.resolveRuntime(
-            activeFilePath = activeFilePath,
+            activeFilePath = if (state.executionScope == RunExecutionScope.THIS_FILE) activeFilePath else null,
             workspaceDir = File(project.workspacePath),
             projectTemplate = project.template.name
         )
     }
+
+    if (isFullscreen) {
+        Dialog(
+            onDismissRequest = { isFullscreen = false },
+            properties = DialogProperties(
+                usePlatformDefaultWidth = false,
+                decorFitsSystemWindows = false
+            )
+        ) {
+            BackHandler { isFullscreen = false }
+            Surface(
+                color = colors.surface,
+                contentColor = colors.textPrimary,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .testTag("run_build_fullscreen_dialog")
+            ) {
+                RunBuildSheetContent(
+                    project = project,
+                    state = state,
+                    resolvedRuntime = resolvedRuntime,
+                    activeFilePath = activeFilePath,
+                    terminalFontSizeSp = terminalFontSizeSp,
+                    onTerminalFontSizeChange = onTerminalFontSizeChange,
+                    isFullscreen = true,
+                    onToggleFullscreen = { isFullscreen = false },
+                    onDismiss = {
+                        isFullscreen = false
+                        onDismiss()
+                    },
+                    onSelectTab = onSelectTab,
+                    onStopBuild = onStopBuild,
+                    onRerunCheck = onRerunCheck,
+                    onRunWithScope = onRunWithScope,
+                    onInstallDebugApk = onInstallDebugApk,
+                    onShareApk = onShareApk,
+                    onJumpToFileLine = onJumpToFileLine,
+                    onAskCoreToFixBuild = onAskCoreToFixBuild,
+                    onStdinChanged = onStdinChanged,
+                    onInteractiveInputChanged = onInteractiveInputChanged,
+                    onSubmitInteractiveInput = onSubmitInteractiveInput
+                )
+            }
+        }
+    } else {
+        ModalBottomSheet(
+            onDismissRequest = onDismiss,
+            sheetState = sheetState,
+            containerColor = colors.surface,
+            contentColor = colors.textPrimary,
+            scrimColor = Color.Black.copy(alpha = if (colors.isLightSurface) 0.36f else 0.72f),
+            shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp),
+            dragHandle = { CodeveanSheetDragHandle() },
+            modifier = Modifier.testTag("run_build_modal_sheet")
+        ) {
+            RunBuildSheetContent(
+                project = project,
+                state = state,
+                resolvedRuntime = resolvedRuntime,
+                activeFilePath = activeFilePath,
+                terminalFontSizeSp = terminalFontSizeSp,
+                onTerminalFontSizeChange = onTerminalFontSizeChange,
+                isFullscreen = false,
+                onToggleFullscreen = { isFullscreen = true },
+                onDismiss = onDismiss,
+                onSelectTab = onSelectTab,
+                onStopBuild = onStopBuild,
+                onRerunCheck = onRerunCheck,
+                onRunWithScope = onRunWithScope,
+                onInstallDebugApk = onInstallDebugApk,
+                onShareApk = onShareApk,
+                onJumpToFileLine = onJumpToFileLine,
+                onAskCoreToFixBuild = onAskCoreToFixBuild,
+                onStdinChanged = onStdinChanged,
+                onInteractiveInputChanged = onInteractiveInputChanged,
+                onSubmitInteractiveInput = onSubmitInteractiveInput
+            )
+        }
+    }
+}
+
+@Composable
+private fun RunBuildSheetContent(
+    project: WorkspaceProject,
+    state: RunBuildState,
+    resolvedRuntime: ExecutionRuntime,
+    activeFilePath: String?,
+    terminalFontSizeSp: Int,
+    onTerminalFontSizeChange: (Int) -> Unit,
+    isFullscreen: Boolean,
+    onToggleFullscreen: () -> Unit,
+    onDismiss: () -> Unit,
+    onSelectTab: (RunBuildTab) -> Unit,
+    onStopBuild: () -> Unit,
+    onRerunCheck: () -> Unit,
+    onRunWithScope: (RunExecutionScope) -> Unit,
+    onInstallDebugApk: () -> Unit,
+    onShareApk: () -> Unit,
+    onJumpToFileLine: (String, Int) -> Unit,
+    onAskCoreToFixBuild: (String) -> Unit,
+    onStdinChanged: (String) -> Unit,
+    onInteractiveInputChanged: (String) -> Unit,
+    onSubmitInteractiveInput: () -> Unit
+) {
+    val colors = LocalCodeveanColors.current
+    val effectiveFontSize = terminalFontSizeSp.coerceIn(12, 24)
     val isWebRuntime = resolvedRuntime == ExecutionRuntime.WEB_PREVIEW
     val isNativeScriptRuntime = resolvedRuntime == ExecutionRuntime.C_RUNNER ||
         resolvedRuntime == ExecutionRuntime.PYTHON_RUNNER
@@ -164,277 +285,315 @@ fun RunBuildSheet(
         ExecutionRuntime.C_RUNNER -> "C Runner"
         ExecutionRuntime.PYTHON_RUNNER -> "Python Runner"
     }
+    val targetDisplay = if (state.executionScope == RunExecutionScope.THIS_FILE) {
+        state.targetFilePath?.substringAfterLast('/')
+            ?: activeFilePath?.substringAfterLast('/')
+            ?: project.name
+    } else {
+        project.name
+    }
     val elapsedFormatted = String.format(
         Locale.US,
         "%02d:%02d",
         state.elapsedSeconds / 60,
         state.elapsedSeconds % 60
     )
+    val useFillHeightConsole = isFullscreen && state.activeTab == RunBuildTab.CONSOLE_OUTPUT
+    val containerModifier = if (isFullscreen) {
+        val base = Modifier
+            .fillMaxSize()
+            .statusBarsPadding()
+            .navigationBarsPadding()
+            .imePadding()
+            .padding(horizontal = 16.dp, vertical = 12.dp)
+        if (useFillHeightConsole) base else base.verticalScroll(rememberScrollState())
+    } else {
+        Modifier
+            .fillMaxWidth()
+            .verticalScroll(rememberScrollState())
+            .animateContentSize(animationSpec = codeveanQuickSpring())
+            .navigationBarsPadding()
+            .imePadding()
+            .padding(horizontal = 20.dp)
+            .padding(bottom = 22.dp)
+    }
 
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = sheetState,
-        containerColor = colors.surface,
-        contentColor = colors.textPrimary,
-        scrimColor = Color.Black.copy(alpha = if (colors.isLightSurface) 0.36f else 0.72f),
-        shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp),
-        dragHandle = { CodeveanSheetDragHandle() },
-        modifier = Modifier.testTag("run_build_modal_sheet")
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .verticalScroll(rememberScrollState())
-                .animateContentSize(animationSpec = codeveanQuickSpring())
-                .navigationBarsPadding()
-                .imePadding()
-                .padding(horizontal = 20.dp)
-                .padding(bottom = 22.dp)
+    Column(modifier = containerModifier) {
+        // Header with font-size controls, fullscreen toggle, and close
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            // Header
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Text(
-                    text = stringResource(R.string.weave_run_build_title),
-                    style = MaterialTheme.typography.headlineMedium,
-                    color = colors.textPrimary
-                )
-                IconButton(
-                    onClick = onDismiss,
-                    modifier = Modifier.testTag("run_build_close_button")
+            Text(
+                text = stringResource(R.string.weave_run_build_title),
+                style = MaterialTheme.typography.headlineMedium,
+                color = colors.textPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
+            )
+            TerminalHeaderActions(
+                fontSizeSp = effectiveFontSize,
+                onFontSizeChange = onTerminalFontSizeChange,
+                isFullscreen = isFullscreen,
+                onToggleFullscreen = onToggleFullscreen,
+                onDismiss = onDismiss,
+                decreaseTag = "run_build_font_decrease_button",
+                increaseTag = "run_build_font_increase_button",
+                fullscreenTag = "run_build_fullscreen_button",
+                closeTag = "run_build_close_button"
+            )
+        }
+
+        Spacer(modifier = Modifier.height(2.dp))
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Text(
+                text = "$targetDisplay · $subtitleTask",
+                style = MaterialTheme.typography.bodyMedium.copy(
+                    fontFamily = RobotoMonoFontFamily,
+                    fontSize = 12.5.sp
+                ),
+                color = colors.textMuted,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
+            )
+            if (state.isVeanterLocalPty) {
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(colors.surfaceElevated)
+                        .border(1.dp, colors.hairline, RoundedCornerShape(999.dp))
+                        .padding(horizontal = 9.dp, vertical = 4.dp)
+                        .testTag("run_build_veanter_pty_badge"),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Close,
-                        contentDescription = stringResource(R.string.sheet_close_cd),
-                        tint = colors.textPrimary,
-                        modifier = Modifier.size(22.dp)
+                    Box(
+                        modifier = Modifier
+                            .size(6.dp)
+                            .clip(CircleShape)
+                            .background(colors.success)
+                    )
+                    Text(
+                        text = stringResource(R.string.run_sheet_veanter_local_pty_badge),
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontFamily = RobotoMonoFontFamily,
+                            fontSize = 10.5.sp,
+                            fontWeight = FontWeight.Medium
+                        ),
+                        color = colors.textPrimary,
+                        maxLines = 1
                     )
                 }
             }
+        }
 
-            Spacer(modifier = Modifier.height(2.dp))
+        Spacer(modifier = Modifier.height(10.dp))
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                Text(
-                    text = "${project.name} · $subtitleTask",
-                    style = MaterialTheme.typography.bodyMedium.copy(
-                        fontFamily = RobotoMonoFontFamily,
-                        fontSize = 12.5.sp
-                    ),
-                    color = colors.textMuted,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f)
-                )
-                if (state.isVeanterLocalPty) {
-                    Row(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(999.dp))
-                            .background(colors.surfaceElevated)
-                            .border(1.dp, colors.hairline, RoundedCornerShape(999.dp))
-                            .padding(horizontal = 9.dp, vertical = 4.dp)
-                            .testTag("run_build_veanter_pty_badge"),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(6.dp)
-                                .clip(CircleShape)
-                                .background(colors.success)
-                        )
+        // Scope switcher: Run this file vs Run whole project
+        RunScopeSegmentedRow(
+            selectedScope = state.executionScope,
+            activeFileName = activeFilePath?.substringAfterLast('/'),
+            onSelectScope = { scope -> onRunWithScope(scope) }
+        )
+
+        Spacer(modifier = Modifier.height(12.dp))
+
+        // Two-tab underline switcher: Console Output | Live Preview / APK Ready
+        SheetTwoTabSwitcher(
+            firstLabel = stringResource(R.string.weave_run_tab_console),
+            secondLabel = secondTabLabel,
+            selectedIndex = if (state.activeTab == RunBuildTab.CONSOLE_OUTPUT) 0 else 1,
+            onSelect = { idx ->
+                onSelectTab(if (idx == 0) RunBuildTab.CONSOLE_OUTPUT else RunBuildTab.LIVE_PREVIEW)
+            }
+        )
+
+        Spacer(modifier = Modifier.height(14.dp))
+
+        // Live status strip (Screen 21 running / Screen 22 ready)
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                when (state.status) {
+                    RunBuildStatus.RUNNING -> {
+                        RedDotIndicator(size = 7.dp)
+                        Spacer(modifier = Modifier.width(8.dp))
                         Text(
-                            text = stringResource(R.string.run_sheet_veanter_local_pty_badge),
-                            style = MaterialTheme.typography.labelSmall.copy(
-                                fontFamily = RobotoMonoFontFamily,
-                                fontSize = 10.5.sp,
-                                fontWeight = FontWeight.Medium
-                            ),
-                            color = colors.textPrimary,
-                            maxLines = 1
-                        )
-                    }
-                }
-            }
-
-            Spacer(modifier = Modifier.height(14.dp))
-
-            // Two-tab underline switcher: Console Output | Live Preview / APK Ready
-            SheetTwoTabSwitcher(
-                firstLabel = stringResource(R.string.weave_run_tab_console),
-                secondLabel = secondTabLabel,
-                selectedIndex = if (state.activeTab == RunBuildTab.CONSOLE_OUTPUT) 0 else 1,
-                onSelect = { idx ->
-                    onSelectTab(if (idx == 0) RunBuildTab.CONSOLE_OUTPUT else RunBuildTab.LIVE_PREVIEW)
-                }
-            )
-
-            Spacer(modifier = Modifier.height(16.dp))
-
-            // Live status strip (Screen 21 running / Screen 22 ready)
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    when (state.status) {
-                        RunBuildStatus.RUNNING -> {
-                            RedDotIndicator(size = 7.dp)
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text(
-                                text = state.runtimeNotice?.takeIf { it.isNotBlank() }
-                                    ?: if (resolvedRuntime == ExecutionRuntime.ANDROID_APK) {
-                                        stringResource(R.string.run_sheet_building_apk)
-                                    } else {
-                                        stringResource(R.string.weave_run_status_running)
-                                    },
-                                style = MaterialTheme.typography.titleSmall,
-                                color = colors.textPrimary
-                            )
-                        }
-                        RunBuildStatus.PASSED -> {
-                            Icon(
-                                imageVector = Icons.Rounded.CheckCircle,
-                                contentDescription = null,
-                                tint = colors.success,
-                                modifier = Modifier.size(18.dp)
-                            )
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text(
-                                text = when (resolvedRuntime) {
-                                    ExecutionRuntime.WEB_PREVIEW -> stringResource(R.string.run_sheet_web_ready)
-                                    ExecutionRuntime.ANDROID_APK -> stringResource(R.string.run_sheet_apk_ready_status)
-                                    ExecutionRuntime.C_RUNNER -> "C execution succeeded"
-                                    ExecutionRuntime.PYTHON_RUNNER -> "Python execution succeeded"
+                            text = state.runtimeNotice?.takeIf { it.isNotBlank() }
+                                ?: if (resolvedRuntime == ExecutionRuntime.ANDROID_APK) {
+                                    stringResource(R.string.run_sheet_building_apk)
+                                } else {
+                                    stringResource(R.string.weave_run_status_running)
                                 },
-                                style = MaterialTheme.typography.titleSmall,
-                                color = colors.success
-                            )
+                            style = MaterialTheme.typography.titleSmall,
+                            color = colors.textPrimary
+                        )
+                    }
+                    RunBuildStatus.PASSED -> {
+                        Icon(
+                            imageVector = Icons.Rounded.CheckCircle,
+                            contentDescription = null,
+                            tint = colors.success,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = when (resolvedRuntime) {
+                                ExecutionRuntime.WEB_PREVIEW -> stringResource(R.string.run_sheet_web_ready)
+                                ExecutionRuntime.ANDROID_APK -> stringResource(R.string.run_sheet_apk_ready_status)
+                                ExecutionRuntime.C_RUNNER -> "C execution succeeded"
+                                ExecutionRuntime.PYTHON_RUNNER -> "Python execution succeeded"
+                            },
+                            style = MaterialTheme.typography.titleSmall,
+                            color = colors.success
+                        )
+                    }
+                    RunBuildStatus.FAILED -> {
+                        RedDotIndicator(size = 7.dp)
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = stringResource(R.string.weave_run_status_failed),
+                            style = MaterialTheme.typography.titleSmall,
+                            color = colors.error
+                        )
+                    }
+                    RunBuildStatus.IDLE -> {
+                        Text(
+                            text = stringResource(R.string.weave_run_status_idle),
+                            style = MaterialTheme.typography.titleSmall,
+                            color = colors.textMuted
+                        )
+                    }
+                }
+            }
+            Text(
+                text = "$elapsedFormatted elapsed",
+                style = MaterialTheme.typography.labelSmall.copy(
+                    fontFamily = RobotoMonoFontFamily
+                ),
+                color = colors.textMuted
+            )
+        }
+
+        if (state.status == RunBuildStatus.RUNNING) {
+            Spacer(modifier = Modifier.height(10.dp))
+            LinearProgressIndicator(
+                progress = { state.progressFraction },
+                color = colors.textPrimary,
+                trackColor = colors.surfaceElevated,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(3.dp)
+                    .clip(RoundedCornerShape(2.dp))
+            )
+        }
+
+        Spacer(modifier = Modifier.height(12.dp))
+
+        when (state.activeTab) {
+            RunBuildTab.CONSOLE_OUTPUT -> {
+                val consoleListState = rememberLazyListState()
+                val lastLogText = state.logs.lastOrNull()?.text
+                LaunchedEffect(state.logs.size, lastLogText) {
+                    if (state.logs.isNotEmpty()) {
+                        consoleListState.animateScrollToItem(state.logs.lastIndex)
+                    }
+                }
+
+                val consoleModifier = if (useFillHeightConsole) {
+                    Modifier
+                        .fillMaxWidth()
+                        .weight(1f)
+                } else {
+                    Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 210.dp, max = 300.dp)
+                }
+                val lineHeightSp = (effectiveFontSize + 6).sp
+
+                LazyColumn(
+                    state = consoleListState,
+                    modifier = consoleModifier
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(colors.canvas)
+                        .border(1.dp, colors.hairline, RoundedCornerShape(10.dp))
+                        .padding(14.dp)
+                        .testTag("run_build_console_logs"),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    items(
+                        count = state.logs.size,
+                        key = { index -> "run_log_$index" }
+                    ) { index ->
+                        val line = state.logs[index]
+                        val lineColor = when {
+                            line.isError -> colors.error
+                            line.isSuccess -> colors.success
+                            line.isCommand -> colors.textPrimary
+                            else -> colors.textSecondary
                         }
-                        RunBuildStatus.FAILED -> {
-                            RedDotIndicator(size = 7.dp)
-                            Spacer(modifier = Modifier.width(8.dp))
+                        if (line.jumpFilePath != null) {
                             Text(
-                                text = stringResource(R.string.weave_run_status_failed),
-                                style = MaterialTheme.typography.titleSmall,
-                                color = colors.error
+                                text = line.text,
+                                style = MaterialTheme.typography.bodySmall.copy(
+                                    fontFamily = RobotoMonoFontFamily,
+                                    fontSize = effectiveFontSize.sp,
+                                    lineHeight = lineHeightSp,
+                                    textDecoration = TextDecoration.Underline
+                                ),
+                                color = lineColor,
+                                modifier = Modifier.clickable(role = Role.Button) {
+                                    onJumpToFileLine(line.jumpFilePath, line.jumpLine ?: 1)
+                                }
                             )
-                        }
-                        RunBuildStatus.IDLE -> {
+                        } else {
                             Text(
-                                text = stringResource(R.string.weave_run_status_idle),
-                                style = MaterialTheme.typography.titleSmall,
-                                color = colors.textMuted
+                                text = line.text,
+                                style = MaterialTheme.typography.bodySmall.copy(
+                                    fontFamily = RobotoMonoFontFamily,
+                                    fontSize = effectiveFontSize.sp,
+                                    lineHeight = lineHeightSp
+                                ),
+                                color = lineColor
                             )
                         }
                     }
                 }
-                Text(
-                    text = "$elapsedFormatted elapsed",
-                    style = MaterialTheme.typography.labelSmall.copy(
-                        fontFamily = RobotoMonoFontFamily
-                    ),
-                    color = colors.textMuted
-                )
-            }
 
-            if (state.status == RunBuildStatus.RUNNING) {
-                Spacer(modifier = Modifier.height(10.dp))
-                LinearProgressIndicator(
-                    progress = { state.progressFraction },
-                    color = colors.textPrimary,
-                    trackColor = colors.surfaceElevated,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(3.dp)
-                        .clip(RoundedCornerShape(2.dp))
-                )
-            }
+                val showLiveInputBar = state.isInteractiveSessionActive &&
+                    state.status == RunBuildStatus.RUNNING
 
-            Spacer(modifier = Modifier.height(14.dp))
+                if (showLiveInputBar) {
+                    Spacer(modifier = Modifier.height(10.dp))
+                    RunBuildLiveInputBar(
+                        value = state.interactiveInputDraft,
+                        fontSizeSp = effectiveFontSize,
+                        onValueChange = onInteractiveInputChanged,
+                        onSubmit = onSubmitInteractiveInput
+                    )
+                }
 
-            when (state.activeTab) {
-                RunBuildTab.CONSOLE_OUTPUT -> {
-                    val consoleListState = rememberLazyListState()
-                    val lastLogText = state.logs.lastOrNull()?.text
-                    LaunchedEffect(state.logs.size, lastLogText) {
-                        if (state.logs.isNotEmpty()) {
-                            consoleListState.animateScrollToItem(state.logs.lastIndex)
-                        }
-                    }
-
-                    LazyColumn(
-                        state = consoleListState,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(min = 210.dp, max = 280.dp)
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(colors.canvas)
-                            .border(1.dp, colors.hairline, RoundedCornerShape(10.dp))
-                            .padding(14.dp)
-                            .testTag("run_build_console_logs"),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        items(
-                            count = state.logs.size,
-                            key = { index -> "run_log_$index" }
-                        ) { index ->
-                            val line = state.logs[index]
-                            val lineColor = when {
-                                line.isError -> colors.error
-                                line.isSuccess -> colors.success
-                                line.isCommand -> colors.textPrimary
-                                else -> colors.textSecondary
-                            }
-                            if (line.jumpFilePath != null) {
-                                Text(
-                                    text = line.text,
-                                    style = MaterialTheme.typography.bodySmall.copy(
-                                        fontFamily = RobotoMonoFontFamily,
-                                        fontSize = 12.sp,
-                                        textDecoration = TextDecoration.Underline
-                                    ),
-                                    color = lineColor,
-                                    modifier = Modifier.clickable(role = Role.Button) {
-                                        onJumpToFileLine(line.jumpFilePath, line.jumpLine ?: 1)
-                                    }
-                                )
-                            } else {
-                                Text(
-                                    text = line.text,
-                                    style = MaterialTheme.typography.bodySmall.copy(
-                                        fontFamily = RobotoMonoFontFamily,
-                                        fontSize = 12.sp
-                                    ),
-                                    color = lineColor
-                                )
-                            }
-                        }
-                    }
-
-                    val showLiveInputBar = state.isInteractiveSessionActive &&
-                        state.status == RunBuildStatus.RUNNING
-
-                    if (showLiveInputBar) {
-                        Spacer(modifier = Modifier.height(10.dp))
-                        RunBuildLiveInputBar(
-                            value = state.interactiveInputDraft,
-                            onValueChange = onInteractiveInputChanged,
-                            onSubmit = onSubmitInteractiveInput
-                        )
-                    }
-
-                    if (isNativeScriptRuntime && !showLiveInputBar && !state.runtimeNotice.isNullOrBlank()) {
+                if (isNativeScriptRuntime && !showLiveInputBar && !state.runtimeNotice.isNullOrBlank()) {
+                    val isErrorNotice = state.status == RunBuildStatus.FAILED ||
+                        (state.status != RunBuildStatus.RUNNING && (
+                            state.runtimeNotice.contains("unavailable", ignoreCase = true) ||
+                                state.runtimeNotice.contains("failed", ignoreCase = true) ||
+                                state.runtimeNotice.contains("error", ignoreCase = true) ||
+                                state.runtimeNotice.contains("ended unexpectedly", ignoreCase = true)
+                            ))
                         Spacer(modifier = Modifier.height(12.dp))
-                        Row(
+                        Column(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(10.dp))
@@ -442,18 +601,31 @@ fun RunBuildSheet(
                                 .border(1.dp, colors.hairline, RoundedCornerShape(10.dp))
                                 .padding(horizontal = 12.dp, vertical = 10.dp)
                                 .testTag("run_build_setup_banner"),
-                            verticalAlignment = Alignment.Top,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            RedDotIndicator(
-                                size = 6.dp,
-                                modifier = Modifier.padding(top = 6.dp)
-                            )
-                            Text(
-                                text = state.runtimeNotice,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = colors.textSecondary
-                            )
+                            Row(
+                                verticalAlignment = Alignment.Top,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                RedDotIndicator(
+                                    size = 6.dp,
+                                    modifier = Modifier.padding(top = 6.dp)
+                                )
+                                Text(
+                                    text = state.runtimeNotice,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = colors.textSecondary
+                                )
+                            }
+                            if (isErrorNotice) {
+                                ReportBugButton(
+                                    area = if (state.isVeanterLocalPty) "Veanter Bridge" else "Cloud Runner",
+                                    errorDetails = state.runtimeNotice,
+                                    summaryTitle = state.runtimeNotice,
+                                    minHeight = 40.dp,
+                                    testTag = "run_build_notice_report_bug_button"
+                                )
+                            }
                         }
                     }
 
@@ -493,31 +665,51 @@ fun RunBuildSheet(
                                 testTag = "run_build_stop_button"
                             )
                         } else if (state.status == RunBuildStatus.FAILED) {
-                            Row(
+                            val errorSummary = remember(state.logs, state.runtimeNotice, state.runnerEngineLabel) {
+                                val logBlock = state.logs
+                                    .filter { it.isError }
+                                    .takeLast(12)
+                                    .joinToString("\n") { it.text }
+                                    .ifBlank {
+                                        state.logs.takeLast(10).joinToString("\n") { it.text }
+                                    }
+                                listOfNotNull(
+                                    state.runnerEngineLabel?.takeIf { it.isNotBlank() }?.let { "Runner: $it" },
+                                    state.runtimeNotice?.takeIf { it.isNotBlank() },
+                                    logBlock.takeIf { it.isNotBlank() }
+                                ).joinToString("\n")
+                            }
+                            Column(
                                 modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                PrimaryPillButton(
-                                    text = stringResource(R.string.weave_fix_with_core),
-                                    onClick = {
-                                        val errorSummary = state.logs
-                                            .filter { it.isError }
-                                            .takeLast(12)
-                                            .joinToString("\n") { it.text }
-                                            .ifBlank {
-                                                state.logs.takeLast(10).joinToString("\n") { it.text }
-                                            }
-                                        onAskCoreToFixBuild(errorSummary)
-                                    },
-                                    modifier = Modifier.weight(1f),
-                                    testTag = "run_build_fix_with_core_button"
-                                )
-                                SecondaryPillButton(
-                                    text = stringResource(R.string.weave_run_rerun),
-                                    onClick = onRerunCheck,
-                                    leadingIcon = Icons.Rounded.Refresh,
-                                    modifier = Modifier.weight(1f),
-                                    testTag = "run_build_rerun_button"
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    PrimaryPillButton(
+                                        text = stringResource(R.string.weave_fix_with_core),
+                                        onClick = {
+                                            onAskCoreToFixBuild(errorSummary)
+                                        },
+                                        modifier = Modifier.weight(1f),
+                                        testTag = "run_build_fix_with_core_button"
+                                    )
+                                    SecondaryPillButton(
+                                        text = stringResource(R.string.weave_run_rerun),
+                                        onClick = onRerunCheck,
+                                        leadingIcon = Icons.Rounded.Refresh,
+                                        modifier = Modifier.weight(1f),
+                                        testTag = "run_build_rerun_button"
+                                    )
+                                }
+                                ReportBugButton(
+                                    area = if (state.isVeanterLocalPty) "Veanter Bridge" else "Cloud Runner",
+                                    errorDetails = errorSummary,
+                                    summaryTitle = state.runtimeNotice ?: "Run / build failed",
+                                    minHeight = 40.dp,
+                                    modifier = Modifier.fillMaxWidth(),
+                                    testTag = "run_build_report_bug_button"
                                 )
                             }
                         } else {
@@ -651,6 +843,14 @@ fun RunBuildSheet(
                                 text = browserLaunchError.orEmpty(),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = colors.error
+                            )
+                            Spacer(modifier = Modifier.height(6.dp))
+                            ReportBugButton(
+                                area = "Web Preview",
+                                errorDetails = browserLaunchError,
+                                summaryTitle = "Unable to launch web preview",
+                                minHeight = 40.dp,
+                                testTag = "run_build_browser_report_bug_button"
                             )
                         }
 
@@ -913,6 +1113,112 @@ fun RunBuildSheet(
                     }
                 }
             }
+        }
+    }
+
+@Composable
+private fun RunScopeSegmentedRow(
+    selectedScope: RunExecutionScope,
+    activeFileName: String?,
+    onSelectScope: (RunExecutionScope) -> Unit
+) {
+    val colors = LocalCodeveanColors.current
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(10.dp))
+            .background(colors.canvas)
+            .border(1.dp, colors.hairline, RoundedCornerShape(10.dp))
+            .padding(4.dp),
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        val thisFileSelected = selectedScope == RunExecutionScope.THIS_FILE
+        val canRunThisFile = !activeFileName.isNullOrBlank()
+        Row(
+            modifier = Modifier
+                .weight(1f)
+                .defaultMinSize(minHeight = 40.dp)
+                .clip(RoundedCornerShape(7.dp))
+                .background(if (thisFileSelected) colors.surfaceElevated else Color.Transparent)
+                .border(
+                    width = if (thisFileSelected) 1.dp else 0.dp,
+                    color = if (thisFileSelected) colors.hairlineStrong else Color.Transparent,
+                    shape = RoundedCornerShape(7.dp)
+                )
+                .clickable(
+                    enabled = canRunThisFile,
+                    role = Role.Tab
+                ) { onSelectScope(RunExecutionScope.THIS_FILE) }
+                .padding(horizontal = 10.dp, vertical = 6.dp)
+                .testTag("run_build_scope_this_file"),
+            horizontalArrangement = Arrangement.Center,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Icon(
+                imageVector = Icons.Outlined.Description,
+                contentDescription = null,
+                tint = when {
+                    !canRunThisFile -> colors.textDim
+                    thisFileSelected -> colors.textPrimary
+                    else -> colors.textMuted
+                },
+                modifier = Modifier.size(15.dp)
+            )
+            Spacer(modifier = Modifier.width(6.dp))
+            Text(
+                text = if (canRunThisFile) {
+                    "${stringResource(R.string.weave_run_scope_this_file)} · $activeFileName"
+                } else {
+                    stringResource(R.string.weave_run_scope_this_file)
+                },
+                style = MaterialTheme.typography.labelMedium.copy(
+                    fontWeight = if (thisFileSelected) FontWeight.SemiBold else FontWeight.Normal
+                ),
+                color = when {
+                    !canRunThisFile -> colors.textDim
+                    thisFileSelected -> colors.textPrimary
+                    else -> colors.textMuted
+                },
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+
+        val wholeProjectSelected = selectedScope == RunExecutionScope.WHOLE_PROJECT
+        Row(
+            modifier = Modifier
+                .weight(1f)
+                .defaultMinSize(minHeight = 40.dp)
+                .clip(RoundedCornerShape(7.dp))
+                .background(if (wholeProjectSelected) colors.surfaceElevated else Color.Transparent)
+                .border(
+                    width = if (wholeProjectSelected) 1.dp else 0.dp,
+                    color = if (wholeProjectSelected) colors.hairlineStrong else Color.Transparent,
+                    shape = RoundedCornerShape(7.dp)
+                )
+                .clickable(role = Role.Tab) { onSelectScope(RunExecutionScope.WHOLE_PROJECT) }
+                .padding(horizontal = 10.dp, vertical = 6.dp)
+                .testTag("run_build_scope_whole_project"),
+            horizontalArrangement = Arrangement.Center,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Icon(
+                imageVector = Icons.Outlined.Folder,
+                contentDescription = null,
+                tint = if (wholeProjectSelected) colors.textPrimary else colors.textMuted,
+                modifier = Modifier.size(15.dp)
+            )
+            Spacer(modifier = Modifier.width(6.dp))
+            Text(
+                text = stringResource(R.string.weave_run_scope_whole_project),
+                style = MaterialTheme.typography.labelMedium.copy(
+                    fontWeight = if (wholeProjectSelected) FontWeight.SemiBold else FontWeight.Normal
+                ),
+                color = if (wholeProjectSelected) colors.textPrimary else colors.textMuted,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
         }
     }
 }
@@ -1244,6 +1550,7 @@ private fun RunBuildStdinSection(
 @Composable
 private fun RunBuildLiveInputBar(
     value: String,
+    fontSizeSp: Int,
     onValueChange: (String) -> Unit,
     onSubmit: () -> Unit
 ) {
@@ -1264,6 +1571,7 @@ private fun RunBuildLiveInputBar(
             text = "›",
             style = MaterialTheme.typography.titleMedium.copy(
                 fontFamily = RobotoMonoFontFamily,
+                fontSize = fontSizeSp.sp,
                 fontWeight = FontWeight.Bold
             ),
             color = colors.textPrimary
@@ -1280,7 +1588,7 @@ private fun RunBuildLiveInputBar(
                 singleLine = true,
                 textStyle = MaterialTheme.typography.bodyMedium.copy(
                     fontFamily = RobotoMonoFontFamily,
-                    fontSize = 13.sp,
+                    fontSize = fontSizeSp.sp,
                     color = colors.textPrimary
                 ),
                 cursorBrush = SolidColor(colors.textPrimary),

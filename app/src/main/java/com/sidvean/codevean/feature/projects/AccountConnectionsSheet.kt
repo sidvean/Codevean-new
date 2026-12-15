@@ -98,6 +98,9 @@ import com.sidvean.codevean.core.designsystem.CodeveanSectionLabel
 import com.sidvean.codevean.core.designsystem.HairlineDivider
 import com.sidvean.codevean.core.designsystem.LocalCodeveanColors
 import com.sidvean.codevean.core.designsystem.PrimaryPillButton
+import com.sidvean.codevean.core.ui.LegalAgreementCaption
+import com.sidvean.codevean.core.ui.LegalInfoSheet
+import com.sidvean.codevean.core.ui.LegalTab
 import com.sidvean.codevean.feature.profile.FounderBadgePill
 import com.sidvean.codevean.core.designsystem.RedDotIndicator
 import com.sidvean.codevean.core.designsystem.RobotoMonoFontFamily
@@ -107,6 +110,7 @@ import com.sidvean.codevean.core.designsystem.codeveanQuickSpring
 import com.sidvean.codevean.core.designsystem.innerCardShape
 import com.sidvean.codevean.core.designsystem.pillShape
 import com.sidvean.codevean.core.designsystem.popoverShape
+import com.sidvean.codevean.core.ui.ReportBugButton
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
@@ -347,6 +351,7 @@ fun AccountConnectionsSheet(
 
     var showSignOutDialog by remember { mutableStateOf(false) }
     var clearPatOnSignOut by remember { mutableStateOf(false) }
+    var legalSheetTab by remember { mutableStateOf<LegalTab?>(null) }
 
     var showGitIdentityDialog by remember { mutableStateOf(false) }
     val defaultAuthorName = accountState.gitAuthorName.ifBlank {
@@ -459,22 +464,16 @@ fun AccountConnectionsSheet(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(7.dp),
+                        Text(
+                            text = stringResource(R.string.account_sheet_title),
+                            style = MaterialTheme.typography.titleMedium.copy(
+                                fontWeight = FontWeight.SemiBold
+                            ),
+                            color = colors.textPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f)
-                        ) {
-                            RedDotIndicator(size = 6.dp)
-                            Text(
-                                text = stringResource(R.string.account_sheet_title),
-                                style = MaterialTheme.typography.titleMedium.copy(
-                                    fontWeight = FontWeight.SemiBold
-                                ),
-                                color = colors.textPrimary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
+                        )
                         IconButton(
                             onClick = onDismiss,
                             modifier = Modifier
@@ -497,7 +496,9 @@ fun AccountConnectionsSheet(
                                 accountState = accountState,
                                 isBusy = accountState.isAuthBusy,
                                 onContinueWithGitHub = onContinueWithGitHub,
-                                modifier = Modifier.padding(12.dp)
+                                onOpenTerms = { legalSheetTab = LegalTab.TERMS },
+                                onOpenPrivacy = { legalSheetTab = LegalTab.PRIVACY },
+                                modifier = Modifier.padding(14.dp)
                             )
                         } else {
                             SignedInProfileRow(
@@ -507,7 +508,7 @@ fun AccountConnectionsSheet(
                                     clearPatOnSignOut = false
                                     showSignOutDialog = true
                                 },
-                                modifier = Modifier.padding(12.dp)
+                                modifier = Modifier.padding(14.dp)
                             )
                         }
                     }
@@ -515,25 +516,34 @@ fun AccountConnectionsSheet(
                     // Inline auth error callout (GitHub-only auth)
                     if (!accountState.authErrorMessage.isNullOrBlank()) {
                         val errorShape = colors.innerCardShape
-                        Row(
+                        Column(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clip(errorShape)
                                 .background(colors.canvas)
-                                .border(1.dp, colors.error.copy(alpha = 0.65f), errorShape)
+                                .border(1.dp, colors.hairlineStrong, errorShape)
                                 .padding(12.dp)
                                 .testTag("account_auth_error_banner"),
-                            verticalAlignment = Alignment.Top
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            RedDotIndicator(
-                                size = 6.dp,
-                                modifier = Modifier.padding(top = 5.dp)
-                            )
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text(
-                                text = accountState.authErrorMessage,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = colors.textPrimary
+                            Row(verticalAlignment = Alignment.Top) {
+                                RedDotIndicator(
+                                    size = 6.dp,
+                                    modifier = Modifier.padding(top = 5.dp)
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text(
+                                    text = accountState.authErrorMessage,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = colors.textPrimary
+                                )
+                            }
+                            ReportBugButton(
+                                area = "GitHub OAuth",
+                                errorDetails = accountState.authErrorMessage,
+                                summaryTitle = "GitHub sign-in error",
+                                minHeight = 38.dp,
+                                testTag = "account_auth_report_bug_button"
                             )
                         }
                     }
@@ -545,7 +555,7 @@ fun AccountConnectionsSheet(
                             modifier = Modifier.padding(horizontal = 4.dp)
                         )
                         ProfilePopoverGroupCard {
-                            Box(modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
+                            Box(modifier = Modifier.padding(14.dp)) {
                                 GitHubConnectionPanel(
                                     accountState = accountState,
                                     signedInMode = signedInMode,
@@ -578,7 +588,7 @@ fun AccountConnectionsSheet(
                                             showGitIdentityDialog = true
                                         }
                                     )
-                                    .padding(horizontal = 12.dp, vertical = 10.dp)
+                                    .padding(horizontal = 14.dp, vertical = 14.dp)
                                     .testTag("account_git_identity_row"),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
@@ -633,7 +643,7 @@ fun AccountConnectionsSheet(
                                         role = Role.Button,
                                         onClick = onOpenByokKeys
                                     )
-                                    .padding(horizontal = 12.dp, vertical = 10.dp)
+                                    .padding(horizontal = 14.dp, vertical = 14.dp)
                                     .testTag("account_byok_keys_row"),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
@@ -679,7 +689,7 @@ fun AccountConnectionsSheet(
                                         role = Role.Button,
                                         onClick = onOpenAppSettings
                                     )
-                                    .padding(horizontal = 12.dp, vertical = 10.dp)
+                                    .padding(horizontal = 14.dp, vertical = 14.dp)
                                     .testTag("account_app_settings_row"),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
@@ -724,7 +734,7 @@ fun AccountConnectionsSheet(
                                             showSignOutDialog = true
                                         }
                                     )
-                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                                    .padding(horizontal = 14.dp, vertical = 14.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Icon(
@@ -894,6 +904,13 @@ fun AccountConnectionsSheet(
             }
         )
     }
+
+    legalSheetTab?.let { tab ->
+        LegalInfoSheet(
+            initialTab = tab,
+            onDismiss = { legalSheetTab = null }
+        )
+    }
 }
 
 @Composable
@@ -908,7 +925,7 @@ private fun ProfilePopoverGroupCard(
             .fillMaxWidth()
             .clip(shape)
             .background(colors.canvas)
-            .border(1.dp, colors.hairline, shape),
+            .border(0.5.dp, colors.hairline, shape),
         content = content
     )
 }
@@ -918,6 +935,8 @@ private fun OfflineAuthBlock(
     accountState: AccountConnectionsState,
     isBusy: Boolean,
     onContinueWithGitHub: () -> Unit,
+    onOpenTerms: () -> Unit,
+    onOpenPrivacy: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val colors = LocalCodeveanColors.current
@@ -965,6 +984,12 @@ private fun OfflineAuthBlock(
             minHeight = 44.dp,
             modifier = Modifier.fillMaxWidth(),
             testTag = "account_continue_github_button"
+        )
+        LegalAgreementCaption(
+            onOpenTerms = onOpenTerms,
+            onOpenPrivacy = onOpenPrivacy,
+            modifier = Modifier.fillMaxWidth(),
+            testTag = "account_legal_agreement_caption"
         )
     }
 }
@@ -1028,40 +1053,6 @@ private fun SignedInProfileRow(
                 testTag = "account_sign_out_button"
             )
         }
-
-        if (accountState.isGitHubConnected) {
-            Spacer(modifier = Modifier.height(10.dp))
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.testTag("account_linked_provider_pills")
-            ) {
-                ProviderPill(label = stringResource(R.string.account_provider_github))
-            }
-        }
-    }
-}
-
-@Composable
-private fun ProviderPill(label: String) {
-    val colors = LocalCodeveanColors.current
-    val shape = colors.chipShape
-    Box(
-        modifier = Modifier
-            .clip(shape)
-            .background(colors.surfaceElevated)
-            .border(1.dp, colors.hairline, shape)
-            .padding(horizontal = 10.dp, vertical = 3.dp)
-    ) {
-        Text(
-            text = label,
-            style = MaterialTheme.typography.labelSmall.copy(
-                fontFamily = RobotoMonoFontFamily,
-                fontSize = 10.5.sp,
-                fontWeight = FontWeight.Medium
-            ),
-            color = colors.textSecondary
-        )
     }
 }
 
@@ -1314,7 +1305,6 @@ private fun FineGrainedPatChecklist(
             .fillMaxWidth()
             .clip(shape)
             .background(colors.surface.copy(alpha = 0.65f))
-            .border(1.dp, colors.hairline, shape)
             .padding(horizontal = 10.dp, vertical = 8.dp)
             .testTag("account_pat_permissions_checklist"),
         verticalArrangement = Arrangement.spacedBy(2.dp)
@@ -1370,7 +1360,7 @@ private fun GitHubHealthBadge(
         modifier = Modifier
             .clip(shape)
             .background(accentColor.copy(alpha = 0.14f))
-            .border(1.dp, accentColor.copy(alpha = 0.45f), shape)
+            .border(0.5.dp, accentColor.copy(alpha = 0.45f), shape)
             .padding(horizontal = 8.dp, vertical = 2.dp)
             .testTag(tag),
         verticalAlignment = Alignment.CenterVertically

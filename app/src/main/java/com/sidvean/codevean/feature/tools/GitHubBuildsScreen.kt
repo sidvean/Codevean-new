@@ -77,6 +77,7 @@ import androidx.compose.ui.unit.sp
 import com.sidvean.codevean.R
 import com.sidvean.codevean.core.data.remote.GitHubRepoDto
 import com.sidvean.codevean.core.data.runtime.BackgroundJobRecord
+import com.sidvean.codevean.core.ui.ReportBugButton
 import com.sidvean.codevean.core.ui.SecureWindowEffect
 import com.sidvean.codevean.core.designsystem.CodeveanFieldCard
 import com.sidvean.codevean.core.designsystem.CodeveanIcons
@@ -353,23 +354,19 @@ fun GitHubBuildsScreen(
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(14.dp))
                                 .background(colors.surface)
-                                .border(1.dp, colors.hairlineStrong, RoundedCornerShape(14.dp))
+                                .border(0.5.dp, colors.hairlineStrong, RoundedCornerShape(14.dp))
                                 .padding(16.dp)
                                 .testTag("github_local_publish_card")
                         ) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                RedDotIndicator(size = 6.dp)
-                                Spacer(modifier = Modifier.width(8.dp))
-                                Text(
-                                    text = stringResource(R.string.github_tab_local_card_eyebrow),
-                                    style = MaterialTheme.typography.labelSmall.copy(
-                                        fontFamily = RobotoMonoFontFamily,
-                                        fontSize = 10.5.sp,
-                                        letterSpacing = 1.2.sp
-                                    ),
-                                    color = colors.textMuted
-                                )
-                            }
+                            Text(
+                                text = stringResource(R.string.github_tab_local_card_eyebrow),
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontFamily = RobotoMonoFontFamily,
+                                    fontSize = 10.5.sp,
+                                    letterSpacing = 1.2.sp
+                                ),
+                                color = colors.textMuted
+                            )
                             Spacer(modifier = Modifier.height(8.dp))
                             Text(
                                 text = stringResource(R.string.github_tab_local_card_title),
@@ -490,6 +487,7 @@ fun GitHubBuildsScreen(
 
                 // Honest auth / conflict / offline banner
                 if (!github.errorBanner.isNullOrBlank()) {
+                    val reportArea = if (github.isAuthExpired) "GitHub OAuth" else "GitHub Sync"
                     item {
                         Column(
                             modifier = Modifier
@@ -498,7 +496,7 @@ fun GitHubBuildsScreen(
                                 .background(colors.surface)
                                 .border(
                                     1.dp,
-                                    if (github.isConflictBanner) colors.redDot else colors.error,
+                                    if (github.isConflictBanner) colors.redDot else colors.hairlineStrong,
                                     RoundedCornerShape(10.dp)
                                 )
                                 .padding(14.dp)
@@ -529,39 +527,71 @@ fun GitHubBuildsScreen(
                                 style = MaterialTheme.typography.bodySmall,
                                 color = colors.textSecondary
                             )
+                            Spacer(modifier = Modifier.height(10.dp))
                             if (github.isAuthExpired) {
-                                Spacer(modifier = Modifier.height(10.dp))
-                                PrimaryPillButton(
-                                    text = if (github.isReconnectingAuth) {
-                                        stringResource(R.string.tools_github_reconnecting)
-                                    } else {
-                                        stringResource(R.string.tools_github_reconnect_cta)
-                                    },
-                                    onClick = onReconnectGitHub,
-                                    leadingIcon = CodeveanIcons.GitHubMark,
-                                    enabled = !github.isReconnectingAuth,
-                                    minHeight = 40.dp,
+                                Column(
                                     modifier = Modifier.fillMaxWidth(),
-                                    testTag = "github_reconnect_button"
-                                )
-                            } else if (github.isConflictBanner) {
-                                Spacer(modifier = Modifier.height(10.dp))
-                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    SecondaryPillButton(
-                                        text = "Pull & preview",
-                                        onClick = onOpenPullPreviewSheet,
-                                        leadingIcon = Icons.Rounded.Download,
-                                        minHeight = 38.dp,
-                                        testTag = "github_conflict_pull_button"
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    PrimaryPillButton(
+                                        text = if (github.isReconnectingAuth) {
+                                            stringResource(R.string.tools_github_reconnecting)
+                                        } else {
+                                            stringResource(R.string.tools_github_reconnect_cta)
+                                        },
+                                        onClick = onReconnectGitHub,
+                                        leadingIcon = CodeveanIcons.GitHubMark,
+                                        enabled = !github.isReconnectingAuth,
+                                        minHeight = 40.dp,
+                                        modifier = Modifier.fillMaxWidth(),
+                                        testTag = "github_reconnect_button"
                                     )
-                                    SecondaryPillButton(
-                                        text = stringResource(R.string.tools_github_sync_now),
-                                        onClick = onSyncNow,
-                                        leadingIcon = Icons.Rounded.Sync,
-                                        minHeight = 38.dp,
-                                        testTag = "github_conflict_sync_button"
+                                    ReportBugButton(
+                                        area = reportArea,
+                                        errorDetails = github.errorBanner,
+                                        summaryTitle = "GitHub OAuth error",
+                                        minHeight = 40.dp,
+                                        modifier = Modifier.fillMaxWidth(),
+                                        testTag = "github_error_report_bug_button"
                                     )
                                 }
+                            } else if (github.isConflictBanner) {
+                                Column(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        SecondaryPillButton(
+                                            text = "Pull & preview",
+                                            onClick = onOpenPullPreviewSheet,
+                                            leadingIcon = Icons.Rounded.Download,
+                                            minHeight = 38.dp,
+                                            testTag = "github_conflict_pull_button"
+                                        )
+                                        SecondaryPillButton(
+                                            text = stringResource(R.string.tools_github_sync_now),
+                                            onClick = onSyncNow,
+                                            leadingIcon = Icons.Rounded.Sync,
+                                            minHeight = 38.dp,
+                                            testTag = "github_conflict_sync_button"
+                                        )
+                                    }
+                                    ReportBugButton(
+                                        area = reportArea,
+                                        errorDetails = github.errorBanner,
+                                        summaryTitle = "GitHub sync conflict",
+                                        minHeight = 38.dp,
+                                        testTag = "github_error_report_bug_button"
+                                    )
+                                }
+                            } else {
+                                ReportBugButton(
+                                    area = reportArea,
+                                    errorDetails = github.errorBanner,
+                                    summaryTitle = "GitHub sync error",
+                                    minHeight = 38.dp,
+                                    testTag = "github_error_report_bug_button"
+                                )
                             }
                         }
                         Spacer(modifier = Modifier.height(14.dp))
@@ -2022,11 +2052,20 @@ private fun CompactBackgroundJobsSection(
 
         when {
             !errorMessage.isNullOrBlank() -> {
-                Text(
-                    text = errorMessage,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = colors.error
-                )
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = errorMessage,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.error
+                    )
+                    ReportBugButton(
+                        area = "Cloud Runner",
+                        errorDetails = errorMessage,
+                        summaryTitle = "Background runner error",
+                        minHeight = 38.dp,
+                        testTag = "github_bg_jobs_report_bug_button"
+                    )
+                }
             }
 
             jobs.isEmpty() -> {

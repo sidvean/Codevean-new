@@ -1,6 +1,7 @@
 package com.sidvean.codevean
 
 import android.app.Application
+import com.sidvean.codevean.core.data.runtime.BugReportHelper
 import com.sidvean.codevean.core.di.AppContainer
 
 /**
@@ -16,6 +17,7 @@ class CodeveanApplication : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        BugReportHelper.installUncaughtExceptionHandler(filesDir)
         appContainer = AppContainer(applicationContext)
         appContainer.startAutoCloudRunnerSync()
     }

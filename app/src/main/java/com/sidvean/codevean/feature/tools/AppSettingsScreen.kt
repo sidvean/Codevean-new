@@ -89,6 +89,8 @@ import com.sidvean.codevean.core.designsystem.inputShape
 import com.sidvean.codevean.core.designsystem.pillShape
 import com.sidvean.codevean.core.designsystem.rememberCodeveanHaptics
 import com.sidvean.codevean.core.designsystem.sheetTopShape
+import com.sidvean.codevean.core.ui.LegalInfoSheet
+import com.sidvean.codevean.core.ui.LegalTab
 import com.sidvean.codevean.feature.projects.AccountConnectionsState
 import com.sidvean.codevean.feature.projects.CodeveanSheetDragHandle
 import com.sidvean.codevean.feature.projects.RemoteAvatarImage
@@ -205,6 +207,7 @@ fun AppSettingsScreen(
     var showTermuxSheet by rememberSaveable { mutableStateOf(false) }
     var showAdminToolsSheet by rememberSaveable { mutableStateOf(false) }
     var showHiddenStoryUsersSheet by rememberSaveable { mutableStateOf(false) }
+    var legalSheetInitialTab by rememberSaveable { mutableStateOf<LegalTab?>(null) }
     var versionTapCount by remember { mutableIntStateOf(0) }
     var searchQuery by rememberSaveable { mutableStateOf("") }
     var selectedCategory by rememberSaveable { mutableStateOf(SettingsCategoryFilter.ALL) }
@@ -286,7 +289,7 @@ fun AppSettingsScreen(
     val showSystemSection = (selectedCategory == SettingsCategoryFilter.ALL ||
         selectedCategory == SettingsCategoryFilter.SYSTEM) &&
         matchesAny(
-            "support", "about", "email", "contact", "instagram", "bug", "issue", "feature", "website", "privacy", "keystore",
+            "support", "about", "email", "contact", "instagram", "bug", "issue", "feature", "website", "privacy", "terms", "legal", "policy", "keystore",
             "storage", "cache", "offline", "clear", "update", "updates", "ota", "version", "check", "install",
             "intro", "replay", "onboarding", "welcome", "tour", "spotlight", "spotlights", "coach"
         )
@@ -498,7 +501,7 @@ fun AppSettingsScreen(
                                         .fillMaxWidth()
                                         .defaultMinSize(minHeight = 62.dp)
                                         .clickable(role = Role.Button, onClick = onOpenAccountProfile)
-                                        .padding(horizontal = 16.dp, vertical = 12.dp)
+                                        .padding(horizontal = 16.dp, vertical = 14.dp)
                                         .testTag("settings_account_profile_row"),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
@@ -524,12 +527,12 @@ fun AppSettingsScreen(
                                     Spacer(modifier = Modifier.width(10.dp))
                                     Row(
                                         verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
                                     ) {
                                         SettingsStatePill(
                                             label = accountPillText,
-                                            dotColor = if (isGitHubActive) colors.success else colors.textDim,
-                                            textColor = if (isGitHubActive) colors.success else colors.textSecondary
+                                            dotColor = if (isGitHubActive) colors.success else null,
+                                            textColor = if (isGitHubActive) colors.success else colors.textMuted
                                         )
                                         Icon(
                                             imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
@@ -713,7 +716,7 @@ fun AppSettingsScreen(
                                         .fillMaxWidth()
                                         .defaultMinSize(minHeight = 56.dp)
                                         .clickable(role = Role.Button, onClick = onOpenKeyboardAccessory)
-                                        .padding(horizontal = 16.dp, vertical = 10.dp)
+                                        .padding(horizontal = 16.dp, vertical = 14.dp)
                                         .testTag("settings_keyboard_accessory_row"),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.SpaceBetween
@@ -726,13 +729,13 @@ fun AppSettingsScreen(
                                     )
                                     Row(
                                         verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
                                     ) {
                                         Text(
                                             text = "$activeAccessoryCount/6 active",
                                             style = MaterialTheme.typography.labelSmall.copy(
                                                 fontFamily = JetBrainsMonoFontFamily,
-                                                fontSize = 10.5.sp
+                                                fontSize = 11.sp
                                             ),
                                             color = colors.textMuted
                                         )
@@ -776,9 +779,9 @@ fun AppSettingsScreen(
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .defaultMinSize(minHeight = 58.dp)
+                                        .defaultMinSize(minHeight = 56.dp)
                                         .clickable(role = Role.Button, onClick = onOpenAiBrainKeys)
-                                        .padding(horizontal = 16.dp, vertical = 10.dp)
+                                        .padding(horizontal = 16.dp, vertical = 14.dp)
                                         .testTag("settings_ai_brain_keys_row"),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.SpaceBetween
@@ -805,12 +808,12 @@ fun AppSettingsScreen(
                                     Spacer(modifier = Modifier.width(10.dp))
                                     Row(
                                         verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
                                     ) {
                                         SettingsStatePill(
                                             label = aiPillLabel,
-                                            dotColor = if (hasActiveKey) colors.success else colors.textDim,
-                                            textColor = if (hasActiveKey) colors.success else colors.textMuted
+                                            dotColor = if (hasActiveKey) colors.success else null,
+                                            textColor = if (hasActiveKey) colors.textSecondary else colors.textMuted
                                         )
                                         Icon(
                                             imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
@@ -827,9 +830,9 @@ fun AppSettingsScreen(
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .defaultMinSize(minHeight = 58.dp)
+                                        .defaultMinSize(minHeight = 56.dp)
                                         .clickable(role = Role.Button, onClick = onOpenCoreMemory)
-                                        .padding(horizontal = 16.dp, vertical = 10.dp)
+                                        .padding(horizontal = 16.dp, vertical = 14.dp)
                                         .testTag("settings_core_memory_row"),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.SpaceBetween
@@ -845,12 +848,12 @@ fun AppSettingsScreen(
                                     Spacer(modifier = Modifier.width(10.dp))
                                     Row(
                                         verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
                                     ) {
                                         SettingsStatePill(
                                             label = memoryPillLabel,
-                                            dotColor = if (memoryProfile.enabled) colors.success else colors.textDim,
-                                            textColor = if (memoryProfile.enabled) colors.success else colors.textMuted
+                                            dotColor = if (memoryProfile.enabled) colors.success else null,
+                                            textColor = if (memoryProfile.enabled) colors.textSecondary else colors.textMuted
                                         )
                                         Icon(
                                             imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
@@ -897,9 +900,9 @@ fun AppSettingsScreen(
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .defaultMinSize(minHeight = 58.dp)
+                                        .defaultMinSize(minHeight = 56.dp)
                                         .clickable(role = Role.Button) { showCustomRunnerSheet = true }
-                                        .padding(horizontal = 16.dp, vertical = 10.dp)
+                                        .padding(horizontal = 16.dp, vertical = 14.dp)
                                         .testTag("settings_cloud_runner_card"),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.SpaceBetween
@@ -915,20 +918,20 @@ fun AppSettingsScreen(
                                     Spacer(modifier = Modifier.width(10.dp))
                                     Row(
                                         verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
                                     ) {
                                         if (isBuiltInRunner) {
                                             SettingsStatePill(
                                                 label = "Codevean Cloud",
                                                 dotColor = if (runnerStatus == CustomRunnerStatus.HEALTHY) colors.success else colors.redDot,
-                                                textColor = if (runnerStatus == CustomRunnerStatus.HEALTHY) colors.success else colors.textPrimary,
+                                                textColor = if (runnerStatus == CustomRunnerStatus.HEALTHY) colors.success else colors.textSecondary,
                                                 modifier = Modifier.testTag("settings_cloud_runner_status_pill")
                                             )
                                         } else if (runnerHost != null) {
                                             SettingsStatePill(
                                                 label = runnerHost,
                                                 dotColor = if (runnerStatus == CustomRunnerStatus.HEALTHY) colors.success else colors.redDot,
-                                                textColor = if (runnerStatus == CustomRunnerStatus.HEALTHY) colors.success else colors.textPrimary,
+                                                textColor = if (runnerStatus == CustomRunnerStatus.HEALTHY) colors.success else colors.textSecondary,
                                                 modifier = Modifier.testTag("settings_cloud_runner_status_pill")
                                             )
                                         } else {
@@ -952,9 +955,9 @@ fun AppSettingsScreen(
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .defaultMinSize(minHeight = 58.dp)
+                                        .defaultMinSize(minHeight = 56.dp)
                                         .clickable(role = Role.Button) { showTermuxSheet = true }
-                                        .padding(horizontal = 16.dp, vertical = 10.dp)
+                                        .padding(horizontal = 16.dp, vertical = 14.dp)
                                         .testTag("settings_termux_runner_row"),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.SpaceBetween
@@ -970,12 +973,12 @@ fun AppSettingsScreen(
                                     Spacer(modifier = Modifier.width(10.dp))
                                     Row(
                                         verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
                                     ) {
                                         SettingsStatePill(
                                             label = termuxLabel,
-                                            dotColor = termuxDotColor,
-                                            textColor = if (uiState.isTermuxInstalled && uiState.hasTermuxPermission) colors.success else colors.textSecondary
+                                            dotColor = if (uiState.isTermuxInstalled) termuxDotColor else null,
+                                            textColor = if (uiState.isTermuxInstalled && uiState.hasTermuxPermission) colors.success else colors.textMuted
                                         )
                                         Icon(
                                             imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
@@ -1009,7 +1012,7 @@ fun AppSettingsScreen(
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .defaultMinSize(minHeight = 64.dp)
+                                        .defaultMinSize(minHeight = 56.dp)
                                         .clickable(
                                             enabled = !privacySettings.isUpdatingToggle,
                                             role = Role.Switch
@@ -1017,25 +1020,16 @@ fun AppSettingsScreen(
                                             haptics.navTick()
                                             onToggleHideFollowLists(!privacySettings.hideFollowLists)
                                         }
-                                        .padding(horizontal = 16.dp, vertical = 10.dp),
+                                        .padding(horizontal = 16.dp, vertical = 14.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.SpaceBetween
                                 ) {
-                                    Column(
-                                        modifier = Modifier.weight(1f),
-                                        verticalArrangement = Arrangement.spacedBy(2.dp)
-                                    ) {
-                                        Text(
-                                            text = stringResource(R.string.settings_privacy_hide_follow_lists_title),
-                                            style = MaterialTheme.typography.titleSmall,
-                                            color = colors.textPrimary
-                                        )
-                                        Text(
-                                            text = stringResource(R.string.settings_privacy_hide_follow_lists_subtitle),
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = colors.textMuted
-                                        )
-                                    }
+                                    Text(
+                                        text = stringResource(R.string.settings_privacy_hide_follow_lists_title),
+                                        style = MaterialTheme.typography.titleSmall,
+                                        color = colors.textPrimary,
+                                        modifier = Modifier.weight(1f)
+                                    )
                                     Spacer(modifier = Modifier.width(12.dp))
                                     CarbonWhiteSwitch(
                                         checked = privacySettings.hideFollowLists,
@@ -1053,13 +1047,13 @@ fun AppSettingsScreen(
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .defaultMinSize(minHeight = 58.dp)
+                                        .defaultMinSize(minHeight = 56.dp)
                                         .clickable(role = Role.Button) {
                                             haptics.navTick()
                                             onLoadPrivacySettings()
                                             showHiddenStoryUsersSheet = true
                                         }
-                                        .padding(horizontal = 16.dp, vertical = 10.dp)
+                                        .padding(horizontal = 16.dp, vertical = 14.dp)
                                         .testTag("settings_privacy_hidden_stories_row"),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.SpaceBetween
@@ -1075,7 +1069,7 @@ fun AppSettingsScreen(
                                     Spacer(modifier = Modifier.width(8.dp))
                                     Row(
                                         verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
                                     ) {
                                         SettingsStatePill(
                                             label = hiddenPillLabel,
@@ -1104,15 +1098,14 @@ fun AppSettingsScreen(
                         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                             CarbonSettingsSectionHeader(
                                 index = if (isGitHubConnected) "06" else "05",
-                                title = stringResource(R.string.settings_section_support_about),
-                                trailingSummary = "v${BuildConfig.VERSION_NAME}"
+                                title = stringResource(R.string.settings_section_support_about)
                             )
                             CarbonSettingsCard {
                                 // Check for Updates
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .defaultMinSize(minHeight = 58.dp)
+                                        .defaultMinSize(minHeight = 56.dp)
                                         .clickable(
                                             enabled = !isBusy,
                                             role = Role.Button,
@@ -1124,32 +1117,19 @@ fun AppSettingsScreen(
                                                 }
                                             }
                                         )
-                                        .padding(horizontal = 16.dp, vertical = 10.dp)
+                                        .padding(horizontal = 16.dp, vertical = 14.dp)
                                         .testTag("settings_check_updates_row"),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.SpaceBetween
                                 ) {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    Text(
+                                        text = stringResource(R.string.settings_app_updates_title),
+                                        style = MaterialTheme.typography.titleSmall,
+                                        color = colors.textPrimary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
                                         modifier = Modifier.weight(1f)
-                                    ) {
-                                        Text(
-                                            text = stringResource(R.string.settings_app_updates_title),
-                                            style = MaterialTheme.typography.titleSmall,
-                                            color = colors.textPrimary,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                        SettingsStatePill(
-                                            label = "v${BuildConfig.VERSION_NAME}",
-                                            dotColor = null,
-                                            textColor = colors.textMuted,
-                                            modifier = Modifier
-                                                .clickable(role = Role.Button, onClick = onVersionTap)
-                                                .testTag("settings_installed_version_value")
-                                        )
-                                    }
+                                    )
                                     Spacer(modifier = Modifier.width(8.dp))
                                     Row(
                                         verticalAlignment = Alignment.CenterVertically,
@@ -1313,12 +1293,12 @@ fun AppSettingsScreen(
 
                                 HairlineDivider(modifier = Modifier.padding(horizontal = 16.dp))
 
-                                // Clear offline cache row with live cache size pill
+                                // Clear offline cache row with live cache size
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .defaultMinSize(minHeight = 58.dp)
-                                        .padding(horizontal = 16.dp, vertical = 10.dp),
+                                        .defaultMinSize(minHeight = 56.dp)
+                                        .padding(horizontal = 16.dp, vertical = 12.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.SpaceBetween
                                 ) {
@@ -1333,12 +1313,15 @@ fun AppSettingsScreen(
                                     Spacer(modifier = Modifier.width(8.dp))
                                     Row(
                                         verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp)
                                     ) {
-                                        SettingsStatePill(
-                                            label = uiState.cacheSizeLabel,
-                                            dotColor = null,
-                                            textColor = colors.textMuted,
+                                        Text(
+                                            text = uiState.cacheSizeLabel,
+                                            style = MaterialTheme.typography.labelSmall.copy(
+                                                fontFamily = JetBrainsMonoFontFamily,
+                                                fontSize = 11.sp
+                                            ),
+                                            color = colors.textMuted,
                                             modifier = Modifier.testTag("settings_cache_size_value")
                                         )
                                         SettingsCompactActionPill(
@@ -1356,10 +1339,23 @@ fun AppSettingsScreen(
 
                                 HairlineDivider(modifier = Modifier.padding(horizontal = 16.dp))
 
+                                // Terms & Privacy row
+                                SettingsSupportLinkRow(
+                                    title = stringResource(R.string.settings_support_terms_privacy_title),
+                                    pillLabel = null,
+                                    onClick = {
+                                        haptics.navTick()
+                                        legalSheetInitialTab = LegalTab.TERMS
+                                    },
+                                    testTag = "settings_support_terms_privacy_row"
+                                )
+
+                                HairlineDivider(modifier = Modifier.padding(horizontal = 16.dp))
+
                                 // Replay Intro row
                                 SettingsSupportLinkRow(
                                     title = stringResource(R.string.settings_replay_intro_title),
-                                    pillLabel = stringResource(R.string.settings_replay_intro_pill),
+                                    pillLabel = null,
                                     onClick = {
                                         haptics.navTick()
                                         onReplayIntro()
@@ -1372,7 +1368,7 @@ fun AppSettingsScreen(
                                 // Replay Feature Tour row
                                 SettingsSupportLinkRow(
                                     title = stringResource(R.string.settings_replay_feature_tour_title),
-                                    pillLabel = stringResource(R.string.settings_replay_feature_tour_pill),
+                                    pillLabel = null,
                                     onClick = {
                                         haptics.navTick()
                                         onReplayFeatureTour()
@@ -1388,7 +1384,7 @@ fun AppSettingsScreen(
                                         .fillMaxWidth()
                                         .defaultMinSize(minHeight = 56.dp)
                                         .clickable(role = Role.Button, onClick = onVersionTap)
-                                        .padding(horizontal = 16.dp, vertical = 10.dp)
+                                        .padding(horizontal = 16.dp, vertical = 14.dp)
                                         .testTag("settings_version_row"),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.SpaceBetween
@@ -1402,10 +1398,14 @@ fun AppSettingsScreen(
                                         modifier = Modifier.weight(1f)
                                     )
                                     Spacer(modifier = Modifier.width(8.dp))
-                                    SettingsStatePill(
-                                        label = "v${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})",
-                                        dotColor = null,
-                                        textColor = colors.textSecondary
+                                    Text(
+                                        text = "v${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})",
+                                        style = MaterialTheme.typography.labelSmall.copy(
+                                            fontFamily = JetBrainsMonoFontFamily,
+                                            fontSize = 11.5.sp
+                                        ),
+                                        color = colors.textMuted,
+                                        modifier = Modifier.testTag("settings_installed_version_value")
                                     )
                                 }
                             }
@@ -1501,6 +1501,13 @@ fun AppSettingsScreen(
                 onUnhideStoryUser(user.githubId, user.normalizedHandle)
             },
             onDismiss = { showHiddenStoryUsersSheet = false }
+        )
+    }
+
+    legalSheetInitialTab?.let { tab ->
+        LegalInfoSheet(
+            initialTab = tab,
+            onDismiss = { legalSheetInitialTab = null }
         )
     }
 
@@ -1642,23 +1649,18 @@ private fun HiddenStoryUsersModalSheet(
                         modifier = Modifier
                             .fillMaxWidth()
                             .heightIn(max = 360.dp)
-                            .testTag("settings_hidden_story_users_list"),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                            .testTag("settings_hidden_story_users_list")
                     ) {
                         items(
                             items = state.hiddenStoryUsers,
                             key = { "${it.githubId}_${it.normalizedHandle}" }
                         ) { user ->
                             val isBusy = user.githubId in state.busyHiddenUserIds
-                            val rowShape = colors.inputShape
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .defaultMinSize(minHeight = 60.dp)
-                                    .clip(rowShape)
-                                    .background(colors.canvas)
-                                    .border(1.dp, colors.hairline, rowShape)
-                                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                                    .padding(vertical = 10.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(12.dp)
                             ) {
@@ -1671,7 +1673,7 @@ private fun HiddenStoryUsersModalSheet(
                                     contentDescription = user.resolvedDisplayName,
                                     modifier = Modifier
                                         .size(38.dp)
-                                        .border(1.dp, colors.hairlineStrong, CircleShape)
+                                        .border(0.5.dp, colors.hairlineStrong, CircleShape)
                                 )
                                 Column(
                                     modifier = Modifier.weight(1f),
@@ -1701,6 +1703,7 @@ private fun HiddenStoryUsersModalSheet(
                                     testTag = "settings_privacy_unhide_${user.githubId}"
                                 )
                             }
+                            HairlineDivider()
                         }
                     }
                 }
@@ -1759,17 +1762,10 @@ private fun SettingsStatePill(
     textColor: Color,
     modifier: Modifier = Modifier
 ) {
-    val colors = LocalCodeveanColors.current
-    val pillShape = colors.chipShape
     Row(
-        modifier = modifier
-            .widthIn(max = 180.dp)
-            .clip(pillShape)
-            .background(colors.canvas)
-            .border(1.dp, colors.hairline, pillShape)
-            .padding(horizontal = 9.dp, vertical = 4.dp),
+        modifier = modifier.widthIn(max = 180.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(5.dp)
+        horizontalArrangement = Arrangement.spacedBy(6.dp)
     ) {
         if (dotColor != null) {
             Box(
@@ -1783,7 +1779,7 @@ private fun SettingsStatePill(
             text = label,
             style = MaterialTheme.typography.labelSmall.copy(
                 fontFamily = JetBrainsMonoFontFamily,
-                fontSize = 10.5.sp,
+                fontSize = 11.sp,
                 letterSpacing = 0.2.sp
             ),
             color = textColor,
@@ -1796,7 +1792,7 @@ private fun SettingsStatePill(
 @Composable
 private fun SettingsSupportLinkRow(
     title: String,
-    pillLabel: String,
+    pillLabel: String?,
     onClick: () -> Unit,
     testTag: String
 ) {
@@ -1806,7 +1802,7 @@ private fun SettingsSupportLinkRow(
             .fillMaxWidth()
             .defaultMinSize(minHeight = 56.dp)
             .clickable(role = Role.Button, onClick = onClick)
-            .padding(horizontal = 16.dp, vertical = 10.dp)
+            .padding(horizontal = 16.dp, vertical = 14.dp)
             .testTag(testTag),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween
@@ -1822,13 +1818,19 @@ private fun SettingsSupportLinkRow(
         Spacer(modifier = Modifier.width(8.dp))
         Row(
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            SettingsStatePill(
-                label = pillLabel,
-                dotColor = null,
-                textColor = colors.textSecondary
-            )
+            if (!pillLabel.isNullOrBlank()) {
+                Text(
+                    text = pillLabel,
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontFamily = JetBrainsMonoFontFamily,
+                        fontSize = 11.sp
+                    ),
+                    color = colors.textMuted,
+                    maxLines = 1
+                )
+            }
             Icon(
                 imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
                 contentDescription = null,
@@ -1852,7 +1854,7 @@ private fun SettingsToggleRow(
             .fillMaxWidth()
             .defaultMinSize(minHeight = 56.dp)
             .clickable(role = Role.Switch) { onCheckedChange(!checked) }
-            .padding(horizontal = 16.dp, vertical = 8.dp),
+            .padding(horizontal = 16.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween
     ) {

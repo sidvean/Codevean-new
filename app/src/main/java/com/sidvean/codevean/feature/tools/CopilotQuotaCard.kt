@@ -44,6 +44,7 @@ import com.sidvean.codevean.core.designsystem.JetBrainsMonoFontFamily
 import com.sidvean.codevean.core.designsystem.LocalCodeveanColors
 import com.sidvean.codevean.core.designsystem.cardShape
 import com.sidvean.codevean.core.designsystem.innerCardShape
+import com.sidvean.codevean.core.ui.ReportBugButton
 import java.time.Instant
 import java.time.LocalDate
 import java.time.OffsetDateTime
@@ -207,6 +208,14 @@ fun CopilotLiveQuotaSection(
                                 color = colors.error
                             )
                         }
+                        Spacer(modifier = Modifier.height(8.dp))
+                        ReportBugButton(
+                            area = "AI Chat",
+                            errorDetails = errorMessage,
+                            summaryTitle = "Copilot quota error",
+                            minHeight = 40.dp,
+                            testTag = "copilot_usage_report_bug"
+                        )
                     }
                 }
 
@@ -229,20 +238,29 @@ fun CopilotLiveQuotaSection(
                 }
 
                 !errorMessage.isNullOrBlank() -> {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.ErrorOutline,
-                            contentDescription = null,
-                            tint = colors.error,
-                            modifier = Modifier.size(16.dp)
-                        )
-                        Text(
-                            text = errorMessage,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = colors.error
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.ErrorOutline,
+                                contentDescription = null,
+                                tint = colors.error,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Text(
+                                text = errorMessage,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.error
+                            )
+                        }
+                        ReportBugButton(
+                            area = "AI Chat",
+                            errorDetails = errorMessage,
+                            summaryTitle = "Copilot quota error",
+                            minHeight = 40.dp,
+                            testTag = "copilot_usage_report_bug"
                         )
                     }
                 }

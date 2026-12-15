@@ -64,7 +64,6 @@ import com.sidvean.codevean.core.designsystem.LocalCodeveanColors
 import com.sidvean.codevean.core.designsystem.LocalFloatingDockBottomPadding
 import com.sidvean.codevean.core.designsystem.PrimaryPillButton
 import com.sidvean.codevean.core.designsystem.cardShape
-import com.sidvean.codevean.core.designsystem.chipShape
 import com.sidvean.codevean.core.designsystem.inputShape
 import com.sidvean.codevean.core.designsystem.rememberCodeveanHaptics
 
@@ -515,7 +514,7 @@ private fun MemoryCard(
             .fillMaxWidth()
             .clip(shape)
             .background(colors.surface)
-            .border(1.dp, colors.hairline, shape)
+            .border(0.5.dp, colors.hairline, shape)
     ) {
         content()
     }
@@ -527,7 +526,6 @@ private fun MemoryFactRow(
     onDelete: () -> Unit
 ) {
     val colors = LocalCodeveanColors.current
-    val chipShape = colors.chipShape
     val categoryLabel = remember(item.category) {
         UserMemoryStore.categoryDisplayLabel(item.category)
     }
@@ -535,31 +533,24 @@ private fun MemoryFactRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(start = 16.dp, end = 6.dp, top = 12.dp, bottom = 12.dp)
+            .padding(start = 16.dp, end = 6.dp, top = 14.dp, bottom = 14.dp)
             .testTag("core_memory_item_${item.id}"),
         verticalAlignment = Alignment.Top,
         horizontalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         Column(
             modifier = Modifier.weight(1f),
-            verticalArrangement = Arrangement.spacedBy(6.dp)
+            verticalArrangement = Arrangement.spacedBy(4.dp)
         ) {
-            Box(
-                modifier = Modifier
-                    .clip(chipShape)
-                    .background(colors.canvas)
-                    .border(1.dp, colors.hairline, chipShape)
-                    .padding(horizontal = 8.dp, vertical = 2.dp)
-            ) {
-                Text(
-                    text = categoryLabel,
-                    style = MaterialTheme.typography.labelSmall.copy(
-                        fontFamily = JetBrainsMonoFontFamily,
-                        fontSize = 10.5.sp
-                    ),
-                    color = colors.textMuted
-                )
-            }
+            Text(
+                text = categoryLabel.uppercase(),
+                style = MaterialTheme.typography.labelSmall.copy(
+                    fontFamily = JetBrainsMonoFontFamily,
+                    fontSize = 10.5.sp,
+                    letterSpacing = 0.6.sp
+                ),
+                color = colors.textMuted
+            )
             Text(
                 text = item.fact,
                 style = MaterialTheme.typography.bodyMedium.copy(

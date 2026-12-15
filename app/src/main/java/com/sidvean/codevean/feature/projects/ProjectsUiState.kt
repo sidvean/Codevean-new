@@ -27,19 +27,19 @@ enum class LanguageTemplate(
 ) {
     KOTLIN_ANDROID(
         label = "Kotlin Android",
-        creationHelperText = "Creates MainScreen.kt, build.gradle.kts, and README.md on this device."
+        creationHelperText = "MainScreen.kt, build.gradle.kts, README.md"
     ),
     C(
         label = "C",
-        creationHelperText = "Creates main.c and README.md on this device."
+        creationHelperText = "main.c, README.md"
     ),
     PYTHON(
         label = "Python",
-        creationHelperText = "Creates main.py and README.md on this device."
+        creationHelperText = "main.py, README.md"
     ),
     WEB(
         label = "Web",
-        creationHelperText = "Creates index.html, style.css, app.js, and README.md on this device."
+        creationHelperText = "index.html, style.css, app.js"
     );
 
     companion object {

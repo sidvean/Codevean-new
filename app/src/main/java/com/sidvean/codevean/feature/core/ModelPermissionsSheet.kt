@@ -381,14 +381,11 @@ fun ModelPermissionsSheet(
             }
 
             if (!isCodeveanCloud && !isGitHubCopilot && showKeyEditor) {
+                HairlineDivider()
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(bottom = 12.dp)
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(colors.canvas)
-                        .border(1.dp, colors.hairline, RoundedCornerShape(10.dp))
-                        .padding(12.dp),
+                        .padding(vertical = 14.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     Text(
@@ -410,8 +407,8 @@ fun ModelPermissionsSheet(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(8.dp))
-                                .background(colors.surface)
-                                .border(1.dp, colors.hairline, RoundedCornerShape(8.dp))
+                                .background(colors.canvas)
+                                .border(0.5.dp, colors.hairlineStrong, RoundedCornerShape(8.dp))
                                 .padding(horizontal = 12.dp, vertical = 10.dp)
                                 .testTag("byok_custom_base_url_input"),
                             decorationBox = { innerField ->
@@ -445,8 +442,8 @@ fun ModelPermissionsSheet(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(8.dp))
-                            .background(colors.surface)
-                            .border(1.dp, colors.hairline, RoundedCornerShape(8.dp))
+                            .background(colors.canvas)
+                            .border(0.5.dp, colors.hairlineStrong, RoundedCornerShape(8.dp))
                             .padding(horizontal = 12.dp, vertical = 10.dp)
                             .testTag("byok_api_key_input"),
                         decorationBox = { innerField ->
@@ -546,7 +543,7 @@ fun ModelPermissionsSheet(
                     .fillMaxWidth()
                     .defaultMinSize(minHeight = 60.dp)
                     .clickable(role = Role.Switch) { onToggleShowThinking(!uiState.showThinking) }
-                    .padding(vertical = 10.dp)
+                    .padding(vertical = 14.dp)
                     .testTag("show_thinking_toggle_row"),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
@@ -609,7 +606,7 @@ private fun CarbonRedDotRadioRow(
             .fillMaxWidth()
             .defaultMinSize(minHeight = 56.dp)
             .clickable(role = Role.RadioButton, onClick = onClick)
-            .padding(vertical = 10.dp)
+            .padding(vertical = 14.dp)
             .testTag(testTag),
         verticalAlignment = Alignment.CenterVertically
     ) {

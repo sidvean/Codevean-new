@@ -115,6 +115,11 @@ enum class RunBuildStatus {
     FAILED
 }
 
+enum class RunExecutionScope(val label: String) {
+    THIS_FILE("This file"),
+    WHOLE_PROJECT("Whole project")
+}
+
 data class TerminalLine(
     val text: String,
     val isCommand: Boolean = false,
@@ -129,6 +134,7 @@ data class RunBuildState(
     val visible: Boolean = false,
     val activeTab: RunBuildTab = RunBuildTab.CONSOLE_OUTPUT,
     val status: RunBuildStatus = RunBuildStatus.IDLE,
+    val executionScope: RunExecutionScope = RunExecutionScope.THIS_FILE,
     val resolvedRuntime: ExecutionRuntime? = null,
     val targetFilePath: String? = null,
     val elapsedSeconds: Int = 0,
@@ -265,6 +271,7 @@ enum class WeaveCommandAction {
     FORMAT_FILE,
     OPEN_FILES,
     OPEN_TERMINAL,
+    RUN_CURRENT_FILE,
     RUN_WORKSPACE_CHECK,
     NEW_FILE,
     TOGGLE_WORD_WRAP,
@@ -287,7 +294,8 @@ sealed interface UnsavedChangesPrompt {
     ) : UnsavedChangesPrompt
 
     data class RunBuild(
-        val unsavedFileNames: List<String>
+        val unsavedFileNames: List<String>,
+        val scope: RunExecutionScope = RunExecutionScope.WHOLE_PROJECT
     ) : UnsavedChangesPrompt
 
     data class SwitchWorkspace(

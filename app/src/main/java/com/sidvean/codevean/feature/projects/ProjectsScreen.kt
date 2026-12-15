@@ -93,6 +93,7 @@ import com.sidvean.codevean.core.designsystem.cardShape
 import com.sidvean.codevean.core.designsystem.chipShape
 import com.sidvean.codevean.core.designsystem.innerCardShape
 import com.sidvean.codevean.core.designsystem.inputShape
+import com.sidvean.codevean.core.ui.ReportBugButton
 import com.sidvean.codevean.feature.social.ProjectsStoryRingRow
 
 /**
@@ -897,23 +898,17 @@ private fun ProjectsTopBar(
             }
             Spacer(modifier = Modifier.width(8.dp))
         } else {
-            Row(
-                modifier = Modifier.weight(1f),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = stringResource(R.string.projects_brand).uppercase(),
-                    style = MaterialTheme.typography.titleLarge.copy(
-                        fontFamily = JetBrainsMonoFontFamily,
-                        fontWeight = FontWeight.Bold,
-                        letterSpacing = 1.6.sp,
-                        fontSize = 18.sp
-                    ),
-                    color = colors.textPrimary
-                )
-                Spacer(modifier = Modifier.width(7.dp))
-                RedDotIndicator(size = 6.dp)
-            }
+            Text(
+                text = stringResource(R.string.projects_brand).uppercase(),
+                style = MaterialTheme.typography.titleLarge.copy(
+                    fontFamily = JetBrainsMonoFontFamily,
+                    fontWeight = FontWeight.Bold,
+                    letterSpacing = 1.6.sp,
+                    fontSize = 18.sp
+                ),
+                color = colors.textPrimary,
+                modifier = Modifier.weight(1f)
+            )
 
             IconButton(
                 onClick = { onToggleSearch(true) },
@@ -1046,7 +1041,7 @@ private fun ContinueCodingHeroCard(
                     colors = listOf(colors.surfaceElevated, colors.surface)
                 )
             )
-            .border(1.dp, colors.hairlineStrong, shape)
+            .border(0.5.dp, colors.hairlineStrong, shape)
             .clickable(role = Role.Button, onClick = onOpenInCode)
             .padding(16.dp)
             .testTag("recent_project_row_${project.id}"),
@@ -1057,20 +1052,16 @@ private fun ContinueCodingHeroCard(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                RedDotIndicator(size = 6.dp)
-                Spacer(modifier = Modifier.width(8.dp))
-                Text(
-                    text = stringResource(R.string.projects_hero_continue_eyebrow),
-                    style = MaterialTheme.typography.labelSmall.copy(
-                        fontFamily = JetBrainsMonoFontFamily,
-                        fontSize = 10.5.sp,
-                        letterSpacing = 1.2.sp,
-                        fontWeight = FontWeight.SemiBold
-                    ),
-                    color = colors.textMuted
-                )
-            }
+            Text(
+                text = stringResource(R.string.projects_hero_continue_eyebrow),
+                style = MaterialTheme.typography.labelSmall.copy(
+                    fontFamily = JetBrainsMonoFontFamily,
+                    fontSize = 10.5.sp,
+                    letterSpacing = 1.2.sp,
+                    fontWeight = FontWeight.SemiBold
+                ),
+                color = colors.textMuted
+            )
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(4.dp)
@@ -1217,53 +1208,20 @@ private fun ContinueCodingHeroCard(
             maxLines = 1,
             overflow = TextOverflow.Ellipsis
         )
-        Spacer(modifier = Modifier.height(8.dp))
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-            val branchLabel = project.remoteSlug?.takeIf { it.isNotBlank() }?.let {
-                "${it.substringAfterLast('/')} · ${project.branch}"
-            } ?: project.branch
-            Box(
-                modifier = Modifier
-                    .weight(1f, fill = false)
-                    .clip(colors.chipShape)
-                    .background(colors.canvas)
-                    .border(1.dp, colors.hairline, colors.chipShape)
-                    .padding(horizontal = 9.dp, vertical = 3.dp)
-            ) {
-                Text(
-                    text = branchLabel,
-                    style = MaterialTheme.typography.labelSmall.copy(
-                        fontFamily = JetBrainsMonoFontFamily,
-                        fontSize = 10.5.sp
-                    ),
-                    color = colors.textSecondary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-            Box(
-                modifier = Modifier
-                    .clip(colors.chipShape)
-                    .background(colors.canvas)
-                    .border(1.dp, colors.hairline, colors.chipShape)
-                    .padding(horizontal = 9.dp, vertical = 3.dp)
-            ) {
-                Text(
-                    text = project.lastOpenedLabel,
-                    style = MaterialTheme.typography.labelSmall.copy(
-                        fontFamily = JetBrainsMonoFontFamily,
-                        fontSize = 10.5.sp
-                    ),
-                    color = colors.textMuted,
-                    maxLines = 1,
-                    softWrap = false
-                )
-            }
-        }
+        Spacer(modifier = Modifier.height(6.dp))
+        val branchLabel = project.remoteSlug?.takeIf { it.isNotBlank() }?.let {
+            "${it.substringAfterLast('/')} · ${project.branch}"
+        } ?: project.branch
+        Text(
+            text = "$branchLabel · ${project.lastOpenedLabel}",
+            style = MaterialTheme.typography.labelSmall.copy(
+                fontFamily = JetBrainsMonoFontFamily,
+                fontSize = 11.sp
+            ),
+            color = colors.textMuted,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
 
         Spacer(modifier = Modifier.height(16.dp))
 
@@ -1315,24 +1273,20 @@ private fun StartProjectHeroCard(
                     colors = listOf(colors.surfaceElevated, colors.surface)
                 )
             )
-            .border(1.dp, colors.hairlineStrong, shape)
+            .border(0.5.dp, colors.hairlineStrong, shape)
             .padding(18.dp)
             .testTag("projects_start_hero_card")
     ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            RedDotIndicator(size = 6.dp)
-            Spacer(modifier = Modifier.width(8.dp))
-            Text(
-                text = stringResource(R.string.projects_start_hero_eyebrow),
-                style = MaterialTheme.typography.labelSmall.copy(
-                    fontFamily = JetBrainsMonoFontFamily,
-                    fontSize = 10.5.sp,
-                    letterSpacing = 1.2.sp,
-                    fontWeight = FontWeight.SemiBold
-                ),
-                color = colors.textMuted
-            )
-        }
+        Text(
+            text = stringResource(R.string.projects_start_hero_eyebrow),
+            style = MaterialTheme.typography.labelSmall.copy(
+                fontFamily = JetBrainsMonoFontFamily,
+                fontSize = 10.5.sp,
+                letterSpacing = 1.2.sp,
+                fontWeight = FontWeight.SemiBold
+            ),
+            color = colors.textMuted
+        )
 
         Spacer(modifier = Modifier.height(12.dp))
 
@@ -1359,7 +1313,7 @@ private fun StartProjectHeroCard(
                                 .defaultMinSize(minHeight = 48.dp)
                                 .clip(colors.innerCardShape)
                                 .background(colors.canvas)
-                                .border(1.dp, colors.hairlineStrong, colors.innerCardShape)
+                                .border(0.5.dp, colors.hairline, colors.innerCardShape)
                                 .clickable(role = Role.Button) { onTemplateSelected(template) }
                                 .padding(horizontal = 12.dp, vertical = 10.dp)
                                 .testTag("quick_template_${template.name.lowercase()}"),
@@ -1416,7 +1370,7 @@ private fun QuickStartActionCard(
             .defaultMinSize(minHeight = 82.dp)
             .clip(shape)
             .background(colors.surface)
-            .border(1.dp, colors.hairline, shape)
+            .border(0.5.dp, colors.hairline, shape)
             .clickable(role = Role.Button, onClick = onClick)
             .padding(14.dp)
             .testTag(testTag),
@@ -1429,7 +1383,7 @@ private fun QuickStartActionCard(
                 .clip(iconShape)
                 .background(if (emphasizeIcon) colors.redDot.copy(alpha = 0.14f) else colors.surfaceElevated)
                 .border(
-                    1.dp,
+                    0.5.dp,
                     if (emphasizeIcon) colors.redDot.copy(alpha = 0.35f) else colors.hairline,
                     iconShape
                 ),
@@ -1467,7 +1421,7 @@ private fun ImportZipCompactRow(
             .defaultMinSize(minHeight = 48.dp)
             .clip(shape)
             .background(colors.surface)
-            .border(1.dp, colors.hairline, shape)
+            .border(0.5.dp, colors.hairline, shape)
             .clickable(role = Role.Button, onClick = onClick)
             .padding(horizontal = 14.dp, vertical = 10.dp)
             .testTag("projects_import_zip_button"),
@@ -1530,12 +1484,12 @@ private fun WorkspaceCard(
             .defaultMinSize(minHeight = 92.dp)
             .clip(shape)
             .background(colors.surface)
-            .border(1.dp, colors.hairline, shape)
+            .border(0.5.dp, colors.hairline, shape)
             .combinedClickable(
                 onClick = onClick,
                 onLongClick = { menuExpanded = true }
             )
-            .padding(start = 14.dp, end = 6.dp, top = 10.dp, bottom = 12.dp)
+            .padding(start = 16.dp, end = 8.dp, top = 12.dp, bottom = 14.dp)
             .testTag("workspace_row_${project.id}"),
         verticalArrangement = Arrangement.SpaceBetween
     ) {
@@ -1722,12 +1676,7 @@ private fun WorkspaceCard(
             ) {
                 val isGitHub = project.source == ProjectSource.GITHUB
                 Row(
-                    modifier = Modifier
-                        .weight(1f, fill = false)
-                        .clip(colors.chipShape)
-                        .background(colors.canvas)
-                        .border(1.dp, colors.hairline, colors.chipShape)
-                        .padding(horizontal = 8.dp, vertical = 3.dp),
+                    modifier = Modifier.weight(1f, fill = false),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Icon(
@@ -1736,7 +1685,7 @@ private fun WorkspaceCard(
                         tint = if (isGitHub) colors.textPrimary else colors.textMuted,
                         modifier = Modifier.size(12.dp)
                     )
-                    Spacer(modifier = Modifier.width(4.dp))
+                    Spacer(modifier = Modifier.width(5.dp))
                     Text(
                         text = if (isGitHub) {
                             "${stringResource(R.string.projects_badge_github)} · ${project.branch}"
@@ -1745,9 +1694,9 @@ private fun WorkspaceCard(
                         },
                         style = MaterialTheme.typography.labelSmall.copy(
                             fontFamily = JetBrainsMonoFontFamily,
-                            fontSize = 10.sp
+                            fontSize = 10.5.sp
                         ),
-                        color = if (isGitHub) colors.textPrimary else colors.textMuted,
+                        color = if (isGitHub) colors.textSecondary else colors.textMuted,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
@@ -1789,7 +1738,6 @@ private fun LanguagePillBadge(template: LanguageTemplate) {
         modifier = Modifier
             .clip(badgeShape)
             .background(colors.canvas)
-            .border(1.dp, colors.hairlineStrong, badgeShape)
             .padding(horizontal = 8.dp, vertical = 3.dp)
     ) {
         Text(
@@ -1917,11 +1865,23 @@ private fun ProjectsErrorView(
                 color = colors.textMuted
             )
             Spacer(modifier = Modifier.height(16.dp))
-            PrimaryPillButton(
-                text = stringResource(R.string.projects_error_retry),
-                onClick = onRetry,
-                testTag = "projects_retry_button"
-            )
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                PrimaryPillButton(
+                    text = stringResource(R.string.projects_error_retry),
+                    onClick = onRetry,
+                    testTag = "projects_retry_button"
+                )
+                ReportBugButton(
+                    area = "Projects",
+                    errorDetails = message,
+                    summaryTitle = "Unable to load projects",
+                    minHeight = 48.dp,
+                    testTag = "projects_error_report_bug_button"
+                )
+            }
         }
     }
 }
