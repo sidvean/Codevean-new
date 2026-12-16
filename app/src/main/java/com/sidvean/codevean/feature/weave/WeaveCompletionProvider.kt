@@ -834,7 +834,9 @@ object WeaveCompletionProvider {
         val regex = when (language) {
             EditorLanguage.KOTLIN -> KOTLIN_VAR_REGEX
             EditorLanguage.JAVASCRIPT -> JS_VAR_REGEX
-            EditorLanguage.C -> C_VAR_REGEX
+            EditorLanguage.C,
+            EditorLanguage.CPP,
+            EditorLanguage.JAVA -> C_VAR_REGEX
             EditorLanguage.PYTHON -> PYTHON_VAR_REGEX
             else -> return emptySet()
         }
@@ -855,7 +857,10 @@ object WeaveCompletionProvider {
     private fun defaultPathForLanguage(language: EditorLanguage): String = when (language) {
         EditorLanguage.KOTLIN -> "Main.kt"
         EditorLanguage.C -> "main.c"
+        EditorLanguage.CPP -> "main.cpp"
+        EditorLanguage.JAVA -> "Main.java"
         EditorLanguage.PYTHON -> "main.py"
+        EditorLanguage.SQL -> "lab.sql"
         EditorLanguage.JAVASCRIPT -> "index.js"
         EditorLanguage.HTML -> "index.html"
         EditorLanguage.CSS -> "styles.css"
@@ -906,7 +911,8 @@ object WeaveCompletionProvider {
                 fn("addEventListener()", "addEventListener('', () => {})", "DOM", back = 12),
                 variable("length", "length property")
             )
-            EditorLanguage.C -> if (operator == "::") {
+            EditorLanguage.C,
+            EditorLanguage.CPP -> if (operator == "::") {
                 listOf(
                     fn("cout", "cout <<  << std::endl;", "C++ stdout", back = 14),
                     fn("cin", "cin >> ;", "C++ stdin", back = 1),
@@ -923,13 +929,22 @@ object WeaveCompletionProvider {
                     fn("c_str()", "c_str()", "C string pointer")
                 )
             }
+            EditorLanguage.JAVA -> listOf(
+                fn("println()", "println()", "PrintStream", back = 1),
+                fn("length()", "length()", "String"),
+                fn("equals()", "equals()", "Object", back = 1),
+                kw("out", "System.out")
+            )
             else -> emptyList()
         }
     }
 
     private fun builtinsFor(language: EditorLanguage): List<WeaveSuggestion> = when (language) {
-        EditorLanguage.C -> C_BUILTINS
+        EditorLanguage.C,
+        EditorLanguage.CPP -> C_BUILTINS
+        EditorLanguage.JAVA -> JAVA_BUILTINS
         EditorLanguage.PYTHON -> PYTHON_BUILTINS
+        EditorLanguage.SQL -> SQL_BUILTINS
         EditorLanguage.KOTLIN -> KOTLIN_BUILTINS
         EditorLanguage.JAVASCRIPT -> JS_BUILTINS
         EditorLanguage.HTML -> HTML_BUILTINS
@@ -1089,5 +1104,25 @@ object WeaveCompletionProvider {
         kw("border-radius"), kw("font-family"), kw("font-size"), kw("font-weight"),
         kw("line-height"), kw("opacity"), kw("transition"), kw("transform"),
         kw("z-index"), kw("overflow"), kw("cursor")
+    )
+
+    private val JAVA_BUILTINS: List<WeaveSuggestion> = listOf(
+        snip("main", "public static void main(String[] args) {\n    ${CARET_MARKER}\n}", "Java entry point"),
+        snip("class", "public class Main {\n    ${CARET_MARKER}\n}", "public class"),
+        snip("sout", "System.out.println(${CARET_MARKER});", "stdout println"),
+        kw("public"), kw("private"), kw("protected"), kw("class"), kw("interface"),
+        kw("static"), kw("final"), kw("void"), kw("String"), kw("int"), kw("boolean"),
+        kw("return"), kw("new"), kw("import"), kw("package")
+    )
+
+    private val SQL_BUILTINS: List<WeaveSuggestion> = listOf(
+        snip("SELECT", "SELECT *\nFROM ${CARET_MARKER};", "query rows"),
+        snip("CREATE TABLE", "CREATE TABLE ${CARET_MARKER} (\n    id INTEGER PRIMARY KEY,\n    name TEXT NOT NULL\n);", "create table"),
+        snip("INSERT INTO", "INSERT INTO ${CARET_MARKER} () VALUES ();", "insert row"),
+        kw("SELECT"), kw("FROM"), kw("WHERE"), kw("INSERT"), kw("INTO"), kw("VALUES"),
+        kw("UPDATE"), kw("SET"), kw("DELETE"), kw("CREATE"), kw("TABLE"), kw("JOIN"),
+        kw("INNER"), kw("LEFT"), kw("ON"), kw("GROUP"), kw("BY"), kw("HAVING"),
+        kw("ORDER"), kw("ASC"), kw("DESC"), kw("LIMIT"), kw("PRIMARY"), kw("KEY"),
+        kw("INTEGER"), kw("TEXT"), kw("REAL"), kw("NOT"), kw("NULL"), kw("COUNT")
     )
 }

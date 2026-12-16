@@ -5,6 +5,7 @@ import com.sidvean.codevean.core.data.preferences.CodeveanCloudQuota
 import com.sidvean.codevean.core.data.preferences.CorePermissionMode
 import com.sidvean.codevean.core.data.remote.AiEffortLevel
 import com.sidvean.codevean.core.data.remote.AiProvider
+import com.sidvean.codevean.core.data.remote.CopilotUsageReport
 import com.sidvean.codevean.core.data.remote.GitHubRepoDto
 import com.sidvean.codevean.core.data.workspace.WorkspaceCheckpointItem
 
@@ -315,7 +316,9 @@ data class CoreUiState(
     val statusMessage: String? = null,
     val checkpoints: List<WorkspaceCheckpointItem> = emptyList(),
     val isCheckpointsSheetVisible: Boolean = false,
-    val activePlanSteps: List<CorePlanStep> = emptyList()
+    val activePlanSteps: List<CorePlanStep> = emptyList(),
+    val copilotUsage: CopilotUsageReport? = null,
+    val isRefreshingCopilotUsage: Boolean = false
 ) {
     val activeThread: CoreThread?
         get() = threads.firstOrNull { it.id == activeThreadId }

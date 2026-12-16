@@ -760,7 +760,10 @@ class ProjectsViewModel(
             val mappedRepos = repos.map { dto ->
                 val template = when (dto.language?.lowercase()) {
                     "python" -> LanguageTemplate.PYTHON
-                    "c", "c++" -> LanguageTemplate.C
+                    "c" -> LanguageTemplate.C
+                    "c++", "cpp" -> LanguageTemplate.CPP
+                    "java" -> LanguageTemplate.JAVA
+                    "sql", "plsql", "tsql" -> LanguageTemplate.SQL
                     "html", "javascript", "typescript", "css" -> LanguageTemplate.WEB
                     else -> LanguageTemplate.KOTLIN_ANDROID
                 }
@@ -1811,7 +1814,10 @@ class ProjectsViewModel(
         val fileName = "scratch_story.$ext"
         val targetTemplate = when (ext) {
             "c" -> LanguageTemplate.C
+            "cpp", "cc" -> LanguageTemplate.CPP
             "py" -> LanguageTemplate.PYTHON
+            "java" -> LanguageTemplate.JAVA
+            "sql" -> LanguageTemplate.SQL
             "kt" -> LanguageTemplate.KOTLIN_ANDROID
             "js" -> LanguageTemplate.WEB
             else -> LanguageTemplate.PYTHON

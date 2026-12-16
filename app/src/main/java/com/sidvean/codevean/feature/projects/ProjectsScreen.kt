@@ -1301,10 +1301,13 @@ private fun StartProjectHeroCard(
     val shape = colors.cardShape
     val templateItems = remember {
         listOf(
-            LanguageTemplate.KOTLIN_ANDROID to "Kotlin Android",
+            LanguageTemplate.C to "C",
+            LanguageTemplate.CPP to "C++",
             LanguageTemplate.PYTHON to "Python",
-            LanguageTemplate.C to "C / C++",
-            LanguageTemplate.WEB to "Web"
+            LanguageTemplate.JAVA to "Java",
+            LanguageTemplate.SQL to "SQL",
+            LanguageTemplate.WEB to "Web",
+            LanguageTemplate.KOTLIN_ANDROID to "Kotlin"
         )
     }
 
@@ -1798,6 +1801,9 @@ private fun LanguagePillBadge(template: LanguageTemplate) {
         LanguageTemplate.KOTLIN_ANDROID -> "Kotlin"
         LanguageTemplate.PYTHON -> "Python"
         LanguageTemplate.C -> "C"
+        LanguageTemplate.CPP -> "C++"
+        LanguageTemplate.JAVA -> "Java"
+        LanguageTemplate.SQL -> "SQL"
         LanguageTemplate.WEB -> "Web"
     }
     val badgeShape = if (colors.isPaperTheme) RoundedCornerShape(3.dp) else RoundedCornerShape(7.dp)

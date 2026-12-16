@@ -61,7 +61,11 @@ enum class ExecutionRuntime(
     val secondTabLabel: String
 ) {
     C_RUNNER("C Runner", "Runtime Info"),
+    CPP_RUNNER("C++ Runner", "Runtime Info"),
     PYTHON_RUNNER("Python Runner", "Runtime Info"),
+    JAVA_RUNNER("Java Runner", "Runtime Info"),
+    JS_RUNNER("Node.js Runner", "Runtime Info"),
+    SQL_RUNNER("SQL Runner", "Runtime Info"),
     WEB_PREVIEW("Live Web Preview", "Live Preview"),
     ANDROID_APK("Android APK Build", "APK Ready")
 }
@@ -215,7 +219,10 @@ class ExecutionRuntimeManager(
     private val secretVault: SecretVault,
     private val settingsRepository: SettingsRepository,
     private val okHttpClient: OkHttpClient = defaultCustomRunnerHttpClient(),
-    private val offlineRuntimeManager: OfflineRuntimeManager = OfflineRuntimeManager(context)
+    private val offlineRuntimeManager: OfflineRuntimeManager = OfflineRuntimeManager(context),
+    private val isSignedInProvider: () -> Boolean = {
+        runCatching { FirebaseAuth.getInstance().currentUser != null }.getOrDefault(false)
+    }
 ) {
 
     private val appContext = context.applicationContext
@@ -226,6 +233,8 @@ class ExecutionRuntimeManager(
 
     fun isBuiltInOfflineAvailable(language: String): Boolean =
         offlineRuntimeManager.supportsLanguage(language)
+
+    fun isUserSignedInForCloudRunner(): Boolean = isSignedInProvider()
 
     fun isDeviceOnline(): Boolean {
         return runCatching {
@@ -277,11 +286,12 @@ class ExecutionRuntimeManager(
         val rawUrl = (customRunnerUrlOverride ?: settings.customRunnerUrl.trim().trimEnd('/')).trim()
         val online = isDeviceOnline()
         val isThirdPartyOverride = isCustomThirdPartyRunnerOverride(rawUrl)
+        val isSignedIn = isUserSignedInForCloudRunner()
 
         // Smart 3-tier routing for batch runs too (when no custom third-party URL overrides)
         if (!isThirdPartyOverride &&
             offlineRuntimeManager.supportsLanguage(language) &&
-            (!online || (settings.preferOfflineRunner && isSingleFile))
+            (!online || (isSingleFile && (settings.preferOfflineRunner || !isSignedIn)))
         ) {
             val offlineResult = offlineRuntimeManager.executeBatch(
                 language = language,
@@ -295,7 +305,14 @@ class ExecutionRuntimeManager(
             if (offlineResult !is CustomRunnerResult.Failure || !online) {
                 return offlineResult
             }
+            if (!isSignedIn && isCodeveanCloudRunnerTarget(rawUrl)) {
+                return CustomRunnerResult.Failure("${offlineResult.message} $CLOUD_RUNNER_LOGIN_REQUIRED_MESSAGE")
+            }
             onStatus("${offlineResult.message} Falling back to Codevean Cloud Runner...")
+        }
+
+        if (!isSignedIn && isCodeveanCloudRunnerTarget(rawUrl)) {
+            return CustomRunnerResult.Failure(CLOUD_RUNNER_LOGIN_REQUIRED_MESSAGE)
         }
 
         if (!online && !isThirdPartyOverride && (rawUrl.isEmpty() || isDefaultCloudRunnerUrl(rawUrl))) {
@@ -374,7 +391,8 @@ class ExecutionRuntimeManager(
             isSingleFile = isSingleFile,
             preferOfflineRunner = settings.preferOfflineRunner,
             isDeviceOnline = isDeviceOnline(),
-            isBuiltInOfflineSupported = offlineRuntimeManager::supportsLanguage
+            isBuiltInOfflineSupported = offlineRuntimeManager::supportsLanguage,
+            isCloudRunnerSignedIn = isUserSignedInForCloudRunner()
         )
     }
 
@@ -401,6 +419,7 @@ class ExecutionRuntimeManager(
         val settings = settingsRepository.settingsFlow.first()
         val configuredUrl = (customRunnerUrlOverride ?: settings.customRunnerUrl.trim().trimEnd('/')).trim()
         val online = isDeviceOnline()
+        val isSignedIn = isUserSignedInForCloudRunner()
         val target = resolvedTargetOverride ?: resolveInteractiveRunnerTargetHttp(
             okHttpClient = okHttpClient,
             configuredRunnerUrl = configuredUrl,
@@ -411,9 +430,14 @@ class ExecutionRuntimeManager(
             isSingleFile = isSingleFile,
             preferOfflineRunner = settings.preferOfflineRunner,
             isDeviceOnline = online,
-            isBuiltInOfflineSupported = offlineRuntimeManager::supportsLanguage
+            isBuiltInOfflineSupported = offlineRuntimeManager::supportsLanguage,
+            isCloudRunnerSignedIn = isSignedIn
         ) ?: return CustomRunnerResult.Failure(
-            if (!online) OFFLINE_UNAVAILABLE_MESSAGE else "No code runner is configured."
+            when {
+                !isSignedIn && isCodeveanCloudRunnerTarget(configuredUrl) -> CLOUD_RUNNER_LOGIN_REQUIRED_MESSAGE
+                !online -> OFFLINE_UNAVAILABLE_MESSAGE
+                else -> "No code runner is configured."
+            }
         )
 
         var effectiveTarget = target
@@ -434,6 +458,9 @@ class ExecutionRuntimeManager(
             if (offlineResult !is CustomRunnerResult.Failure || !online) {
                 return offlineResult
             }
+            if (!isSignedIn && isCodeveanCloudRunnerTarget(configuredUrl)) {
+                return CustomRunnerResult.Failure("${offlineResult.message} $CLOUD_RUNNER_LOGIN_REQUIRED_MESSAGE")
+            }
             onStatus("${offlineResult.message} Falling back to Codevean Cloud Runner...")
             effectiveTarget = ResolvedInteractiveRunnerTarget(
                 baseUrl = configuredUrl.ifEmpty { DEFAULT_CLOUD_RUNNER_URL },
@@ -443,6 +470,15 @@ class ExecutionRuntimeManager(
         }
 
         onBuiltInOfflineResolved(false)
+        if (!isSignedIn &&
+            !effectiveTarget.isVeanterLocal &&
+            !effectiveTarget.isBuiltInOffline &&
+            (effectiveTarget.backendKind == RunnerBackendKind.CODEVEAN_CLOUD ||
+                isCodeveanCloudRunnerTarget(effectiveTarget.baseUrl))
+        ) {
+            onRunnerBackendResolved(false)
+            return CustomRunnerResult.Failure(CLOUD_RUNNER_LOGIN_REQUIRED_MESSAGE)
+        }
         if (!online && effectiveTarget.backendKind == RunnerBackendKind.CODEVEAN_CLOUD) {
             onRunnerBackendResolved(false)
             return CustomRunnerResult.Failure(OFFLINE_UNAVAILABLE_MESSAGE)
@@ -457,6 +493,7 @@ class ExecutionRuntimeManager(
             initialStdin = initialStdin,
             files = files,
             entry = entry,
+            isCloudRunnerSignedIn = isSignedIn,
             resolvedTargetOverride = effectiveTarget,
             tokenResolver = { targetUrl, forceRefresh ->
                 resolveCustomRunnerAuthToken(
@@ -498,6 +535,9 @@ class ExecutionRuntimeManager(
         rawUrl: String,
         bearerTokenOverride: String?
     ): Result<String> {
+        if (!isUserSignedInForCloudRunner() && isCodeveanCloudRunnerTarget(rawUrl)) {
+            return Result.failure(IllegalStateException(CLOUD_RUNNER_LOGIN_REQUIRED_MESSAGE))
+        }
         val token = bearerTokenOverride?.trim()?.takeIf { it.isNotEmpty() }
             ?: resolveCustomRunnerAuthToken(
                 rawUrl = rawUrl,
@@ -1326,9 +1366,29 @@ class ExecutionRuntimeManager(
         private val IGNORED_SCAN_DIRS = setOf(".git", ".gradle", "build", "node_modules", ".idea")
 
         /**
-         * Resolves execution runtime using 3-tier priority:
-         * 1. Active open file extension (.c, .py, .html/.htm, .kt/.java/.kts)
-         * 2. Disk scan of [workspaceDir] (index.html, *.c, *.py, build.gradle.kts)
+         * Returns true when [workspaceDir] looks like a Gradle/Android project containing Gradle
+         * build scripts or an AndroidManifest.xml so `.java` files compile into an APK instead of
+         * running as standalone Java snippets.
+         */
+        internal fun isAndroidGradleWorkspace(workspaceDir: File): Boolean {
+            if (!workspaceDir.exists() || !workspaceDir.isDirectory) return false
+            val markerRelativePaths = listOf(
+                "build.gradle.kts",
+                "build.gradle",
+                "settings.gradle.kts",
+                "settings.gradle",
+                "app/build.gradle.kts",
+                "app/build.gradle",
+                "AndroidManifest.xml",
+                "app/src/main/AndroidManifest.xml"
+            )
+            return markerRelativePaths.any { rel -> File(workspaceDir, rel).isFile }
+        }
+
+        /**
+         * Resolves the execution engine strictly from project contents:
+         * 1. Active open file extension (.c, .cpp/.cc, .py, .sql, .js/.mjs, .java, .html/.htm, .kt/.kts)
+         * 2. Disk scan of [workspaceDir] (index.html, Android Gradle markers, *.c, *.cpp, *.py, *.sql, *.java, *.js)
          * 3. Fallback to [projectTemplate]
          */
         fun resolveRuntime(
@@ -1346,16 +1406,28 @@ class ExecutionRuntimeManager(
 
             when (activeExt) {
                 "c" -> return ExecutionRuntime.C_RUNNER
+                "cpp", "cc", "cxx" -> return ExecutionRuntime.CPP_RUNNER
                 "py" -> return ExecutionRuntime.PYTHON_RUNNER
+                "sql" -> return ExecutionRuntime.SQL_RUNNER
+                "js", "mjs" -> return ExecutionRuntime.JS_RUNNER
+                "java" -> return if (isAndroidGradleWorkspace(workspaceDir)) {
+                    ExecutionRuntime.ANDROID_APK
+                } else {
+                    ExecutionRuntime.JAVA_RUNNER
+                }
                 "html", "htm" -> return ExecutionRuntime.WEB_PREVIEW
-                "kt", "java", "kts" -> return ExecutionRuntime.ANDROID_APK
+                "kt", "kts" -> return ExecutionRuntime.ANDROID_APK
             }
 
             if (workspaceDir.exists() && workspaceDir.isDirectory) {
                 var hasIndexHtml = false
+                var hasGradleOrManifest = isAndroidGradleWorkspace(workspaceDir)
                 var hasCFile = false
+                var hasCppFile = false
                 var hasPyFile = false
-                var hasGradleKts = false
+                var hasSqlFile = false
+                var hasJavaFile = false
+                var hasJsFile = false
                 var scanned = 0
 
                 workspaceDir.walkTopDown()
@@ -1367,23 +1439,37 @@ class ExecutionRuntimeManager(
                         val name = file.name.lowercase()
                         when {
                             name == "index.html" -> hasIndexHtml = true
+                            name == "build.gradle.kts" || name == "build.gradle" || name == "androidmanifest.xml" ->
+                                hasGradleOrManifest = true
                             name.endsWith(".c") -> hasCFile = true
+                            name.endsWith(".cpp") || name.endsWith(".cc") || name.endsWith(".cxx") ->
+                                hasCppFile = true
                             name.endsWith(".py") -> hasPyFile = true
-                            name == "build.gradle.kts" -> hasGradleKts = true
+                            name.endsWith(".sql") -> hasSqlFile = true
+                            name.endsWith(".java") -> hasJavaFile = true
+                            name.endsWith(".js") || name.endsWith(".mjs") -> hasJsFile = true
                         }
                     }
 
                 when {
                     hasIndexHtml -> return ExecutionRuntime.WEB_PREVIEW
+                    hasGradleOrManifest -> return ExecutionRuntime.ANDROID_APK
                     hasCFile -> return ExecutionRuntime.C_RUNNER
+                    hasCppFile -> return ExecutionRuntime.CPP_RUNNER
                     hasPyFile -> return ExecutionRuntime.PYTHON_RUNNER
-                    hasGradleKts -> return ExecutionRuntime.ANDROID_APK
+                    hasSqlFile -> return ExecutionRuntime.SQL_RUNNER
+                    hasJavaFile -> return ExecutionRuntime.JAVA_RUNNER
+                    hasJsFile -> return ExecutionRuntime.JS_RUNNER
                 }
             }
 
             return when (projectTemplate.trim().lowercase()) {
                 "c" -> ExecutionRuntime.C_RUNNER
+                "cpp", "c++" -> ExecutionRuntime.CPP_RUNNER
                 "python", "py" -> ExecutionRuntime.PYTHON_RUNNER
+                "java" -> ExecutionRuntime.JAVA_RUNNER
+                "js", "javascript", "node", "nodejs" -> ExecutionRuntime.JS_RUNNER
+                "sql" -> ExecutionRuntime.SQL_RUNNER
                 "web", "html" -> ExecutionRuntime.WEB_PREVIEW
                 else -> ExecutionRuntime.ANDROID_APK
             }
@@ -1412,6 +1498,8 @@ class ExecutionRuntimeManager(
         const val RUNNER_LABEL_BUILTIN_OFFLINE = "Offline Runtime"
         const val RUNNER_LABEL_CLOUD_CODE_RUNNER = "Cloud Code Runner"
         const val STATUS_WAKING_CLOUD_RUNNER = "Waking cloud runner..."
+        const val CLOUD_RUNNER_LOGIN_REQUIRED_MESSAGE =
+            "Sign in with Google or GitHub in Profile to use Codevean Cloud Runner."
         const val OFFLINE_UNAVAILABLE_MESSAGE =
             "You're offline and the built-in offline C/Python runtime isn't bundled in this build. Connect to the internet, install a release APK with offline runtimes, or start Veanter local runner."
         const val CUSTOM_RUNNER_READ_TIMEOUT_SECONDS = 65L
@@ -1424,6 +1512,14 @@ class ExecutionRuntimeManager(
         ): Boolean {
             val trimmed = configuredRunnerUrl.trim()
             return trimmed.isNotEmpty() && !isDefaultCloudRunnerUrl(trimmed, defaultCloudRunnerUrl)
+        }
+
+        internal fun isCodeveanCloudRunnerTarget(
+            rawUrl: String,
+            defaultCloudRunnerUrl: String = DEFAULT_CLOUD_RUNNER_URL
+        ): Boolean {
+            val trimmed = rawUrl.trim()
+            return trimmed.isEmpty() || isDefaultCloudRunnerUrl(trimmed, defaultCloudRunnerUrl)
         }
 
         internal fun isVeanterHealthResponse(body: String): Boolean {
@@ -1472,7 +1568,8 @@ class ExecutionRuntimeManager(
             isSingleFile: Boolean = true,
             preferOfflineRunner: Boolean = false,
             isDeviceOnline: Boolean = true,
-            isBuiltInOfflineSupported: (String) -> Boolean = { false }
+            isBuiltInOfflineSupported: (String) -> Boolean = { false },
+            isCloudRunnerSignedIn: Boolean = true
         ): ResolvedInteractiveRunnerTarget? {
             val trimmed = configuredRunnerUrl.trim()
             // 1. Explicit custom third-party runner URL override
@@ -1494,9 +1591,9 @@ class ExecutionRuntimeManager(
                 )
             }
             // 3. Built-in Offline Runtime (TinyCC / embedded CPython) when present AND
-            //    either device is offline OR user has "Prefer Offline Runner" enabled (for single-file C/Python)
+            //    either device is offline OR user has "Prefer Offline Runner" enabled OR user is signed out (for single-file C/Python)
             val offlineSupported = language.isNotBlank() && isBuiltInOfflineSupported(language)
-            if (offlineSupported && (!isDeviceOnline || (preferOfflineRunner && isSingleFile))) {
+            if (offlineSupported && (!isDeviceOnline || ((preferOfflineRunner || !isCloudRunnerSignedIn) && isSingleFile))) {
                 return ResolvedInteractiveRunnerTarget(
                     baseUrl = "",
                     isVeanterLocal = false,
@@ -1504,7 +1601,10 @@ class ExecutionRuntimeManager(
                     backendKind = RunnerBackendKind.BUILT_IN_OFFLINE
                 )
             }
-            // 4. Codevean Cloud Runner fallback
+            // 4. Codevean Cloud Runner fallback (requires sign-in)
+            if (!isCloudRunnerSignedIn) {
+                return null
+            }
             val cloudFallback = trimmed.ifEmpty { defaultCloudRunnerUrl.trim() }
             return cloudFallback.takeIf { it.isNotEmpty() }?.let {
                 ResolvedInteractiveRunnerTarget(
@@ -1562,7 +1662,10 @@ class ExecutionRuntimeManager(
         private val ALLOWED_CLEARTEXT_RUNNER_HOSTS = setOf("localhost", "127.0.0.1", "10.0.2.2")
         private val RUNNER_SKIP_DIRS = setOf(".git", "build", "node_modules")
         private val C_RUNNER_EXTENSIONS = setOf("c", "h")
+        private val CPP_RUNNER_EXTENSIONS = setOf("cpp", "cc", "cxx", "c", "h", "hh", "hpp")
         private val PYTHON_RUNNER_EXTENSIONS = setOf("py", "txt", "json", "csv")
+        private val JAVA_RUNNER_EXTENSIONS = setOf("java")
+        private val JS_RUNNER_EXTENSIONS = setOf("js", "mjs", "cjs", "json")
 
         internal fun normalizeRunnerRelativePath(raw: String): String? {
             var cleaned = raw.trim().replace('\\', '/')
@@ -1594,7 +1697,10 @@ class ExecutionRuntimeManager(
             val ext = fileName.substring(dotIndex + 1).lowercase(Locale.US)
             return when (runtime) {
                 ExecutionRuntime.C_RUNNER -> ext in C_RUNNER_EXTENSIONS
+                ExecutionRuntime.CPP_RUNNER -> ext in CPP_RUNNER_EXTENSIONS
                 ExecutionRuntime.PYTHON_RUNNER -> ext in PYTHON_RUNNER_EXTENSIONS
+                ExecutionRuntime.JAVA_RUNNER -> ext in JAVA_RUNNER_EXTENSIONS
+                ExecutionRuntime.JS_RUNNER -> ext in JS_RUNNER_EXTENSIONS
                 else -> false
             }
         }
@@ -1964,6 +2070,7 @@ class ExecutionRuntimeManager(
             defaultCloudRunnerUrl: String = DEFAULT_CLOUD_RUNNER_URL,
             veanterBaseUrl: String = VEANTER_LOCAL_RUNNER_URL,
             veanterTimeoutMs: Long = VEANTER_LOCAL_HEALTH_TIMEOUT_MS,
+            isCloudRunnerSignedIn: Boolean = true,
             resolvedTargetOverride: ResolvedInteractiveRunnerTarget? = null,
             tokenResolver: suspend (targetUrl: String, forceRefresh: Boolean) -> String = { _, _ -> "" },
             canRefreshFirebaseToken: (targetUrl: String) -> Boolean = { false },
@@ -1990,8 +2097,15 @@ class ExecutionRuntimeManager(
                 configuredRunnerUrl = configuredRunnerUrl,
                 defaultCloudRunnerUrl = defaultCloudRunnerUrl,
                 veanterBaseUrl = veanterBaseUrl,
-                timeoutMs = veanterTimeoutMs
-            ) ?: return CustomRunnerResult.Failure("No code runner is configured.")
+                timeoutMs = veanterTimeoutMs,
+                isCloudRunnerSignedIn = isCloudRunnerSignedIn
+            ) ?: return CustomRunnerResult.Failure(
+                if (!isCloudRunnerSignedIn && isCodeveanCloudRunnerTarget(configuredRunnerUrl, defaultCloudRunnerUrl)) {
+                    CLOUD_RUNNER_LOGIN_REQUIRED_MESSAGE
+                } else {
+                    "No code runner is configured."
+                }
+            )
 
             if (target.isVeanterLocal) {
                 onRunnerBackendResolved(true)
@@ -2027,6 +2141,10 @@ class ExecutionRuntimeManager(
                 ) {
                     return localAttempt.result
                 }
+                if (!isCloudRunnerSignedIn && isCodeveanCloudRunnerTarget(configuredRunnerUrl, defaultCloudRunnerUrl)) {
+                    onRunnerBackendResolved(false)
+                    return CustomRunnerResult.Failure(CLOUD_RUNNER_LOGIN_REQUIRED_MESSAGE)
+                }
                 // Veanter became unreachable between /health and /ws/run: fall back seamlessly to Azure Cloud Runner.
                 val cloudFallbackUrl = configuredRunnerUrl.trim().ifEmpty { defaultCloudRunnerUrl.trim() }
                 if (cloudFallbackUrl.isEmpty()) {
@@ -2053,6 +2171,15 @@ class ExecutionRuntimeManager(
                     onSessionReady = onSessionReady,
                     onOutput = onOutput
                 )
+            }
+
+            if (!isCloudRunnerSignedIn &&
+                !target.isBuiltInOffline &&
+                (target.backendKind == RunnerBackendKind.CODEVEAN_CLOUD ||
+                    isCodeveanCloudRunnerTarget(target.baseUrl, defaultCloudRunnerUrl))
+            ) {
+                onRunnerBackendResolved(false)
+                return CustomRunnerResult.Failure(CLOUD_RUNNER_LOGIN_REQUIRED_MESSAGE)
             }
 
             onRunnerBackendResolved(false)

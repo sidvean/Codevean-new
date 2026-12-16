@@ -514,10 +514,13 @@ class WorkspaceFileManager(context: Context) {
         return when (filename.substringAfterLast('.', "").lowercase(Locale.ROOT)) {
             "kt" -> "package dev.codevean\n\nclass $stem {\n    // Ready to implement\n}\n"
             "c" -> "#include <stdio.h>\n\nvoid ${stem.lowercase(Locale.ROOT)}_init(void) {\n    printf(\"$stem ready\\n\");\n}\n"
+            "cpp", "cc", "cxx" -> "#include <iostream>\n\nint main() {\n    std::cout << \"$stem ready\" << std::endl;\n    return 0;\n}\n"
+            "java" -> "public class $stem {\n    public static void main(String[] args) {\n        System.out.println(\"$stem ready\");\n    }\n}\n"
             "py" -> "def run() -> None:\n    print(\"$stem ready\")\n"
+            "sql" -> "-- $filename\nSELECT 1 AS ok;\n"
             "html" -> "<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n    <meta charset=\"UTF-8\" />\n    <title>$stem</title>\n</head>\n<body>\n    <h1>$stem</h1>\n</body>\n</html>\n"
             "css" -> "/* $filename */\n"
-            "js", "ts" -> "// $filename\nexport function init() {\n  console.log(\"$stem ready\");\n}\n"
+            "js", "mjs", "ts" -> "// $filename\nexport function init() {\n  console.log(\"$stem ready\");\n}\n"
             "md" -> "# $stem\n\n"
             else -> ""
         }
@@ -651,6 +654,59 @@ class WorkspaceFileManager(context: Context) {
                     ```sh
                     python3 main.py
                     ```
+                """.trimIndent() + "\n"
+            )
+
+            LanguageTemplate.CPP -> mapOf(
+                "main.cpp" to """
+                    #include <iostream>
+
+                    int main() {
+                        std::cout << "Hello from $cName (Codevean C++ workspace)!" << std::endl;
+                        return 0;
+                    }
+                """.trimIndent() + "\n",
+                "README.md" to """
+                    # $projectName
+
+                    C++ workspace created with Codevean.
+                """.trimIndent() + "\n"
+            )
+
+            LanguageTemplate.JAVA -> mapOf(
+                "Main.java" to """
+                    public class Main {
+                        public static void main(String[] args) {
+                            System.out.println("Hello from $ktName (Codevean Java workspace)!");
+                        }
+                    }
+                """.trimIndent() + "\n",
+                "README.md" to """
+                    # $projectName
+
+                    Java workspace created with Codevean.
+                """.trimIndent() + "\n"
+            )
+
+            LanguageTemplate.SQL -> mapOf(
+                "lab.sql" to """
+                    CREATE TABLE students (
+                        id INTEGER PRIMARY KEY,
+                        name TEXT NOT NULL,
+                        department TEXT NOT NULL,
+                        score INTEGER NOT NULL
+                    );
+
+                    INSERT INTO students (name, department, score) VALUES
+                        ('Aarav', 'CS', 94),
+                        ('Diya', 'CS', 89),
+                        ('Kabir', 'ECE', 91),
+                        ('Meera', 'Math', 96);
+
+                    SELECT department, COUNT(*) AS students, ROUND(AVG(score), 1) AS avg_score
+                    FROM students
+                    GROUP BY department
+                    ORDER BY avg_score DESC;
                 """.trimIndent() + "\n"
             )
 

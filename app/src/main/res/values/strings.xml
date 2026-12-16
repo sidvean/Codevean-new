@@ -604,7 +604,10 @@
     <string name="settings_cloud_runner_url_label">Runner URL</string>
     <string name="settings_cloud_runner_url_placeholder">https://runner.example.com</string>
     <string name="settings_cloud_runner_builtin_banner_title">Codevean Cloud active</string>
-    <string name="settings_cloud_runner_builtin_banner_subtitle">Active via GitHub · optional custom override below</string>
+    <string name="settings_cloud_runner_builtin_banner_subtitle">Active for your signed-in account · optional custom override below</string>
+    <string name="settings_cloud_runner_signin_banner_title">Sign in required for Codevean Cloud</string>
+    <string name="settings_cloud_runner_signin_banner_subtitle">Sign in with Google or GitHub in Profile to use Codevean Cloud Runner, or configure a custom URL below.</string>
+    <string name="settings_cloud_runner_signin_cta">Sign in</string>
     <string name="settings_cloud_runner_override_placeholder">Custom HTTPS URL to override (optional)</string>
     <string name="settings_cloud_runner_token_label">Bearer Token (optional, encrypted)</string>
     <string name="settings_cloud_runner_token_placeholder">Optional bearer token</string>
@@ -614,6 +617,7 @@
     <string name="settings_cloud_runner_save_cta">Save</string>
     <string name="settings_cloud_runner_test_cta">Test Health</string>
     <string name="settings_cloud_runner_testing_cta">Testing…</string>
+    <string name="run_sheet_sign_in_cta">Sign in</string>
     <string name="run_sheet_stdin_title">Program Input (stdin)</string>
     <string name="run_sheet_stdin_placeholder">Optional stdin (one value per line for scanf / input())</string>
     <string name="run_sheet_stdin_run_cta">Run with input</string>

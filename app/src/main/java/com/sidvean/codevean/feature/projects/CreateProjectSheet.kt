@@ -160,6 +160,9 @@ fun CreateProjectSheet(
                 LanguageTemplate.KOTLIN_ANDROID -> "e.g. my-android-app"
                 LanguageTemplate.PYTHON -> "e.g. data-script"
                 LanguageTemplate.C -> "e.g. hello-c"
+                LanguageTemplate.CPP -> "e.g. hello-cpp"
+                LanguageTemplate.JAVA -> "e.g. hello-java"
+                LanguageTemplate.SQL -> "e.g. sql-lab"
                 LanguageTemplate.WEB -> "e.g. portfolio-site"
             }
             CodeveanFieldCard(

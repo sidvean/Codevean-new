@@ -74,6 +74,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.sidvean.codevean.BuildConfig
 import com.sidvean.codevean.R
+import com.sidvean.codevean.core.data.auth.AuthMode
 import com.sidvean.codevean.core.data.preferences.ThemeFamily
 import com.sidvean.codevean.core.data.preferences.ThemeSurfaceMode
 import com.sidvean.codevean.core.data.remote.AiEffortLevel
@@ -975,9 +976,16 @@ fun AppSettingsScreen(
                 // 04 / RUNNER & TERMUX
                 if (showRunnerSection) {
                     item(key = "section_runner_termux") {
+                        val isSignedInForCloudRunner = accountState?.authMode is AuthMode.SignedIn
                         val runnerStatus = resolveCustomRunnerStatus(uiState)
-                        val isBuiltInRunner = ExecutionRuntimeManager.isDefaultCloudRunnerUrl(settings.customRunnerUrl)
-                        val runnerHost = if (isBuiltInRunner) {
+                        val isDefaultPersisted = ExecutionRuntimeManager.isDefaultCloudRunnerUrl(settings.customRunnerUrl)
+                        val isBuiltInRunner = isSignedInForCloudRunner && isDefaultPersisted
+                        val effectiveRunnerStatus = if (!isSignedInForCloudRunner && isDefaultPersisted) {
+                            CustomRunnerStatus.OFF
+                        } else {
+                            runnerStatus
+                        }
+                        val runnerHost = if (isDefaultPersisted) {
                             null
                         } else {
                             settings.customRunnerUrl.trim().takeIf { it.isNotEmpty() }?.let { raw ->
@@ -1032,20 +1040,20 @@ fun AppSettingsScreen(
                                             if (isBuiltInRunner) {
                                                 SettingsStatePill(
                                                     label = "Codevean Cloud",
-                                                    dotColor = if (runnerStatus == CustomRunnerStatus.HEALTHY) colors.success else colors.redDot,
-                                                    textColor = if (runnerStatus == CustomRunnerStatus.HEALTHY) colors.success else colors.textSecondary,
+                                                    dotColor = if (effectiveRunnerStatus == CustomRunnerStatus.HEALTHY) colors.success else colors.redDot,
+                                                    textColor = if (effectiveRunnerStatus == CustomRunnerStatus.HEALTHY) colors.success else colors.textSecondary,
                                                     modifier = Modifier.testTag("settings_cloud_runner_status_pill")
                                                 )
                                             } else if (runnerHost != null) {
                                                 SettingsStatePill(
                                                     label = runnerHost,
-                                                    dotColor = if (runnerStatus == CustomRunnerStatus.HEALTHY) colors.success else colors.redDot,
-                                                    textColor = if (runnerStatus == CustomRunnerStatus.HEALTHY) colors.success else colors.textSecondary,
+                                                    dotColor = if (effectiveRunnerStatus == CustomRunnerStatus.HEALTHY) colors.success else colors.redDot,
+                                                    textColor = if (effectiveRunnerStatus == CustomRunnerStatus.HEALTHY) colors.success else colors.textSecondary,
                                                     modifier = Modifier.testTag("settings_cloud_runner_status_pill")
                                                 )
                                             } else {
                                                 RunnerStatusPill(
-                                                    status = runnerStatus,
+                                                    status = effectiveRunnerStatus,
                                                     modifier = Modifier.testTag("settings_cloud_runner_status_pill")
                                                 )
                                             }
@@ -1658,6 +1666,12 @@ fun AppSettingsScreen(
     if (isDeveloperMode && showCustomRunnerSheet) {
         CustomRunnerModalSheet(
             uiState = uiState,
+            isSignedIn = accountState?.authMode is AuthMode.SignedIn,
+            onOpenSignIn = {
+                showCustomRunnerSheet = false
+                onResetCustomRunnerDraft()
+                onOpenAccountProfile()
+            },
             onDismiss = {
                 showCustomRunnerSheet = false
                 onResetCustomRunnerDraft()

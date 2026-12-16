@@ -37,16 +37,43 @@ class ExecutionRuntimeManagerTest {
             ExecutionRuntimeManager.resolveRuntime("legacy.htm", dir, "C")
         )
         assertEquals(
+            ExecutionRuntime.CPP_RUNNER,
+            ExecutionRuntimeManager.resolveRuntime("src/solver.cpp", dir, "WEB")
+        )
+        assertEquals(
+            ExecutionRuntime.CPP_RUNNER,
+            ExecutionRuntimeManager.resolveRuntime("src/solver.cc", dir, "C")
+        )
+        assertEquals(
+            ExecutionRuntime.SQL_RUNNER,
+            ExecutionRuntimeManager.resolveRuntime("queries/lab.sql", dir, "WEB")
+        )
+        assertEquals(
+            ExecutionRuntime.JS_RUNNER,
+            ExecutionRuntimeManager.resolveRuntime("scripts/server.js", dir, "WEB")
+        )
+        assertEquals(
+            ExecutionRuntime.JS_RUNNER,
+            ExecutionRuntimeManager.resolveRuntime("scripts/app.mjs", dir, "WEB")
+        )
+        assertEquals(
+            ExecutionRuntime.JAVA_RUNNER,
+            ExecutionRuntimeManager.resolveRuntime("app/Helper.java", dir, "PYTHON")
+        )
+        assertEquals(
             ExecutionRuntime.ANDROID_APK,
             ExecutionRuntimeManager.resolveRuntime("app/MainActivity.kt", dir, "WEB")
         )
         assertEquals(
             ExecutionRuntime.ANDROID_APK,
-            ExecutionRuntimeManager.resolveRuntime("app/Helper.java", dir, "PYTHON")
+            ExecutionRuntimeManager.resolveRuntime("build.gradle.kts", dir, "WEB")
         )
+
+        val androidJavaDir = tempFolder.newFolder("android_java_proj")
+        File(androidJavaDir, "AndroidManifest.xml").writeText("<manifest/>")
         assertEquals(
             ExecutionRuntime.ANDROID_APK,
-            ExecutionRuntimeManager.resolveRuntime("build.gradle.kts", dir, "WEB")
+            ExecutionRuntimeManager.resolveRuntime("MainActivity.java", androidJavaDir, "JAVA")
         )
     }
 
@@ -63,9 +90,42 @@ class ExecutionRuntimeManagerTest {
 
         val webDir = tempFolder.newFolder("web_scan")
         File(webDir, "index.html").writeText("<h1>Hi</h1>")
+        File(webDir, "app.js").writeText("console.log('hi');")
         assertEquals(
             ExecutionRuntime.WEB_PREVIEW,
             ExecutionRuntimeManager.resolveRuntime(null, webDir, "KOTLIN_ANDROID")
+        )
+        assertEquals(
+            ExecutionRuntime.JS_RUNNER,
+            ExecutionRuntimeManager.resolveRuntime("app.js", webDir, "WEB")
+        )
+
+        val nodeOnlyDir = tempFolder.newFolder("node_scan")
+        File(nodeOnlyDir, "index.js").writeText("console.log('node');")
+        assertEquals(
+            ExecutionRuntime.JS_RUNNER,
+            ExecutionRuntimeManager.resolveRuntime(null, nodeOnlyDir, "WEB")
+        )
+
+        val sqlDir = tempFolder.newFolder("sql_scan")
+        File(sqlDir, "lab.sql").writeText("SELECT 1;")
+        assertEquals(
+            ExecutionRuntime.SQL_RUNNER,
+            ExecutionRuntimeManager.resolveRuntime(null, sqlDir, "KOTLIN_ANDROID")
+        )
+
+        val cppDir = tempFolder.newFolder("cpp_scan")
+        File(cppDir, "main.cpp").writeText("int main(){return 0;}")
+        assertEquals(
+            ExecutionRuntime.CPP_RUNNER,
+            ExecutionRuntimeManager.resolveRuntime(null, cppDir, "KOTLIN_ANDROID")
+        )
+
+        val javaDir = tempFolder.newFolder("java_scan")
+        File(javaDir, "Main.java").writeText("public class Main {}")
+        assertEquals(
+            ExecutionRuntime.JAVA_RUNNER,
+            ExecutionRuntimeManager.resolveRuntime(null, javaDir, "KOTLIN_ANDROID")
         )
 
         val pyDir = tempFolder.newFolder("py_scan")
@@ -95,6 +155,18 @@ class ExecutionRuntimeManagerTest {
             ExecutionRuntimeManager.resolveRuntime("notes.txt", emptyDir, "C")
         )
         assertEquals(
+            ExecutionRuntime.CPP_RUNNER,
+            ExecutionRuntimeManager.resolveRuntime(null, emptyDir, "CPP")
+        )
+        assertEquals(
+            ExecutionRuntime.JAVA_RUNNER,
+            ExecutionRuntimeManager.resolveRuntime(null, emptyDir, "JAVA")
+        )
+        assertEquals(
+            ExecutionRuntime.SQL_RUNNER,
+            ExecutionRuntimeManager.resolveRuntime(null, emptyDir, "SQL")
+        )
+        assertEquals(
             ExecutionRuntime.PYTHON_RUNNER,
             ExecutionRuntimeManager.resolveRuntime(null, emptyDir, "PYTHON")
         )
@@ -102,6 +174,27 @@ class ExecutionRuntimeManagerTest {
             ExecutionRuntime.ANDROID_APK,
             ExecutionRuntimeManager.resolveRuntime(null, emptyDir, "KOTLIN_ANDROID")
         )
+    }
+
+    @Test
+    fun diagnosticsAndLanguageDetection_supportsCppJavaJsAndSqlWithoutFalsePositives() {
+        val cppDiags = com.sidvean.codevean.feature.weave.CodeDiagnosticsEngine.analyze(
+            "main.cpp",
+            "int main() {\n    int n = 1'000;\n    // ok )\n    return 0;\n}\n"
+        )
+        assertTrue(cppDiags.isEmpty())
+
+        val javaDiags = com.sidvean.codevean.feature.weave.CodeDiagnosticsEngine.analyze(
+            "Main.java",
+            "public class Main {\n    public static void main(String[] args) {\n        System.out.println(\"hi\");\n    }\n}\n"
+        )
+        assertTrue(javaDiags.isEmpty())
+
+        val sqlDiags = com.sidvean.codevean.feature.weave.CodeDiagnosticsEngine.analyze(
+            "lab.sql",
+            "-- SQL comment with unmatched (\nCREATE TABLE t (id INTEGER, note TEXT);\nINSERT INTO t VALUES (1, 'O''Reilly ( \\ )');\n"
+        )
+        assertTrue("Expected zero SQL diagnostics, got: $sqlDiags", sqlDiags.isEmpty())
     }
 
     @Test

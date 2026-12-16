@@ -33,9 +33,21 @@ enum class LanguageTemplate(
         label = "C",
         creationHelperText = "main.c, README.md"
     ),
+    CPP(
+        label = "C++",
+        creationHelperText = "main.cpp, README.md"
+    ),
     PYTHON(
         label = "Python",
         creationHelperText = "main.py, README.md"
+    ),
+    JAVA(
+        label = "Java",
+        creationHelperText = "Main.java, README.md"
+    ),
+    SQL(
+        label = "SQL",
+        creationHelperText = "lab.sql"
     ),
     WEB(
         label = "Web",
@@ -379,7 +391,10 @@ private fun matchesAuthorizedRepoLanguage(
     return when (languageFilter.lowercase(Locale.US)) {
         "kotlin" -> repo.template == LanguageTemplate.KOTLIN_ANDROID
         "python" -> repo.template == LanguageTemplate.PYTHON
-        "c", "c++" -> repo.template == LanguageTemplate.C
+        "c" -> repo.template == LanguageTemplate.C
+        "c++", "cpp" -> repo.template == LanguageTemplate.CPP
+        "java" -> repo.template == LanguageTemplate.JAVA
+        "sql" -> repo.template == LanguageTemplate.SQL
         "javascript", "typescript", "html", "css", "web" -> repo.template == LanguageTemplate.WEB
         else -> false
     }

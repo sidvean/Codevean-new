@@ -293,10 +293,13 @@ class LocalProjectsRepository(
 
     companion object {
         internal fun detectTemplateFromDirectory(dir: File): LanguageTemplate {
-            var hasKt = false
+            var hasKtOrGradle = false
+            var hasJava = false
             var hasWeb = false
             var hasPy = false
-            var hasCOrCpp = false
+            var hasSql = false
+            var hasCpp = false
+            var hasC = false
             dir.walkTopDown()
                 .onEnter { sub ->
                     val n = sub.name
@@ -307,8 +310,11 @@ class LocalProjectsRepository(
                     val nameLower = file.name.lowercase()
                     val ext = file.extension.lowercase()
                     when {
-                        ext == "kt" || ext == "kts" || nameLower == "build.gradle" || nameLower == "build.gradle.kts" ->
-                            hasKt = true
+                        ext == "kt" || ext == "kts" ||
+                            nameLower == "build.gradle" || nameLower == "build.gradle.kts" ||
+                            nameLower == "androidmanifest.xml" ->
+                            hasKtOrGradle = true
+                        ext == "java" -> hasJava = true
                         ext == "html" || ext == "htm" ||
                             ext == "js" || ext == "jsx" || ext == "mjs" || ext == "cjs" ||
                             ext == "ts" || ext == "tsx" ||
@@ -316,18 +322,22 @@ class LocalProjectsRepository(
                             hasWeb = true
                         ext == "py" || nameLower == "pyproject.toml" || nameLower == "requirements.txt" ->
                             hasPy = true
-                        ext == "c" || ext == "h" ||
-                            ext == "cpp" || ext == "cc" || ext == "cxx" ||
-                            ext == "hpp" || ext == "hh" || ext == "hxx" ||
-                            nameLower == "cmakelists.txt" ->
-                            hasCOrCpp = true
+                        ext == "sql" -> hasSql = true
+                        ext == "cpp" || ext == "cc" || ext == "cxx" ||
+                            ext == "hpp" || ext == "hh" || ext == "hxx" ->
+                            hasCpp = true
+                        ext == "c" || ext == "h" || nameLower == "cmakelists.txt" ->
+                            hasC = true
                     }
                 }
             return when {
-                hasKt -> LanguageTemplate.KOTLIN_ANDROID
+                hasKtOrGradle -> LanguageTemplate.KOTLIN_ANDROID
                 hasWeb -> LanguageTemplate.WEB
                 hasPy -> LanguageTemplate.PYTHON
-                hasCOrCpp -> LanguageTemplate.C
+                hasSql -> LanguageTemplate.SQL
+                hasCpp -> LanguageTemplate.CPP
+                hasC -> LanguageTemplate.C
+                hasJava -> LanguageTemplate.JAVA
                 else -> LanguageTemplate.KOTLIN_ANDROID
             }
         }

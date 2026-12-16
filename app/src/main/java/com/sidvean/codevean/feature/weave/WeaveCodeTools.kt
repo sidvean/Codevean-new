@@ -30,6 +30,26 @@ object SnippetCatalog {
             CodeSnippetItem("c_for", "for", "for (int i = 0; i < count; i++) {\n    \n}"),
             CodeSnippetItem("c_struct", "struct", "typedef struct {\n    int id;\n} Item;")
         )
+        EditorLanguage.CPP -> listOf(
+            CodeSnippetItem("cpp_main", "main()", "int main() {\n    std::cout << \"Hello\" << std::endl;\n    return 0;\n}"),
+            CodeSnippetItem("cpp_inc", "#include", "#include <iostream>\n"),
+            CodeSnippetItem("cpp_cout", "std::cout", "std::cout << value << std::endl;"),
+            CodeSnippetItem("cpp_for", "for", "for (int i = 0; i < count; ++i) {\n    \n}"),
+            CodeSnippetItem("cpp_vec", "std::vector", "std::vector<int> items;")
+        )
+        EditorLanguage.JAVA -> listOf(
+            CodeSnippetItem("java_main", "main()", "public static void main(String[] args) {\n    \n}"),
+            CodeSnippetItem("java_class", "class", "public class Main {\n    \n}"),
+            CodeSnippetItem("java_out", "println", "System.out.println(value);"),
+            CodeSnippetItem("java_for", "for", "for (int i = 0; i < count; i++) {\n    \n}")
+        )
+        EditorLanguage.SQL -> listOf(
+            CodeSnippetItem("sql_select", "SELECT", "SELECT *\nFROM table_name\nWHERE condition;"),
+            CodeSnippetItem("sql_create", "CREATE TABLE", "CREATE TABLE items (\n    id INTEGER PRIMARY KEY,\n    name TEXT NOT NULL\n);"),
+            CodeSnippetItem("sql_insert", "INSERT INTO", "INSERT INTO items (name)\nVALUES ('example');"),
+            CodeSnippetItem("sql_join", "JOIN", "SELECT a.*, b.*\nFROM table_a a\nJOIN table_b b ON b.a_id = a.id;"),
+            CodeSnippetItem("sql_group", "GROUP BY", "SELECT category, COUNT(*) AS total\nFROM items\nGROUP BY category;")
+        )
         EditorLanguage.PYTHON -> listOf(
             CodeSnippetItem("py_def", "def", "def function_name(arg):\n    pass"),
             CodeSnippetItem("py_main", "if __main__", "if __name__ == \"__main__\":\n    main()"),
@@ -83,10 +103,13 @@ object CodeFormatter {
         return when (language) {
             EditorLanguage.KOTLIN,
             EditorLanguage.C,
+            EditorLanguage.CPP,
+            EditorLanguage.JAVA,
             EditorLanguage.JAVASCRIPT,
             EditorLanguage.CSS -> formatBraceLanguage(normalized, safeTabWidth)
             EditorLanguage.HTML -> formatHtmlLanguage(normalized, safeTabWidth)
             EditorLanguage.PYTHON,
+            EditorLanguage.SQL,
             EditorLanguage.MARKDOWN,
             EditorLanguage.PLAIN -> formatIndentPreservingLanguage(normalized, safeTabWidth, language)
         }

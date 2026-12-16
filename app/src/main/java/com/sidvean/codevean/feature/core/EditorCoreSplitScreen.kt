@@ -93,6 +93,7 @@ fun EditorCoreSplitScreen(
     onConnectGitHub: () -> Unit = {},
     onRemoveAttachment: (String) -> Unit = {},
     onAttachmentStatus: (String) -> Unit = {},
+    onRefreshQuota: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val colors = LocalCodeveanColors.current
@@ -456,6 +457,11 @@ fun EditorCoreSplitScreen(
                         onSend = onSendMessage,
                         onStop = onStopStreaming,
                         compact = true,
+                        selectedProvider = coreUiState.selectedProvider,
+                        copilotUsage = coreUiState.copilotUsage,
+                        cloudQuota = coreUiState.cloudQuota,
+                        isRefreshingQuota = coreUiState.isRefreshingCopilotUsage,
+                        onRefreshQuota = onRefreshQuota,
                         modifier = Modifier.padding(vertical = 8.dp)
                     )
                 }

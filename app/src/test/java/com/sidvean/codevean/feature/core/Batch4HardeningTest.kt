@@ -261,7 +261,17 @@ class Batch4HardeningTest {
         val cppDir = tempFolder.newFolder("cpp_proj").apply {
             File(this, "main.cpp").writeText("int main() { return 0; }")
         }
-        assertEquals(LanguageTemplate.C, LocalProjectsRepository.detectTemplateFromDirectory(cppDir))
+        assertEquals(LanguageTemplate.CPP, LocalProjectsRepository.detectTemplateFromDirectory(cppDir))
+
+        val sqlDir = tempFolder.newFolder("sql_proj").apply {
+            File(this, "lab.sql").writeText("SELECT 1;")
+        }
+        assertEquals(LanguageTemplate.SQL, LocalProjectsRepository.detectTemplateFromDirectory(sqlDir))
+
+        val javaDir = tempFolder.newFolder("java_proj").apply {
+            File(this, "Main.java").writeText("public class Main {}")
+        }
+        assertEquals(LanguageTemplate.JAVA, LocalProjectsRepository.detectTemplateFromDirectory(javaDir))
 
         val tsDir = tempFolder.newFolder("ts_proj").apply {
             File(this, "app.ts").writeText("export const x: number = 1;")

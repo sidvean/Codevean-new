@@ -60,11 +60,22 @@ class BackgroundJobClient(
     private val settingsRepository: SettingsRepository,
     private val secretVault: SecretVault,
     private val okHttpClient: OkHttpClient = ExecutionRuntimeManager.defaultCustomRunnerHttpClient(),
-    private val fcmTokenProvider: suspend () -> String? = { fetchFcmTokenOrNull() }
+    private val fcmTokenProvider: suspend () -> String? = { fetchFcmTokenOrNull() },
+    private val isSignedInProvider: () -> Boolean = {
+        runCatching { com.google.firebase.auth.FirebaseAuth.getInstance().currentUser != null }.getOrDefault(false)
+    }
 ) {
 
     suspend fun getConfiguredRunnerUrl(): String =
         settingsRepository.settingsFlow.first().customRunnerUrl.trim().trimEnd('/')
+
+    private fun ensureCloudRunnerAccess(rawUrl: String): Result<Unit> {
+        return if (ExecutionRuntimeManager.isCodeveanCloudRunnerTarget(rawUrl) && !isSignedInProvider()) {
+            Result.failure(IllegalStateException(ExecutionRuntimeManager.CLOUD_RUNNER_LOGIN_REQUIRED_MESSAGE))
+        } else {
+            Result.success(Unit)
+        }
+    }
 
     suspend fun dispatchJob(
         type: String,
@@ -72,6 +83,7 @@ class BackgroundJobClient(
         payloadJson: String
     ): Result<BackgroundJobRecord> {
         val rawUrl = getConfiguredRunnerUrl()
+        ensureCloudRunnerAccess(rawUrl).onFailure { return Result.failure(it) }
         val bearerToken = ExecutionRuntimeManager.resolveCustomRunnerAuthToken(
             rawUrl = rawUrl,
             vaultToken = secretVault.getCustomRunnerToken()
@@ -90,6 +102,7 @@ class BackgroundJobClient(
 
     suspend fun listJobs(): Result<List<BackgroundJobRecord>> {
         val rawUrl = getConfiguredRunnerUrl()
+        ensureCloudRunnerAccess(rawUrl).onFailure { return Result.failure(it) }
         val bearerToken = ExecutionRuntimeManager.resolveCustomRunnerAuthToken(
             rawUrl = rawUrl,
             vaultToken = secretVault.getCustomRunnerToken()
@@ -103,6 +116,7 @@ class BackgroundJobClient(
 
     suspend fun getJob(jobId: String): Result<BackgroundJobRecord> {
         val rawUrl = getConfiguredRunnerUrl()
+        ensureCloudRunnerAccess(rawUrl).onFailure { return Result.failure(it) }
         val bearerToken = ExecutionRuntimeManager.resolveCustomRunnerAuthToken(
             rawUrl = rawUrl,
             vaultToken = secretVault.getCustomRunnerToken()
@@ -120,6 +134,7 @@ class BackgroundJobClient(
         approved: Boolean
     ): Result<BackgroundJobRecord> {
         val rawUrl = getConfiguredRunnerUrl()
+        ensureCloudRunnerAccess(rawUrl).onFailure { return Result.failure(it) }
         val bearerToken = ExecutionRuntimeManager.resolveCustomRunnerAuthToken(
             rawUrl = rawUrl,
             vaultToken = secretVault.getCustomRunnerToken()

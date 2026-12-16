@@ -4,6 +4,7 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColor
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
@@ -12,11 +13,14 @@ import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
@@ -121,6 +125,8 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -139,19 +145,24 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.sidvean.codevean.R
+import com.sidvean.codevean.core.data.preferences.CodeveanCloudQuota
 import com.sidvean.codevean.core.data.preferences.CorePermissionMode
+import com.sidvean.codevean.core.data.preferences.SettingsRepository
 import android.net.Uri
 import com.sidvean.codevean.core.data.remote.AiEffortLevel
 import com.sidvean.codevean.core.data.remote.AiProvider
+import com.sidvean.codevean.core.data.remote.CopilotUsageReport
 import com.sidvean.codevean.core.data.remote.GitHubRepoDto
 import com.sidvean.codevean.core.data.workspace.WorkspaceCheckpointItem
 import androidx.compose.ui.platform.LocalDensity
 import com.sidvean.codevean.core.designsystem.CodeveanIcons
 import com.sidvean.codevean.core.designsystem.HairlineDivider
 import com.sidvean.codevean.core.designsystem.InterFontFamily
+import com.sidvean.codevean.core.designsystem.JetBrainsMonoFontFamily
 import com.sidvean.codevean.core.designsystem.LocalCodeveanColors
 import com.sidvean.codevean.core.designsystem.LocalFloatingDockBottomPadding
 import com.sidvean.codevean.core.designsystem.PrimaryPillButton
@@ -166,6 +177,7 @@ import com.sidvean.codevean.core.ui.ReportBugButton
 import com.sidvean.codevean.core.designsystem.pillShape
 import com.sidvean.codevean.core.designsystem.sheetTopShape
 import com.sidvean.codevean.feature.projects.CodeveanSheetDragHandle
+import com.sidvean.codevean.feature.tools.formatCopilotResetDate
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -236,6 +248,7 @@ fun CoreScreen(
     onNavigateToProjects: () -> Unit = {},
     onOpenAiSettings: () -> Unit = {},
     onOpenFileInWeave: (String) -> Unit = {},
+    onRefreshQuota: () -> Unit = {},
     isDockHidden: Boolean = false,
     onToggleDockVisibility: () -> Unit = {},
     onSetDockHidden: (Boolean) -> Unit = {},
@@ -452,6 +465,11 @@ fun CoreScreen(
                         onToggleContextChip = onToggleContextChip,
                         onSend = onSendMessage,
                         onStop = onStopStreaming,
+                        selectedProvider = uiState.selectedProvider,
+                        copilotUsage = uiState.copilotUsage,
+                        cloudQuota = uiState.cloudQuota,
+                        isRefreshingQuota = uiState.isRefreshingCopilotUsage,
+                        onRefreshQuota = onRefreshQuota,
                         modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
                     )
                 }
@@ -1627,11 +1645,29 @@ internal fun formatThinkingSeconds(durationMs: Long): String {
     return "${secs}s"
 }
 
+private fun extractLiveThoughtHeadline(thoughtText: String): String {
+    val lastLine = thoughtText
+        .lineSequence()
+        .map { it.trim() }
+        .lastOrNull { it.isNotEmpty() }
+        ?: return ""
+    return lastLine
+        .replace(Regex("^[-*#>]+\\s*"), "")
+        .replace("**", "")
+        .replace("__", "")
+        .replace("`", "")
+        .replace(Regex("\\s+"), " ")
+        .trim()
+        .take(72)
+}
+
 /**
- * Claude Code / Cursor-style live Thinking & grouped Agent Activity Trace card.
+ * AI-Studio-inspired live Thinking & grouped Agent Activity Trace card.
  * - Soft rounded shape (`18.dp` in OLED, `8.dp` in Paper).
- * - Cleanly separates Read/Run activity (compact collapsible summary pill),
- *   Edited/Created files (tappable inline syntax-highlighted diff preview + Open in Weave / Explain),
+ * - Smooth collapsible Thinking accordion with live animated headline while streaming
+ *   and auto-collapse when reasoning finishes.
+ * - Cleanly separates Memory pills, Read/Run activity timeline (collapsible summary pill),
+ *   Edited/Created files (smoothly animated inline diff preview + Open in Weave / Explain),
  *   and Deleted files (crimson trash icon + red-tinted filename badge).
  */
 @Composable
@@ -1663,12 +1699,12 @@ private fun AgentTraceCard(
 
     val chevronRotation by animateFloatAsState(
         targetValue = if (isExpanded) 180f else 0f,
-        animationSpec = tween(durationMillis = 180, easing = FastOutSlowInEasing),
+        animationSpec = tween(durationMillis = 200, easing = FastOutSlowInEasing),
         label = "trace_chevron_rotation"
     )
     val activityChevronRotation by animateFloatAsState(
         targetValue = if (isActivityExpanded) 180f else 0f,
-        animationSpec = tween(durationMillis = 180, easing = FastOutSlowInEasing),
+        animationSpec = tween(durationMillis = 200, easing = FastOutSlowInEasing),
         label = "trace_activity_chevron_rotation"
     )
 
@@ -1716,19 +1752,19 @@ private fun AgentTraceCard(
         if (hasThought) {
             needsTopDivider = true
             val formattedDuration = formatThinkingSeconds(thinkingDurationMs)
+            val liveHeadline = remember(thoughtText, isThinking) {
+                if (isThinking) extractLiveThoughtHeadline(thoughtText) else ""
+            }
+
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .defaultMinSize(minHeight = 48.dp)
-                    .clickable(
-                        enabled = !isThinking,
-                        role = Role.Button,
-                        onClick = { isExpanded = !isExpanded }
-                    )
+                    .clickable(role = Role.Button) { isExpanded = !isExpanded }
                     .padding(horizontal = 14.dp, vertical = 10.dp)
                     .testTag("agent_trace_thought_header_$messageId"),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 if (isThinking) {
                     val pulseTransition = rememberInfiniteTransition(label = "thinking_dot_pulse")
@@ -1741,6 +1777,15 @@ private fun AgentTraceCard(
                         ),
                         label = "thinking_dot_alpha"
                     )
+                    val pulseScale by pulseTransition.animateFloat(
+                        initialValue = 0.85f,
+                        targetValue = 1.45f,
+                        animationSpec = infiniteRepeatable(
+                            animation = tween(durationMillis = 900, easing = FastOutSlowInEasing),
+                            repeatMode = RepeatMode.Reverse
+                        ),
+                        label = "thinking_halo_scale"
+                    )
                     val pulseColor by pulseTransition.animateColor(
                         initialValue = colors.redDot,
                         targetValue = colors.codeBlue,
@@ -1751,53 +1796,108 @@ private fun AgentTraceCard(
                         label = "thinking_dot_color"
                     )
                     Box(
-                        modifier = Modifier
-                            .size(7.dp)
-                            .alpha(pulseAlpha)
-                            .clip(CircleShape)
-                            .background(pulseColor)
-                    )
+                        modifier = Modifier.size(16.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size((10f * pulseScale).dp)
+                                .alpha(pulseAlpha * 0.25f)
+                                .clip(CircleShape)
+                                .background(pulseColor)
+                        )
+                        Box(
+                            modifier = Modifier
+                                .size(7.dp)
+                                .alpha(pulseAlpha)
+                                .clip(CircleShape)
+                                .background(pulseColor)
+                        )
+                    }
                 } else {
                     Box(
-                        modifier = Modifier
-                            .size(6.dp)
-                            .clip(CircleShape)
-                            .background(colors.textMuted)
-                    )
+                        modifier = Modifier.size(16.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(6.dp)
+                                .clip(CircleShape)
+                                .background(colors.textMuted)
+                        )
+                    }
                 }
 
-                Text(
-                    text = if (isThinking) {
-                        stringResource(R.string.core_thinking_live_label, formattedDuration)
-                    } else {
-                        stringResource(R.string.core_thought_for_label, formattedDuration)
-                    },
-                    style = TextStyle(
-                        fontFamily = InterFontFamily,
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.Medium
-                    ),
-                    color = if (isThinking) colors.textPrimary else colors.textSecondary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f)
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    AnimatedContent(
+                        targetState = isThinking,
+                        transitionSpec = {
+                            fadeIn(tween(180)).togetherWith(fadeOut(tween(140)))
+                        },
+                        label = "thinking_header_state"
+                    ) { thinkingNow ->
+                        Text(
+                            text = if (thinkingNow) {
+                                stringResource(R.string.core_thinking_live_label, formattedDuration)
+                            } else {
+                                stringResource(R.string.core_thought_for_label, formattedDuration)
+                            },
+                            style = TextStyle(
+                                fontFamily = InterFontFamily,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Medium
+                            ),
+                            color = if (thinkingNow) colors.textPrimary else colors.textSecondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+
+                    AnimatedVisibility(
+                        visible = isThinking && liveHeadline.isNotBlank(),
+                        enter = expandVertically(tween(180)) + fadeIn(tween(160)),
+                        exit = shrinkVertically(tween(160)) + fadeOut(tween(120))
+                    ) {
+                        AnimatedContent(
+                            targetState = liveHeadline,
+                            transitionSpec = {
+                                (slideInVertically(tween(180)) { it / 2 } + fadeIn(tween(180)))
+                                    .togetherWith(slideOutVertically(tween(140)) { -it / 2 } + fadeOut(tween(120)))
+                            },
+                            label = "thinking_live_headline"
+                        ) { headline ->
+                            Text(
+                                text = headline,
+                                style = TextStyle(
+                                    fontFamily = InterFontFamily,
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.Normal
+                                ),
+                                color = colors.textMuted,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
+
+                Icon(
+                    imageVector = Icons.Rounded.KeyboardArrowDown,
+                    contentDescription = stringResource(R.string.core_trace_expand_cd),
+                    tint = colors.textMuted,
+                    modifier = Modifier
+                        .size(18.dp)
+                        .rotate(chevronRotation)
                 )
-
-                if (!isThinking) {
-                    Icon(
-                        imageVector = Icons.Rounded.KeyboardArrowDown,
-                        contentDescription = stringResource(R.string.core_trace_expand_cd),
-                        tint = colors.textMuted,
-                        modifier = Modifier
-                            .size(18.dp)
-                            .rotate(chevronRotation)
-                    )
-                }
             }
 
-            if (isThinking) {
-                // Faded 2-line live preview of current reasoning tail
-                val livePreview = remember(thoughtText) {
+            val livePreview = remember(thoughtText, isThinking) {
+                if (!isThinking) {
+                    ""
+                } else {
                     thoughtText
                         .trim()
                         .lines()
@@ -1805,41 +1905,52 @@ private fun AgentTraceCard(
                         .takeLast(2)
                         .joinToString("\n")
                 }
-                if (livePreview.isNotBlank()) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(IntrinsicSize.Min)
-                            .padding(start = 16.dp, end = 14.dp, bottom = 12.dp)
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .width(2.dp)
-                                .fillMaxHeight()
-                                .clip(CircleShape)
-                                .background(colors.hairlineStrong)
-                        )
-                        Spacer(modifier = Modifier.width(10.dp))
-                        Text(
-                            text = livePreview,
-                            style = TextStyle(
-                                fontFamily = InterFontFamily,
-                                fontSize = 13.sp,
-                                lineHeight = 19.sp
-                            ),
-                            color = colors.textMuted.copy(alpha = 0.80f),
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f)
-                        )
-                    }
-                }
-            } else if (isExpanded) {
+            }
+
+            AnimatedVisibility(
+                visible = isThinking && !isExpanded && livePreview.isNotBlank(),
+                enter = expandVertically(tween(200)) + fadeIn(tween(180)),
+                exit = shrinkVertically(tween(180)) + fadeOut(tween(140))
+            ) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(IntrinsicSize.Min)
-                        .padding(start = 16.dp, end = 14.dp, bottom = 12.dp)
+                        .padding(start = 18.dp, end = 14.dp, bottom = 12.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .width(2.dp)
+                            .fillMaxHeight()
+                            .clip(CircleShape)
+                            .background(colors.redDot.copy(alpha = 0.45f))
+                    )
+                    Spacer(modifier = Modifier.width(10.dp))
+                    Text(
+                        text = livePreview,
+                        style = TextStyle(
+                            fontFamily = InterFontFamily,
+                            fontSize = 12.5.sp,
+                            lineHeight = 18.sp
+                        ),
+                        color = colors.textMuted.copy(alpha = 0.82f),
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+            }
+
+            AnimatedVisibility(
+                visible = isExpanded,
+                enter = expandVertically(tween(220)) + fadeIn(tween(200)),
+                exit = shrinkVertically(tween(180)) + fadeOut(tween(150))
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(IntrinsicSize.Min)
+                        .padding(start = 18.dp, end = 14.dp, bottom = 12.dp)
                         .testTag("agent_trace_thought_body_$messageId")
                 ) {
                     Box(
@@ -1880,7 +1991,7 @@ private fun AgentTraceCard(
             }
         }
 
-        // Group 2: Read / Run activity collapsible summary pill
+        // Group 2: Read / Run activity collapsible summary pill + animated timeline
         if (activitySteps.isNotEmpty()) {
             if (needsTopDivider) HairlineDivider()
             needsTopDivider = true
@@ -1894,6 +2005,11 @@ private fun AgentTraceCard(
                     }
                 }
             }
+            val summaryStatusTint by animateColorAsState(
+                targetValue = if (allActivitySucceeded) colors.success else colors.error,
+                animationSpec = tween(durationMillis = 200),
+                label = "trace_activity_status_tint"
+            )
 
             Column(
                 modifier = Modifier
@@ -1903,7 +2019,7 @@ private fun AgentTraceCard(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .defaultMinSize(minHeight = 42.dp)
+                        .defaultMinSize(minHeight = 44.dp)
                         .clickable(role = Role.Button) {
                             isActivityExpanded = !isActivityExpanded
                         }
@@ -1912,24 +2028,58 @@ private fun AgentTraceCard(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Icon(
-                        imageVector = if (allActivitySucceeded) Icons.Rounded.Check else Icons.Outlined.Close,
-                        contentDescription = null,
-                        tint = if (allActivitySucceeded) colors.success else colors.error,
-                        modifier = Modifier.size(14.dp)
-                    )
-                    Text(
-                        text = summaryText,
-                        style = TextStyle(
-                            fontFamily = InterFontFamily,
-                            fontSize = 12.5.sp,
-                            fontWeight = FontWeight.Medium
-                        ),
-                        color = colors.textSecondary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f)
-                    )
+                    Box(
+                        modifier = Modifier
+                            .size(18.dp)
+                            .clip(CircleShape)
+                            .background(summaryStatusTint.copy(alpha = 0.14f)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = if (allActivitySucceeded) Icons.Rounded.Check else Icons.Outlined.Close,
+                            contentDescription = null,
+                            tint = summaryStatusTint,
+                            modifier = Modifier.size(12.dp)
+                        )
+                    }
+                    AnimatedContent(
+                        targetState = summaryText,
+                        transitionSpec = {
+                            fadeIn(tween(160)).togetherWith(fadeOut(tween(120)))
+                        },
+                        modifier = Modifier.weight(1f),
+                        label = "trace_activity_summary_text"
+                    ) { label ->
+                        Text(
+                            text = label,
+                            style = TextStyle(
+                                fontFamily = InterFontFamily,
+                                fontSize = 12.5.sp,
+                                fontWeight = FontWeight.Medium
+                            ),
+                            color = colors.textSecondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .clip(colors.chipShape)
+                            .background(colors.canvas)
+                            .border(1.dp, colors.hairline, colors.chipShape)
+                            .padding(horizontal = 6.dp, vertical = 2.dp)
+                    ) {
+                        Text(
+                            text = "${activitySteps.size}",
+                            style = TextStyle(
+                                fontFamily = JetBrainsMonoFontFamily,
+                                fontSize = 10.5.sp,
+                                fontWeight = FontWeight.Medium
+                            ),
+                            color = colors.textMuted,
+                            maxLines = 1
+                        )
+                    }
                     Icon(
                         imageVector = Icons.Rounded.KeyboardArrowDown,
                         contentDescription = stringResource(R.string.core_trace_expand_cd),
@@ -1940,11 +2090,15 @@ private fun AgentTraceCard(
                     )
                 }
 
-                if (isActivityExpanded) {
+                AnimatedVisibility(
+                    visible = isActivityExpanded,
+                    enter = expandVertically(tween(220)) + fadeIn(tween(180)),
+                    exit = shrinkVertically(tween(180)) + fadeOut(tween(140))
+                ) {
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(start = 14.dp, end = 14.dp, bottom = 10.dp),
+                            .padding(start = 18.dp, end = 14.dp, bottom = 10.dp),
                         verticalArrangement = Arrangement.spacedBy(5.dp)
                     ) {
                         activitySteps.forEach { step ->
@@ -2226,57 +2380,63 @@ private fun TraceEditedFileRow(
             )
         }
 
-        if (isExpanded) {
-            HairlineDivider()
-            if (resolvedDiffLines.isNotEmpty()) {
-                WriteDiffLinesView(
-                    unifiedLines = resolvedDiffLines,
-                    fileName = fileName,
-                    maxHeight = 220.dp
-                )
-            } else {
-                Text(
-                    text = "Open in Weave to inspect ${step.path}",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = colors.textMuted,
+        AnimatedVisibility(
+            visible = isExpanded,
+            enter = expandVertically(tween(220)) + fadeIn(tween(180)),
+            exit = shrinkVertically(tween(180)) + fadeOut(tween(140))
+        ) {
+            Column(modifier = Modifier.fillMaxWidth()) {
+                HairlineDivider()
+                if (resolvedDiffLines.isNotEmpty()) {
+                    WriteDiffLinesView(
+                        unifiedLines = resolvedDiffLines,
+                        fileName = fileName,
+                        maxHeight = 220.dp
+                    )
+                } else {
+                    Text(
+                        text = "Open in Weave to inspect ${step.path}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.textMuted,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(colors.canvas.copy(alpha = 0.5f))
+                            .padding(horizontal = 14.dp, vertical = 10.dp)
+                    )
+                }
+                HairlineDivider()
+                Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .background(colors.canvas.copy(alpha = 0.5f))
-                        .padding(horizontal = 14.dp, vertical = 10.dp)
-                )
-            }
-            HairlineDivider()
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 10.dp, vertical = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                WriteFooterActionChip(
-                    label = stringResource(R.string.core_action_explain_short),
-                    leadingIcon = {
-                        Icon(
-                            imageVector = CodeveanIcons.CoreHex,
-                            contentDescription = null,
-                            tint = colors.redDot,
-                            modifier = Modifier.size(13.dp)
-                        )
-                    },
-                    onClick = {
-                        if (resolvedGateId != null) {
-                            onExplainInLearnMode(resolvedGateId)
-                        } else {
-                            onExplainPath(step.path)
-                        }
-                    },
-                    testTag = "agent_trace_edit_explain_${messageId}_$index"
-                )
-                WriteFooterActionChip(
-                    label = stringResource(R.string.core_action_open_in_weave),
-                    onClick = { onOpenFileInWeave(step.path) },
-                    testTag = "agent_trace_edit_open_${messageId}_$index"
-                )
+                        .padding(horizontal = 10.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    WriteFooterActionChip(
+                        label = stringResource(R.string.core_action_explain_short),
+                        leadingIcon = {
+                            Icon(
+                                imageVector = CodeveanIcons.CoreHex,
+                                contentDescription = null,
+                                tint = colors.redDot,
+                                modifier = Modifier.size(13.dp)
+                            )
+                        },
+                        onClick = {
+                            if (resolvedGateId != null) {
+                                onExplainInLearnMode(resolvedGateId)
+                            } else {
+                                onExplainPath(step.path)
+                            }
+                        },
+                        testTag = "agent_trace_edit_explain_${messageId}_$index"
+                    )
+                    WriteFooterActionChip(
+                        label = stringResource(R.string.core_action_open_in_weave),
+                        onClick = { onOpenFileInWeave(step.path) },
+                        testTag = "agent_trace_edit_open_${messageId}_$index"
+                    )
+                }
             }
         }
     }
@@ -2435,21 +2595,31 @@ private fun AgentTraceStepRow(step: AgentTraceStep) {
     }
 
     Row(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 1.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        Icon(
-            imageVector = if (succeeded) Icons.Rounded.Check else Icons.Outlined.Close,
-            contentDescription = null,
-            tint = if (succeeded) colors.success else colors.error,
-            modifier = Modifier.size(13.dp)
-        )
+        Box(
+            modifier = Modifier
+                .size(16.dp)
+                .clip(CircleShape)
+                .background((if (succeeded) colors.success else colors.error).copy(alpha = 0.12f)),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                imageVector = if (succeeded) Icons.Rounded.Check else Icons.Outlined.Close,
+                contentDescription = null,
+                tint = if (succeeded) colors.success else colors.error,
+                modifier = Modifier.size(11.dp)
+            )
+        }
         Text(
             text = verb,
             style = TextStyle(
                 fontFamily = RobotoMonoFontFamily,
-                fontSize = 12.5.sp,
+                fontSize = 12.sp,
                 fontWeight = FontWeight.Medium,
                 fontFeatureSettings = NO_LIGATURES_FEATURE_SETTINGS
             ),
@@ -2460,7 +2630,7 @@ private fun AgentTraceStepRow(step: AgentTraceStep) {
             text = detail,
             style = TextStyle(
                 fontFamily = RobotoMonoFontFamily,
-                fontSize = 12.5.sp,
+                fontSize = 12.sp,
                 fontFeatureSettings = NO_LIGATURES_FEATURE_SETTINGS
             ),
             color = colors.textMuted,
@@ -2884,6 +3054,7 @@ private fun CoreActivePlanCard(
     val shape = if (colors.isPaperTheme) RoundedCornerShape(6.dp) else RoundedCornerShape(14.dp)
     val completedCount = steps.count { it.status == PlanStepStatus.COMPLETED }
     val allCompleted = steps.isNotEmpty() && completedCount == steps.size
+    val hasInProgress = steps.any { it.status == PlanStepStatus.IN_PROGRESS }
     val activeStep = steps.firstOrNull { it.status == PlanStepStatus.IN_PROGRESS }
         ?: steps.firstOrNull { it.status == PlanStepStatus.PENDING }
         ?: steps.last()
@@ -2899,8 +3070,23 @@ private fun CoreActivePlanCard(
 
     val chevronRotation by animateFloatAsState(
         targetValue = if (isExpanded) 180f else 0f,
-        animationSpec = tween(durationMillis = 180, easing = FastOutSlowInEasing),
+        animationSpec = tween(durationMillis = 200, easing = FastOutSlowInEasing),
         label = "core_plan_chevron"
+    )
+    val targetProgress = (completedCount.toFloat() / steps.size.coerceAtLeast(1).toFloat()).coerceIn(0f, 1f)
+    val animatedProgress by animateFloatAsState(
+        targetValue = targetProgress,
+        animationSpec = spring(dampingRatio = 0.85f, stiffness = 360f),
+        label = "core_plan_progress_bar"
+    )
+    val progressAccentColor by animateColorAsState(
+        targetValue = when {
+            allCompleted -> colors.success
+            hasInProgress -> colors.redDot
+            else -> colors.textMuted
+        },
+        animationSpec = tween(durationMillis = 220),
+        label = "core_plan_progress_color"
     )
     val completedCd = stringResource(R.string.core_plan_step_completed_cd)
     val inProgressCd = stringResource(R.string.core_plan_step_in_progress_cd)
@@ -2925,43 +3111,57 @@ private fun CoreActivePlanCard(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            Box(
-                modifier = Modifier.size(18.dp),
-                contentAlignment = Alignment.Center
-            ) {
-                when {
-                    allCompleted -> {
-                        Icon(
-                            imageVector = Icons.Rounded.Check,
-                            contentDescription = completedCd,
-                            tint = colors.success,
-                            modifier = Modifier.size(16.dp)
-                        )
-                    }
-                    steps.any { it.status == PlanStepStatus.IN_PROGRESS } && isStreaming -> {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(14.dp),
-                            strokeWidth = 1.8.dp,
-                            color = colors.redDot,
-                            trackColor = colors.redDot.copy(alpha = 0.22f)
-                        )
-                    }
-                    steps.any { it.status == PlanStepStatus.IN_PROGRESS } -> {
-                        Box(
-                            modifier = Modifier
-                                .size(8.dp)
-                                .clip(CircleShape)
-                                .background(colors.redDot)
-                                .semantics { contentDescription = inProgressCd }
-                        )
-                    }
-                    else -> {
-                        Box(
-                            modifier = Modifier
-                                .size(10.dp)
-                                .border(1.5.dp, colors.textMuted, CircleShape)
-                                .semantics { contentDescription = pendingCd }
-                        )
+            AnimatedContent(
+                targetState = when {
+                    allCompleted -> 2
+                    hasInProgress && isStreaming -> 1
+                    hasInProgress -> 3
+                    else -> 0
+                },
+                transitionSpec = {
+                    (fadeIn(tween(180)) + scaleIn(tween(180), initialScale = 0.85f))
+                        .togetherWith(fadeOut(tween(120)) + scaleOut(tween(120), targetScale = 0.85f))
+                },
+                label = "core_plan_header_status"
+            ) { stateCode ->
+                Box(
+                    modifier = Modifier.size(18.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    when (stateCode) {
+                        2 -> {
+                            Icon(
+                                imageVector = Icons.Rounded.Check,
+                                contentDescription = completedCd,
+                                tint = colors.success,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
+                        1 -> {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(14.dp),
+                                strokeWidth = 1.8.dp,
+                                color = colors.redDot,
+                                trackColor = colors.redDot.copy(alpha = 0.22f)
+                            )
+                        }
+                        3 -> {
+                            Box(
+                                modifier = Modifier
+                                    .size(8.dp)
+                                    .clip(CircleShape)
+                                    .background(colors.redDot)
+                                    .semantics { contentDescription = inProgressCd }
+                            )
+                        }
+                        else -> {
+                            Box(
+                                modifier = Modifier
+                                    .size(10.dp)
+                                    .border(1.5.dp, colors.textMuted, CircleShape)
+                                    .semantics { contentDescription = pendingCd }
+                            )
+                        }
                     }
                 }
             }
@@ -2969,7 +3169,9 @@ private fun CoreActivePlanCard(
             Box(
                 modifier = Modifier
                     .clip(colors.chipShape)
-                    .background(colors.surfaceElevated)
+                    .background(
+                        if (allCompleted) colors.success.copy(alpha = 0.12f) else colors.surfaceElevated
+                    )
                     .padding(horizontal = 7.dp, vertical = 2.dp)
             ) {
                 Text(
@@ -2979,7 +3181,7 @@ private fun CoreActivePlanCard(
                         steps.size
                     ),
                     style = MaterialTheme.typography.labelSmall.copy(
-                        fontFamily = RobotoMonoFontFamily,
+                        fontFamily = JetBrainsMonoFontFamily,
                         fontWeight = FontWeight.SemiBold
                     ),
                     color = if (allCompleted) colors.success else colors.textSecondary,
@@ -2987,16 +3189,25 @@ private fun CoreActivePlanCard(
                 )
             }
 
-            Text(
-                text = activeStep.label,
-                style = MaterialTheme.typography.labelMedium.copy(
-                    fontWeight = if (allCompleted) FontWeight.Normal else FontWeight.Medium
-                ),
-                color = if (allCompleted) colors.textSecondary else colors.textPrimary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f)
-            )
+            AnimatedContent(
+                targetState = activeStep.label,
+                transitionSpec = {
+                    (slideInVertically(tween(180)) { it / 2 } + fadeIn(tween(180)))
+                        .togetherWith(slideOutVertically(tween(140)) { -it / 2 } + fadeOut(tween(120)))
+                },
+                modifier = Modifier.weight(1f),
+                label = "core_plan_active_step_label"
+            ) { label ->
+                Text(
+                    text = label,
+                    style = MaterialTheme.typography.labelMedium.copy(
+                        fontWeight = if (allCompleted) FontWeight.Normal else FontWeight.Medium
+                    ),
+                    color = if (allCompleted) colors.textSecondary else colors.textPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
 
             Icon(
                 imageVector = Icons.Rounded.KeyboardArrowDown,
@@ -3008,63 +3219,120 @@ private fun CoreActivePlanCard(
             )
         }
 
-        AnimatedVisibility(visible = isExpanded) {
+        // Slim animated checkpoint progress bar
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp)
+                .padding(bottom = 8.dp)
+                .height(3.dp)
+                .clip(CircleShape)
+                .background(colors.hairline)
+        ) {
+            if (animatedProgress > 0f || (hasInProgress && isStreaming)) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth(
+                            if (animatedProgress > 0f) animatedProgress.coerceIn(0.04f, 1f) else 0.08f
+                        )
+                        .fillMaxHeight()
+                        .clip(CircleShape)
+                        .background(progressAccentColor)
+                )
+            }
+        }
+
+        AnimatedVisibility(
+            visible = isExpanded,
+            enter = expandVertically(tween(220)) + fadeIn(tween(180)),
+            exit = shrinkVertically(tween(180)) + fadeOut(tween(140))
+        ) {
             Column(modifier = Modifier.fillMaxWidth()) {
                 HairlineDivider()
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .heightIn(max = 180.dp)
+                        .heightIn(max = 196.dp)
                         .verticalScroll(rememberScrollState())
-                        .padding(horizontal = 12.dp, vertical = 8.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     steps.forEach { step ->
+                        val rowBg by animateColorAsState(
+                            targetValue = if (step.status == PlanStepStatus.IN_PROGRESS) {
+                                colors.surfaceElevated.copy(alpha = 0.72f)
+                            } else {
+                                Color.Transparent
+                            },
+                            animationSpec = tween(durationMillis = 200),
+                            label = "core_plan_step_bg_${step.id}"
+                        )
+                        val rowTextColor by animateColorAsState(
+                            targetValue = when (step.status) {
+                                PlanStepStatus.IN_PROGRESS -> colors.textPrimary
+                                PlanStepStatus.COMPLETED -> colors.textSecondary
+                                PlanStepStatus.PENDING -> colors.textMuted
+                            },
+                            animationSpec = tween(durationMillis = 200),
+                            label = "core_plan_step_text_${step.id}"
+                        )
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(rowBg)
+                                .padding(horizontal = 8.dp, vertical = 6.dp)
                                 .testTag("core_plan_step_${step.id}"),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
-                            Box(
-                                modifier = Modifier.size(16.dp),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                when (step.status) {
-                                    PlanStepStatus.COMPLETED -> {
-                                        Icon(
-                                            imageVector = Icons.Rounded.Check,
-                                            contentDescription = completedCd,
-                                            tint = colors.success,
-                                            modifier = Modifier.size(14.dp)
-                                        )
-                                    }
-                                    PlanStepStatus.IN_PROGRESS -> {
-                                        if (isStreaming) {
-                                            CircularProgressIndicator(
-                                                modifier = Modifier.size(12.dp),
-                                                strokeWidth = 1.6.dp,
-                                                color = colors.redDot,
-                                                trackColor = colors.redDot.copy(alpha = 0.22f)
-                                            )
-                                        } else {
-                                            Box(
-                                                modifier = Modifier
-                                                    .size(8.dp)
-                                                    .clip(CircleShape)
-                                                    .background(colors.redDot)
-                                                    .semantics { contentDescription = inProgressCd }
+                            AnimatedContent(
+                                targetState = step.status,
+                                transitionSpec = {
+                                    (fadeIn(tween(180)) + scaleIn(tween(180), initialScale = 0.8f))
+                                        .togetherWith(fadeOut(tween(120)) + scaleOut(tween(120), targetScale = 0.8f))
+                                },
+                                label = "core_plan_step_icon_${step.id}"
+                            ) { status ->
+                                Box(
+                                    modifier = Modifier.size(16.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    when (status) {
+                                        PlanStepStatus.COMPLETED -> {
+                                            Icon(
+                                                imageVector = Icons.Rounded.Check,
+                                                contentDescription = completedCd,
+                                                tint = colors.success,
+                                                modifier = Modifier.size(14.dp)
                                             )
                                         }
-                                    }
-                                    PlanStepStatus.PENDING -> {
-                                        Box(
-                                            modifier = Modifier
-                                                .size(10.dp)
-                                                .border(1.5.dp, colors.textMuted, CircleShape)
-                                                .semantics { contentDescription = pendingCd }
-                                        )
+                                        PlanStepStatus.IN_PROGRESS -> {
+                                            if (isStreaming) {
+                                                CircularProgressIndicator(
+                                                    modifier = Modifier.size(12.dp),
+                                                    strokeWidth = 1.6.dp,
+                                                    color = colors.redDot,
+                                                    trackColor = colors.redDot.copy(alpha = 0.22f)
+                                                )
+                                            } else {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .size(8.dp)
+                                                        .clip(CircleShape)
+                                                        .background(colors.redDot)
+                                                        .semantics { contentDescription = inProgressCd }
+                                                )
+                                            }
+                                        }
+                                        PlanStepStatus.PENDING -> {
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(10.dp)
+                                                    .border(1.5.dp, colors.textMuted, CircleShape)
+                                                    .semantics { contentDescription = pendingCd }
+                                            )
+                                        }
                                     }
                                 }
                             }
@@ -3078,11 +3346,7 @@ private fun CoreActivePlanCard(
                                         FontWeight.Normal
                                     }
                                 ),
-                                color = when (step.status) {
-                                    PlanStepStatus.IN_PROGRESS -> colors.textPrimary
-                                    PlanStepStatus.COMPLETED -> colors.textSecondary
-                                    PlanStepStatus.PENDING -> colors.textMuted
-                                },
+                                color = rowTextColor,
                                 maxLines = 2,
                                 overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.weight(1f)
@@ -3095,10 +3359,93 @@ private fun CoreActivePlanCard(
     }
 }
 
+private data class ActiveQuotaDisplay(
+    val providerTitle: String,
+    val planBadge: String?,
+    val remainingFraction: Float,
+    val percentRemaining: Int,
+    val detailLine: String,
+    val resetLabel: String?,
+    val isUnlimited: Boolean
+)
+
+private fun resolveActiveQuotaDisplay(
+    selectedProvider: AiProvider?,
+    copilotUsage: CopilotUsageReport?,
+    cloudQuota: CodeveanCloudQuota?
+): ActiveQuotaDisplay? = when (selectedProvider) {
+    AiProvider.GITHUB_COPILOT -> {
+        val report = copilotUsage ?: return null
+        val snapshot = report.premiumInteractions ?: report.chat ?: return null
+        val planBadge = report.plan.trim()
+            .takeIf { it.isNotEmpty() }
+            ?.replace('_', ' ')
+            ?.uppercase(Locale.US)
+        val resetLabel = formatCopilotResetDate(report.resetDate)?.let { "Resets $it" }
+        if (snapshot.unlimited) {
+            ActiveQuotaDisplay(
+                providerTitle = "GitHub Copilot",
+                planBadge = planBadge,
+                remainingFraction = 1f,
+                percentRemaining = 100,
+                detailLine = "Unlimited quota",
+                resetLabel = resetLabel,
+                isUnlimited = true
+            )
+        } else {
+            val remainingFrac = snapshot.remainingFraction.coerceIn(0f, 1f)
+            val pctRemaining = (remainingFrac * 100f).toInt().coerceIn(0, 100)
+            val detail = if (snapshot.entitlement > 0) {
+                "${snapshot.remaining} / ${snapshot.entitlement} left"
+            } else {
+                "${snapshot.remaining} left"
+            }
+            ActiveQuotaDisplay(
+                providerTitle = "GitHub Copilot",
+                planBadge = planBadge,
+                remainingFraction = remainingFrac,
+                percentRemaining = pctRemaining,
+                detailLine = detail,
+                resetLabel = resetLabel,
+                isUnlimited = false
+            )
+        }
+    }
+    AiProvider.CODEVEAN_CLOUD -> {
+        val quota = cloudQuota ?: return null
+        val remainingFrac = (1f - quota.effectiveUsageFraction).coerceIn(0f, 1f)
+        val pctRemaining = (remainingFrac * 100f).toInt().coerceIn(0, 100)
+        val detail = "${quota.remainingRequests}/${quota.requestLimit} req · " +
+            "${formatCompactQuotaCount(quota.remainingTokens)} tok left"
+        val resetLabel = SettingsRepository.formatQuotaResetCountdown(quota.resetAtEpochMs)
+            .replaceFirstChar { it.uppercase() }
+        ActiveQuotaDisplay(
+            providerTitle = "Codevean Cloud",
+            planBadge = null,
+            remainingFraction = remainingFrac,
+            percentRemaining = pctRemaining,
+            detailLine = detail,
+            resetLabel = resetLabel,
+            isUnlimited = false
+        )
+    }
+    else -> null
+}
+
+private fun formatCompactQuotaCount(count: Int): String = when {
+    count >= 100_000 -> "${count / 1000}k"
+    count >= 1_000 -> {
+        if (count % 1000 == 0) "${count / 1000}k" else String.format(Locale.US, "%.1fk", count / 1000f)
+    }
+    else -> count.toString()
+}
+
+private val QUOTA_AMBER_CUE = Color(0xFFE5A00D)
+
 /**
- * Two-row floating rounded composer card (24dp radius in Carbon OLED, 8dp in Ryoku Paper):
+ * Two-row floating rounded composer card (24dp radius in Carbon OLED, 8dp in Paper):
  * - Top row: auto-growing 16.sp input field (up to 6 lines).
- * - Bottom row: + attach button, compact Effort pill (Standard/High/Max), scrollable @context chips,
+ * - Bottom row: + attach button, scrollable @context chips, live quota micro-pill,
  *   and Send/Stop morph button pinned on the right.
  */
 @Composable
@@ -3116,7 +3463,12 @@ fun CoreComposerBar(
     compact: Boolean = false,
     hasAttachments: Boolean = false,
     effortLevel: AiEffortLevel = AiEffortLevel.STANDARD,
-    onSelectEffortLevel: ((AiEffortLevel) -> Unit)? = null
+    onSelectEffortLevel: ((AiEffortLevel) -> Unit)? = null,
+    selectedProvider: AiProvider? = null,
+    copilotUsage: CopilotUsageReport? = null,
+    cloudQuota: CodeveanCloudQuota? = null,
+    isRefreshingQuota: Boolean = false,
+    onRefreshQuota: () -> Unit = {}
 ) {
     val colors = LocalCodeveanColors.current
     val haptics = LocalHapticFeedback.current
@@ -3126,6 +3478,13 @@ fun CoreComposerBar(
         ComposerContextChip.entries
     } else {
         ComposerContextChip.entries.filter { it in selectedChips }
+    }
+    val quotaDisplay = remember(selectedProvider, copilotUsage, cloudQuota) {
+        resolveActiveQuotaDisplay(
+            selectedProvider = selectedProvider,
+            copilotUsage = copilotUsage,
+            cloudQuota = cloudQuota
+        )
     }
 
     Column(
@@ -3234,6 +3593,14 @@ fun CoreComposerBar(
                 }
             }
 
+            if (quotaDisplay != null) {
+                ComposerQuotaMicroPill(
+                    quota = quotaDisplay,
+                    isRefreshing = isRefreshingQuota,
+                    onRefresh = onRefreshQuota
+                )
+            }
+
             val canSend = input.isNotBlank() || hasAttachments
             AnimatedContent(
                 targetState = isStreaming,
@@ -3286,6 +3653,266 @@ fun CoreComposerBar(
                             contentDescription = stringResource(R.string.core_send_message_cd),
                             tint = if (canSend) colors.primaryButtonContent else colors.textDim,
                             modifier = Modifier.size(19.dp)
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ComposerQuotaMicroPill(
+    quota: ActiveQuotaDisplay,
+    isRefreshing: Boolean,
+    onRefresh: () -> Unit
+) {
+    val colors = LocalCodeveanColors.current
+    val haptics = LocalHapticFeedback.current
+    var isPopoverExpanded by remember { mutableStateOf(false) }
+
+    val targetCueColor = when {
+        quota.remainingFraction < 0.10f -> colors.redDot
+        quota.remainingFraction <= 0.25f -> QUOTA_AMBER_CUE
+        else -> colors.textMuted
+    }
+    val cueColor by animateColorAsState(
+        targetValue = targetCueColor,
+        animationSpec = tween(durationMillis = 220),
+        label = "core_quota_cue_color"
+    )
+    val animatedRemaining by animateFloatAsState(
+        targetValue = quota.remainingFraction.coerceIn(0f, 1f),
+        animationSpec = spring(dampingRatio = 0.85f, stiffness = 420f),
+        label = "core_quota_ring_fraction"
+    )
+    val pillLabel = if (quota.isUnlimited) "∞" else "${quota.percentRemaining}%"
+    val trackColor = colors.hairline
+
+    Box(contentAlignment = Alignment.Center) {
+        Box(
+            modifier = Modifier
+                .defaultMinSize(minHeight = 40.dp)
+                .clip(colors.pillShape)
+                .clickable(role = Role.Button) {
+                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    isPopoverExpanded = !isPopoverExpanded
+                }
+                .testTag("core_quota_micro_pill"),
+            contentAlignment = Alignment.Center
+        ) {
+            Row(
+                modifier = Modifier
+                    .height(28.dp)
+                    .clip(colors.pillShape)
+                    .background(colors.canvas)
+                    .border(1.dp, colors.hairline, colors.pillShape)
+                    .padding(horizontal = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp)
+            ) {
+                Canvas(
+                    modifier = Modifier
+                        .size(12.dp)
+                        .semantics {
+                            contentDescription = "${quota.providerTitle} quota $pillLabel"
+                        }
+                ) {
+                    val strokePx = 1.8.dp.toPx()
+                    drawCircle(
+                        color = trackColor,
+                        style = Stroke(width = strokePx)
+                    )
+                    if (animatedRemaining > 0f) {
+                        drawArc(
+                            color = cueColor,
+                            startAngle = -90f,
+                            sweepAngle = 360f * animatedRemaining,
+                            useCenter = false,
+                            style = Stroke(width = strokePx, cap = StrokeCap.Round)
+                        )
+                    }
+                }
+                Text(
+                    text = pillLabel,
+                    style = TextStyle(
+                        fontFamily = JetBrainsMonoFontFamily,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Medium,
+                        fontFeatureSettings = NO_LIGATURES_FEATURE_SETTINGS
+                    ),
+                    color = cueColor,
+                    maxLines = 1
+                )
+            }
+        }
+
+        DropdownMenu(
+            expanded = isPopoverExpanded,
+            onDismissRequest = { isPopoverExpanded = false },
+            offset = DpOffset(x = 0.dp, y = (-6).dp),
+            containerColor = colors.surface,
+            shape = if (colors.isPaperTheme) RoundedCornerShape(10.dp) else RoundedCornerShape(16.dp),
+            border = BorderStroke(1.dp, colors.hairline),
+            modifier = Modifier
+                .widthIn(min = 252.dp, max = 304.dp)
+                .testTag("core_quota_popover")
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Row(
+                        modifier = Modifier.weight(1f),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            text = quota.providerTitle,
+                            style = MaterialTheme.typography.titleSmall.copy(fontSize = 13.sp),
+                            color = colors.textPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false)
+                        )
+                        if (!quota.planBadge.isNullOrBlank()) {
+                            Box(
+                                modifier = Modifier
+                                    .clip(colors.chipShape)
+                                    .background(colors.canvas)
+                                    .border(1.dp, colors.hairline, colors.chipShape)
+                                    .padding(horizontal = 6.dp, vertical = 2.dp)
+                            ) {
+                                Text(
+                                    text = quota.planBadge,
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontFamily = JetBrainsMonoFontFamily,
+                                        fontSize = 9.5.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        letterSpacing = 0.4.sp
+                                    ),
+                                    color = colors.textSecondary,
+                                    maxLines = 1
+                                )
+                            }
+                        }
+                    }
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = if (quota.isUnlimited) "Unlimited" else "${quota.percentRemaining}% left",
+                        style = MaterialTheme.typography.labelMedium.copy(
+                            fontFamily = JetBrainsMonoFontFamily,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold
+                        ),
+                        color = if (quota.remainingFraction <= 0.25f) cueColor else colors.textPrimary,
+                        maxLines = 1
+                    )
+                }
+
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(5.dp)
+                        .clip(CircleShape)
+                        .background(colors.hairline)
+                        .testTag("core_quota_popover_bar")
+                ) {
+                    if (animatedRemaining > 0f) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth(animatedRemaining.coerceIn(0.03f, 1f))
+                                .fillMaxHeight()
+                                .clip(CircleShape)
+                                .background(cueColor)
+                        )
+                    }
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        Text(
+                            text = quota.detailLine,
+                            style = MaterialTheme.typography.bodySmall.copy(
+                                fontFamily = JetBrainsMonoFontFamily,
+                                fontSize = 11.sp,
+                                lineHeight = 14.sp
+                            ),
+                            color = colors.textMuted,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        if (!quota.resetLabel.isNullOrBlank()) {
+                            Text(
+                                text = quota.resetLabel,
+                                style = MaterialTheme.typography.bodySmall.copy(
+                                    fontSize = 11.sp,
+                                    lineHeight = 14.sp
+                                ),
+                                color = colors.textMuted,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Row(
+                        modifier = Modifier
+                            .defaultMinSize(minHeight = 32.dp)
+                            .clip(colors.chipShape)
+                            .background(colors.canvas)
+                            .border(1.dp, colors.hairline, colors.chipShape)
+                            .clickable(
+                                enabled = !isRefreshing,
+                                role = Role.Button,
+                                onClick = {
+                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    onRefresh()
+                                }
+                            )
+                            .padding(horizontal = 8.dp, vertical = 5.dp)
+                            .testTag("core_quota_refresh_button"),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        if (isRefreshing) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(12.dp),
+                                strokeWidth = 1.5.dp,
+                                color = colors.textSecondary
+                            )
+                        } else {
+                            Icon(
+                                imageVector = Icons.Rounded.Refresh,
+                                contentDescription = null,
+                                tint = colors.textSecondary,
+                                modifier = Modifier.size(13.dp)
+                            )
+                        }
+                        Text(
+                            text = "Refresh",
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontFamily = InterFontFamily,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Medium,
+                                letterSpacing = 0.sp
+                            ),
+                            color = colors.textSecondary,
+                            maxLines = 1
                         )
                     }
                 }

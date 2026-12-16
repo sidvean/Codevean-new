@@ -1720,7 +1720,11 @@ private fun CodeveanNavHost(
                                     }
                                 },
                                 isTabActive = pagerState.currentPage == WorkspaceTab.CODE.ordinal,
-                                onRunButtonBoundsChanged = onWorkspaceRunButtonBoundsChanged
+                                onRunButtonBoundsChanged = onWorkspaceRunButtonBoundsChanged,
+                                onOpenSignIn = {
+                                    projectsViewModel.refreshAccountStatus()
+                                    navController.navigate(ROUTE_PROFILE) { launchSingleTop = true }
+                                }
                             )
                         }
 
@@ -1808,6 +1812,7 @@ private fun CodeveanNavHost(
                                     weaveViewModel.openFile(relativePath)
                                     onNavigateToTab(WorkspaceTab.CODE)
                                 },
+                                onRefreshQuota = { coreViewModel.refreshCopilotUsage(force = true) },
                                 isDockHidden = isDockHidden,
                                 onToggleDockVisibility = onToggleDockVisibility,
                                 onSetDockHidden = onSetDockHidden,
@@ -1918,7 +1923,8 @@ private fun CodeveanNavHost(
                     onNavigateToTab(WorkspaceTab.GITHUB)
                 },
                 onRemoveAttachment = coreViewModel::removePendingAttachment,
-                onAttachmentStatus = coreViewModel::reportAttachmentStatus
+                onAttachmentStatus = coreViewModel::reportAttachmentStatus,
+                onRefreshQuota = { coreViewModel.refreshCopilotUsage(force = true) }
             )
         }
 

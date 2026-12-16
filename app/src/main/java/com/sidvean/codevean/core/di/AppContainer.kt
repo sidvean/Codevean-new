@@ -69,18 +69,19 @@ class AppContainer(context: Context) {
                 .map { state ->
                     val signedIn = state.mode as? AuthMode.SignedIn
                     Triple(
-                        signedIn != null && state.isGitHubConnected,
-                        signedIn?.displayName,
-                        state.gitHubUsername
+                        signedIn != null,
+                        state.isGitHubConnected,
+                        Pair(signedIn?.displayName, state.gitHubUsername)
                     )
                 }
                 .distinctUntilChanged()
-                .collect { (isGitHubSignedIn, displayName, gitHubLogin) ->
+                .collect { (isSignedIn, isGitHubConnected, identity) ->
+                    val (displayName, gitHubLogin) = identity
                     settingsRepository.syncDefaultCloudRunnerForGitHubAuth(
-                        isGitHubConnected = isGitHubSignedIn,
+                        isGitHubConnected = isSignedIn,
                         defaultRunnerUrl = ExecutionRuntimeManager.DEFAULT_CLOUD_RUNNER_URL
                     )
-                    if (isGitHubSignedIn || !gitHubLogin.isNullOrBlank()) {
+                    if (isGitHubConnected || !gitHubLogin.isNullOrBlank()) {
                         userMemoryStore.seedFromGitHub(
                             name = displayName,
                             login = gitHubLogin
@@ -234,7 +235,8 @@ class AppContainer(context: Context) {
             workspaceFileManager = workspaceFileManager,
             secretVault = secretVault,
             settingsRepository = settingsRepository,
-            okHttpClient = sharedHttpClient
+            okHttpClient = sharedHttpClient,
+            isSignedInProvider = { authRepository.authState.value.mode is AuthMode.SignedIn }
         )
     }
 
@@ -242,7 +244,8 @@ class AppContainer(context: Context) {
         BackgroundJobClient(
             settingsRepository = settingsRepository,
             secretVault = secretVault,
-            okHttpClient = sharedHttpClient
+            okHttpClient = sharedHttpClient,
+            isSignedInProvider = { authRepository.authState.value.mode is AuthMode.SignedIn }
         )
     }
 

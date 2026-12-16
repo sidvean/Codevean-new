@@ -1028,7 +1028,12 @@ private class CodeveanSimpleAnalyzeManager(
 
             if (keywords.isNotEmpty()) {
                 WORD_REGEX.findAll(line).forEach { m ->
-                    if (m.value in keywords) {
+                    val token = if (language == EditorLanguage.SQL) {
+                        m.value.uppercase(java.util.Locale.US)
+                    } else {
+                        m.value
+                    }
+                    if (token in keywords) {
                         fillRange(colStyles, m.range, keywordStyle)
                     }
                 }
@@ -1055,7 +1060,11 @@ private class CodeveanSimpleAnalyzeManager(
                     fillRange(colStyles, m.range, commentStyle)
                 }
             } else {
-                val supportsLineSlash = language != EditorLanguage.CSS
+                val lineCommentMarker = when (language) {
+                    EditorLanguage.CSS -> null
+                    EditorLanguage.SQL -> "--"
+                    else -> "//"
+                }
                 var pos = 0
                 if (inBlockComment) {
                     val endIdx = line.indexOf("*/")
@@ -1069,14 +1078,14 @@ private class CodeveanSimpleAnalyzeManager(
                     }
                 }
                 while (pos < line.length) {
-                    val slashSlash = if (supportsLineSlash) {
-                        findUnquotedCommentStart(line, "//", pos)
+                    val lineCommentIdx = if (lineCommentMarker != null) {
+                        findUnquotedCommentStart(line, lineCommentMarker, pos)
                     } else {
                         -1
                     }
                     val slashStar = findUnquotedCommentStart(line, "/*", pos)
-                    if (slashSlash >= 0 && (slashStar < 0 || slashSlash < slashStar)) {
-                        fillRange(colStyles, slashSlash until line.length, commentStyle)
+                    if (lineCommentIdx >= 0 && (slashStar < 0 || lineCommentIdx < slashStar)) {
+                        fillRange(colStyles, lineCommentIdx until line.length, commentStyle)
                         break
                     } else if (slashStar >= 0) {
                         val endStar = line.indexOf("*/", slashStar + 2)
@@ -1209,11 +1218,38 @@ private class CodeveanSimpleAnalyzeManager(
             "return", "if", "else", "for", "while", "switch", "case", "break", "sizeof"
         )
 
+        private val CPP_KEYWORDS = C_KEYWORDS + setOf(
+            "class", "public", "private", "protected", "namespace", "using", "std",
+            "iostream", "cout", "cin", "endl", "string", "vector", "bool", "true",
+            "false", "nullptr", "auto", "template", "typename", "virtual", "override", "new", "delete"
+        )
+
+        private val JAVA_KEYWORDS = setOf(
+            "package", "import", "public", "private", "protected", "class", "interface",
+            "enum", "extends", "implements", "static", "final", "void", "return",
+            "if", "else", "for", "while", "switch", "case", "break", "continue",
+            "try", "catch", "finally", "throw", "throws", "new", "this", "super",
+            "boolean", "int", "long", "double", "float", "char", "byte", "short",
+            "String", "System", "true", "false", "null", "var"
+        )
+
         private val PYTHON_KEYWORDS = setOf(
             "def", "class", "import", "from", "as", "return", "if", "elif", "else",
             "for", "while", "in", "not", "and", "or", "True", "False", "None",
             "with", "try", "except", "finally", "async", "await", "pass", "yield",
             "str", "int", "float", "bool", "list", "dict"
+        )
+
+        private val SQL_KEYWORDS = setOf(
+            "SELECT", "FROM", "WHERE", "CREATE", "TABLE", "INSERT", "INTO", "VALUES",
+            "UPDATE", "SET", "DELETE", "JOIN", "INNER", "LEFT", "RIGHT", "CROSS",
+            "ON", "GROUP", "BY", "HAVING", "ORDER", "ASC", "DESC", "LIMIT", "OFFSET",
+            "PRIMARY", "KEY", "FOREIGN", "REFERENCES", "NOT", "NULL", "DEFAULT",
+            "UNIQUE", "CHECK", "INTEGER", "INT", "TEXT", "VARCHAR", "REAL", "FLOAT",
+            "BOOLEAN", "BLOB", "AS", "AND", "OR", "IN", "IS", "LIKE", "BETWEEN",
+            "DISTINCT", "COUNT", "SUM", "AVG", "MIN", "MAX", "ROUND", "DROP", "ALTER",
+            "ADD", "PRAGMA", "EXPLAIN", "WITH", "RECURSIVE", "UNION", "ALL", "CASE",
+            "WHEN", "THEN", "ELSE", "END", "AUTOINCREMENT", "RETURNING", "IF", "EXISTS"
         )
 
         private val JS_KEYWORDS = setOf(
@@ -1230,7 +1266,10 @@ private class CodeveanSimpleAnalyzeManager(
         private fun keywordsFor(language: EditorLanguage): Set<String> = when (language) {
             EditorLanguage.KOTLIN -> KOTLIN_KEYWORDS
             EditorLanguage.C -> C_KEYWORDS
+            EditorLanguage.CPP -> CPP_KEYWORDS
+            EditorLanguage.JAVA -> JAVA_KEYWORDS
             EditorLanguage.PYTHON -> PYTHON_KEYWORDS
+            EditorLanguage.SQL -> SQL_KEYWORDS
             EditorLanguage.JAVASCRIPT -> JS_KEYWORDS
             EditorLanguage.CSS -> CSS_KEYWORDS
             else -> emptySet()

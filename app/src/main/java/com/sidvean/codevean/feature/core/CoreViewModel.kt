@@ -89,6 +89,7 @@ class CoreViewModel(
     private var thinkingTimerJob: Job? = null
     private var deltaFlushJob: Job? = null
     private var refreshModelsJob: Job? = null
+    private var refreshCopilotUsageJob: Job? = null
     private var activeStreamToken: String? = null
     private var activeStreamSessionId: String? = null
     private var activeStreamAssistantMsgId: String? = null
@@ -122,6 +123,9 @@ class CoreViewModel(
 
     @Volatile
     private var cachedCloudAccountKey: String = CodeveanCloudQuota.DEFAULT_ACCOUNT_KEY
+
+    @Volatile
+    private var lastCopilotUsageAttemptAtMs: Long = 0L
 
     private fun observeCloudQuota() {
         viewModelScope.launch {
@@ -172,6 +176,13 @@ class CoreViewModel(
                         (activeProvider == AiProvider.GITHUB_COPILOT && changedKey == SecretVault.KEY_GITHUB_OAUTH_TOKEN)
                     val fetchModels = affectsActiveProvider && hasProviderCredential(activeProvider)
                     refreshLocalApiKeyStatus(fetchModelsIfKeyPresent = fetchModels)
+                    if (activeProvider == AiProvider.GITHUB_COPILOT &&
+                        (changedKey == SecretVault.KEY_GITHUB_OAUTH_TOKEN ||
+                            changedKey == SecretVault.KEY_COPILOT_BRIDGE_TOKEN)
+                    ) {
+                        lastCopilotUsageAttemptAtMs = 0L
+                        refreshCopilotUsage(force = false)
+                    }
                 }
             }
         }
@@ -239,6 +250,9 @@ class CoreViewModel(
 
                 if (providerChanged) {
                     refreshLocalApiKeyStatus(fetchModelsIfKeyPresent = true)
+                    if (settings.selectedAiProvider == AiProvider.GITHUB_COPILOT) {
+                        refreshCopilotUsage(force = false)
+                    }
                 }
 
                 val nextProjectId = project?.id
@@ -476,6 +490,65 @@ class CoreViewModel(
                         )
                     }
                 }
+        }
+    }
+
+    fun refreshCopilotUsage(force: Boolean = false) {
+        refreshCopilotUsageWithCooldown(
+            cooldownMs = if (force) 0L else COPILOT_USAGE_COOLDOWN_MS,
+            showLoading = force || _uiState.value.copilotUsage == null,
+            force = force
+        )
+    }
+
+    private fun refreshCopilotUsageWithCooldown(
+        cooldownMs: Long,
+        showLoading: Boolean,
+        force: Boolean = false
+    ) {
+        if (_uiState.value.selectedProvider != AiProvider.GITHUB_COPILOT) return
+        val now = System.currentTimeMillis()
+        if (!force && lastCopilotUsageAttemptAtMs > 0L && (now - lastCopilotUsageAttemptAtMs) < cooldownMs) {
+            return
+        }
+        if (!force && refreshCopilotUsageJob?.isActive == true) return
+        if (force) {
+            refreshCopilotUsageJob?.cancel()
+        }
+        refreshCopilotUsageJob = viewModelScope.launch {
+            try {
+                val hasCopilotToken = withContext(Dispatchers.IO) { secretVault.hasCopilotCredential() }
+                if (!hasCopilotToken) {
+                    _uiState.update { state ->
+                        state.copy(
+                            copilotUsage = null,
+                            isRefreshingCopilotUsage = false
+                        )
+                    }
+                    return@launch
+                }
+                if (showLoading) {
+                    _uiState.update { it.copy(isRefreshingCopilotUsage = true) }
+                }
+                lastCopilotUsageAttemptAtMs = System.currentTimeMillis()
+                multiProviderAiClient.fetchCopilotUsage()
+                    .onSuccess { report ->
+                        lastCopilotUsageAttemptAtMs = System.currentTimeMillis()
+                        _uiState.update { state ->
+                            state.copy(
+                                copilotUsage = report,
+                                isRefreshingCopilotUsage = false
+                            )
+                        }
+                    }
+                    .onFailure {
+                        _uiState.update { it.copy(isRefreshingCopilotUsage = false) }
+                    }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Throwable) {
+                _uiState.update { it.copy(isRefreshingCopilotUsage = false) }
+            }
         }
     }
 
@@ -2135,6 +2208,11 @@ class CoreViewModel(
                             requestsDelta = billedRequests
                         )
                     }
+                } else if (activeProvider == AiProvider.GITHUB_COPILOT) {
+                    refreshCopilotUsageWithCooldown(
+                        cooldownMs = COPILOT_USAGE_POST_TURN_THROTTLE_MS,
+                        showLoading = false
+                    )
                 }
                 persistAssistantMessage(
                     sessionId = sessionId,
@@ -3175,6 +3253,8 @@ class CoreViewModel(
         private const val MAX_PENDING_ATTACHMENTS = 5
         private const val MAX_DIAGNOSTIC_SCAN_FILES = 15
         private const val DELTA_THROTTLE_MS = 70L
+        private const val COPILOT_USAGE_COOLDOWN_MS = 5 * 60_000L
+        private const val COPILOT_USAGE_POST_TURN_THROTTLE_MS = 60_000L
         private val TIME_SHORT_FORMATTER: DateTimeFormatter = DateTimeFormatter.ofPattern("h:mm a")
         private val WEEKDAY_FORMATTER: DateTimeFormatter = DateTimeFormatter.ofPattern("EEEE")
         private val MONTH_DAY_FORMATTER: DateTimeFormatter = DateTimeFormatter.ofPattern("MMM d")

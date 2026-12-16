@@ -23,6 +23,7 @@ import java.net.ServerSocket
 import java.nio.charset.StandardCharsets
 import java.nio.file.Files
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.concurrent.thread
 
@@ -573,4 +574,204 @@ class CustomCloudRunnerTest {
         assertFalse(sanitized.contains("sslip.io", ignoreCase = true))
         assertTrue(sanitized.contains("Codevean Cloud Runner"))
     }
+
+    @Test
+    fun `resolveInteractiveRunnerTargetHttp blocks Codevean Cloud Runner when signed out while keeping offline Veanter and custom remote`() =
+        runBlocking {
+            val defaultUrl = "https://runner.65-52-164-114.sslip.io"
+            val closedPort = ServerSocket(0, 1, InetAddress.getByName("127.0.0.1")).use { it.localPort }
+            val unreachableVeanter = "http://127.0.0.1:$closedPort"
+            val client = OkHttpClient.Builder()
+                .connectTimeout(1, TimeUnit.SECONDS)
+                .readTimeout(1, TimeUnit.SECONDS)
+                .build()
+
+            // 1. Signed out + empty or default URL + no offline support -> null (never routes to CODEVEAN_CLOUD)
+            val blockedEmpty = ExecutionRuntimeManager.resolveInteractiveRunnerTargetHttp(
+                okHttpClient = client,
+                configuredRunnerUrl = "",
+                defaultCloudRunnerUrl = defaultUrl,
+                veanterBaseUrl = unreachableVeanter,
+                language = "c",
+                isSingleFile = false,
+                preferOfflineRunner = false,
+                isDeviceOnline = true,
+                isBuiltInOfflineSupported = { false },
+                isCloudRunnerSignedIn = false
+            )
+            assertNull(blockedEmpty)
+
+            val blockedDefault = ExecutionRuntimeManager.resolveInteractiveRunnerTargetHttp(
+                okHttpClient = client,
+                configuredRunnerUrl = defaultUrl,
+                defaultCloudRunnerUrl = defaultUrl,
+                veanterBaseUrl = unreachableVeanter,
+                language = "python",
+                isSingleFile = false,
+                preferOfflineRunner = false,
+                isDeviceOnline = true,
+                isBuiltInOfflineSupported = { true },
+                isCloudRunnerSignedIn = false
+            )
+            assertNull(blockedDefault)
+
+            // 2. Signed out + single-file C/Python + built-in offline supported -> BUILT_IN_OFFLINE even when preferOfflineRunner = false
+            val offlineTarget = ExecutionRuntimeManager.resolveInteractiveRunnerTargetHttp(
+                okHttpClient = client,
+                configuredRunnerUrl = "",
+                defaultCloudRunnerUrl = defaultUrl,
+                veanterBaseUrl = unreachableVeanter,
+                language = "c",
+                isSingleFile = true,
+                preferOfflineRunner = false,
+                isDeviceOnline = true,
+                isBuiltInOfflineSupported = { true },
+                isCloudRunnerSignedIn = false
+            )
+            assertNotNull(offlineTarget)
+            assertEquals(RunnerBackendKind.BUILT_IN_OFFLINE, offlineTarget!!.backendKind)
+            assertTrue(offlineTarget.isBuiltInOffline)
+
+            // 3. Signed out + explicit third-party URL -> CUSTOM_REMOTE allowed
+            val customRemote = ExecutionRuntimeManager.resolveInteractiveRunnerTargetHttp(
+                okHttpClient = client,
+                configuredRunnerUrl = "https://custom-runner.example.com",
+                defaultCloudRunnerUrl = defaultUrl,
+                veanterBaseUrl = unreachableVeanter,
+                language = "c",
+                isSingleFile = true,
+                preferOfflineRunner = false,
+                isDeviceOnline = true,
+                isBuiltInOfflineSupported = { true },
+                isCloudRunnerSignedIn = false
+            )
+            assertNotNull(customRemote)
+            assertEquals(RunnerBackendKind.CUSTOM_REMOTE, customRemote!!.backendKind)
+
+            // 4. Signed out + live Veanter local server -> VEANTER_LOCAL allowed
+            val veanterServer = ServerSocket(0, 5, InetAddress.getByName("127.0.0.1"))
+            val veanterUrl = "http://127.0.0.1:${veanterServer.localPort}"
+            val serverThread = thread(isDaemon = true) {
+                runCatching {
+                    veanterServer.accept().use { socket ->
+                        val reader = BufferedReader(InputStreamReader(socket.getInputStream()))
+                        while (true) {
+                            val line = reader.readLine() ?: break
+                            if (line.isEmpty()) break
+                        }
+                        val response = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n{\"app\":\"veanter\"}"
+                        socket.getOutputStream().write(response.toByteArray(StandardCharsets.UTF_8))
+                        socket.getOutputStream().flush()
+                    }
+                }
+            }
+            try {
+                val veanterTarget = ExecutionRuntimeManager.resolveInteractiveRunnerTargetHttp(
+                    okHttpClient = client,
+                    configuredRunnerUrl = "",
+                    defaultCloudRunnerUrl = defaultUrl,
+                    veanterBaseUrl = veanterUrl,
+                    language = "python",
+                    isSingleFile = true,
+                    preferOfflineRunner = false,
+                    isDeviceOnline = true,
+                    isBuiltInOfflineSupported = { true },
+                    isCloudRunnerSignedIn = false
+                )
+                assertNotNull(veanterTarget)
+                assertEquals(RunnerBackendKind.VEANTER_LOCAL, veanterTarget!!.backendKind)
+                assertTrue(veanterTarget.isVeanterLocal)
+            } finally {
+                runCatching { veanterServer.close() }
+                serverThread.join(1000L)
+            }
+        }
+
+    @Test
+    fun `executeInteractiveWithVeanterAutoDetectHttp refuses cloud fallback when signed out`() =
+        runBlocking {
+            val defaultUrl = "https://runner.65-52-164-114.sslip.io"
+            val closedPort = ServerSocket(0, 1, InetAddress.getByName("127.0.0.1")).use { it.localPort }
+            val client = OkHttpClient.Builder()
+                .connectTimeout(1, TimeUnit.SECONDS)
+                .readTimeout(1, TimeUnit.SECONDS)
+                .build()
+
+            val httpFallbackCount = AtomicInteger(0)
+            val unreachableResult = ExecutionRuntimeManager.executeInteractiveWithVeanterAutoDetectHttp(
+                okHttpClient = client,
+                configuredRunnerUrl = defaultUrl,
+                language = "python",
+                code = "print('hi')",
+                defaultCloudRunnerUrl = defaultUrl,
+                veanterBaseUrl = "http://127.0.0.1:$closedPort",
+                veanterTimeoutMs = 200L,
+                isCloudRunnerSignedIn = false,
+                httpFallbackExecutor = {
+                    httpFallbackCount.incrementAndGet()
+                    CustomRunnerResult.Completed(0, "should not run", "")
+                }
+            )
+            assertTrue(unreachableResult is CustomRunnerResult.Failure)
+            assertEquals(
+                ExecutionRuntimeManager.CLOUD_RUNNER_LOGIN_REQUIRED_MESSAGE,
+                (unreachableResult as CustomRunnerResult.Failure).message
+            )
+            assertEquals(0, httpFallbackCount.get())
+
+            // Simulate Veanter passing /health then closing /ws/run immediately -> must NOT fall back to cloud when signed out
+            val flakyVeanter = ServerSocket(0, 5, InetAddress.getByName("127.0.0.1"))
+            val flakyPort = flakyVeanter.localPort
+            val flakyThread = thread(isDaemon = true) {
+                runCatching {
+                    // 1. /health -> 200 OK veanter
+                    flakyVeanter.accept().use { socket ->
+                        val reader = BufferedReader(InputStreamReader(socket.getInputStream()))
+                        while (true) {
+                            val line = reader.readLine() ?: break
+                            if (line.isEmpty()) break
+                        }
+                        val resp = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n{\"app\":\"veanter\"}"
+                        socket.getOutputStream().write(resp.toByteArray(StandardCharsets.UTF_8))
+                        socket.getOutputStream().flush()
+                    }
+                    // 2. /ws/run -> 404 triggers WebSocket failure
+                    flakyVeanter.accept().use { socket ->
+                        val reader = BufferedReader(InputStreamReader(socket.getInputStream()))
+                        while (true) {
+                            val line = reader.readLine() ?: break
+                            if (line.isEmpty()) break
+                        }
+                        val resp = "HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n"
+                        socket.getOutputStream().write(resp.toByteArray(StandardCharsets.UTF_8))
+                        socket.getOutputStream().flush()
+                    }
+                }
+            }
+            try {
+                val dropResult = ExecutionRuntimeManager.executeInteractiveWithVeanterAutoDetectHttp(
+                    okHttpClient = client,
+                    configuredRunnerUrl = "",
+                    language = "python",
+                    code = "print('hi')",
+                    defaultCloudRunnerUrl = defaultUrl,
+                    veanterBaseUrl = "http://127.0.0.1:$flakyPort",
+                    veanterTimeoutMs = 400L,
+                    isCloudRunnerSignedIn = false,
+                    httpFallbackExecutor = {
+                        httpFallbackCount.incrementAndGet()
+                        CustomRunnerResult.Completed(0, "should not run", "")
+                    }
+                )
+                assertTrue(dropResult is CustomRunnerResult.Failure)
+                assertEquals(
+                    ExecutionRuntimeManager.CLOUD_RUNNER_LOGIN_REQUIRED_MESSAGE,
+                    (dropResult as CustomRunnerResult.Failure).message
+                )
+                assertEquals(0, httpFallbackCount.get())
+            } finally {
+                runCatching { flakyVeanter.close() }
+                flakyThread.join(1000L)
+            }
+        }
 }

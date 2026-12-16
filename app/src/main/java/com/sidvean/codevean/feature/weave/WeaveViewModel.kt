@@ -20,6 +20,7 @@ import com.sidvean.codevean.core.data.runtime.CustomRunnerResult
 import com.sidvean.codevean.core.data.runtime.ExecutionRuntime
 import com.sidvean.codevean.core.data.runtime.ExecutionRuntimeManager
 import com.sidvean.codevean.core.data.runtime.InteractiveCloudRunnerSession
+import com.sidvean.codevean.core.data.runtime.OfflineSqlRunner
 import com.sidvean.codevean.core.data.runtime.TermuxExecutionResult
 import com.sidvean.codevean.core.data.security.SecretVault
 import com.sidvean.codevean.core.data.workspace.EditorFileLoadResult
@@ -523,7 +524,10 @@ class WeaveViewModel(
         val preferredName = when (template) {
             LanguageTemplate.KOTLIN_ANDROID -> "MainScreen.kt"
             LanguageTemplate.C -> "main.c"
+            LanguageTemplate.CPP -> "main.cpp"
             LanguageTemplate.PYTHON -> "main.py"
+            LanguageTemplate.JAVA -> "Main.java"
+            LanguageTemplate.SQL -> "lab.sql"
             LanguageTemplate.WEB -> "index.html"
         }
         return files.firstOrNull { it.name.equals(preferredName, ignoreCase = true) }
@@ -2418,8 +2422,9 @@ class WeaveViewModel(
                         exec.stderr.trimEnd('\r', '\n').lines().take(30).forEach { add(TerminalLine(it, isError = true)) }
                     }
                     val label = if (executionRuntimeManager.isBuiltInOfflineAvailable(languageKey) &&
-                        _uiState.value.settings.preferOfflineRunner &&
-                        workspaceFiles.size <= 1
+                        (!executionRuntimeManager.isDeviceOnline() ||
+                            ((_uiState.value.settings.preferOfflineRunner ||
+                                !executionRuntimeManager.isUserSignedInForCloudRunner()) && workspaceFiles.size <= 1))
                     ) {
                         ExecutionRuntimeManager.RUNNER_LABEL_BUILTIN_OFFLINE
                     } else {
@@ -2847,27 +2852,170 @@ class WeaveViewModel(
                     }
                 }
 
-                ExecutionRuntime.C_RUNNER, ExecutionRuntime.PYTHON_RUNNER -> {
-                    val isC = resolvedRuntime == ExecutionRuntime.C_RUNNER
-                    val ext = if (isC) ".c" else ".py"
-                    val defaultEntryName = if (isC) "main.c" else "main.py"
+                ExecutionRuntime.SQL_RUNNER -> {
                     val targetFile = if (scope == RunExecutionScope.THIS_FILE) {
-                        activeFilePath?.takeIf { it.endsWith(ext, ignoreCase = true) }
-                            ?: files.firstOrNull { it.relativePath.endsWith(ext, ignoreCase = true) }?.relativePath
+                        activeFilePath?.takeIf { it.endsWith(".sql", ignoreCase = true) }
+                            ?: files.firstOrNull { it.relativePath.endsWith(".sql", ignoreCase = true) }?.relativePath
+                            ?: "lab.sql"
+                    } else {
+                        files.firstOrNull {
+                            it.relativePath.equals("lab.sql", ignoreCase = true) ||
+                                it.relativePath.equals("main.sql", ignoreCase = true)
+                        }?.relativePath
+                            ?: activeFilePath?.takeIf { it.endsWith(".sql", ignoreCase = true) }
+                            ?: files.firstOrNull { it.relativePath.endsWith(".sql", ignoreCase = true) }?.relativePath
+                            ?: "lab.sql"
+                    }
+
+                    val currentTabsSnapshot = _uiState.value.openTabs.filterNot { it.isBufferEvicted }
+                    val sqlContent = currentTabsSnapshot
+                        .firstOrNull { it.relativePath == targetFile }
+                        ?.content
+                        ?: withContext(Dispatchers.IO) {
+                            suspendRunCatching {
+                                workspaceFileManager.readFileText(project.workspacePath, targetFile)
+                            }.getOrNull()
+                        }
+
+                    if (sqlContent == null) {
+                        val elapsedSec = ((System.currentTimeMillis() - startMs) / 1000L).toInt().coerceAtLeast(1)
+                        val missingMsg = "Could not read $targetFile from workspace."
+                        _uiState.update { state ->
+                            if (state.activeProject?.id != expectedProjectId) return@update state
+                            state.copy(
+                                runBuild = state.runBuild.copy(
+                                    targetFilePath = targetFile,
+                                    runnerEngineLabel = ExecutionRuntimeManager.RUNNER_LABEL_BUILTIN_OFFLINE,
+                                    isBuiltInOfflineRuntime = true,
+                                    isVeanterLocalPty = false,
+                                    status = RunBuildStatus.FAILED,
+                                    elapsedSeconds = elapsedSec,
+                                    progressFraction = 1f,
+                                    runtimeNotice = missingMsg,
+                                    logs = state.runBuild.logs + TerminalLine(missingMsg, isError = true)
+                                )
+                            )
+                        }
+                        return@launch
+                    }
+
+                    val headerLine = TerminalLine(
+                        text = "$ sqlite3 \"$targetFile\" (offline)",
+                        isCommand = true
+                    )
+                    _uiState.update { state ->
+                        if (state.activeProject?.id != expectedProjectId) return@update state
+                        state.copy(
+                            runBuild = state.runBuild.copy(
+                                targetFilePath = targetFile,
+                                runnerEngineLabel = ExecutionRuntimeManager.RUNNER_LABEL_BUILTIN_OFFLINE,
+                                isBuiltInOfflineRuntime = true,
+                                isVeanterLocalPty = false,
+                                runtimeNotice = null,
+                                logs = state.runBuild.logs + headerLine
+                            ),
+                            shellHistory = (state.shellHistory + headerLine).takeLast(160)
+                        )
+                    }
+
+                    val sqlResult = withContext(Dispatchers.IO) {
+                        OfflineSqlRunner.execute(
+                            sqlText = sqlContent,
+                            workspaceDir = workspaceDir
+                        )
+                    }
+                    val elapsedSec = ((System.currentTimeMillis() - startMs) / 1000L).toInt().coerceAtLeast(1)
+                    val resultLines = buildList {
+                        sqlResult.outputLines.forEach { line ->
+                            add(
+                                TerminalLine(
+                                    text = line,
+                                    isError = !sqlResult.success &&
+                                        (line.startsWith("SQL Error") || line.startsWith("  > ") || line.startsWith("Failed to initialize"))
+                                )
+                            )
+                        }
+                        if (sqlResult.success) {
+                            add(
+                                TerminalLine(
+                                    text = "✓ SQL Runner finished (${sqlResult.statementCount} statement(s)).",
+                                    isSuccess = true
+                                )
+                            )
+                        }
+                    }
+
+                    _uiState.update { state ->
+                        if (state.activeProject?.id != expectedProjectId) return@update state
+                        state.copy(
+                            runBuild = state.runBuild.copy(
+                                status = if (sqlResult.success) RunBuildStatus.PASSED else RunBuildStatus.FAILED,
+                                elapsedSeconds = elapsedSec,
+                                progressFraction = 1f,
+                                runtimeNotice = if (sqlResult.success) null else sqlResult.errorMessage,
+                                logs = state.runBuild.logs + resultLines
+                            ),
+                            shellHistory = (state.shellHistory + resultLines).takeLast(160)
+                        )
+                    }
+                }
+
+                ExecutionRuntime.C_RUNNER,
+                ExecutionRuntime.CPP_RUNNER,
+                ExecutionRuntime.PYTHON_RUNNER,
+                ExecutionRuntime.JAVA_RUNNER,
+                ExecutionRuntime.JS_RUNNER -> {
+                    val isC = resolvedRuntime == ExecutionRuntime.C_RUNNER
+                    val isCpp = resolvedRuntime == ExecutionRuntime.CPP_RUNNER
+                    val isPython = resolvedRuntime == ExecutionRuntime.PYTHON_RUNNER
+                    val isJava = resolvedRuntime == ExecutionRuntime.JAVA_RUNNER
+                    val extensions = when (resolvedRuntime) {
+                        ExecutionRuntime.C_RUNNER -> listOf(".c")
+                        ExecutionRuntime.CPP_RUNNER -> listOf(".cpp", ".cc", ".cxx")
+                        ExecutionRuntime.PYTHON_RUNNER -> listOf(".py")
+                        ExecutionRuntime.JAVA_RUNNER -> listOf(".java")
+                        ExecutionRuntime.JS_RUNNER -> listOf(".js", ".mjs")
+                        else -> listOf(".txt")
+                    }
+                    val preferredEntryNames = when (resolvedRuntime) {
+                        ExecutionRuntime.C_RUNNER -> listOf("main.c")
+                        ExecutionRuntime.CPP_RUNNER -> listOf("main.cpp")
+                        ExecutionRuntime.PYTHON_RUNNER -> listOf("main.py")
+                        ExecutionRuntime.JAVA_RUNNER -> listOf("Main.java")
+                        ExecutionRuntime.JS_RUNNER -> listOf("index.js", "main.js", "app.js")
+                        else -> listOf("main")
+                    }
+                    val defaultEntryName = preferredEntryNames.first()
+                    fun String.matchesRuntimeExt(): Boolean =
+                        extensions.any { ext -> endsWith(ext, ignoreCase = true) }
+
+                    val targetFile = if (scope == RunExecutionScope.THIS_FILE) {
+                        activeFilePath?.takeIf { it.matchesRuntimeExt() }
+                            ?: files.firstOrNull { it.relativePath.matchesRuntimeExt() }?.relativePath
                             ?: defaultEntryName
                     } else {
-                        files.firstOrNull { it.relativePath.equals(defaultEntryName, ignoreCase = true) }?.relativePath
-                            ?: files.filter {
-                                it.relativePath.substringAfterLast('/').equals(defaultEntryName, ignoreCase = true)
+                        files.firstOrNull { f ->
+                            preferredEntryNames.any { entry -> f.relativePath.equals(entry, ignoreCase = true) }
+                        }?.relativePath
+                            ?: files.filter { f ->
+                                val baseName = f.relativePath.substringAfterLast('/')
+                                preferredEntryNames.any { entry -> baseName.equals(entry, ignoreCase = true) }
                             }.minByOrNull { it.depth }?.relativePath
-                            ?: activeFilePath?.takeIf { it.endsWith(ext, ignoreCase = true) }
-                            ?: files.firstOrNull { it.relativePath.endsWith(ext, ignoreCase = true) }?.relativePath
+                            ?: activeFilePath?.takeIf { it.matchesRuntimeExt() }
+                            ?: files.firstOrNull { it.relativePath.matchesRuntimeExt() }?.relativePath
                             ?: defaultEntryName
                     }
 
-                    val languageKey = if (isC) "c" else "python"
+                    val languageKey = when (resolvedRuntime) {
+                        ExecutionRuntime.C_RUNNER -> "c"
+                        ExecutionRuntime.CPP_RUNNER -> "cpp"
+                        ExecutionRuntime.PYTHON_RUNNER -> "python"
+                        ExecutionRuntime.JAVA_RUNNER -> "java"
+                        ExecutionRuntime.JS_RUNNER -> "javascript"
+                        else -> "c"
+                    }
                     val isSingleFileRun = scope == RunExecutionScope.THIS_FILE ||
-                        files.count { it.relativePath.endsWith(ext, ignoreCase = true) } <= 1
+                        files.count { it.relativePath.matchesRuntimeExt() } <= 1
                     val customRunnerUrl = _uiState.value.settings.customRunnerUrl.trim()
                         .ifEmpty { executionRuntimeManager.getConfiguredCustomRunnerUrl() }
                     val resolvedTarget = executionRuntimeManager.resolveInteractiveRunnerTarget(
@@ -2935,9 +3083,16 @@ class WeaveViewModel(
                         val runnerEntryArg = if (scope == RunExecutionScope.THIS_FILE) "" else activeEntryPath
                         val stdinPayload = _uiState.value.runBuild.stdinInput
 
+                        val offlineCmdName = when {
+                            isC -> "tcc"
+                            isCpp -> "g++"
+                            isPython -> "python3"
+                            isJava -> "java"
+                            else -> "node"
+                        }
                         val runnerCmdPrefix = when {
                             isVeanterLocal -> "veanter-pty"
-                            isBuiltInOffline -> if (isC) "tcc" else "python3"
+                            isBuiltInOffline -> offlineCmdName
                             else -> "cloud-runner"
                         }
                         val runHeaderLine = TerminalLine(
@@ -3118,6 +3273,13 @@ class WeaveViewModel(
 
                         val failed = exec !is CustomRunnerResult.Completed || exec.exitCode != 0 || exec.timedOut
                         val notice = (exec as? CustomRunnerResult.Failure)?.message
+                        val needsCloudSignIn = exec is CustomRunnerResult.Failure &&
+                            !executionRuntimeManager.isUserSignedInForCloudRunner() &&
+                            ExecutionRuntimeManager.isCodeveanCloudRunnerTarget(customRunnerUrl) &&
+                            (exec.message.contains(
+                                ExecutionRuntimeManager.CLOUD_RUNNER_LOGIN_REQUIRED_MESSAGE,
+                                ignoreCase = true
+                            ) || resolvedTarget.isBuiltInOffline)
                         _uiState.update { state ->
                             if (state.activeProject?.id != expectedProjectId) return@update state
                             state.copy(
@@ -3126,6 +3288,7 @@ class WeaveViewModel(
                                     elapsedSeconds = elapsedSec,
                                     progressFraction = 1f,
                                     runtimeNotice = notice,
+                                    requiresCloudRunnerSignIn = needsCloudSignIn,
                                     isInteractiveSessionActive = false,
                                     interactiveInputDraft = "",
                                     hasOpenPartialOutputLine = false,
@@ -3135,10 +3298,12 @@ class WeaveViewModel(
                             )
                         }
                     } else {
-                        val displayCmd = if (isC) {
-                            """clang "$targetFile" -o ${'$'}TMPDIR/a.out && ${'$'}TMPDIR/a.out"""
-                        } else {
-                            """python3 "$targetFile""""
+                        val displayCmd = when {
+                            isC -> """clang "$targetFile" -o ${'$'}TMPDIR/a.out && ${'$'}TMPDIR/a.out"""
+                            isCpp -> """clang++ "$targetFile" -o ${'$'}TMPDIR/a.out && ${'$'}TMPDIR/a.out"""
+                            isPython -> """python3 "$targetFile""""
+                            isJava -> """java "$targetFile""""
+                            else -> """node "$targetFile""""
                         }
                         val baseExecCmd = if (isC) {
                             ExecutionRuntimeManager.buildTermuxCRunCommand(targetFile)
@@ -3194,10 +3359,11 @@ class WeaveViewModel(
                             }
                             val missingToolNotice = when {
                                 exec is TermuxExecutionResult.Completed && exec.exitCode == 127 -> {
-                                    if (isC) {
-                                        "clang is not installed in Termux. Open Termux and run: pkg install clang"
-                                    } else {
-                                        "python3 is not installed in Termux. Open Termux and run: pkg install python"
+                                    when {
+                                        isC || isCpp -> "clang is not installed in Termux. Open Termux and run: pkg install clang"
+                                        isPython -> "python3 is not installed in Termux. Open Termux and run: pkg install python"
+                                        isJava -> "java is not installed in Termux. Open Termux and run: pkg install openjdk-17"
+                                        else -> "node is not installed in Termux. Open Termux and run: pkg install nodejs"
                                     }
                                 }
                                 exec is TermuxExecutionResult.NotInstalled -> exec.message
@@ -3218,11 +3384,27 @@ class WeaveViewModel(
                                 )
                             }
                         } else {
-                            val toolPkg = if (isC) "clang" else "python"
-                            val tip = if (!executionRuntimeManager.isTermuxInstalled()) {
-                                "Termux is not installed. Configure a Cloud Code Runner in Tools -> App settings, or install Termux (F-Droid/GitHub) and run `pkg install $toolPkg` to execute $targetFile."
-                            } else {
-                                ExecutionRuntimeManager.TERMUX_SETUP_TIP
+                            val needsCloudSignIn = !executionRuntimeManager.isUserSignedInForCloudRunner() &&
+                                ExecutionRuntimeManager.isCodeveanCloudRunnerTarget(customRunnerUrl)
+                            val toolPkg = when {
+                                isC || isCpp -> "clang"
+                                isPython -> "python"
+                                isJava -> "openjdk-17"
+                                else -> "nodejs"
+                            }
+                            val tip = when {
+                                needsCloudSignIn -> {
+                                    val extra = if (!executionRuntimeManager.isTermuxInstalled()) {
+                                        " Or configure a custom runner URL or install Termux (pkg install $toolPkg)."
+                                    } else {
+                                        " Or grant Termux RUN_COMMAND permission."
+                                    }
+                                    "${ExecutionRuntimeManager.CLOUD_RUNNER_LOGIN_REQUIRED_MESSAGE}$extra"
+                                }
+                                !executionRuntimeManager.isTermuxInstalled() ->
+                                    "Termux is not installed. Configure a Cloud Code Runner in Tools -> App settings, or install Termux (F-Droid/GitHub) and run `pkg install $toolPkg` to execute $targetFile."
+                                else ->
+                                    ExecutionRuntimeManager.TERMUX_SETUP_TIP
                             }
                             val elapsedSec = ((System.currentTimeMillis() - startMs) / 1000L).toInt().coerceAtLeast(1)
                             _uiState.update { state ->
@@ -3233,6 +3415,7 @@ class WeaveViewModel(
                                         elapsedSeconds = elapsedSec,
                                         progressFraction = 1f,
                                         runtimeNotice = tip,
+                                        requiresCloudRunnerSignIn = needsCloudSignIn,
                                         logs = state.runBuild.logs + TerminalLine(text = "Setup required: $tip", isError = true)
                                     )
                                 )

@@ -4557,6 +4557,19 @@ class ToolsViewModel(
             )
         }
 
+        if (authRepository.authState.value.mode !is AuthMode.SignedIn &&
+            ExecutionRuntimeManager.isDefaultCloudRunnerUrl(normalizedUrl)
+        ) {
+            _uiState.update {
+                it.copy(
+                    isCustomRunnerDraftHealthy = false,
+                    customRunnerHealthMessage = ExecutionRuntimeManager.CLOUD_RUNNER_LOGIN_REQUIRED_MESSAGE,
+                    isCustomRunnerHealthError = true
+                )
+            }
+            return
+        }
+
         viewModelScope.launch {
             settingsRepository.setCustomRunnerUrl(normalizedUrl)
             if (rawToken.isNotEmpty()) {
@@ -4635,6 +4648,19 @@ class ToolsViewModel(
                 it.copy(
                     isCustomRunnerDraftHealthy = false,
                     customRunnerHealthMessage = "Enter a Cloud Runner URL first.",
+                    isCustomRunnerHealthError = true
+                )
+            }
+            return
+        }
+        if (authRepository.authState.value.mode !is AuthMode.SignedIn &&
+            ExecutionRuntimeManager.isCodeveanCloudRunnerTarget(rawUrl)
+        ) {
+            _uiState.update {
+                it.copy(
+                    isTestingCustomRunner = false,
+                    isCustomRunnerDraftHealthy = false,
+                    customRunnerHealthMessage = ExecutionRuntimeManager.CLOUD_RUNNER_LOGIN_REQUIRED_MESSAGE,
                     isCustomRunnerHealthError = true
                 )
             }

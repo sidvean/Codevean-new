@@ -182,6 +182,7 @@ fun WeaveScreen(
     onShareToStory: (code: String, language: String, repoSlug: String?) -> Unit = { _, _, _ -> },
     isTabActive: Boolean = true,
     onRunButtonBoundsChanged: (Rect) -> Unit = {},
+    onOpenSignIn: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val project = uiState.activeProject
@@ -409,7 +410,8 @@ fun WeaveScreen(
             onSubmitInteractiveInput = onSubmitInteractiveInput,
             activeFilePath = uiState.activeTab?.relativePath,
             terminalFontSizeSp = uiState.settings.terminalFontSizeSp,
-            onTerminalFontSizeChange = onSetTerminalFontSize
+            onTerminalFontSizeChange = onSetTerminalFontSize,
+            onOpenSignIn = onOpenSignIn
         )
     }
 

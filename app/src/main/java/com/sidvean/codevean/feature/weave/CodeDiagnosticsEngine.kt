@@ -38,11 +38,18 @@ object CodeDiagnosticsEngine {
 
         val supportsBlockComments = language == EditorLanguage.KOTLIN ||
             language == EditorLanguage.C ||
+            language == EditorLanguage.CPP ||
+            language == EditorLanguage.JAVA ||
+            language == EditorLanguage.SQL ||
             language == EditorLanguage.JAVASCRIPT ||
             language == EditorLanguage.CSS
         val supportsLineSlashComments = language == EditorLanguage.KOTLIN ||
             language == EditorLanguage.C ||
+            language == EditorLanguage.CPP ||
+            language == EditorLanguage.JAVA ||
             language == EditorLanguage.JAVASCRIPT
+        val supportsSqlDashComments = language == EditorLanguage.SQL
+        val supportsBackslashEscapeInQuotes = language != EditorLanguage.SQL && language != EditorLanguage.HTML
         val supportsNestedBlockComments = language == EditorLanguage.KOTLIN
         val supportsTripleDoubleQuote = language == EditorLanguage.KOTLIN || language == EditorLanguage.PYTHON
         val supportsTripleSingleQuote = language == EditorLanguage.PYTHON
@@ -164,7 +171,7 @@ object CodeDiagnosticsEngine {
                     i++
                     continue
                 }
-                if (ch == '\\' && (inDoubleQuote || inSingleQuote)) {
+                if (supportsBackslashEscapeInQuotes && ch == '\\' && (inDoubleQuote || inSingleQuote)) {
                     escaped = true
                     i++
                     continue
@@ -179,6 +186,10 @@ object CodeDiagnosticsEngine {
                     continue
                 }
                 if (inSingleQuote) {
+                    if (language == EditorLanguage.SQL && ch == '\'' && line.getOrNull(i + 1) == '\'') {
+                        i += 2
+                        continue
+                    }
                     if (ch == '\'') {
                         inSingleQuote = false
                     }
@@ -217,6 +228,9 @@ object CodeDiagnosticsEngine {
                     break
                 }
                 if (supportsLineSlashComments && line.startsWith("//", i)) {
+                    break
+                }
+                if (supportsSqlDashComments && line.startsWith("--", i)) {
                     break
                 }
                 if (supportsBlockComments && line.startsWith("/*", i)) {
@@ -263,7 +277,9 @@ object CodeDiagnosticsEngine {
                     continue
                 }
                 if (ch == '\'') {
-                    if (language == EditorLanguage.C && isCppDigitSeparator(line, i)) {
+                    if ((language == EditorLanguage.C || language == EditorLanguage.CPP) &&
+                        isCppDigitSeparator(line, i)
+                    ) {
                         i++
                         continue
                     }
@@ -594,7 +610,9 @@ object CodeDiagnosticsEngine {
         if (language != EditorLanguage.KOTLIN &&
             language != EditorLanguage.PYTHON &&
             language != EditorLanguage.JAVASCRIPT &&
-            language != EditorLanguage.C
+            language != EditorLanguage.C &&
+            language != EditorLanguage.CPP &&
+            language != EditorLanguage.JAVA
         ) {
             return emptyList()
         }
@@ -684,7 +702,9 @@ object CodeDiagnosticsEngine {
                         )
                     }
                 }
-                EditorLanguage.C -> {
+                EditorLanguage.C,
+                EditorLanguage.CPP,
+                EditorLanguage.JAVA -> {
                     C_STRUCT_REGEX.find(stripped)?.let { m ->
                         val symName = m.groupValues[2]
                         symbols.add(
@@ -698,7 +718,7 @@ object CodeDiagnosticsEngine {
                         )
                     } ?: C_FUNCTION_REGEX.find(stripped)?.let { m ->
                         val name = m.groupValues[1]
-                        if (name !in setOf("if", "for", "while", "switch", "return", "sizeof")) {
+                        if (name !in setOf("if", "for", "while", "switch", "return", "sizeof", "catch")) {
                             symbols.add(
                                 CodeSymbol(
                                     name = "$name()",
@@ -711,6 +731,7 @@ object CodeDiagnosticsEngine {
                         }
                     }
                 }
+                else -> Unit
             }
         }
         return symbols

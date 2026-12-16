@@ -637,6 +637,8 @@ internal fun RunnerStatusPill(
 @Composable
 internal fun CustomRunnerModalSheet(
     uiState: ToolsUiState,
+    isSignedIn: Boolean = false,
+    onOpenSignIn: (() -> Unit)? = null,
     onDismiss: () -> Unit,
     onCustomRunnerUrlChanged: (String) -> Unit,
     onCustomRunnerTokenChanged: (String) -> Unit,
@@ -651,8 +653,10 @@ internal fun CustomRunnerModalSheet(
 
     val trimmedDraftUrl = uiState.customRunnerUrlInput.trim()
     val persistedUrl = uiState.settings.customRunnerUrl.trim()
-    val isBuiltInRunner = ExecutionRuntimeManager.isDefaultCloudRunnerUrl(persistedUrl)
-    val expectedDraftUrl = if (isBuiltInRunner) "" else persistedUrl
+    val isDefaultPersisted = ExecutionRuntimeManager.isDefaultCloudRunnerUrl(persistedUrl)
+    val isBuiltInRunner = isSignedIn && isDefaultPersisted
+    val isCustomRemote = ExecutionRuntimeManager.isCustomThirdPartyRunnerOverride(persistedUrl)
+    val expectedDraftUrl = if (isDefaultPersisted) "" else persistedUrl
     val isDirty = trimmedDraftUrl != expectedDraftUrl || uiState.customRunnerTokenInput.isNotBlank()
     val urlValidationError = remember(trimmedDraftUrl) {
         if (trimmedDraftUrl.isEmpty()) {
@@ -667,7 +671,11 @@ internal fun CustomRunnerModalSheet(
         trimmedDraftUrl.isNotEmpty() ||
         uiState.hasCustomRunnerToken ||
         uiState.customRunnerTokenInput.isNotBlank()
-    val runnerStatus = resolveCustomRunnerStatus(uiState)
+    val runnerStatus = if (!isSignedIn && isDefaultPersisted) {
+        CustomRunnerStatus.OFF
+    } else {
+        resolveCustomRunnerStatus(uiState)
+    }
     val inputShape = colors.inputShape
 
     SecureWindowEffect(enabled = true)
@@ -772,6 +780,42 @@ internal fun CustomRunnerModalSheet(
                             text = stringResource(R.string.settings_cloud_runner_builtin_banner_subtitle),
                             style = MaterialTheme.typography.bodySmall,
                             color = colors.textMuted
+                        )
+                    }
+                }
+                Spacer(modifier = Modifier.height(14.dp))
+            } else if (!isSignedIn && !isCustomRemote) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(inputShape)
+                        .background(colors.canvas)
+                        .border(0.5.dp, colors.hairline, inputShape)
+                        .padding(horizontal = 12.dp, vertical = 10.dp)
+                        .testTag("settings_cloud_runner_signin_banner"),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    RedDotIndicator(size = 6.dp)
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = stringResource(R.string.settings_cloud_runner_signin_banner_title),
+                            style = MaterialTheme.typography.titleSmall,
+                            color = colors.textPrimary
+                        )
+                        Spacer(modifier = Modifier.height(2.dp))
+                        Text(
+                            text = stringResource(R.string.settings_cloud_runner_signin_banner_subtitle),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.textMuted
+                        )
+                    }
+                    if (onOpenSignIn != null) {
+                        SecondaryPillButton(
+                            text = stringResource(R.string.settings_cloud_runner_signin_cta),
+                            onClick = onOpenSignIn,
+                            minHeight = 36.dp,
+                            testTag = "settings_cloud_runner_signin_button"
                         )
                     }
                 }
@@ -1001,7 +1045,7 @@ internal fun CustomRunnerModalSheet(
                     onClick = onTestCustomRunnerHealth,
                     enabled = !uiState.isTestingCustomRunner &&
                         urlValidationError == null &&
-                        (trimmedDraftUrl.isNotEmpty() || persistedUrl.isNotEmpty()),
+                        (trimmedDraftUrl.isNotEmpty() || (persistedUrl.isNotEmpty() && (isSignedIn || isCustomRemote))),
                     minHeight = 48.dp,
                     modifier = Modifier.weight(1f),
                     testTag = "settings_cloud_runner_test_button"

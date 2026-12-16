@@ -9,7 +9,10 @@ import com.sidvean.codevean.feature.projects.WorkspaceProject
 enum class EditorLanguage(val displayName: String) {
     KOTLIN("Kotlin"),
     C("C"),
+    CPP("C++"),
+    JAVA("Java"),
     PYTHON("Python"),
+    SQL("SQL"),
     HTML("HTML"),
     CSS("CSS"),
     JAVASCRIPT("JavaScript"),
@@ -20,11 +23,14 @@ enum class EditorLanguage(val displayName: String) {
         fun fromPath(path: String): EditorLanguage =
             when (path.substringAfterLast('.', "").lowercase()) {
                 "kt", "kts" -> KOTLIN
-                "c", "h", "cpp", "cc", "cxx", "hpp" -> C
+                "c", "h" -> C
+                "cpp", "cc", "cxx", "hpp", "hh" -> CPP
+                "java" -> JAVA
                 "py" -> PYTHON
+                "sql" -> SQL
                 "html", "htm" -> HTML
                 "css" -> CSS
-                "js", "mjs", "ts" -> JAVASCRIPT
+                "js", "mjs", "cjs", "ts" -> JAVASCRIPT
                 "md" -> MARKDOWN
                 else -> PLAIN
             }
@@ -158,7 +164,8 @@ data class RunBuildState(
     val stdinInput: String = "",
     val isInteractiveSessionActive: Boolean = false,
     val interactiveInputDraft: String = "",
-    val hasOpenPartialOutputLine: Boolean = false
+    val hasOpenPartialOutputLine: Boolean = false,
+    val requiresCloudRunnerSignIn: Boolean = false
 )
 
 internal data class StreamingConsoleAppendResult(

@@ -142,7 +142,8 @@ fun RunBuildSheet(
     onSubmitInteractiveInput: () -> Unit = {},
     activeFilePath: String? = null,
     terminalFontSizeSp: Int = CodeveanSettings.DEFAULT_TERMINAL_FONT_SIZE_SP,
-    onTerminalFontSizeChange: (Int) -> Unit = {}
+    onTerminalFontSizeChange: (Int) -> Unit = {},
+    onOpenSignIn: (() -> Unit)? = null
 ) {
     val colors = LocalCodeveanColors.current
     val haptics = rememberCodeveanHaptics()
@@ -204,7 +205,8 @@ fun RunBuildSheet(
                     onAskCoreToFixBuild = onAskCoreToFixBuild,
                     onStdinChanged = onStdinChanged,
                     onInteractiveInputChanged = onInteractiveInputChanged,
-                    onSubmitInteractiveInput = onSubmitInteractiveInput
+                    onSubmitInteractiveInput = onSubmitInteractiveInput,
+                    onOpenSignIn = onOpenSignIn
                 )
             }
         }
@@ -239,7 +241,8 @@ fun RunBuildSheet(
                 onAskCoreToFixBuild = onAskCoreToFixBuild,
                 onStdinChanged = onStdinChanged,
                 onInteractiveInputChanged = onInteractiveInputChanged,
-                onSubmitInteractiveInput = onSubmitInteractiveInput
+                onSubmitInteractiveInput = onSubmitInteractiveInput,
+                onOpenSignIn = onOpenSignIn
             )
         }
     }
@@ -266,24 +269,36 @@ private fun RunBuildSheetContent(
     onAskCoreToFixBuild: (String) -> Unit,
     onStdinChanged: (String) -> Unit,
     onInteractiveInputChanged: (String) -> Unit,
-    onSubmitInteractiveInput: () -> Unit
+    onSubmitInteractiveInput: () -> Unit,
+    onOpenSignIn: (() -> Unit)? = null
 ) {
     val colors = LocalCodeveanColors.current
     val effectiveFontSize = terminalFontSizeSp.coerceIn(12, 24)
     val isWebRuntime = resolvedRuntime == ExecutionRuntime.WEB_PREVIEW
     val isNativeScriptRuntime = resolvedRuntime == ExecutionRuntime.C_RUNNER ||
-        resolvedRuntime == ExecutionRuntime.PYTHON_RUNNER
+        resolvedRuntime == ExecutionRuntime.CPP_RUNNER ||
+        resolvedRuntime == ExecutionRuntime.PYTHON_RUNNER ||
+        resolvedRuntime == ExecutionRuntime.JAVA_RUNNER ||
+        resolvedRuntime == ExecutionRuntime.JS_RUNNER
     val secondTabLabel = when (resolvedRuntime) {
         ExecutionRuntime.WEB_PREVIEW -> stringResource(R.string.weave_run_tab_preview)
         ExecutionRuntime.ANDROID_APK -> stringResource(R.string.run_sheet_tab_apk_ready)
         ExecutionRuntime.C_RUNNER,
-        ExecutionRuntime.PYTHON_RUNNER -> resolvedRuntime.secondTabLabel
+        ExecutionRuntime.CPP_RUNNER,
+        ExecutionRuntime.PYTHON_RUNNER,
+        ExecutionRuntime.JAVA_RUNNER,
+        ExecutionRuntime.JS_RUNNER,
+        ExecutionRuntime.SQL_RUNNER -> resolvedRuntime.secondTabLabel
     }
     val subtitleTask = when (resolvedRuntime) {
         ExecutionRuntime.ANDROID_APK -> ":app:assembleDebug"
         ExecutionRuntime.WEB_PREVIEW -> "Live Web Preview"
         ExecutionRuntime.C_RUNNER -> "C Runner"
+        ExecutionRuntime.CPP_RUNNER -> "C++ Runner"
         ExecutionRuntime.PYTHON_RUNNER -> "Python Runner"
+        ExecutionRuntime.JAVA_RUNNER -> "Java Runner"
+        ExecutionRuntime.JS_RUNNER -> "Node.js Runner"
+        ExecutionRuntime.SQL_RUNNER -> "Offline SQLite"
     }
     val targetDisplay = if (state.executionScope == RunExecutionScope.THIS_FILE) {
         state.targetFilePath?.substringAfterLast('/')
@@ -481,7 +496,11 @@ private fun RunBuildSheetContent(
                                 ExecutionRuntime.WEB_PREVIEW -> stringResource(R.string.run_sheet_web_ready)
                                 ExecutionRuntime.ANDROID_APK -> stringResource(R.string.run_sheet_apk_ready_status)
                                 ExecutionRuntime.C_RUNNER -> "C execution succeeded"
+                                ExecutionRuntime.CPP_RUNNER -> "C++ execution succeeded"
                                 ExecutionRuntime.PYTHON_RUNNER -> "Python execution succeeded"
+                                ExecutionRuntime.JAVA_RUNNER -> "Java execution succeeded"
+                                ExecutionRuntime.JS_RUNNER -> "Node.js execution succeeded"
+                                ExecutionRuntime.SQL_RUNNER -> "SQL execution succeeded"
                             },
                             style = MaterialTheme.typography.titleSmall,
                             color = colors.success
@@ -613,53 +632,66 @@ private fun RunBuildSheetContent(
                 }
 
                 if (isNativeScriptRuntime && !showLiveInputBar && !state.runtimeNotice.isNullOrBlank()) {
-                    val isErrorNotice = state.status == RunBuildStatus.FAILED ||
-                        (state.status != RunBuildStatus.RUNNING && (
-                            state.runtimeNotice.contains("unavailable", ignoreCase = true) ||
-                                state.runtimeNotice.contains("failed", ignoreCase = true) ||
-                                state.runtimeNotice.contains("error", ignoreCase = true) ||
-                                state.runtimeNotice.contains("ended unexpectedly", ignoreCase = true)
-                            ))
-                        Spacer(modifier = Modifier.height(12.dp))
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(colors.canvas)
-                                .border(1.dp, colors.hairline, RoundedCornerShape(10.dp))
-                                .padding(horizontal = 12.dp, vertical = 10.dp)
-                                .testTag("run_build_setup_banner"),
-                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                    val isErrorNotice = !state.requiresCloudRunnerSignIn && (
+                        state.status == RunBuildStatus.FAILED ||
+                            (state.status != RunBuildStatus.RUNNING && (
+                                state.runtimeNotice.contains("unavailable", ignoreCase = true) ||
+                                    state.runtimeNotice.contains("failed", ignoreCase = true) ||
+                                    state.runtimeNotice.contains("error", ignoreCase = true) ||
+                                    state.runtimeNotice.contains("ended unexpectedly", ignoreCase = true)
+                                ))
+                        )
+                    Spacer(modifier = Modifier.height(12.dp))
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(colors.canvas)
+                            .border(1.dp, colors.hairline, RoundedCornerShape(10.dp))
+                            .padding(horizontal = 12.dp, vertical = 10.dp)
+                            .testTag("run_build_setup_banner"),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.Top,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            Row(
-                                verticalAlignment = Alignment.Top,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                RedDotIndicator(
-                                    size = 6.dp,
-                                    modifier = Modifier.padding(top = 6.dp)
-                                )
-                                Text(
-                                    text = state.runtimeNotice,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = colors.textSecondary
-                                )
-                            }
-                            if (isErrorNotice) {
-                                ReportBugButton(
-                                    area = when {
-                                        state.isVeanterLocalPty -> "Veanter Bridge"
-                                        state.isBuiltInOfflineRuntime -> "Offline Runtime"
-                                        else -> "Cloud Runner"
-                                    },
-                                    errorDetails = state.runtimeNotice,
-                                    summaryTitle = state.runtimeNotice,
-                                    minHeight = 40.dp,
-                                    testTag = "run_build_notice_report_bug_button"
-                                )
-                            }
+                            RedDotIndicator(
+                                size = 6.dp,
+                                modifier = Modifier.padding(top = 6.dp)
+                            )
+                            Text(
+                                text = state.runtimeNotice,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.textSecondary
+                            )
+                        }
+                        if (state.requiresCloudRunnerSignIn && onOpenSignIn != null) {
+                            PrimaryPillButton(
+                                text = stringResource(R.string.run_sheet_sign_in_cta),
+                                onClick = {
+                                    onDismiss()
+                                    onOpenSignIn()
+                                },
+                                minHeight = 40.dp,
+                                modifier = Modifier.fillMaxWidth(),
+                                testTag = "run_build_sign_in_button"
+                            )
+                        } else if (isErrorNotice) {
+                            ReportBugButton(
+                                area = when {
+                                    state.isVeanterLocalPty -> "Veanter Bridge"
+                                    state.isBuiltInOfflineRuntime -> "Offline Runtime"
+                                    else -> "Cloud Runner"
+                                },
+                                errorDetails = state.runtimeNotice,
+                                summaryTitle = state.runtimeNotice,
+                                minHeight = 40.dp,
+                                testTag = "run_build_notice_report_bug_button"
+                            )
                         }
                     }
+                }
 
                     var stdinExpanded by rememberSaveable(project.id, resolvedRuntime) {
                         mutableStateOf(state.stdinInput.isNotEmpty())
