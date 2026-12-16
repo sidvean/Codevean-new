@@ -204,4 +204,13 @@ class CoreStreamingRecoveryTest {
                 viewModel.uiState.value.screenState is CoreScreenState.Error
         )
     }
+
+    @Test
+    fun `formatWorkedDuration formats seconds under 60s and minutes plus seconds at or above 60s`() {
+        assertEquals("1s", formatWorkedDuration(0L))
+        assertEquals("14s", formatWorkedDuration(14_000L))
+        assertEquals("18s", formatWorkedDuration(18_200L))
+        assertEquals("1m 0s", formatWorkedDuration(60_000L))
+        assertEquals("1m 12s", formatWorkedDuration(72_000L))
+    }
 }

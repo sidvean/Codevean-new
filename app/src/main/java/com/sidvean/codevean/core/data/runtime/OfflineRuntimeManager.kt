@@ -99,20 +99,23 @@ class OfflineRuntimeManager internal constructor(
 
         val markerFile = File(offlineCDir, "$MARKER_PREFIX$runtimeVersionTag")
         val hasStdioHeader = File(offlineCIncludeDir, "stdio.h").isFile
-        if (!markerFile.isFile || !hasStdioHeader) {
+        val hasRunmainObj = File(offlineCDir, "runmain.o").isFile
+        var extractFailureReason: String? = null
+        if (!markerFile.isFile || !hasStdioHeader || !hasRunmainObj) {
             runCatching { markerFile.delete() }
 
-            var failureReason: String? = null
             val assetStream = try {
                 openAsset(OFFLINE_C_ASSET_NAME)
             } catch (err: Throwable) {
-                failureReason = err.message?.takeIf { it.isNotBlank() } ?: err.javaClass.simpleName
+                extractFailureReason = err.message?.takeIf { it.isNotBlank() } ?: err.javaClass.simpleName
                 null
             }
 
             if (assetStream != null) {
                 runCatching { offlineCIncludeDir.deleteRecursively() }
                 runCatching { offlineCLibDir.deleteRecursively() }
+                runCatching { File(offlineCDir, "libtcc1.a").delete() }
+                runCatching { File(offlineCDir, "runmain.o").delete() }
                 offlineCIncludeDir.mkdirs()
                 offlineCLibDir.mkdirs()
                 try {
@@ -120,7 +123,7 @@ class OfflineRuntimeManager internal constructor(
                         extractZipSafely(raw, offlineCDir)
                     }
                 } catch (err: Throwable) {
-                    failureReason = err.message?.takeIf { it.isNotBlank() } ?: err.javaClass.simpleName
+                    extractFailureReason = err.message?.takeIf { it.isNotBlank() } ?: err.javaClass.simpleName
                 }
             } else {
                 if (!hasStdioHeader) {
@@ -129,25 +132,16 @@ class OfflineRuntimeManager internal constructor(
                 }
                 offlineCIncludeDir.mkdirs()
                 offlineCLibDir.mkdirs()
-                if (failureReason == null) {
-                    failureReason = "asset $OFFLINE_C_ASSET_NAME missing"
+                if (extractFailureReason == null) {
+                    extractFailureReason = "asset $OFFLINE_C_ASSET_NAME missing"
                 }
             }
-
-            if (File(offlineCIncludeDir, "stdio.h").isFile) {
-                lastCPrepareFailureReason = null
-                writeMarkerFile(offlineCDir, markerFile)
-            } else {
-                lastCPrepareFailureReason = failureReason
-                    ?: "include/stdio.h not found after extracting $OFFLINE_C_ASSET_NAME"
-            }
         } else {
-            lastCPrepareFailureReason = null
             offlineCIncludeDir.mkdirs()
             offlineCLibDir.mkdirs()
         }
 
-        // Ensure TinyCC can also resolve libtcc1.a directly inside its -B root (offline_c/)
+        // Ensure TinyCC can resolve libtcc1.a and runmain.o directly inside its -B root (offline_c/)
         val abi = resolveEffectiveAbi()
         val abiLibTcc = abi.takeIf { it.isNotEmpty() }?.let { File(offlineCLibDir, "$it/libtcc1.a") }
         val fallbackLibTcc = File(offlineCLibDir, "libtcc1.a")
@@ -159,6 +153,33 @@ class OfflineRuntimeManager internal constructor(
         val rootLibTcc = File(offlineCDir, "libtcc1.a")
         if (sourceLibTcc != null && (!rootLibTcc.isFile || rootLibTcc.length() != sourceLibTcc.length())) {
             runCatching { sourceLibTcc.copyTo(rootLibTcc, overwrite = true) }
+        }
+
+        val abiRunmain = abi.takeIf { it.isNotEmpty() }?.let { File(offlineCLibDir, "$it/runmain.o") }
+        val fallbackRunmain = File(offlineCLibDir, "runmain.o")
+        val sourceRunmain = when {
+            abiRunmain != null && abiRunmain.isFile -> abiRunmain
+            fallbackRunmain.isFile -> fallbackRunmain
+            else -> null
+        }
+        val rootRunmain = File(offlineCDir, "runmain.o")
+        if (sourceRunmain != null && (!rootRunmain.isFile || rootRunmain.length() != sourceRunmain.length())) {
+            runCatching { sourceRunmain.copyTo(rootRunmain, overwrite = true) }
+        }
+
+        val extractedStdioOk = File(offlineCIncludeDir, "stdio.h").isFile
+        val extractedRunmainOk = rootRunmain.isFile
+        if (extractedStdioOk && extractedRunmainOk) {
+            lastCPrepareFailureReason = null
+            if (!markerFile.isFile) {
+                writeMarkerFile(offlineCDir, markerFile)
+            }
+        } else {
+            runCatching { markerFile.delete() }
+            lastCPrepareFailureReason = extractFailureReason ?: when {
+                !extractedStdioOk -> "include/stdio.h not found after extracting $OFFLINE_C_ASSET_NAME"
+                else -> "lib/runmain.o not found after extracting $OFFLINE_C_ASSET_NAME"
+            }
         }
 
         // Always write/refresh built-in Turbo C conio.h compatibility header
@@ -226,6 +247,13 @@ class OfflineRuntimeManager internal constructor(
                     val detail = if (!reason.isNullOrBlank()) " ($reason)" else ""
                     return@withContext CustomRunnerResult.Failure(
                         "Offline C headers (stdio.h) are unavailable$detail."
+                    )
+                }
+                if (!File(offlineCDir, "runmain.o").isFile) {
+                    val reason = lastCPrepareFailureReason
+                    val detail = if (!reason.isNullOrBlank()) " ($reason)" else ""
+                    return@withContext CustomRunnerResult.Failure(
+                        "Offline C runtime helper (runmain.o) is unavailable$detail."
                     )
                 }
             }
@@ -743,7 +771,7 @@ class OfflineRuntimeManager internal constructor(
         private const val OFFLINE_C_DIR_NAME = "offline_c"
         private const val OFFLINE_PYTHON_DIR_NAME = "offline_python"
         private const val OFFLINE_RUNS_DIR_NAME = "offline_runs"
-        private const val MARKER_PREFIX = ".extracted_"
+        private const val MARKER_PREFIX = ".extracted_v2_"
         private const val MAX_OUTPUT_BUFFER_CHARS = 256 * 1024
         internal const val MAX_LIVE_EMIT_CHARS = 128 * 1024
         internal const val MAX_RAW_OUTPUT_CHARS = 512 * 1024

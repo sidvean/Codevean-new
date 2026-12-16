@@ -174,6 +174,7 @@ sealed interface GeminiStreamEvent {
     data class CloudQuotaSynced(
         val snapshot: CloudQuotaServerSnapshot
     ) : GeminiStreamEvent
+    data object KeepAlive : GeminiStreamEvent
     data class Completed(val finishReason: String?) : GeminiStreamEvent
 }
 
@@ -687,7 +688,7 @@ class GeminiApiClient(
 
         fun defaultOkHttpClient(): OkHttpClient = OkHttpClient.Builder()
             .connectTimeout(20, TimeUnit.SECONDS)
-            .readTimeout(45, TimeUnit.SECONDS) // Per-chunk SSE idle timeout
+            .readTimeout(160, TimeUnit.SECONDS) // Per-chunk SSE idle safety ceiling (>= 160s)
             .writeTimeout(25, TimeUnit.SECONDS)
             .retryOnConnectionFailure(true)
             .build()

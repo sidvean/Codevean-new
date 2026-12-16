@@ -764,5 +764,90 @@ class MultiProviderAiClientTest {
         assertFalse("Leaked fullwidth token should be stripped, got: $fullText", fullText.contains("tool▁calls▁begin"))
         assertFalse("Leaked tool_calls JSON should be stripped, got: $fullText", fullText.contains("\"tool_calls\""))
     }
+
+    @Test
+    fun defaultStreamTimeoutsAndStreamingSocketReadTimeoutAreConfiguredForLongTurns() {
+        assertEquals(150_000L, MultiProviderAiClient.DEFAULT_CHUNK_IDLE_TIMEOUT_MS)
+        assertEquals(300_000L, MultiProviderAiClient.DEFAULT_TURN_TOTAL_TIMEOUT_MS)
+        assertTrue(GeminiApiClient.defaultOkHttpClient().readTimeoutMillis >= 160_000)
+
+        val shortBaseClient = OkHttpClient.Builder()
+            .readTimeout(30, java.util.concurrent.TimeUnit.SECONDS)
+            .build()
+        val aiClient = MultiProviderAiClient.forTesting(
+            secrets = emptyMap(),
+            okHttpClient = shortBaseClient
+        )
+        assertTrue(
+            "Expected streamingHttpClient readTimeout >= 160s, was ${aiClient.streamingHttpClient.readTimeoutMillis}",
+            aiClient.streamingHttpClient.readTimeoutMillis >= 160_000
+        )
+    }
+
+    @Test
+    fun sseKeepAliveCommentLinesRefreshIdleTimeoutWithoutLeakingEvents() = runBlocking {
+        // chunkIdleTimeoutMs = 180ms, total duration with 3x90ms keepalives = 270ms (< 1500ms ceiling)
+        val scriptedSource = object : okio.Source {
+            private var step = 0
+            override fun read(sink: okio.Buffer, byteCount: Long): Long {
+                val payload = when (step++) {
+                    0 -> ": keepalive\n\n"
+                    1 -> {
+                        Thread.sleep(90)
+                        ": keepalive\n\n"
+                    }
+                    2 -> {
+                        Thread.sleep(90)
+                        ": keepalive\n\n"
+                    }
+                    3 -> {
+                        Thread.sleep(90)
+                        "data: {\"choices\":[{\"delta\":{\"content\":\"Survived keepalives!\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n"
+                    }
+                    else -> return -1L
+                }
+                val bytes = payload.toByteArray(Charsets.UTF_8)
+                sink.write(bytes)
+                return bytes.size.toLong()
+            }
+
+            override fun timeout(): okio.Timeout = okio.Timeout.NONE
+            override fun close() = Unit
+        }
+        val body = object : okhttp3.ResponseBody() {
+            override fun contentType() = "text/event-stream".toMediaType()
+            override fun contentLength(): Long = -1L
+            override fun source(): okio.BufferedSource = scriptedSource.buffer()
+        }
+        val okHttp = OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                Response.Builder()
+                    .request(chain.request())
+                    .protocol(Protocol.HTTP_1_1)
+                    .code(200)
+                    .message("OK")
+                    .header("Content-Type", "text/event-stream")
+                    .body(body)
+                    .build()
+            }
+            .build()
+        val client = MultiProviderAiClient.forTesting(
+            secrets = mapOf(SecretVault.KEY_GITHUB_OAUTH_TOKEN to "gho_valid_token"),
+            okHttpClient = okHttp,
+            chunkIdleTimeoutMs = 180L,
+            turnTotalTimeoutMs = 1_500L
+        )
+
+        val events = client.streamGenerateContent(
+            provider = AiProvider.CODEVEAN_CLOUD,
+            modelId = "auto",
+            requestPayload = sampleRequest()
+        ).toList()
+
+        assertFalse("KeepAlive events must be filtered before callers", events.any { it is GeminiStreamEvent.KeepAlive })
+        val fullText = events.filterIsInstance<GeminiStreamEvent.TextChunk>().joinToString("") { it.text }
+        assertEquals("Survived keepalives!", fullText)
+        assertTrue(events.any { it is GeminiStreamEvent.Completed })
+    }
 }
 

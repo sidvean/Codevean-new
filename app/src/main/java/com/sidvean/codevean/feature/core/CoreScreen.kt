@@ -1542,18 +1542,23 @@ private fun AssistantMessageBlock(
 ) {
     val hasVisibleThought = showThinking && message.thoughtText.isNotBlank()
     val hasTraceSteps = message.traceSteps.isNotEmpty()
+    val showWorkedTimer = (message.isStreaming && message.turnStartedAtMs > 0L) ||
+        message.workedDurationMs >= 1_000L
 
     Column(
         modifier = Modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         // Live Thinking & Agent Activity Trace directly at the top when present (never faked)
-        if (hasVisibleThought || hasTraceSteps) {
+        if (hasVisibleThought || hasTraceSteps || showWorkedTimer) {
             AgentTraceCard(
                 messageId = message.id,
                 thoughtText = if (hasVisibleThought) message.thoughtText else "",
                 thinkingDurationMs = message.thinkingDurationMs,
                 isThinking = hasVisibleThought && message.isThinking,
+                isStreaming = message.isStreaming,
+                workedDurationMs = message.workedDurationMs,
+                turnStartedAtMs = message.turnStartedAtMs,
                 traceSteps = message.traceSteps,
                 attachedWriteApproval = message.writeApproval,
                 onOpenFileInWeave = onOpenFileInWeave,
@@ -1598,9 +1603,11 @@ private fun AssistantMessageBlock(
             }
         }
 
-        // Compact single-line read pill (~32dp)
-        message.readStatus?.let { readData ->
-            ReadStatusCard(data = readData)
+        // Compact single-line read pill (~32dp) — suppressed whenever traceSteps already shows activity
+        if (message.traceSteps.isEmpty()) {
+            message.readStatus?.let { readData ->
+                ReadStatusCard(data = readData)
+            }
         }
 
         // Explicit Write approval / applied diff card (stays attached, compact collapsed once applied)
@@ -1645,6 +1652,16 @@ internal fun formatThinkingSeconds(durationMs: Long): String {
     return "${secs}s"
 }
 
+internal fun formatWorkedDuration(durationMs: Long): String {
+    val totalSecs = ((durationMs.coerceAtLeast(0L) + 500L) / 1000L).coerceAtLeast(1L)
+    if (totalSecs < 60L) {
+        return "${totalSecs}s"
+    }
+    val mins = totalSecs / 60L
+    val remSecs = totalSecs % 60L
+    return "${mins}m ${remSecs}s"
+}
+
 private fun extractLiveThoughtHeadline(thoughtText: String): String {
     val lastLine = thoughtText
         .lineSequence()
@@ -1676,6 +1693,9 @@ private fun AgentTraceCard(
     thoughtText: String,
     thinkingDurationMs: Long,
     isThinking: Boolean,
+    isStreaming: Boolean = false,
+    workedDurationMs: Long = 0L,
+    turnStartedAtMs: Long = 0L,
     traceSteps: List<AgentTraceStep>,
     attachedWriteApproval: WriteApprovalData? = null,
     onOpenFileInWeave: (String) -> Unit = {},
@@ -1688,6 +1708,36 @@ private fun AgentTraceCard(
     var isExpanded by rememberSaveable(messageId) { mutableStateOf(false) }
     var wasThinking by rememberSaveable(messageId) { mutableStateOf(isThinking) }
     var isActivityExpanded by rememberSaveable("${messageId}_activity") { mutableStateOf(false) }
+
+    var liveWorkedMs by remember(messageId, workedDurationMs, turnStartedAtMs) {
+        mutableLongStateOf(
+            if (isStreaming && turnStartedAtMs > 0L) {
+                (System.currentTimeMillis() - turnStartedAtMs).coerceAtLeast(0L)
+            } else {
+                workedDurationMs
+            }
+        )
+    }
+    LaunchedEffect(isStreaming, turnStartedAtMs, workedDurationMs) {
+        if (isStreaming) {
+            val baseStart = if (turnStartedAtMs > 0L) turnStartedAtMs else System.currentTimeMillis()
+            while (true) {
+                liveWorkedMs = (System.currentTimeMillis() - baseStart).coerceAtLeast(0L)
+                delay(500L)
+            }
+        } else {
+            liveWorkedMs = workedDurationMs
+        }
+    }
+    val workedLabel = when {
+        isStreaming && liveWorkedMs >= 1_000L ->
+            stringResource(R.string.core_working_live_label, formatWorkedDuration(liveWorkedMs))
+        isStreaming && turnStartedAtMs > 0L ->
+            stringResource(R.string.core_working_initial_label)
+        workedDurationMs >= 1_000L ->
+            stringResource(R.string.core_worked_for_label, formatWorkedDuration(workedDurationMs))
+        else -> null
+    }
 
     // Auto-collapse smoothly only when reasoning transitions from active -> finished
     LaunchedEffect(isThinking) {
@@ -1748,6 +1798,36 @@ private fun AgentTraceCard(
             .testTag("agent_trace_card_$messageId")
     ) {
         var needsTopDivider = false
+
+        if (!hasThought && workedLabel != null) {
+            needsTopDivider = true
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 9.dp)
+                    .testTag("agent_trace_worked_header_$messageId"),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(6.dp)
+                        .clip(CircleShape)
+                        .background(if (isStreaming) colors.redDot else colors.textMuted)
+                )
+                Text(
+                    text = workedLabel,
+                    style = TextStyle(
+                        fontFamily = InterFontFamily,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium
+                    ),
+                    color = colors.textMuted,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
 
         if (hasThought) {
             needsTopDivider = true
@@ -1882,6 +1962,21 @@ private fun AgentTraceCard(
                             )
                         }
                     }
+                }
+
+                if (workedLabel != null) {
+                    Text(
+                        text = workedLabel,
+                        style = TextStyle(
+                            fontFamily = InterFontFamily,
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.Normal
+                        ),
+                        color = colors.textMuted,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.testTag("agent_trace_worked_header_$messageId")
+                    )
                 }
 
                 Icon(

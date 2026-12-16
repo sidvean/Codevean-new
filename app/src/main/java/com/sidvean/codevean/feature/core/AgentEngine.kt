@@ -689,6 +689,7 @@ class AgentEngine(
                                 is GeminiStreamEvent.CloudQuotaSynced -> {
                                     callbacks.onCloudQuotaSynced(event.snapshot)
                                 }
+                                is GeminiStreamEvent.KeepAlive -> Unit
                                 is GeminiStreamEvent.Completed -> {
                                     freezeThinkingIfActive()
                                 }
@@ -1153,12 +1154,14 @@ class AgentEngine(
                 args = call.args,
                 workspacePath = workspacePath,
                 permissionMode = permissionMode,
+                inspectedPaths = inspectedPaths,
                 callbacks = callbacks
             )
             TOOL_PROPOSE_EDIT -> handleProposeEdit(
                 args = call.args,
                 workspacePath = workspacePath,
                 permissionMode = permissionMode,
+                inspectedPaths = inspectedPaths,
                 callbacks = callbacks
             )
             TOOL_DELETE_FILE -> handleDeleteFile(
@@ -1171,6 +1174,7 @@ class AgentEngine(
                 args = call.args,
                 workspacePath = workspacePath,
                 permissionMode = permissionMode,
+                inspectedPaths = inspectedPaths,
                 callbacks = callbacks
             )
             TOOL_CREATE_DIRECTORY -> handleCreateDirectory(
@@ -1501,6 +1505,7 @@ class AgentEngine(
         args: JsonObject,
         workspacePath: String,
         permissionMode: CorePermissionMode,
+        inspectedPaths: MutableSet<String>,
         callbacks: AgentGateCallbacks
     ): JsonObject {
         val relativePath = args["relativePath"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
@@ -1551,6 +1556,18 @@ class AgentEngine(
             return buildJsonObject {
                 put("status", "error")
                 put("error", "'$relativePath' is a directory, not an editable file.")
+            }
+        }
+
+        if (!hasInspectedPath(inspectedPaths, relativePath)) {
+            return buildJsonObject {
+                put("status", "error")
+                put("code", "read_before_edit_required")
+                put("relativePath", relativePath)
+                put(
+                    "error",
+                    "Read '$relativePath' with read_file or read_files in this session before calling patch_file."
+                )
             }
         }
 
@@ -1659,6 +1676,7 @@ class AgentEngine(
         args: JsonObject,
         workspacePath: String,
         permissionMode: CorePermissionMode,
+        inspectedPaths: MutableSet<String>,
         callbacks: AgentGateCallbacks
     ): JsonObject {
         val relativePath = args["relativePath"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
@@ -1725,7 +1743,7 @@ class AgentEngine(
         }
         val exactDiskHash = UnifiedDiffEngine.sha256Hex(targetFile)
 
-        return executeWriteApprovalFlow(
+        val result = executeWriteApprovalFlow(
             relativePath = relativePath,
             targetFile = targetFile,
             existingContent = existingContent,
@@ -1736,6 +1754,10 @@ class AgentEngine(
             permissionMode = permissionMode,
             callbacks = callbacks
         )
+        if (result["status"]?.jsonPrimitive?.contentOrNull == "applied") {
+            inspectedPaths += normalizeInspectedPath(relativePath)
+        }
+        return result
     }
 
     private suspend fun executeWriteApprovalFlow(
@@ -1830,6 +1852,36 @@ class AgentEngine(
                 )
             ) {
                 is PatchApplyResult.Applied -> {
+                    val diskCheck = verifyEditedFileOnDisk(
+                        relativePath = relativePath,
+                        targetFile = targetFile,
+                        expectedContent = proposedContent
+                    )
+                    if (!diskCheck.diskVerified) {
+                        val errMsg = diskCheck.failureMessage ?: "Post-write verification failed for '$relativePath'."
+                        callbacks.onTraceStepAdded(
+                            AgentTraceStep.ProposedEdit(
+                                path = relativePath,
+                                added = diffResult.addedCount,
+                                removed = diffResult.removedCount,
+                                applied = false
+                            )
+                        )
+                        callbacks.onWriteAutoApplied(
+                            writeApproval = writeApproval.copy(
+                                status = WriteGateStatus.CONFLICT,
+                                conflictMessage = errMsg,
+                                isExpandedInline = true
+                            ),
+                            resultMessage = errMsg
+                        )
+                        return buildJsonObject {
+                            put("status", "error")
+                            put("relativePath", relativePath)
+                            put("diskVerified", false)
+                            put("error", errMsg)
+                        }
+                    }
                     callbacks.onWorkspaceFilePatched(relativePath)
                     callbacks.onTraceStepAdded(
                         AgentTraceStep.ProposedEdit(
@@ -1848,6 +1900,16 @@ class AgentEngine(
                         put("relativePath", relativePath)
                         put("newHash", applyResult.newHash)
                         put("bytesWritten", applyResult.bytesWritten)
+                        put("diskVerified", true)
+                        put("diagnosticErrorCount", diskCheck.diagnosticErrors.size)
+                        if (diskCheck.diagnosticErrors.isNotEmpty()) {
+                            put(
+                                "diagnosticErrors",
+                                buildJsonArray {
+                                    diskCheck.diagnosticErrors.forEach { add(JsonPrimitive(it)) }
+                                }
+                            )
+                        }
                     }
                 }
                 is PatchApplyResult.Conflict -> {
@@ -1972,6 +2034,34 @@ class AgentEngine(
                     )
                 ) {
                     is PatchApplyResult.Applied -> {
+                        val diskCheck = verifyEditedFileOnDisk(
+                            relativePath = relativePath,
+                            targetFile = targetFile,
+                            expectedContent = finalContent
+                        )
+                        if (!diskCheck.diskVerified) {
+                            val errMsg = diskCheck.failureMessage ?: "Post-write verification failed for '$relativePath'."
+                            callbacks.onTraceStepAdded(
+                                AgentTraceStep.ProposedEdit(
+                                    path = relativePath,
+                                    added = finalDiff.addedCount,
+                                    removed = finalDiff.removedCount,
+                                    applied = false
+                                )
+                            )
+                            callbacks.onWriteResolved(
+                                writeGateId = gateId,
+                                status = WriteGateStatus.CONFLICT,
+                                updatedProposedContent = null,
+                                message = errMsg
+                            )
+                            return buildJsonObject {
+                                put("status", "error")
+                                put("relativePath", relativePath)
+                                put("diskVerified", false)
+                                put("error", errMsg)
+                            }
+                        }
                         callbacks.onWorkspaceFilePatched(relativePath)
                         callbacks.onTraceStepAdded(
                             AgentTraceStep.ProposedEdit(
@@ -1992,6 +2082,16 @@ class AgentEngine(
                             put("relativePath", relativePath)
                             put("newHash", applyResult.newHash)
                             put("bytesWritten", applyResult.bytesWritten)
+                            put("diskVerified", true)
+                            put("diagnosticErrorCount", diskCheck.diagnosticErrors.size)
+                            if (diskCheck.diagnosticErrors.isNotEmpty()) {
+                                put(
+                                    "diagnosticErrors",
+                                    buildJsonArray {
+                                        diskCheck.diagnosticErrors.forEach { add(JsonPrimitive(it)) }
+                                    }
+                                )
+                            }
                         }
                     }
                     is PatchApplyResult.Conflict -> {
@@ -2252,6 +2352,7 @@ class AgentEngine(
         args: JsonObject,
         workspacePath: String,
         permissionMode: CorePermissionMode,
+        inspectedPaths: MutableSet<String>,
         callbacks: AgentGateCallbacks
     ): JsonObject {
         val oldPath = args["oldRelativePath"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
@@ -2356,6 +2457,9 @@ class AgentEngine(
                 callbacks.onWriteAutoApplied(writeApproval.copy(status = WriteGateStatus.ACCEPTED), "Renamed to $newPath.")
             } else {
                 callbacks.onWriteResolved(gateId, WriteGateStatus.ACCEPTED, newPath, "Renamed to $newPath.")
+            }
+            if (hasInspectedPath(inspectedPaths, oldPath)) {
+                inspectedPaths += normalizeInspectedPath(newPath)
             }
             callbacks.onWorkspaceFilePatched(newPath)
             buildJsonObject {
@@ -2803,21 +2907,39 @@ class AgentEngine(
             }
 
         val scanned = mutableListOf<String>()
-        val errorDiagnostics = mutableListOf<com.sidvean.codevean.feature.weave.CodeDiagnostic>()
+        val errorLines = mutableListOf<String>()
         var warningCount = 0
 
         for (relPath in filesToCheck) {
+            val resolvedFile = suspendRunCatching {
+                workspaceFileManager.resolveConfinedFile(workspacePath, relPath)
+            }.getOrNull()
+            if (resolvedFile == null || !resolvedFile.exists() || !resolvedFile.isFile) {
+                scanned += relPath
+                errorLines += "$relPath:1:1: [ERROR] Modified file '$relPath' is missing on disk."
+                continue
+            }
+            if (resolvedFile.length() == 0L) {
+                scanned += relPath
+                errorLines += "$relPath:1:1: [ERROR] Modified file '$relPath' is empty (0 bytes) on disk."
+                continue
+            }
             when (val load = workspaceFileManager.readEditorFileSafe(workspacePath, relPath)) {
                 is EditorFileLoadResult.Success -> {
                     scanned += relPath
                     val found = CodeDiagnosticsEngine.analyze(relPath, load.text)
                     found.forEach { diag ->
                         when (diag.severity) {
-                            DiagnosticSeverity.ERROR -> errorDiagnostics += diag
+                            DiagnosticSeverity.ERROR ->
+                                errorLines += "${diag.filePath}:${diag.line}:${diag.column}: [${diag.severity.name}] ${diag.message}"
                             DiagnosticSeverity.WARNING -> warningCount++
                             else -> Unit
                         }
                     }
+                }
+                is EditorFileLoadResult.Error -> {
+                    scanned += relPath
+                    errorLines += "$relPath:1:1: [ERROR] ${load.message}"
                 }
                 else -> Unit
             }
@@ -2830,19 +2952,17 @@ class AgentEngine(
             callbacks.onTraceStepAdded(
                 AgentTraceStep.FileOperation(
                     actionLabel = "Verified diagnostics",
-                    path = "$label (${errorDiagnostics.size} error(s))",
-                    success = errorDiagnostics.isEmpty()
+                    path = "$label (${errorLines.size} error(s))",
+                    success = errorLines.isEmpty()
                 )
             )
         }
 
         AutoVerifyDiagnosticsReport(
             scannedFiles = scanned,
-            errorCount = errorDiagnostics.size,
+            errorCount = errorLines.size,
             warningCount = warningCount,
-            errorLines = errorDiagnostics.take(20).map { diag ->
-                "${diag.filePath}:${diag.line}:${diag.column}: [${diag.severity.name}] ${diag.message}"
-            }
+            errorLines = errorLines.take(20)
         )
     }.getOrElse {
         AutoVerifyDiagnosticsReport(
@@ -2851,6 +2971,55 @@ class AgentEngine(
             warningCount = 0,
             errorLines = emptyList()
         )
+    }
+
+    private data class PostWriteDiskCheck(
+        val diskVerified: Boolean,
+        val failureMessage: String? = null,
+        val diagnosticErrors: List<String> = emptyList()
+    )
+
+    private fun verifyEditedFileOnDisk(
+        relativePath: String,
+        targetFile: File,
+        expectedContent: String
+    ): PostWriteDiskCheck {
+        if (!targetFile.exists() || !targetFile.isFile) {
+            return PostWriteDiskCheck(
+                diskVerified = false,
+                failureMessage = "Edited file '$relativePath' is missing on disk after write."
+            )
+        }
+        if (expectedContent.isNotEmpty() && targetFile.length() == 0L) {
+            return PostWriteDiskCheck(
+                diskVerified = false,
+                failureMessage = "Edited file '$relativePath' is empty (0 bytes) on disk after write."
+            )
+        }
+        val syntaxErrors = runCatching {
+            CodeDiagnosticsEngine.analyze(relativePath, expectedContent)
+                .filter { it.severity == DiagnosticSeverity.ERROR }
+                .take(10)
+                .map { diag -> "${diag.filePath}:${diag.line}:${diag.column}: ${diag.message}" }
+        }.getOrDefault(emptyList())
+        return PostWriteDiskCheck(
+            diskVerified = true,
+            diagnosticErrors = syntaxErrors
+        )
+    }
+
+    private fun normalizeInspectedPath(path: String): String =
+        path.trim().replace('\\', '/').trimStart('/').removePrefix("./")
+
+    private fun hasInspectedPath(inspectedPaths: Set<String>, relativePath: String): Boolean {
+        val target = normalizeInspectedPath(relativePath)
+        if (target.isEmpty()) return false
+        return inspectedPaths.any { entry ->
+            !entry.startsWith("diagnostics:") &&
+                !entry.startsWith("search:") &&
+                !entry.endsWith("/") &&
+                normalizeInspectedPath(entry) == target
+        }
     }
 
     private suspend fun linkedListOfPaths(

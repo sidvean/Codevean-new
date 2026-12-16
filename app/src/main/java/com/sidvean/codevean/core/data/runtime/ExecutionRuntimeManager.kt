@@ -2286,13 +2286,10 @@ class ExecutionRuntimeManager(
                 )
             }
 
-            val normalizedLanguage = when (language.trim().lowercase(Locale.US)) {
-                "c" -> "c"
-                "python", "py" -> "python"
-                else -> return InteractiveWsAttempt.Finished(
+            val normalizedLanguage = normalizeCloudRunnerLanguage(language)
+                ?: return InteractiveWsAttempt.Finished(
                     CustomRunnerResult.Failure("Unsupported Cloud Runner language: $language")
                 )
-            }
 
             if (emitWakingStatus) {
                 onStatus(STATUS_WAKING_CLOUD_RUNNER)
@@ -2514,6 +2511,16 @@ class ExecutionRuntimeManager(
 
         private val runnerJson = Json { ignoreUnknownKeys = true }
 
+        internal fun normalizeCloudRunnerLanguage(language: String): String? =
+            when (language.trim().lowercase(Locale.US)) {
+                "c" -> "c"
+                "cpp", "c++", "cc", "cxx" -> "cpp"
+                "java" -> "java"
+                "javascript", "js", "node", "nodejs", "mjs", "cjs" -> "javascript"
+                "python", "py" -> "python"
+                else -> null
+            }
+
         internal suspend fun executeCustomRunnerHttp(
             okHttpClient: OkHttpClient,
             rawUrl: String,
@@ -2529,11 +2536,8 @@ class ExecutionRuntimeManager(
                 return CustomRunnerResult.Failure(err.message ?: "Invalid Cloud Runner URL.")
             }
 
-            val normalizedLanguage = when (language.trim().lowercase(Locale.US)) {
-                "c" -> "c"
-                "python", "py" -> "python"
-                else -> return CustomRunnerResult.Failure("Unsupported Cloud Runner language: $language")
-            }
+            val normalizedLanguage = normalizeCloudRunnerLanguage(language)
+                ?: return CustomRunnerResult.Failure("Unsupported Cloud Runner language: $language")
 
             onStatus(STATUS_WAKING_CLOUD_RUNNER)
 

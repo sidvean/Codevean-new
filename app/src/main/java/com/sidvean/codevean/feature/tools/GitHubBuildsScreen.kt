@@ -1115,7 +1115,7 @@ fun GitHubBuildsScreen(
                 }
 
                 // Compact Background Jobs section (restored from retired Tools hub for Workspace GitHub tab)
-                if (isWorkspaceTab && (uiState.backgroundJobs.isNotEmpty() || uiState.settings.customRunnerUrl.isNotBlank())) {
+                if (isWorkspaceTab && uiState.shouldShowBackgroundJobsCard) {
                     item(key = "workspace_background_jobs_section") {
                         CompactBackgroundJobsSection(
                             jobs = uiState.backgroundJobs,

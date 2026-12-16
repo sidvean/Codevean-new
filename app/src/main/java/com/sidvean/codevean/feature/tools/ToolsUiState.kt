@@ -251,6 +251,7 @@ data class ToolsUiState(
     val backgroundJobs: List<BackgroundJobRecord> = emptyList(),
     val isLoadingBackgroundJobs: Boolean = false,
     val backgroundJobsError: String? = null,
+    val backgroundJobsUnsupported: Boolean = false,
     val activeApprovalJobId: String? = null,
     val focusedBackgroundJobId: String? = null,
     val hasNotificationPermission: Boolean = true,
@@ -278,6 +279,12 @@ data class ToolsUiState(
 
     val isCopilotUsingPrimaryGitHubToken: Boolean
         get() = !hasCopilotBridgeToken && hasGitHubOAuthToken
+
+    val shouldShowBackgroundJobsCard: Boolean
+        get() = backgroundJobs.isNotEmpty() ||
+            (settings.developerModeEnabled &&
+                settings.customRunnerUrl.isNotBlank() &&
+                !backgroundJobsUnsupported)
 
     val openIssuesCount: Int
         get() = issues.count { !it.isDone }

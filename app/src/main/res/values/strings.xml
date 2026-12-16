@@ -365,6 +365,9 @@
     <string name="core_show_thinking_title">Show reasoning &amp; thinking</string>
     <string name="core_thinking_live_label">Thinking… %1$s</string>
     <string name="core_thought_for_label">Thought for %1$s</string>
+    <string name="core_working_initial_label">Working…</string>
+    <string name="core_working_live_label">Working · %1$s</string>
+    <string name="core_worked_for_label">Worked for %1$s</string>
     <string name="core_trace_expand_cd">Toggle reasoning details</string>
     <string name="core_done_cta">Done</string>
 

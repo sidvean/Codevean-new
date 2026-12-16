@@ -103,12 +103,15 @@ class MultiProviderAiClient private constructor(
             .build()
     }
 
-    private val streamingHttpClient: OkHttpClient by lazy {
+    internal val streamingHttpClient: OkHttpClient by lazy {
         val currentReadMs = okHttpClient.readTimeoutMillis.toLong()
-        val boundedIdleMs = chunkIdleTimeoutMs.coerceAtLeast(1L)
-        if (currentReadMs == 0L || currentReadMs > boundedIdleMs) {
+        val targetReadMs = maxOf(
+            chunkIdleTimeoutMs.coerceAtLeast(1L) + 10_000L,
+            MIN_STREAM_SOCKET_READ_TIMEOUT_MS
+        )
+        if (currentReadMs == 0L || currentReadMs < targetReadMs) {
             okHttpClient.newBuilder()
-                .readTimeout(boundedIdleMs, TimeUnit.MILLISECONDS)
+                .readTimeout(targetReadMs, TimeUnit.MILLISECONDS)
                 .build()
         } else {
             okHttpClient
@@ -465,7 +468,9 @@ class MultiProviderAiClient private constructor(
                             if (done) return
                         }
                     }
-                    line.startsWith(":") -> Unit
+                    line.startsWith(":") -> {
+                        emit(GeminiStreamEvent.KeepAlive)
+                    }
                     line.startsWith("data:") -> {
                         val value = line.substring(5).removePrefix(" ")
                         if (dataBuffer.isNotEmpty()) {
@@ -600,6 +605,7 @@ class MultiProviderAiClient private constructor(
                             }
                             line.startsWith(":") -> {
                                 sawSseFrame = true
+                                emit(GeminiStreamEvent.KeepAlive)
                             }
                             line.startsWith("data:") -> {
                                 sawSseFrame = true
@@ -1466,6 +1472,10 @@ class MultiProviderAiClient private constructor(
 
                         "message_stop" -> {
                             sawMessageStop = true
+                        }
+
+                        "ping" -> {
+                            trySend(GeminiStreamEvent.KeepAlive)
                         }
 
                         "error" -> {
@@ -2519,7 +2529,9 @@ class MultiProviderAiClient private constructor(
             try {
                 collect { event ->
                     lastActivityMs.set(System.currentTimeMillis())
-                    send(event)
+                    if (event !is GeminiStreamEvent.KeepAlive) {
+                        send(event)
+                    }
                 }
                 idleJob.cancel()
                 ceilingJob.cancel()
@@ -2843,8 +2855,9 @@ class MultiProviderAiClient private constructor(
             )
         }
 
-        internal const val DEFAULT_CHUNK_IDLE_TIMEOUT_MS: Long = 45_000L
-        internal const val DEFAULT_TURN_TOTAL_TIMEOUT_MS: Long = 180_000L
+        internal const val DEFAULT_CHUNK_IDLE_TIMEOUT_MS: Long = 150_000L
+        internal const val DEFAULT_TURN_TOTAL_TIMEOUT_MS: Long = 300_000L
+        internal const val MIN_STREAM_SOCKET_READ_TIMEOUT_MS: Long = 160_000L
 
         private val SHARED_LENIENT_JSON = Json {
             ignoreUnknownKeys = true

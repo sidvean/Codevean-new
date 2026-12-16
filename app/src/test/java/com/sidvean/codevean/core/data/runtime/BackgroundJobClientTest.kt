@@ -201,7 +201,56 @@ class BackgroundJobClientTest {
         assertTrue(ui.backgroundJobs.isEmpty())
         assertFalse(ui.isLoadingBackgroundJobs)
         assertEquals(null, ui.backgroundJobsError)
+        assertFalse(ui.backgroundJobsUnsupported)
         assertEquals(null, ui.activeApprovalJobId)
+        assertFalse(ui.shouldShowBackgroundJobsCard)
+
+        val devEnabledUi = ToolsUiState(
+            settings = com.sidvean.codevean.core.data.preferences.CodeveanSettings(
+                developerModeEnabled = true,
+                customRunnerUrl = "https://runner.example.com"
+            )
+        )
+        assertTrue(devEnabledUi.shouldShowBackgroundJobsCard)
+        assertFalse(devEnabledUi.copy(backgroundJobsUnsupported = true).shouldShowBackgroundJobsCard)
+        assertFalse(
+            devEnabledUi.copy(
+                settings = devEnabledUi.settings.copy(developerModeEnabled = false)
+            ).shouldShowBackgroundJobsCard
+        )
+        assertTrue(
+            devEnabledUi.copy(
+                backgroundJobsUnsupported = true,
+                backgroundJobs = listOf(BackgroundJobRecord(jobId = "job_1", title = "Build"))
+            ).shouldShowBackgroundJobsCard
+        )
+    }
+
+    @Test
+    fun `listJobsHttp preserves HTTP 404 status code on BackgroundJobHttpException`() = runBlocking {
+        val server = ServerSocket(0, 2, InetAddress.getByName("127.0.0.1"))
+        val port = server.localPort
+        val worker = thread(isDaemon = true) {
+            server.accept().use { socket ->
+                readHttpRequest(socket)
+                writeJsonResponse(
+                    socket = socket,
+                    statusLine = "HTTP/1.1 404 Not Found",
+                    body = """{"error":"Not Found"}"""
+                )
+            }
+        }
+        try {
+            val client = OkHttpClient.Builder().readTimeout(10, TimeUnit.SECONDS).build()
+            val result = BackgroundJobClient.listJobsHttp(client, "http://127.0.0.1:$port")
+            assertTrue(result.isFailure)
+            val err = result.exceptionOrNull() as? BackgroundJobHttpException
+            assertTrue("Expected BackgroundJobHttpException", err != null)
+            assertEquals(404, err!!.statusCode)
+        } finally {
+            server.close()
+            worker.join(2000)
+        }
     }
 
     private data class CapturedHttpRequest(

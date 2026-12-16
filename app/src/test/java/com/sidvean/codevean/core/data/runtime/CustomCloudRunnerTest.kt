@@ -774,4 +774,81 @@ class CustomCloudRunnerTest {
                 flakyThread.join(1000L)
             }
         }
+
+    @Test
+    fun `cloud runner allowlist normalizes c cpp java javascript and python across http and ws`() = runBlocking {
+        val expectedMappings = mapOf(
+            "c" to "c",
+            "cpp" to "cpp",
+            "c++" to "cpp",
+            "cc" to "cpp",
+            "cxx" to "cpp",
+            "java" to "java",
+            "javascript" to "javascript",
+            "js" to "javascript",
+            "node" to "javascript",
+            "nodejs" to "javascript",
+            "mjs" to "javascript",
+            "cjs" to "javascript",
+            "python" to "python",
+            "py" to "python"
+        )
+        expectedMappings.forEach { (raw, canonical) ->
+            assertEquals(canonical, ExecutionRuntimeManager.normalizeCloudRunnerLanguage(raw))
+        }
+        assertNull(ExecutionRuntimeManager.normalizeCloudRunnerLanguage("ruby"))
+
+        // Verify HTTP /run accepts and forwards canonical "cpp", "java", and "javascript"
+        val receivedLanguages = java.util.Collections.synchronizedList(mutableListOf<String>())
+        val server = ServerSocket(0, 5, InetAddress.getByName("127.0.0.1"))
+        val port = server.localPort
+        val worker = thread(isDaemon = true) {
+            runCatching {
+                repeat(3) {
+                    server.accept().use { socket ->
+                        val reader = BufferedReader(InputStreamReader(socket.getInputStream(), StandardCharsets.UTF_8))
+                        reader.readLine()
+                        var contentLength = 0
+                        while (true) {
+                            val line = reader.readLine() ?: break
+                            if (line.isEmpty()) break
+                            if (line.startsWith("Content-Length:", ignoreCase = true)) {
+                                contentLength = line.substringAfter(':').trim().toIntOrNull() ?: 0
+                            }
+                        }
+                        val buf = CharArray(contentLength)
+                        var readTotal = 0
+                        while (readTotal < contentLength) {
+                            val r = reader.read(buf, readTotal, contentLength - readTotal)
+                            if (r <= 0) break
+                            readTotal += r
+                        }
+                        val reqJson = Json.parseToJsonElement(String(buf, 0, readTotal)).jsonObject
+                        receivedLanguages += reqJson["language"]?.jsonPrimitive?.content.orEmpty()
+                        val body = """{"stdout":"ok\n","stderr":"","exitCode":0}""".toByteArray(StandardCharsets.UTF_8)
+                        val headers = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: ${body.size}\r\nConnection: close\r\n\r\n"
+                        socket.getOutputStream().write(headers.toByteArray(StandardCharsets.UTF_8))
+                        socket.getOutputStream().write(body)
+                        socket.getOutputStream().flush()
+                    }
+                }
+            }
+        }
+        try {
+            val client = OkHttpClient.Builder().readTimeout(5, TimeUnit.SECONDS).build()
+            listOf("c++" to "cout<<1;", "java" to "class Main{}", "mjs" to "console.log(1)").forEach { (lang, code) ->
+                val res = ExecutionRuntimeManager.executeCustomRunnerHttp(
+                    okHttpClient = client,
+                    rawUrl = "http://127.0.0.1:$port",
+                    language = lang,
+                    code = code
+                )
+                assertTrue("Expected Completed for $lang, got $res", res is CustomRunnerResult.Completed)
+            }
+            assertEquals(listOf("cpp", "java", "javascript"), receivedLanguages)
+        } finally {
+            runCatching { server.close() }
+            worker.join(2000L)
+        }
+    }
 }

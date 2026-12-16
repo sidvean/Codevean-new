@@ -98,6 +98,8 @@ data class ChatMessageEntity(
     val thoughtText: String? = null,
     @ColumnInfo(name = "thinking_duration_ms", defaultValue = "0")
     val thinkingDurationMs: Long = 0L,
+    @ColumnInfo(name = "worked_duration_ms", defaultValue = "0")
+    val workedDurationMs: Long = 0L,
     @ColumnInfo(name = "trace_steps_json")
     val traceStepsJson: String? = null,
     @ColumnInfo(name = "attachments_json")

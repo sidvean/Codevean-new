@@ -165,6 +165,8 @@ data class CoreMessage(
     val attachedContexts: List<String> = emptyList(),
     val thoughtText: String = "",
     val thinkingDurationMs: Long = 0L,
+    val workedDurationMs: Long = 0L,
+    val turnStartedAtMs: Long = 0L,
     val isThinking: Boolean = false,
     val traceSteps: List<AgentTraceStep> = emptyList(),
     val readStatus: ReadStatusCardData? = null,

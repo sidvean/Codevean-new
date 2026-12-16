@@ -1852,12 +1852,14 @@ class CoreViewModel(
                 assistantMsgId = createdAssistantMsgId
                 activeStreamSessionId = sessionId
                 activeStreamAssistantMsgId = createdAssistantMsgId
+                val turnStartedAtMs = System.currentTimeMillis()
 
                 val streamingPlaceholder = CoreMessage(
                     id = createdAssistantMsgId,
                     role = CoreMessageRole.ASSISTANT,
                     text = "",
                     timestampLabel = formatTimeShort(nowMs),
+                    turnStartedAtMs = turnStartedAtMs,
                     isStreaming = true
                 )
 
@@ -2165,12 +2167,19 @@ class CoreViewModel(
                     rawText = runResult.finalText.ifBlank { "Done." },
                     appendMarker = null
                 )
+                val finishedAt = System.currentTimeMillis()
                 var completedSnapshot: CoreMessage? = null
                 _uiState.update { state ->
                     val updatedMessages = state.activeMessages.map { msg ->
                         if (msg.id == createdAssistantMsgId) {
+                            val workedMs = if (msg.turnStartedAtMs > 0L) {
+                                (finishedAt - msg.turnStartedAtMs).coerceAtLeast(1L)
+                            } else {
+                                msg.workedDurationMs
+                            }
                             msg.copy(
                                 text = finalText,
+                                workedDurationMs = maxOf(msg.workedDurationMs, workedMs),
                                 isThinking = false,
                                 isStreaming = false,
                                 reachedMaxToolTurns = runResult.reachedMaxToolTurns
@@ -2190,8 +2199,6 @@ class CoreViewModel(
                         activeThreadTokenCount = recordedTokens
                     )
                 }
-
-                val finishedAt = System.currentTimeMillis()
                 if (activeProvider == AiProvider.CODEVEAN_CLOUD) {
                     val billedTokens = runResult.cumulativeTokens
                         .takeIf { it > 0 }
@@ -2430,8 +2437,14 @@ class CoreViewModel(
                     } else {
                         finalizePartialMarkdown(rawText = msg.text, appendMarker = null)
                     }
+                    val workedMs = if (msg.turnStartedAtMs > 0L) {
+                        (System.currentTimeMillis() - msg.turnStartedAtMs).coerceAtLeast(1L)
+                    } else {
+                        msg.workedDurationMs
+                    }
                     msg.copy(
                         text = finalized,
+                        workedDurationMs = maxOf(msg.workedDurationMs, workedMs),
                         writeApproval = resolvedWrite,
                         executeApproval = resolvedExecute,
                         isThinking = false,
@@ -2533,6 +2546,7 @@ class CoreViewModel(
             return
         }
 
+        val stoppedAt = System.currentTimeMillis()
         var capturedStoppedMessage: CoreMessage? = null
         _uiState.update { state ->
             val updatedMessages = state.activeMessages.map { msg ->
@@ -2562,8 +2576,14 @@ class CoreViewModel(
                             appendMarker = STOPPED_BY_USER_MARKER
                         )
                     }
+                    val workedMs = if (msg.turnStartedAtMs > 0L) {
+                        (stoppedAt - msg.turnStartedAtMs).coerceAtLeast(1L)
+                    } else {
+                        msg.workedDurationMs
+                    }
                     msg.copy(
                         text = finalized,
+                        workedDurationMs = maxOf(msg.workedDurationMs, workedMs),
                         writeApproval = resolvedWrite,
                         executeApproval = resolvedExecute,
                         isThinking = false,
@@ -2590,7 +2610,6 @@ class CoreViewModel(
 
         val stoppedMessage = capturedStoppedMessage
         if (stoppedSessionId != null && stoppedAssistantMsgId != null && stoppedMessage != null) {
-            val stoppedAt = System.currentTimeMillis()
             viewModelScope.launch {
                 persistAssistantMessage(
                     sessionId = stoppedSessionId,
@@ -2691,6 +2710,7 @@ class CoreViewModel(
                     tokenCount = estimateTokens(normalizedContent),
                     thoughtText = currentMsg?.thoughtText.orEmpty(),
                     thinkingDurationMs = currentMsg?.thinkingDurationMs ?: 0L,
+                    workedDurationMs = currentMsg?.workedDurationMs ?: 0L,
                     traceStepsJson = CoreTraceSerializer.encodeTraceSteps(currentMsg?.traceSteps.orEmpty())
                 )
             )
@@ -2724,14 +2744,25 @@ class CoreViewModel(
             )
 
         if (hasStreamedText) {
+            val failedAt = System.currentTimeMillis()
+            val workedMs = if (currentMsg.turnStartedAtMs > 0L) {
+                (failedAt - currentMsg.turnStartedAtMs).coerceAtLeast(1L)
+            } else {
+                currentMsg.workedDurationMs
+            }
             val cleanedPartial = resolveStreamFailureText(currentMsg.text)
-            val snapshot = currentMsg.copy(text = cleanedPartial, isThinking = false, isStreaming = false)
+            val snapshot = currentMsg.copy(
+                text = cleanedPartial,
+                workedDurationMs = maxOf(currentMsg.workedDurationMs, workedMs),
+                isThinking = false,
+                isStreaming = false
+            )
             updateActiveMessage(assistantMsgId) { snapshot }
             persistAssistantMessage(
                 sessionId = sessionId,
                 messageId = assistantMsgId,
                 content = cleanedPartial,
-                timestampMs = System.currentTimeMillis(),
+                timestampMs = failedAt,
                 messageSnapshot = snapshot
             )
             showRecoverableError(
@@ -2746,13 +2777,24 @@ class CoreViewModel(
         } else if (hasToolOrThoughtActivity) {
             // Tool-only turn with zero streamed assistant text: preserve tool/thought cards cleanly
             // without injecting the misleading "Partial response preserved." alert banner.
-            val snapshot = currentMsg.copy(text = "", isThinking = false, isStreaming = false)
+            val failedAt = System.currentTimeMillis()
+            val workedMs = if (currentMsg.turnStartedAtMs > 0L) {
+                (failedAt - currentMsg.turnStartedAtMs).coerceAtLeast(1L)
+            } else {
+                currentMsg.workedDurationMs
+            }
+            val snapshot = currentMsg.copy(
+                text = "",
+                workedDurationMs = maxOf(currentMsg.workedDurationMs, workedMs),
+                isThinking = false,
+                isStreaming = false
+            )
             updateActiveMessage(assistantMsgId) { snapshot }
             persistAssistantMessage(
                 sessionId = sessionId,
                 messageId = assistantMsgId,
                 content = "",
-                timestampMs = System.currentTimeMillis(),
+                timestampMs = failedAt,
                 messageSnapshot = snapshot
             )
             showRecoverableError(
@@ -3237,6 +3279,7 @@ class CoreViewModel(
         attachedContexts = CoreTraceSerializer.decodeAttachmentBadges(attachmentsJson),
         thoughtText = thoughtText.orEmpty(),
         thinkingDurationMs = thinkingDurationMs,
+        workedDurationMs = workedDurationMs,
         isThinking = false,
         traceSteps = CoreTraceSerializer.decodeTraceSteps(traceStepsJson),
         isStreaming = false

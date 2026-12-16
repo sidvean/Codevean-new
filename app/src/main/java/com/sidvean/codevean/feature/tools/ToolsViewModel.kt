@@ -31,6 +31,7 @@ import com.sidvean.codevean.core.data.remote.WorkflowFailureLogReport
 import com.sidvean.codevean.core.data.runtime.AndroidBuildOutcome
 import com.sidvean.codevean.core.data.runtime.AppUpdateManager
 import com.sidvean.codevean.core.data.runtime.BackgroundJobClient
+import com.sidvean.codevean.core.data.runtime.BackgroundJobHttpException
 import com.sidvean.codevean.core.data.runtime.CodespaceStartOutcome
 import com.sidvean.codevean.core.data.runtime.ExecutionRuntimeManager
 import com.sidvean.codevean.core.data.security.SecretVault
@@ -425,12 +426,14 @@ class ToolsViewModel(
                     if (nextRunnerUrl != observedRunnerUrl) {
                         observedRunnerUrl = nextRunnerUrl
                         if (nextRunnerUrl.isNotEmpty()) {
+                            _uiState.update { it.copy(backgroundJobsUnsupported = false) }
                             refreshBackgroundJobs()
                         } else {
                             _uiState.update {
                                 it.copy(
                                     backgroundJobs = emptyList(),
                                     backgroundJobsError = null,
+                                    backgroundJobsUnsupported = false,
                                     isLoadingBackgroundJobs = false
                                 )
                             }
@@ -4596,6 +4599,7 @@ class ToolsViewModel(
                     isCustomRunnerDraftHealthy = persistedHealthy,
                     customRunnerHealthMessage = message,
                     isCustomRunnerHealthError = false,
+                    backgroundJobsUnsupported = false,
                     statusMessage = message
                 )
             }
@@ -4617,6 +4621,7 @@ class ToolsViewModel(
                     isCustomRunnerDraftHealthy = false,
                     customRunnerHealthMessage = null,
                     isCustomRunnerHealthError = false,
+                    backgroundJobsUnsupported = false,
                     statusMessage = "Custom runner cleared."
                 )
             }
@@ -5703,7 +5708,8 @@ class ToolsViewModel(
                 it.copy(
                     backgroundJobs = emptyList(),
                     isLoadingBackgroundJobs = false,
-                    backgroundJobsError = null
+                    backgroundJobsError = null,
+                    backgroundJobsUnsupported = false
                 )
             }
             return
@@ -5724,16 +5730,28 @@ class ToolsViewModel(
                         it.copy(
                             backgroundJobs = jobs,
                             isLoadingBackgroundJobs = false,
-                            backgroundJobsError = null
+                            backgroundJobsError = null,
+                            backgroundJobsUnsupported = false
                         )
                     }
                 },
                 onFailure = { err ->
+                    val isNotFound = (err as? BackgroundJobHttpException)?.statusCode == 404
                     _uiState.update {
-                        it.copy(
-                            isLoadingBackgroundJobs = false,
-                            backgroundJobsError = err.message ?: "Unable to fetch background jobs."
-                        )
+                        if (isNotFound) {
+                            it.copy(
+                                backgroundJobs = emptyList(),
+                                isLoadingBackgroundJobs = false,
+                                backgroundJobsError = null,
+                                backgroundJobsUnsupported = true
+                            )
+                        } else {
+                            it.copy(
+                                isLoadingBackgroundJobs = false,
+                                backgroundJobsError = err.message ?: "Unable to fetch background jobs.",
+                                backgroundJobsUnsupported = false
+                            )
+                        }
                     }
                 }
             )
@@ -5775,22 +5793,34 @@ class ToolsViewModel(
                         it.copy(
                             backgroundJobs = merged,
                             isLoadingBackgroundJobs = false,
-                            backgroundJobsError = null
+                            backgroundJobsError = null,
+                            backgroundJobsUnsupported = false
                         )
                     }
                 },
                 onFailure = { err ->
+                    val isNotFound = (err as? BackgroundJobHttpException)?.statusCode == 404
                     _uiState.update { state ->
-                        val fallbackJobs = if (singleJob != null) {
-                            listOf(singleJob) + state.backgroundJobs.filterNot { it.jobId == singleJob.jobId }
+                        if (isNotFound && singleJob == null) {
+                            state.copy(
+                                backgroundJobs = emptyList(),
+                                isLoadingBackgroundJobs = false,
+                                backgroundJobsError = null,
+                                backgroundJobsUnsupported = true
+                            )
                         } else {
-                            state.backgroundJobs
+                            val fallbackJobs = if (singleJob != null) {
+                                listOf(singleJob) + state.backgroundJobs.filterNot { it.jobId == singleJob.jobId }
+                            } else {
+                                state.backgroundJobs
+                            }
+                            state.copy(
+                                backgroundJobs = fallbackJobs,
+                                isLoadingBackgroundJobs = false,
+                                backgroundJobsError = if (singleJob != null) null else (err.message ?: "Unable to fetch background job $cleanId."),
+                                backgroundJobsUnsupported = false
+                            )
                         }
-                        state.copy(
-                            backgroundJobs = fallbackJobs,
-                            isLoadingBackgroundJobs = false,
-                            backgroundJobsError = if (singleJob != null) null else (err.message ?: "Unable to fetch background job $cleanId.")
-                        )
                     }
                 }
             )

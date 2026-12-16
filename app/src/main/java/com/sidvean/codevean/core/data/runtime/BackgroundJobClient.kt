@@ -50,6 +50,11 @@ data class BackgroundJobRecord(
     val updatedAt: String? = null
 )
 
+class BackgroundJobHttpException(
+    val statusCode: Int,
+    message: String
+) : IllegalStateException(message)
+
 /**
  * Cloud-agnostic HTTP client for the Custom Cloud Runner's `/jobs` background agent API.
  * Reuses [ExecutionRuntimeManager.normalizeCustomRunnerEndpoints], encrypted `custom_runner_token`,
@@ -363,7 +368,10 @@ class BackgroundJobClient(
                                 append(detail)
                             }
                         }
-                        throw IllegalStateException(redactSecrets(msg, secretsToRedact))
+                        throw BackgroundJobHttpException(
+                            statusCode = response.code,
+                            message = redactSecrets(msg, secretsToRedact)
+                        )
                     }
                     parser(bodyText)
                 }
@@ -371,7 +379,12 @@ class BackgroundJobClient(
                 onSuccess = { Result.success(it) },
                 onFailure = { err ->
                     val safeMsg = redactSecrets(sanitizeNetworkError(err), secretsToRedact)
-                    Result.failure(IllegalStateException(safeMsg))
+                    val failureErr: Throwable = if (err is BackgroundJobHttpException) {
+                        BackgroundJobHttpException(err.statusCode, safeMsg)
+                    } else {
+                        IllegalStateException(safeMsg)
+                    }
+                    Result.failure(failureErr)
                 }
             )
         }

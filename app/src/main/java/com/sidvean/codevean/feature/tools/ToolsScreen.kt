@@ -393,7 +393,7 @@ fun ToolsScreen(
                             )
                             HairlineDivider()
 
-                            if (uiState.settings.customRunnerUrl.isNotBlank() || uiState.backgroundJobs.isNotEmpty()) {
+                            if (uiState.shouldShowBackgroundJobsCard) {
                                 Spacer(modifier = Modifier.height(16.dp))
                                 BackgroundAgentJobsCard(
                                     isRunnerConfigured = uiState.settings.customRunnerUrl.isNotBlank(),

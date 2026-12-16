@@ -59,11 +59,17 @@ IFS=',' read -r -a TARGET_ABIS <<< "${ABIS_CSV}"
 artifacts_present() {
   [[ -f "${ASSETS_ROOT}/offline_c_runtime.zip" ]] || return 1
   [[ -f "${ASSETS_ROOT}/offline_python_stdlib.zip" ]] || return 1
+  local zip_entries
+  zip_entries="$(unzip -Z1 "${ASSETS_ROOT}/offline_c_runtime.zip" 2>/dev/null)" || return 1
+  grep -q '^include/stdio\.h$' <<< "${zip_entries}" || return 1
+  grep -q '^lib/runmain\.o$' <<< "${zip_entries}" || return 1
   local abi
   for abi in "${TARGET_ABIS[@]}"; do
     [[ -f "${JNI_ROOT}/${abi}/libtcc_cli.so" ]] || return 1
     [[ -f "${JNI_ROOT}/${abi}/libpython3_cli.so" ]] || return 1
     [[ -f "${JNI_ROOT}/${abi}/libpython3.so" ]] || return 1
+    grep -q "^lib/${abi}/libtcc1\.a$" <<< "${zip_entries}" || return 1
+    grep -q "^lib/${abi}/runmain\.o$" <<< "${zip_entries}" || return 1
   done
   return 0
 }
@@ -126,6 +132,7 @@ SYSROOT="${TOOLCHAIN}/sysroot"
 LLVM_AR="${TOOLCHAIN}/bin/llvm-ar"
 LLVM_RANLIB="${TOOLCHAIN}/bin/llvm-ranlib"
 LLVM_STRIP="${TOOLCHAIN}/bin/llvm-strip"
+LLVM_NM="${TOOLCHAIN}/bin/llvm-nm"
 LLVM_READELF="${TOOLCHAIN}/bin/llvm-readelf"
 
 if [[ ! -d "${SYSROOT}" ]]; then
@@ -393,11 +400,39 @@ PY
       exit 1
     fi
     "${LLVM_AR}" rcs "${c_stage}/lib/${abi}/libtcc1.a" "${lib_objs[@]}"
+
+    # Cross-compile runmain.o with NDK Clang so TinyCC -run finds _runmain on device
+    local runmain_obj="${c_stage}/lib/${abi}/runmain.o"
+    "${ABI_CLANG}" -O2 -fPIC ${ABI_EXTRA_CFLAGS} \
+      -I"${tcc_build}" -I"${tcc_src}" -I"${tcc_src}/include" \
+      -c "${tcc_src}/lib/runmain.c" -o "${runmain_obj}"
+    if [[ ! -s "${runmain_obj}" ]]; then
+      echo "[offline-runtimes] ERROR: Failed to build ${runmain_obj}" >&2
+      exit 1
+    fi
+    if [[ -x "${LLVM_NM}" ]]; then
+      if ! "${LLVM_NM}" -g --defined-only "${runmain_obj}" | grep -qE '[[:space:]]_runmain$'; then
+        echo "[offline-runtimes] ERROR: _runmain symbol missing in ${runmain_obj}" >&2
+        "${LLVM_NM}" "${runmain_obj}" >&2 || true
+        exit 1
+      fi
+    elif ! "${LLVM_READELF}" -s "${runmain_obj}" | grep -q '_runmain'; then
+      echo "[offline-runtimes] ERROR: _runmain symbol missing in ${runmain_obj}" >&2
+      exit 1
+    fi
   done
 
-  # Provide a top-level libtcc1.a fallback alongside ABI-specific subdirs
+  # Provide top-level libtcc1.a and runmain.o fallbacks alongside ABI-specific subdirs
   if [[ -f "${c_stage}/lib/arm64-v8a/libtcc1.a" ]]; then
     cp -f "${c_stage}/lib/arm64-v8a/libtcc1.a" "${c_stage}/lib/libtcc1.a"
+  fi
+  if [[ -f "${c_stage}/lib/arm64-v8a/runmain.o" ]]; then
+    cp -f "${c_stage}/lib/arm64-v8a/runmain.o" "${c_stage}/lib/runmain.o"
+  else
+    local first_abi_runmain="${c_stage}/lib/${TARGET_ABIS[0]}/runmain.o"
+    if [[ -f "${first_abi_runmain}" ]]; then
+      cp -f "${first_abi_runmain}" "${c_stage}/lib/runmain.o"
+    fi
   fi
 
   # CI Smoke Test: Build host cross-tcc (arm64-tcc / arm-tcc) and compile a real C program
@@ -524,6 +559,16 @@ EOF
     echo "[offline-runtimes] ERROR: include/stdio.h missing inside ${ASSETS_ROOT}/offline_c_runtime.zip" >&2
     exit 1
   fi
+  if ! grep -q '^lib/runmain\.o$' <<< "${c_zip_entries}"; then
+    echo "[offline-runtimes] ERROR: lib/runmain.o missing inside ${ASSETS_ROOT}/offline_c_runtime.zip" >&2
+    exit 1
+  fi
+  for abi in "${TARGET_ABIS[@]}"; do
+    if ! grep -q "^lib/${abi}/runmain\.o$" <<< "${c_zip_entries}"; then
+      echo "[offline-runtimes] ERROR: lib/${abi}/runmain.o missing inside ${ASSETS_ROOT}/offline_c_runtime.zip" >&2
+      exit 1
+    fi
+  done
   echo "[offline-runtimes] Packed ${ASSETS_ROOT}/offline_c_runtime.zip ($(du -h "${ASSETS_ROOT}/offline_c_runtime.zip" | cut -f1))"
 }
 

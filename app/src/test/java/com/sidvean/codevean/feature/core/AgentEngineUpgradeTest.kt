@@ -169,11 +169,12 @@ class AgentEngineUpgradeTest {
             workspacePath = workspace.absolutePath,
             permissionMode = CorePermissionMode.AUTO_EDIT,
             sessionAllowedCommands = mutableSetOf(),
-            inspectedPaths = mutableSetOf(),
+            inspectedPaths = mutableSetOf("app.kt"),
             callbacks = callbacks
         )
 
         assertEquals("applied", result["status"]?.jsonPrimitive?.contentOrNull)
+        assertEquals("true", result["diskVerified"]?.jsonPrimitive?.contentOrNull)
         assertEquals("fun greet(): String {\n    return \"hello\"\n}\n", target.readText())
         assertEquals(1, callbacks.checkpointLabels.size)
         assertEquals(listOf("app.kt"), callbacks.patchedPaths)
@@ -203,7 +204,7 @@ class AgentEngineUpgradeTest {
             workspacePath = workspace.absolutePath,
             permissionMode = CorePermissionMode.AUTO_EDIT,
             sessionAllowedCommands = mutableSetOf(),
-            inspectedPaths = mutableSetOf(),
+            inspectedPaths = mutableSetOf("calc.py"),
             callbacks = callbacks
         )
         assertEquals("error", miss["status"]?.jsonPrimitive?.contentOrNull)
@@ -224,7 +225,7 @@ class AgentEngineUpgradeTest {
             workspacePath = workspace.absolutePath,
             permissionMode = CorePermissionMode.AUTO_EDIT,
             sessionAllowedCommands = mutableSetOf(),
-            inspectedPaths = mutableSetOf(),
+            inspectedPaths = mutableSetOf("calc.py"),
             callbacks = callbacks
         )
         assertEquals("error", ambiguous["status"]?.jsonPrimitive?.contentOrNull)
@@ -246,7 +247,7 @@ class AgentEngineUpgradeTest {
             workspacePath = workspace.absolutePath,
             permissionMode = CorePermissionMode.AUTO_EDIT,
             sessionAllowedCommands = mutableSetOf(),
-            inspectedPaths = mutableSetOf(),
+            inspectedPaths = mutableSetOf("calc.py"),
             callbacks = callbacks
         )
         assertEquals("applied", replacedAll["status"]?.jsonPrimitive?.contentOrNull)
@@ -298,7 +299,7 @@ class AgentEngineUpgradeTest {
             workspacePath = workspace.absolutePath,
             permissionMode = CorePermissionMode.DEFAULT,
             sessionAllowedCommands = mutableSetOf(),
-            inspectedPaths = mutableSetOf(),
+            inspectedPaths = mutableSetOf("notes.txt"),
             callbacks = rejectCallbacks
         )
         assertEquals("rejected", askResult["status"]?.jsonPrimitive?.contentOrNull)
@@ -587,5 +588,83 @@ class AgentEngineUpgradeTest {
         val feedback = AgentEngine.formatAutoVerifyFeedbackPrompt(brokenReport)
         assertTrue(feedback.contains("Broken.kt"))
         assertTrue(feedback.contains("error"))
+
+        File(workspace, "Empty.kt").writeText("")
+        val missingOrEmptyReport = engine.runAutoVerifyDiagnostics(
+            workspacePath = workspace.absolutePath,
+            editedPaths = listOf("Missing.kt", "Empty.kt"),
+            activeFilePath = null,
+            inspectedPaths = inspectedPaths,
+            callbacks = callbacks
+        )
+        assertEquals(2, missingOrEmptyReport.errorCount)
+        assertTrue(missingOrEmptyReport.errorLines.any { it.contains("missing on disk") })
+        assertTrue(missingOrEmptyReport.errorLines.any { it.contains("empty (0 bytes)") })
+    }
+
+    @Test
+    fun `patch_file requires reading target file first and reports post-edit diagnostics`() = runBlocking {
+        val workspace = newWorkspaceDir("ws_read_before_edit")
+        val target = File(workspace, "main.kt")
+        target.writeText("fun calc(): Int {\n    return 1\n}\n")
+
+        val engine = createEngine()
+        val callbacks = RecordingCallbacks()
+        val sessionInspected = mutableSetOf<String>()
+
+        val blocked = engine.executeToolCall(
+            call = GeminiFunctionCall(
+                name = AgentEngine.TOOL_PATCH_FILE,
+                args = buildJsonObject {
+                    put("relativePath", "main.kt")
+                    put("oldString", "return 1")
+                    put("newString", "return (1")
+                }
+            ),
+            workspaceName = "Demo",
+            workspacePath = workspace.absolutePath,
+            permissionMode = CorePermissionMode.AUTO_EDIT,
+            sessionAllowedCommands = mutableSetOf(),
+            inspectedPaths = sessionInspected,
+            callbacks = callbacks
+        )
+        assertEquals("error", blocked["status"]?.jsonPrimitive?.contentOrNull)
+        assertEquals("read_before_edit_required", blocked["code"]?.jsonPrimitive?.contentOrNull)
+        assertEquals("fun calc(): Int {\n    return 1\n}\n", target.readText())
+
+        val readResult = engine.executeToolCall(
+            call = GeminiFunctionCall(
+                name = "read_file",
+                args = buildJsonObject { put("relativePath", "main.kt") }
+            ),
+            workspaceName = "Demo",
+            workspacePath = workspace.absolutePath,
+            permissionMode = CorePermissionMode.AUTO_EDIT,
+            sessionAllowedCommands = mutableSetOf(),
+            inspectedPaths = sessionInspected,
+            callbacks = callbacks
+        )
+        assertEquals("ok", readResult["status"]?.jsonPrimitive?.contentOrNull)
+
+        val appliedWithDiag = engine.executeToolCall(
+            call = GeminiFunctionCall(
+                name = AgentEngine.TOOL_PATCH_FILE,
+                args = buildJsonObject {
+                    put("relativePath", "main.kt")
+                    put("oldString", "return 1")
+                    put("newString", "return (1")
+                }
+            ),
+            workspaceName = "Demo",
+            workspacePath = workspace.absolutePath,
+            permissionMode = CorePermissionMode.AUTO_EDIT,
+            sessionAllowedCommands = mutableSetOf(),
+            inspectedPaths = sessionInspected,
+            callbacks = callbacks
+        )
+        assertEquals("applied", appliedWithDiag["status"]?.jsonPrimitive?.contentOrNull)
+        assertEquals("true", appliedWithDiag["diskVerified"]?.jsonPrimitive?.contentOrNull)
+        assertTrue((appliedWithDiag["diagnosticErrorCount"]?.jsonPrimitive?.int ?: 0) > 0)
+        assertTrue(appliedWithDiag["diagnosticErrors"]?.jsonArray?.isNotEmpty() == true)
     }
 }

@@ -41,7 +41,9 @@ class OfflineRuntimeManagerTest {
         val zipBytes = buildZip(
             linkedMapOf(
                 "include/stdio.h" to "/* mock stdio */\n",
-                "lib/libtcc1.a" to "!<arch>\n",
+                "lib/arm64-v8a/libtcc1.a" to "!<arch>\n",
+                "lib/arm64-v8a/runmain.o" to "ELF_RUNMAIN_ARM64",
+                "lib/runmain.o" to "ELF_RUNMAIN_FALLBACK",
                 "../escaped_evil.txt" to "should never be extracted"
             )
         )
@@ -63,7 +65,10 @@ class OfflineRuntimeManagerTest {
         manager.ensureCRuntimePrepared()
 
         assertTrue(File(filesDir, "offline_c/include/stdio.h").isFile)
-        assertTrue(File(filesDir, "offline_c/lib/libtcc1.a").isFile)
+        assertTrue(File(filesDir, "offline_c/lib/arm64-v8a/libtcc1.a").isFile)
+        assertTrue(File(filesDir, "offline_c/libtcc1.a").isFile)
+        assertTrue(File(filesDir, "offline_c/runmain.o").isFile)
+        assertEquals("ELF_RUNMAIN_ARM64", File(filesDir, "offline_c/runmain.o").readText(StandardCharsets.UTF_8))
         assertFalse(File(filesDir, "escaped_evil.txt").exists())
 
         val conioHeader = File(filesDir, "offline_c/compat/conio.h")
@@ -287,6 +292,7 @@ class OfflineRuntimeManagerTest {
             parentFile?.mkdirs()
             writeText("/* stub stdio */\n", StandardCharsets.UTF_8)
         }
+        File(filesDir, "offline_c/runmain.o").writeText("stub-runmain", StandardCharsets.UTF_8)
         val longStub = File(nativeLibDir, OfflineRuntimeManager.TINYCC_BINARY_NAME)
         longStub.writeText("#!/bin/sh\necho RUNNING\nsleep 20\n", StandardCharsets.UTF_8)
         longStub.setExecutable(true)
@@ -337,6 +343,7 @@ class OfflineRuntimeManagerTest {
             parentFile?.mkdirs()
             writeText("/* stub stdio */\n", StandardCharsets.UTF_8)
         }
+        File(filesDir, "offline_c/runmain.o").writeText("stub-runmain", StandardCharsets.UTF_8)
         val manager = OfflineRuntimeManager(
             nativeLibDir = nativeLibDir,
             filesDir = filesDir,
@@ -549,7 +556,7 @@ class OfflineRuntimeManagerTest {
         val nativeLibDir = tempFolder.newFolder("nativeLibsStale")
         val filesDir = tempFolder.newFolder("filesStale")
         val offlineCDir = File(filesDir, "offline_c").apply { mkdirs() }
-        val staleMarker = File(offlineCDir, ".extracted_v99").apply { writeText("v99") }
+        val staleMarker = File(offlineCDir, ".extracted_v2_v99").apply { writeText("v99") }
         val staleTrash = File(offlineCDir, "include/stale_only.h").apply {
             parentFile?.mkdirs()
             writeText("// stale")
@@ -558,7 +565,8 @@ class OfflineRuntimeManagerTest {
         val zipWithStdio = buildZip(
             linkedMapOf(
                 "include/stdio.h" to "/* restored stdio */\n",
-                "include/sys/cdefs.h" to "/* cdefs */\n"
+                "include/sys/cdefs.h" to "/* cdefs */\n",
+                "lib/runmain.o" to "/* restored runmain */\n"
             )
         )
 
