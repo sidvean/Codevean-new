@@ -26,7 +26,12 @@ import javax.crypto.spec.GCMParameterSpec
  * Stores a fresh random 12-byte GCM IV prepended to ciphertext, Base64-encoded in private SharedPreferences.
  * Never logs or prints secret material.
  */
-class SecretVault(context: Context) {
+class SecretVault internal constructor(
+    context: Context,
+    private val keyProvider: VaultKeyProvider = AndroidKeyStoreVaultKeyProvider
+) {
+
+    constructor(context: Context) : this(context, AndroidKeyStoreVaultKeyProvider)
 
     private val appContext: Context = context.applicationContext
 
@@ -40,6 +45,47 @@ class SecretVault(context: Context) {
     private val _vaultChanges = MutableSharedFlow<String>(extraBufferCapacity = 16)
     val vaultChanges: SharedFlow<String> = _vaultChanges.asSharedFlow()
 
+    internal interface VaultKeyProvider {
+        fun getOrCreateAesKey(): SecretKey
+        fun deleteKey()
+        fun generateFreshAesKey(): SecretKey
+    }
+
+    private object AndroidKeyStoreVaultKeyProvider : VaultKeyProvider {
+        override fun getOrCreateAesKey(): SecretKey {
+            val keyStore = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
+            val existing = keyStore.getKey(KEY_ALIAS, null) as? SecretKey
+            if (existing != null) return existing
+            return generateFreshAesKey()
+        }
+
+        override fun deleteKey() {
+            val keyStore = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
+            if (keyStore.containsAlias(KEY_ALIAS)) {
+                keyStore.deleteEntry(KEY_ALIAS)
+            }
+        }
+
+        override fun generateFreshAesKey(): SecretKey {
+            val keyGenerator = KeyGenerator.getInstance(
+                KeyProperties.KEY_ALGORITHM_AES,
+                ANDROID_KEYSTORE
+            )
+            val spec = KeyGenParameterSpec.Builder(
+                KEY_ALIAS,
+                KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT
+            )
+                .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+                .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+                .setKeySize(AES_KEY_SIZE_BITS)
+                .setRandomizedEncryptionRequired(true)
+                .build()
+
+            keyGenerator.init(spec)
+            return keyGenerator.generateKey()
+        }
+    }
+
     suspend fun putSecret(key: String, plaintext: String) = withContext(Dispatchers.IO) {
         require(key.isNotBlank()) { "Secret key alias must not be blank" }
         val trimmed = plaintext.trim()
@@ -48,19 +94,21 @@ class SecretVault(context: Context) {
             _vaultChanges.tryEmit(key)
             return@withContext
         }
-        val encoded = try {
-            encryptPlaintext(trimmed, getOrCreateAesKey())
-        } catch (err: Throwable) {
-            if (err is CancellationException) throw err
-            if (isKeyInvalidationFailure(err)) {
-                val freshKey = resetInvalidatedKeyAndVault()
-                encryptPlaintext(trimmed, freshKey)
-            } else {
-                throw err
-            }
-        }
+        val encoded = encryptWithAutoReset(trimmed)
         prefs.edit().putString(key, encoded).apply()
         _vaultChanges.tryEmit(key)
+    }
+
+    private fun encryptWithAutoReset(trimmed: String): String = try {
+        encryptPlaintext(trimmed, getOrCreateAesKey())
+    } catch (err: Throwable) {
+        if (err is CancellationException) throw err
+        if (isKeyInvalidationFailure(err)) {
+            val freshKey = resetInvalidatedKeyAndVault()
+            encryptPlaintext(trimmed, freshKey)
+        } else {
+            throw err
+        }
     }
 
     suspend fun getSecret(key: String): String? = withContext(Dispatchers.IO) {
@@ -119,18 +167,20 @@ class SecretVault(context: Context) {
         val trimmed = token.trim()
         if (trimmed.isEmpty()) {
             clearGitHubToken()
+            return
+        }
+        val effectiveSource = if (source == com.sidvean.codevean.core.data.auth.GitHubTokenSource.NONE) {
+            com.sidvean.codevean.core.data.auth.GitHubTokenSource.PAT
         } else {
-            val effectiveSource = if (source == com.sidvean.codevean.core.data.auth.GitHubTokenSource.NONE) {
-                com.sidvean.codevean.core.data.auth.GitHubTokenSource.PAT
-            } else {
-                source
-            }
-            // Encrypt and store the token BEFORE writing provenance metadata so a failed
-            // encryption cannot leave KEY_GITHUB_TOKEN_SOURCE out of sync.
-            putSecret(KEY_GITHUB_OAUTH_TOKEN, trimmed)
-            withContext(Dispatchers.IO) {
-                prefs.edit().putString(KEY_GITHUB_TOKEN_SOURCE, effectiveSource.name).apply()
-            }
+            source
+        }
+        withContext(Dispatchers.IO) {
+            val encoded = encryptWithAutoReset(trimmed)
+            prefs.edit()
+                .putString(KEY_GITHUB_OAUTH_TOKEN, encoded)
+                .putString(KEY_GITHUB_TOKEN_SOURCE, effectiveSource.name)
+                .commit()
+            _vaultChanges.tryEmit(KEY_GITHUB_OAUTH_TOKEN)
         }
     }
 
@@ -151,9 +201,12 @@ class SecretVault(context: Context) {
 
     suspend fun clearGitHubToken() {
         withContext(Dispatchers.IO) {
-            prefs.edit().remove(KEY_GITHUB_TOKEN_SOURCE).apply()
+            prefs.edit()
+                .remove(KEY_GITHUB_OAUTH_TOKEN)
+                .remove(KEY_GITHUB_TOKEN_SOURCE)
+                .commit()
+            _vaultChanges.tryEmit(KEY_GITHUB_OAUTH_TOKEN)
         }
-        removeSecret(KEY_GITHUB_OAUTH_TOKEN)
     }
 
     fun hasGitHubToken(): Boolean = hasSecret(KEY_GITHUB_OAUTH_TOKEN)
@@ -250,41 +303,15 @@ class SecretVault(context: Context) {
         return Base64.encodeToString(payload, Base64.NO_WRAP)
     }
 
-    private fun resetInvalidatedKeyAndVault(): SecretKey = synchronized(keyLock) {
-        val keyStore = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
-        runCatching {
-            if (keyStore.containsAlias(KEY_ALIAS)) {
-                keyStore.deleteEntry(KEY_ALIAS)
-            }
-        }
-        prefs.edit().clear().apply()
-        generateAesKey()
+    internal fun resetInvalidatedKeyAndVault(): SecretKey = synchronized(keyLock) {
+        runCatching { keyProvider.deleteKey() }
+        prefs.edit().clear().commit()
+        _vaultChanges.tryEmit(KEY_VAULT_RESET)
+        keyProvider.generateFreshAesKey()
     }
 
     private fun getOrCreateAesKey(): SecretKey = synchronized(keyLock) {
-        val keyStore = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
-        val existing = keyStore.getKey(KEY_ALIAS, null) as? SecretKey
-        if (existing != null) return existing
-        generateAesKey()
-    }
-
-    private fun generateAesKey(): SecretKey {
-        val keyGenerator = KeyGenerator.getInstance(
-            KeyProperties.KEY_ALGORITHM_AES,
-            ANDROID_KEYSTORE
-        )
-        val spec = KeyGenParameterSpec.Builder(
-            KEY_ALIAS,
-            KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT
-        )
-            .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
-            .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
-            .setKeySize(AES_KEY_SIZE_BITS)
-            .setRandomizedEncryptionRequired(true)
-            .build()
-
-        keyGenerator.init(spec)
-        return keyGenerator.generateKey()
+        keyProvider.getOrCreateAesKey()
     }
 
     companion object {
@@ -306,6 +333,7 @@ class SecretVault(context: Context) {
         const val KEY_GITHUB_OAUTH_TOKEN = "github_oauth_token"
         const val KEY_GITHUB_TOKEN_SOURCE = "github_token_source"
         const val KEY_CUSTOM_RUNNER_TOKEN = "custom_runner_token"
+        const val KEY_VAULT_RESET = "__vault_reset__"
 
         internal fun isKeyInvalidationFailure(err: Throwable): Boolean =
             err is KeyPermanentlyInvalidatedException ||

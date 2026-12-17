@@ -667,4 +667,101 @@ class AgentEngineUpgradeTest {
         assertTrue((appliedWithDiag["diagnosticErrorCount"]?.jsonPrimitive?.int ?: 0) > 0)
         assertTrue(appliedWithDiag["diagnosticErrors"]?.jsonArray?.isNotEmpty() == true)
     }
+
+    @Test
+    fun `propose_edit blocks unread existing file, allows new file creation, and auto-verify exempts intentional empty markers`() = runBlocking {
+        val workspace = newWorkspaceDir("ws_propose_edit_guard")
+        val existing = File(workspace, "Service.kt")
+        existing.writeText("class Service {\n    fun ping() = 1\n}\n")
+
+        val engine = createEngine()
+        val callbacks = RecordingCallbacks()
+        val sessionInspected = mutableSetOf<String>()
+
+        val blocked = engine.executeToolCall(
+            call = GeminiFunctionCall(
+                name = AgentEngine.TOOL_PROPOSE_EDIT,
+                args = buildJsonObject {
+                    put("relativePath", "Service.kt")
+                    put("proposedContent", "class Service {\n    fun ping() = 2\n}\n")
+                }
+            ),
+            workspaceName = "Demo",
+            workspacePath = workspace.absolutePath,
+            permissionMode = CorePermissionMode.AUTO_EDIT,
+            sessionAllowedCommands = mutableSetOf(),
+            inspectedPaths = sessionInspected,
+            callbacks = callbacks
+        )
+        assertEquals("error", blocked["status"]?.jsonPrimitive?.contentOrNull)
+        assertEquals("read_before_edit_required", blocked["code"]?.jsonPrimitive?.contentOrNull)
+        assertEquals("class Service {\n    fun ping() = 1\n}\n", existing.readText())
+
+        // Brand-new file creation (including intentionally empty marker files) is allowed without prior read_file
+        val createInit = engine.executeToolCall(
+            call = GeminiFunctionCall(
+                name = AgentEngine.TOOL_PROPOSE_EDIT,
+                args = buildJsonObject {
+                    put("relativePath", "pkg/__init__.py")
+                    put("proposedContent", "")
+                }
+            ),
+            workspaceName = "Demo",
+            workspacePath = workspace.absolutePath,
+            permissionMode = CorePermissionMode.AUTO_EDIT,
+            sessionAllowedCommands = mutableSetOf(),
+            inspectedPaths = sessionInspected,
+            callbacks = callbacks
+        )
+        assertEquals("applied", createInit["status"]?.jsonPrimitive?.contentOrNull)
+        assertEquals("true", createInit["intentionallyEmpty"]?.jsonPrimitive?.contentOrNull)
+        assertTrue(File(workspace, "pkg/__init__.py").isFile)
+
+        File(workspace, ".gitkeep").writeText("")
+        File(workspace, ".nomedia").writeText("")
+        File(workspace, "NewEmpty.txt").writeText("")
+
+        val markerReport = engine.runAutoVerifyDiagnostics(
+            workspacePath = workspace.absolutePath,
+            editedPaths = listOf("pkg/__init__.py", ".gitkeep", ".nomedia", "NewEmpty.txt"),
+            activeFilePath = null,
+            inspectedPaths = sessionInspected,
+            callbacks = callbacks,
+            intentionallyEmptyPaths = setOf("NewEmpty.txt")
+        )
+        assertEquals(0, markerReport.errorCount)
+
+        // Reading Service.kt unlocks propose_edit on the existing file
+        val readRes = engine.executeToolCall(
+            call = GeminiFunctionCall(
+                name = "read_file",
+                args = buildJsonObject { put("relativePath", "Service.kt") }
+            ),
+            workspaceName = "Demo",
+            workspacePath = workspace.absolutePath,
+            permissionMode = CorePermissionMode.AUTO_EDIT,
+            sessionAllowedCommands = mutableSetOf(),
+            inspectedPaths = sessionInspected,
+            callbacks = callbacks
+        )
+        assertEquals("ok", readRes["status"]?.jsonPrimitive?.contentOrNull)
+
+        val appliedExisting = engine.executeToolCall(
+            call = GeminiFunctionCall(
+                name = AgentEngine.TOOL_PROPOSE_EDIT,
+                args = buildJsonObject {
+                    put("relativePath", "Service.kt")
+                    put("proposedContent", "class Service {\n    fun ping() = 2\n}\n")
+                }
+            ),
+            workspaceName = "Demo",
+            workspacePath = workspace.absolutePath,
+            permissionMode = CorePermissionMode.AUTO_EDIT,
+            sessionAllowedCommands = mutableSetOf(),
+            inspectedPaths = sessionInspected,
+            callbacks = callbacks
+        )
+        assertEquals("applied", appliedExisting["status"]?.jsonPrimitive?.contentOrNull)
+        assertTrue(existing.readText().contains("fun ping() = 2"))
+    }
 }

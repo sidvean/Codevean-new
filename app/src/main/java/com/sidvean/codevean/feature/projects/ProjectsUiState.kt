@@ -252,8 +252,6 @@ enum class GitHubSearchSort(val apiValue: String, val label: String) {
 sealed interface ProjectsSheetState {
     data object None : ProjectsSheetState
 
-    data object AccountConnections : ProjectsSheetState
-
     data class CreateLocalProject(
         val selectedTemplate: LanguageTemplate = LanguageTemplate.KOTLIN_ANDROID,
         val projectName: String = "",

@@ -606,14 +606,6 @@ class ProjectsViewModel(
 
     // --- Modal sheet triggers ---
 
-    fun openAccountConnectionsSheet() {
-        authRepository.clearError()
-        _uiState.update { state ->
-            state.copy(activeSheet = ProjectsSheetState.AccountConnections)
-        }
-        refreshAccountStatus()
-    }
-
     fun refreshAccountStatus() {
         authRepository.clearError()
         viewModelScope.launch {

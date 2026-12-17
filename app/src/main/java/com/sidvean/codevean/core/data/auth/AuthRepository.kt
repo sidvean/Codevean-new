@@ -50,11 +50,16 @@ import com.google.firebase.auth.GoogleAuthProvider
 import com.google.firebase.auth.OAuthCredential
 import com.google.firebase.auth.OAuthProvider
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -121,6 +126,7 @@ internal interface GitHubTokenStore {
     suspend fun getCopilotBridgeToken(): String? = null
     suspend fun saveCopilotBridgeToken(token: String) {}
     suspend fun clearCopilotBridgeToken() {}
+    val vaultChanges: Flow<String> get() = emptyFlow()
 }
 
 private class SecretVaultGitHubTokenStore(
@@ -149,6 +155,9 @@ private class SecretVaultGitHubTokenStore(
     override suspend fun clearCopilotBridgeToken() {
         secretVault.clearCopilotBridgeToken()
     }
+
+    override val vaultChanges: Flow<String>
+        get() = secretVault.vaultChanges
 }
 
 /**
@@ -281,8 +290,28 @@ class AuthRepository internal constructor(
         }
     }
 
+    private val vaultObserverScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
     init {
         firebaseAuth?.addAuthStateListener(authStateListener)
+        vaultObserverScope.launch {
+            tokenStore.vaultChanges.collect { changedKey ->
+                if (changedKey == SecretVault.KEY_VAULT_RESET && !tokenStore.hasGitHubToken()) {
+                    profileCache?.clear()
+                    _authState.update { state ->
+                        state.copy(
+                            isGitHubConnected = false,
+                            gitHubUsername = null,
+                            gitHubDisplayName = null,
+                            gitHubAvatarUrl = null,
+                            gitHubTokenSource = GitHubTokenSource.NONE,
+                            gitHubHealth = GitHubConnectionHealth.DISCONNECTED,
+                            gitHubScopes = emptySet()
+                        )
+                    }
+                }
+            }
+        }
     }
 
     /**

@@ -968,10 +968,12 @@ private fun WeaveEditorContent(
                                         onClick = {
                                             overflowExpanded = false
                                             editorController.flushPendingContentEmit()
+                                            val liveContent = editorController.getLiveTextForTab(activeTab.relativePath)
+                                                ?: activeTab.content
                                             val snippet = com.sidvean.codevean.feature.social.StoryCodeCardExporter
                                                 .extractSnippetForStory(
                                                     selection = selectedEditorText,
-                                                    fullFileContent = activeTab.content
+                                                    fullFileContent = liveContent
                                                 )
                                             val lang = com.sidvean.codevean.feature.social.StoryCodeCardExporter
                                                 .detectStoryLanguageFromExtension(
@@ -1137,10 +1139,12 @@ private fun WeaveEditorContent(
                                     .border(1.dp, colors.redDot.copy(alpha = 0.5f), CircleShape)
                                     .clickable(role = Role.Button) {
                                         editorController.flushPendingContentEmit()
+                                        val liveContent = editorController.getLiveTextForTab(activeTab.relativePath)
+                                            ?: activeTab.content
                                         val snippet = com.sidvean.codevean.feature.social.StoryCodeCardExporter
                                             .extractSnippetForStory(
                                                 selection = selectedEditorText,
-                                                fullFileContent = activeTab.content
+                                                fullFileContent = liveContent
                                             )
                                         val lang = com.sidvean.codevean.feature.social.StoryCodeCardExporter
                                             .detectStoryLanguageFromExtension(

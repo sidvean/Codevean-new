@@ -640,6 +640,61 @@ class OfflineRuntimeManagerTest {
         assertTrue("Expected caught exception reason in message: $failingMsg", failingMsg.contains("corrupt zip stream"))
     }
 
+    @Test
+    fun `ensurePythonRuntimePrepared cleans stale lib verifies os py and records failure reason`() {
+        val nativeLibDir = tempFolder.newFolder("nativeLibsPyCleanup")
+        val filesDir = tempFolder.newFolder("filesPyCleanup")
+        val offlinePyDir = File(filesDir, "offline_python")
+        val staleLibTrash = File(offlinePyDir, "lib/stale_module.py").apply {
+            parentFile?.mkdirs()
+            writeText("# stale", StandardCharsets.UTF_8)
+        }
+        val staleMarker = File(offlinePyDir, ".extracted_v2_py_v1").apply {
+            writeText("py_v1", StandardCharsets.UTF_8)
+        }
+
+        var mode = "missing"
+        val validZip = buildZip(
+            mapOf("lib/python3.12/os.py" to "# valid os module\n")
+        )
+        val incompleteZip = buildZip(
+            mapOf("lib/python3.12/README.txt" to "missing os and encodings\n")
+        )
+
+        val manager = OfflineRuntimeManager(
+            nativeLibDir = nativeLibDir,
+            filesDir = filesDir,
+            openAsset = { name ->
+                if (name != OfflineRuntimeManager.OFFLINE_PYTHON_ASSET_NAME) return@OfflineRuntimeManager null
+                when (mode) {
+                    "incomplete" -> ByteArrayInputStream(incompleteZip)
+                    "valid" -> ByteArrayInputStream(validZip)
+                    else -> null
+                }
+            },
+            runtimeVersionTag = "py_v1"
+        )
+
+        // Missing asset deletes stale marker & stale lib/ and records reason
+        manager.ensurePythonRuntimePrepared()
+        assertFalse(staleMarker.isFile)
+        assertFalse(staleLibTrash.exists())
+        assertEquals("asset offline_python_stdlib.zip missing", manager.lastPythonPrepareFailureReason)
+
+        // Incomplete zip without os.py or encodings/__init__.py omits marker and records reason
+        mode = "incomplete"
+        manager.ensurePythonRuntimePrepared()
+        assertFalse(staleMarker.isFile)
+        assertTrue(manager.lastPythonPrepareFailureReason.orEmpty().contains("os.py"))
+
+        // Valid zip restores os.py, writes marker, and clears failure reason
+        mode = "valid"
+        manager.ensurePythonRuntimePrepared()
+        assertTrue(staleMarker.isFile)
+        assertTrue(File(offlinePyDir, "lib/python3.12/os.py").isFile)
+        assertEquals(null, manager.lastPythonPrepareFailureReason)
+    }
+
     private fun buildZip(entries: Map<String, String>): ByteArray {
         val baos = ByteArrayOutputStream()
         ZipOutputStream(baos).use { zos ->

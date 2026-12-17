@@ -52,6 +52,10 @@ class OfflineRuntimeManager internal constructor(
     internal var lastCPrepareFailureReason: String? = null
         private set
 
+    @Volatile
+    internal var lastPythonPrepareFailureReason: String? = null
+        private set
+
     val tccExecutable: File
         get() = File(nativeLibDir, TINYCC_BINARY_NAME)
 
@@ -200,16 +204,57 @@ class OfflineRuntimeManager internal constructor(
     }
 
     /**
-     * Extracts `assets/offline_python_stdlib.zip` (if present) into `filesDir/offline_python/` on first run.
+     * Extracts `assets/offline_python_stdlib.zip` (if present) into `filesDir/offline_python/` on first run,
+     * cleaning up stale `lib/` contents on version/marker mismatch and verifying `os.py` or
+     * `encodings/__init__.py` exists before writing the version marker.
      */
     fun ensurePythonRuntimePrepared(): File = synchronized(pythonPrepareLock) {
         offlinePythonDir.mkdirs()
+        val pythonLibDir = File(offlinePythonDir, "lib")
         val markerFile = File(offlinePythonDir, "$MARKER_PREFIX$runtimeVersionTag")
-        if (!markerFile.isFile) {
-            openAsset(OFFLINE_PYTHON_ASSET_NAME)?.use { raw ->
-                extractZipSafely(raw, offlinePythonDir)
+        fun hasRequiredPythonStdlib(): Boolean =
+            File(pythonLibDir, "python3.12/os.py").isFile ||
+                File(pythonLibDir, "python3.12/encodings/__init__.py").isFile
+
+        val hasStdlibBeforeExtract = hasRequiredPythonStdlib()
+        var extractFailureReason: String? = null
+
+        if (!markerFile.isFile || !hasStdlibBeforeExtract) {
+            runCatching { markerFile.delete() }
+            val assetStream = try {
+                openAsset(OFFLINE_PYTHON_ASSET_NAME)
+            } catch (err: Throwable) {
+                extractFailureReason = err.message?.takeIf { it.isNotBlank() } ?: err.javaClass.simpleName
+                null
+            }
+            if (assetStream != null) {
+                runCatching { pythonLibDir.deleteRecursively() }
+                try {
+                    assetStream.use { raw ->
+                        extractZipSafely(raw, offlinePythonDir)
+                    }
+                } catch (err: Throwable) {
+                    extractFailureReason = err.message?.takeIf { it.isNotBlank() } ?: err.javaClass.simpleName
+                }
+            } else {
+                if (!hasStdlibBeforeExtract) {
+                    runCatching { pythonLibDir.deleteRecursively() }
+                }
+                if (extractFailureReason == null) {
+                    extractFailureReason = "asset $OFFLINE_PYTHON_ASSET_NAME missing"
+                }
+            }
+        }
+
+        if (hasRequiredPythonStdlib()) {
+            lastPythonPrepareFailureReason = null
+            if (!markerFile.isFile) {
                 writeMarkerFile(offlinePythonDir, markerFile)
             }
+        } else {
+            runCatching { markerFile.delete() }
+            lastPythonPrepareFailureReason = extractFailureReason
+                ?: "lib/python3.12/os.py not found after extracting $OFFLINE_PYTHON_ASSET_NAME"
         }
         offlinePythonDir
     }

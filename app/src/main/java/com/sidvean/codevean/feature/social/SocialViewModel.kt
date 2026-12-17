@@ -492,33 +492,50 @@ class SocialViewModel(
 
         profileLoadJob?.cancel()
         profileLoadJob = viewModelScope.launch {
+            val cachedBlocked = socialRepository.isHandleBlocked(cleanHandle)
             _uiState.update {
                 it.copy(
                     publicProfile = PublicProfileUiState(
                         requestedHandle = cleanHandle,
-                        isLoading = true
+                        isLoading = true,
+                        isBlocked = cachedBlocked
                     )
                 )
             }
             val fetch = socialRepository.loadPublicProfile(cleanHandle)
+            val resolvedBlocked = cachedBlocked || fetch.isBlocked
+            val resolvedProfile = if (resolvedBlocked) {
+                fetch.profile?.copy(
+                    isFollowing = false,
+                    followsYou = false,
+                    isMutual = false
+                )
+            } else {
+                fetch.profile
+            }
             _uiState.update { state ->
                 state.copy(
                     publicProfile = state.publicProfile.copy(
                         isLoading = false,
-                        profile = fetch.profile,
+                        profile = resolvedProfile,
                         isFromCache = fetch.isFromCache,
                         errorMessage = fetch.errorMessage,
-                        isLoadingRepos = fetch.profile != null
+                        repos = if (resolvedBlocked) emptyList() else state.publicProfile.repos,
+                        isLoadingRepos = resolvedProfile != null && !resolvedBlocked,
+                        isBlocked = resolvedBlocked
                     )
                 )
             }
-            val profile = fetch.profile ?: return@launch
+            val profile = resolvedProfile ?: return@launch
+            if (resolvedBlocked) return@launch
             val login = profile.githubLogin.trim().ifEmpty { profile.normalizedHandle }
             val repos = gitHubApiClient.listPublicReposForUsername(login, perPage = 30)
                 .getOrDefault(emptyList())
             val orderedRepos = orderPinnedFirst(repos, profile.pinnedRepos)
             _uiState.update { state ->
-                if (!state.publicProfile.requestedHandle.equals(cleanHandle, ignoreCase = true)) {
+                if (!state.publicProfile.requestedHandle.equals(cleanHandle, ignoreCase = true) ||
+                    state.publicProfile.isBlocked
+                ) {
                     state
                 } else {
                     state.copy(
@@ -614,8 +631,32 @@ class SocialViewModel(
                     val blockedId = active.githubId
                     val blockedHandle = active.normalizedHandle
                     _uiState.update { state ->
+                        val clearedProfile = state.publicProfile.profile?.let { current ->
+                            if (current.githubId == blockedId ||
+                                current.normalizedHandle.equals(blockedHandle, ignoreCase = true)
+                            ) {
+                                current.copy(
+                                    isFollowing = false,
+                                    followsYou = false,
+                                    isMutual = false
+                                )
+                            } else {
+                                current
+                            }
+                        }
                         state.copy(
-                            publicProfile = state.publicProfile.copy(isBlocked = true),
+                            following = state.following.filterNot {
+                                it.githubId == blockedId || it.normalizedHandle.equals(blockedHandle, ignoreCase = true)
+                            },
+                            stories = state.stories.filterNot {
+                                it.authorGithubId == blockedId || it.normalizedAuthorHandle.equals(blockedHandle, ignoreCase = true)
+                            },
+                            publicProfile = state.publicProfile.copy(
+                                profile = clearedProfile,
+                                repos = emptyList(),
+                                isLoadingRepos = false,
+                                isBlocked = true
+                            ),
                             followListState = state.followListState.copy(
                                 users = state.followListState.users.filterNot {
                                     it.githubId == blockedId || it.normalizedHandle.equals(blockedHandle, ignoreCase = true)

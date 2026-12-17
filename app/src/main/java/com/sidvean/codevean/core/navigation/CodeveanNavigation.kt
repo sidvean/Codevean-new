@@ -171,8 +171,8 @@ import kotlin.math.sin
 private const val ROUTE_ONBOARDING = "onboarding"
 private const val ROUTE_PROFILE = "profile"
 private const val ROUTE_PUBLIC_PROFILE_PATTERN = "public_profile/{handle}"
-private const val ROUTE_PROJECTS_HOME = "projects_home"
-private const val ROUTE_WORKSPACE = "workspace"
+internal const val ROUTE_PROJECTS_HOME = "projects_home"
+internal const val ROUTE_WORKSPACE = "workspace"
 private const val ROUTE_CORE_REVIEW = "core_review"
 private const val ROUTE_CORE_SPLIT = "core_split"
 private const val ROUTE_CORE_LEARN = "core_learn"
@@ -234,6 +234,38 @@ internal fun canShowSocialFeatureSpotlight(
     !hasVisibleAnnouncement &&
     !showUpdateSheet &&
     !isAnySocialOverlayOpen
+
+internal enum class OnboardingGateDecision {
+    WAIT,
+    SHOW_ONBOARDING,
+    SKIP_TO_HOME
+}
+
+internal fun isProjectsLoadReady(loadState: com.sidvean.codevean.feature.projects.ProjectsLoadState): Boolean =
+    loadState is com.sidvean.codevean.feature.projects.ProjectsLoadState.Empty ||
+        loadState is com.sidvean.codevean.feature.projects.ProjectsLoadState.Content
+
+internal fun evaluateOnboardingGate(
+    hasEvaluated: Boolean,
+    hasCompletedOnboarding: Boolean?,
+    loadState: com.sidvean.codevean.feature.projects.ProjectsLoadState,
+    currentRoute: String?
+): OnboardingGateDecision {
+    if (hasEvaluated || hasCompletedOnboarding == null || currentRoute == null) {
+        return OnboardingGateDecision.WAIT
+    }
+    val hasZeroProjects = when (loadState) {
+        is com.sidvean.codevean.feature.projects.ProjectsLoadState.Empty -> true
+        is com.sidvean.codevean.feature.projects.ProjectsLoadState.Content -> loadState.workspaces.isEmpty()
+        is com.sidvean.codevean.feature.projects.ProjectsLoadState.Loading,
+        is com.sidvean.codevean.feature.projects.ProjectsLoadState.Error -> return OnboardingGateDecision.WAIT
+    }
+    return if (!hasCompletedOnboarding && hasZeroProjects && currentRoute == ROUTE_PROJECTS_HOME) {
+        OnboardingGateDecision.SHOW_ONBOARDING
+    } else {
+        OnboardingGateDecision.SKIP_TO_HOME
+    }
+}
 
 @Composable
 fun CodeveanAppShell(
@@ -453,24 +485,24 @@ fun CodeveanAppShell(
     var isWorkspaceSpotlightReady by remember { mutableStateOf(false) }
     var isSocialSpotlightReady by remember { mutableStateOf(false) }
 
-    LaunchedEffect(hasCompletedOnboarding, projectsUiState.loadState) {
-        if (hasEvaluatedOnboardingGate) return@LaunchedEffect
-        val completed = hasCompletedOnboarding ?: return@LaunchedEffect
-        val loadState = projectsUiState.loadState
-        if (loadState is ProjectsLoadState.Loading) return@LaunchedEffect
-        val hasZeroProjects = when (loadState) {
-            is ProjectsLoadState.Empty -> true
-            is ProjectsLoadState.Content -> loadState.workspaces.isEmpty()
-            is ProjectsLoadState.Error -> false
-            is ProjectsLoadState.Loading -> return@LaunchedEffect
-        }
-        if (!completed &&
-            hasZeroProjects &&
-            navController.currentBackStackEntry?.destination?.route == ROUTE_PROJECTS_HOME
+    LaunchedEffect(hasCompletedOnboarding, projectsUiState.loadState, currentRoute) {
+        when (
+            evaluateOnboardingGate(
+                hasEvaluated = hasEvaluatedOnboardingGate,
+                hasCompletedOnboarding = hasCompletedOnboarding,
+                loadState = projectsUiState.loadState,
+                currentRoute = currentRoute
+            )
         ) {
-            navController.navigate(ROUTE_ONBOARDING) { launchSingleTop = true }
+            OnboardingGateDecision.WAIT -> return@LaunchedEffect
+            OnboardingGateDecision.SHOW_ONBOARDING -> {
+                navController.navigate(ROUTE_ONBOARDING) { launchSingleTop = true }
+                hasEvaluatedOnboardingGate = true
+            }
+            OnboardingGateDecision.SKIP_TO_HOME -> {
+                hasEvaluatedOnboardingGate = true
+            }
         }
-        hasEvaluatedOnboardingGate = true
     }
 
     LaunchedEffect(hasEvaluatedOnboardingGate, currentRoute) {
@@ -581,8 +613,9 @@ fun CodeveanAppShell(
     }
 
     // Notification deep links -> focus target background job; guard empty workspace state
-    LaunchedEffect(pendingBackgroundJobId) {
+    LaunchedEffect(pendingBackgroundJobId, projectsUiState.loadState) {
         val targetJobId = pendingBackgroundJobId?.trim().takeIf { !it.isNullOrEmpty() } ?: return@LaunchedEffect
+        if (!isProjectsLoadReady(projectsUiState.loadState)) return@LaunchedEffect
         isImmersiveDockHidden = false
         toolsViewModel.focusBackgroundJob(targetJobId)
         val hasActiveWorkspace = !coreUiState.activeWorkspaceId.isNullOrBlank()
@@ -608,8 +641,9 @@ fun CodeveanAppShell(
         onConsumePendingBackgroundJobId()
     }
 
-    LaunchedEffect(pendingWorkflowRunId) {
+    LaunchedEffect(pendingWorkflowRunId, projectsUiState.loadState) {
         val targetRunId = pendingWorkflowRunId ?: return@LaunchedEffect
+        if (!isProjectsLoadReady(projectsUiState.loadState)) return@LaunchedEffect
         isImmersiveDockHidden = false
         toolsViewModel.watchWorkflowRun(targetRunId)
         val hasActiveWorkspace = !coreUiState.activeWorkspaceId.isNullOrBlank()
@@ -1400,48 +1434,6 @@ private fun CodeveanNavHost(
                 onOpenCreateSheetWithTemplate = projectsViewModel::openCreateProjectSheet,
                 onOpenCloneSheet = projectsViewModel::openCloneRepoSheet,
                 onDismissSheet = projectsViewModel::dismissSheet,
-                onContinueWithGitHub = {
-                    val activity = context.findActivity()
-                    if (activity != null) {
-                        projectsViewModel.signInWithGitHub(activity)
-                    } else {
-                        projectsViewModel.reportAuthError("Unable to launch GitHub sign-in from this window.")
-                    }
-                },
-                onContinueWithGoogle = {
-                    val activity = context.findActivity()
-                    if (activity != null) {
-                        projectsViewModel.signInWithGoogle(activity)
-                    } else {
-                        projectsViewModel.reportAuthError("Unable to launch Google Sign-In from this window.")
-                    }
-                },
-                onLinkGitHubAccount = {
-                    val activity = context.findActivity()
-                    if (activity != null) {
-                        projectsViewModel.linkGitHubAccount(activity)
-                    } else {
-                        projectsViewModel.reportAuthError("Unable to launch GitHub account linking from this window.")
-                    }
-                },
-                onOpenGitHubPatFallback = {
-                    projectsViewModel.dismissSheet()
-                    toolsViewModel.refreshGitHubTokenState()
-                    toolsViewModel.openGitHubTokenEditor()
-                    navController.navigate(ROUTE_TOOLS_GITHUB) { launchSingleTop = true }
-                },
-                onSignOut = projectsViewModel::signOut,
-                onOpenByokKeys = {
-                    projectsViewModel.dismissSheet()
-                    toolsViewModel.refreshApiKeyState(fetchModelsIfKeyPresent = false)
-                    navController.navigate(ROUTE_TOOLS_AI_BRAIN) { launchSingleTop = true }
-                },
-                onSaveGitAuthorIdentity = projectsViewModel::saveGitAuthorIdentity,
-                onOpenAppSettings = {
-                    projectsViewModel.dismissSheet()
-                    toolsViewModel.refreshOfflineCacheSize()
-                    navController.navigate(ROUTE_TOOLS_APP_SETTINGS) { launchSingleTop = true }
-                },
                 onTemplateSelected = projectsViewModel::onTemplateSelected,
                 onCreateNameChanged = projectsViewModel::onCreateProjectNameChanged,
                 onSubmitCreateProject = projectsViewModel::submitCreateLocalProject,
@@ -1731,6 +1723,7 @@ private fun CodeveanNavHost(
                         WorkspaceTab.CORE -> {
                             CoreScreen(
                                 uiState = coreUiState,
+                                composerInputFlow = coreViewModel.composerInput,
                                 onComposerInputChanged = coreViewModel::onComposerInputChanged,
                                 onToggleAttachmentChips = coreViewModel::toggleAttachmentChipsRow,
                                 onToggleContextChip = coreViewModel::toggleContextChip,
@@ -1744,14 +1737,8 @@ private fun CodeveanNavHost(
                                 onOpenModelSheet = coreViewModel::openModelPermissionsSheet,
                                 onDismissModelSheet = coreViewModel::dismissModelPermissionsSheet,
                                 onSelectProvider = coreViewModel::selectProvider,
-                                onSaveCustomBaseUrl = coreViewModel::saveCustomBaseUrl,
                                 onSelectModel = coreViewModel::selectModel,
-                                onRefreshModels = coreViewModel::refreshAvailableModels,
                                 onSelectPermissionMode = coreViewModel::selectPermissionMode,
-                                onSelectEffortLevel = coreViewModel::setAiEffortLevel,
-                                onToggleShowThinking = coreViewModel::setShowThinking,
-                                onSaveLocalApiKey = coreViewModel::saveLocalApiKey,
-                                onClearLocalApiKey = coreViewModel::clearLocalApiKey,
                                 onToggleWriteInlineExpand = coreViewModel::toggleInlineDiffExpanded,
                                 onOpenFullReviewEdit = { writeId ->
                                     coreViewModel.openReviewForWriteGate(writeId)
@@ -1872,6 +1859,7 @@ private fun CodeveanNavHost(
         composable(route = ROUTE_CORE_SPLIT) {
             EditorCoreSplitScreen(
                 coreUiState = coreUiState,
+                composerInputFlow = coreViewModel.composerInput,
                 weaveUiState = weaveUiState,
                 onSplitRatioDelta = coreViewModel::updateSplitRatio,
                 onEditorTextChanged = weaveViewModel::onEditorTextChanged,
@@ -1891,7 +1879,6 @@ private fun CodeveanNavHost(
                     coreViewModel.openReviewForWriteGate(coreUiState.latestWriteApproval?.id)
                     navController.navigate(ROUTE_CORE_REVIEW) { launchSingleTop = true }
                 },
-                onQuickPromptClick = coreViewModel::sendQuickPrompt,
                 onToggleWriteInlineExpand = coreViewModel::toggleInlineDiffExpanded,
                 onOpenFullReviewEdit = { writeId ->
                     coreViewModel.openReviewForWriteGate(writeId)
@@ -2698,7 +2685,7 @@ private fun GitHubBuildsContent(
         onOpenIssues = { navController.navigate(ROUTE_TOOLS_ISSUES) { launchSingleTop = true } },
         onOpenExecutionRuntime = toolsViewModel::showRuntimeInfoSheet,
         onDismissExecutionRuntime = toolsViewModel::dismissRuntimeInfoSheet,
-        onRefreshBackgroundJobs = toolsViewModel::refreshBackgroundJobs,
+        onRefreshBackgroundJobs = { toolsViewModel.refreshBackgroundJobs(force = false) },
         onApproveBackgroundJob = { jobId -> toolsViewModel.respondToBackgroundJobApproval(jobId, approved = true) },
         onRejectBackgroundJob = { jobId -> toolsViewModel.respondToBackgroundJobApproval(jobId, approved = false) },
         onOpenAppSettings = { navController.navigate(ROUTE_TOOLS_APP_SETTINGS) { launchSingleTop = true } },

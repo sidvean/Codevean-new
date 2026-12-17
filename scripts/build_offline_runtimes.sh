@@ -26,9 +26,10 @@ ASSETS_ROOT="${REPO_ROOT}/app/src/main/assets"
 
 ANDROID_API="${ANDROID_API:-24}"
 PYTHON_VERSION="${PYTHON_VERSION:-3.12.7}"
+PYTHON_SHA256="${PYTHON_SHA256:-73ac8fe780227bf371add8373c3079f42a0dc62deff8d612cd15a618082ab623}"
 PYTHON_MAJOR_MINOR="${PYTHON_VERSION%.*}"
 TINYCC_REPO="${TINYCC_REPO:-https://repo.or.cz/tinycc.git}"
-TINYCC_BRANCH="${TINYCC_BRANCH:-mob}"
+TINYCC_COMMIT="${TINYCC_COMMIT:-6b8bc7fc03fc49d4bbf85bf675b17a3eba4ff634}"
 
 FORCE_REBUILD=0
 ABIS_CSV="arm64-v8a,armeabi-v7a"
@@ -82,7 +83,7 @@ fi
 # ------------------------------------------------------------------------------
 # Tool & NDK discovery
 # ------------------------------------------------------------------------------
-for tool in git curl tar zip unzip make cc patchelf python3; do
+for tool in git curl tar zip unzip make cc patchelf python3 sha256sum; do
   if ! command -v "${tool}" >/dev/null 2>&1; then
     echo "[offline-runtimes] ERROR: Required build tool '${tool}' is not installed." >&2
     exit 1
@@ -198,15 +199,28 @@ verify_elf_binary() {
 }
 
 # ------------------------------------------------------------------------------
-# 1. TinyCC (mob branch) -> libtcc_cli.so + offline_c_runtime.zip
+# 1. TinyCC (pinned commit) -> libtcc_cli.so + offline_c_runtime.zip
 # ------------------------------------------------------------------------------
 build_tinycc() {
-  echo "[offline-runtimes] === Building TinyCC (${TINYCC_BRANCH}) ==="
+  echo "[offline-runtimes] === Building TinyCC (${TINYCC_COMMIT}) ==="
   local tcc_src="${WORK_DIR}/tinycc-src"
   local c_stage="${WORK_DIR}/offline_c_stage"
   mkdir -p "${c_stage}/include" "${c_stage}/lib"
 
-  git clone --depth 1 --branch "${TINYCC_BRANCH}" "${TINYCC_REPO}" "${tcc_src}"
+  rm -rf "${tcc_src}"
+  mkdir -p "${tcc_src}"
+  git -C "${tcc_src}" init -q
+  git -C "${tcc_src}" remote add origin "${TINYCC_REPO}"
+  if ! git -C "${tcc_src}" fetch --depth 1 origin "${TINYCC_COMMIT}" 2>/dev/null; then
+    git -C "${tcc_src}" fetch origin
+  fi
+  git -C "${tcc_src}" checkout --detach "${TINYCC_COMMIT}"
+  local actual_tcc_commit
+  actual_tcc_commit="$(git -C "${tcc_src}" rev-parse HEAD)"
+  if [[ "${actual_tcc_commit}" != "${TINYCC_COMMIT}" ]]; then
+    echo "[offline-runtimes] ERROR: TinyCC commit mismatch (expected ${TINYCC_COMMIT}, got ${actual_tcc_commit})" >&2
+    exit 1
+  fi
 
   # Copy TinyCC's own builtin compiler headers (stdarg.h, stddef.h, stdbool.h, float.h, tcclib.h...)
   if [[ -d "${tcc_src}/include" ]]; then
@@ -583,6 +597,7 @@ build_cpython() {
   local host_py_prefix="${WORK_DIR}/python-host-prefix"
 
   curl -fsSL "https://www.python.org/ftp/python/${PYTHON_VERSION}/Python-${PYTHON_VERSION}.tgz" -o "${py_tgz}"
+  echo "${PYTHON_SHA256}  ${py_tgz}" | sha256sum -c -
   tar -xzf "${py_tgz}" -C "${WORK_DIR}"
 
   # Build complete matching host Python needed by --with-build-python (for _freeze_module & install)

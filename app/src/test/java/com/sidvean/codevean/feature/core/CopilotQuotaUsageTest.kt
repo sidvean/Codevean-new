@@ -2,6 +2,8 @@ package com.sidvean.codevean.feature.core
 
 import android.app.Application
 import android.content.Context
+import androidx.lifecycle.ViewModelStore
+import androidx.lifecycle.viewModelScope
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import com.sidvean.codevean.core.data.local.CodeveanDatabase
@@ -17,6 +19,7 @@ import com.sidvean.codevean.core.di.WorkspaceFileChangeEvent
 import com.sidvean.codevean.feature.projects.LocalProjectsRepository
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.resetMain
@@ -48,6 +51,8 @@ class CopilotQuotaUsageTest {
     private val testDispatcher = StandardTestDispatcher()
     private lateinit var context: Context
     private lateinit var database: CodeveanDatabase
+    private var viewModelStore: ViewModelStore? = null
+    private var activeVmJob: Job? = null
 
     @Before
     fun setUp() {
@@ -60,6 +65,16 @@ class CopilotQuotaUsageTest {
 
     @After
     fun tearDown() {
+        viewModelStore?.clear()
+        viewModelStore = null
+        val vmJob = activeVmJob
+        activeVmJob = null
+        val deadline = System.currentTimeMillis() + 2_000L
+        while (vmJob != null && !vmJob.isCompleted && System.currentTimeMillis() < deadline) {
+            testDispatcher.scheduler.advanceUntilIdle()
+            if (!vmJob.isCompleted) Thread.sleep(10L)
+        }
+        testDispatcher.scheduler.advanceUntilIdle()
         context.getSharedPreferences("codevean_secret_vault", Context.MODE_PRIVATE)
             .edit()
             .remove(SecretVault.KEY_COPILOT_BRIDGE_TOKEN)
@@ -172,6 +187,8 @@ class CopilotQuotaUsageTest {
             workspaceFileChanges = MutableSharedFlow<WorkspaceFileChangeEvent>(extraBufferCapacity = 8),
             authRepository = null
         )
+        activeVmJob = vm.viewModelScope.coroutineContext[Job]
+        viewModelStore = ViewModelStore().apply { put("copilot_vm", vm) }
 
         val deadlineMs = System.currentTimeMillis() + 3_000L
         while (vm.uiState.value.copilotUsage == null && System.currentTimeMillis() < deadlineMs) {
@@ -222,5 +239,41 @@ class CopilotQuotaUsageTest {
         assertFalse(vm.uiState.value.isRefreshingCopilotUsage)
         assertNull("Copilot usage fetch failure must fail silently without inlineError", vm.uiState.value.inlineError)
         assertNull("Copilot usage fetch failure must fail silently without statusMessage", vm.uiState.value.statusMessage)
+    }
+
+    @Test
+    fun `resolveActiveQuotaDisplay enables refresh only for GitHub Copilot and hides it for Codevean Cloud`() {
+        val copilotDisplay = resolveActiveQuotaDisplay(
+            selectedProvider = AiProvider.GITHUB_COPILOT,
+            copilotUsage = com.sidvean.codevean.core.data.remote.CopilotUsageReport(
+                plan = "pro",
+                resetDate = "2027-01-01",
+                snapshots = mapOf(
+                    "premium_interactions" to com.sidvean.codevean.core.data.remote.CopilotQuotaSnapshot(
+                        entitlement = 300,
+                        remaining = 180,
+                        percentRemaining = 60.0,
+                        unlimited = false
+                    )
+                )
+            ),
+            cloudQuota = null
+        )
+        assertNotNull(copilotDisplay)
+        assertTrue("GitHub Copilot quota popover must allow manual refresh", copilotDisplay!!.canRefresh)
+
+        val cloudDisplay = resolveActiveQuotaDisplay(
+            selectedProvider = AiProvider.CODEVEAN_CLOUD,
+            copilotUsage = null,
+            cloudQuota = com.sidvean.codevean.core.data.preferences.CodeveanCloudQuota(
+                usedRequests = 2,
+                requestLimit = 20,
+                usedTokens = 1_500,
+                tokenLimit = 100_000,
+                resetAtEpochMs = System.currentTimeMillis() + 3_600_000L
+            )
+        )
+        assertNotNull(cloudDisplay)
+        assertFalse("Codevean Cloud quota popover must hide refresh button", cloudDisplay!!.canRefresh)
     }
 }

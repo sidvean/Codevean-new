@@ -41,8 +41,10 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -83,7 +85,9 @@ import com.sidvean.codevean.core.designsystem.InterFontFamily
 import com.sidvean.codevean.core.designsystem.LocalCodeveanColors
 import com.sidvean.codevean.core.designsystem.NewsreaderFontFamily
 import com.sidvean.codevean.core.designsystem.RobotoMonoFontFamily
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 import org.json.JSONObject
 
 private fun bodyParagraphColor(colors: CodeveanColors): Color = colors.textPrimary
@@ -509,51 +513,175 @@ private fun parseQuizSpec(rawJson: String): QuizSpec? = runCatching {
     if (question.isEmpty() || options.size < 2) null else QuizSpec(question, options, correctIndex, explanation)
 }.getOrNull()
 
+internal const val LARGE_MARKDOWN_OFFLOAD_THRESHOLD_CHARS = 8_192
+
+internal data class IncrementalMarkdownSplit(
+    val completedPrefix: String,
+    val trailingBlock: String
+)
+
+/**
+ * Splits [rawMarkdown] at the last blank-line (`\n\n`) boundary outside open fenced code
+ * blocks (`` ``` ``) or display math blocks (`$$...$$`). Completed prefix blocks stay stable
+ * across streaming deltas so Compose can skip re-parsing and re-highlighting them.
+ */
+internal fun splitStreamingMarkdownPrefixAndTail(rawMarkdown: String): IncrementalMarkdownSplit {
+    if (rawMarkdown.isBlank()) {
+        return IncrementalMarkdownSplit(completedPrefix = "", trailingBlock = "")
+    }
+    val normalized = if ('\r' in rawMarkdown) {
+        rawMarkdown.replace("\r\n", "\n")
+    } else {
+        rawMarkdown
+    }
+    val len = normalized.length
+    var index = 0
+    var inFence = false
+    var inDisplayMath = false
+    var sawNonBlankBefore = false
+    var lastSafeBoundary = -1
+
+    while (index < len) {
+        val lineEnd = normalized.indexOf('\n', index).let { if (it == -1) len else it }
+        val trimmed = normalized.substring(index, lineEnd).trim()
+
+        if (!inDisplayMath && trimmed.startsWith("```")) {
+            inFence = !inFence
+            sawNonBlankBefore = true
+        } else if (!inFence && trimmed.startsWith("$$")) {
+            val afterOpen = trimmed.removePrefix("$$")
+            if (!inDisplayMath) {
+                if (afterOpen.indexOf("$$") == -1) {
+                    inDisplayMath = true
+                }
+            } else {
+                inDisplayMath = false
+            }
+            sawNonBlankBefore = true
+        } else if (trimmed.isEmpty()) {
+            if (!inFence && !inDisplayMath && sawNonBlankBefore && lineEnd < len) {
+                lastSafeBoundary = lineEnd + 1
+            }
+        } else {
+            sawNonBlankBefore = true
+        }
+
+        index = if (lineEnd < len) lineEnd + 1 else len
+    }
+
+    if (lastSafeBoundary <= 0) {
+        return IncrementalMarkdownSplit(
+            completedPrefix = "",
+            trailingBlock = normalized
+        )
+    }
+    val prefix = normalized.substring(0, lastSafeBoundary).trimEnd()
+    val tail = normalized.substring(lastSafeBoundary)
+    if (tail.isBlank()) {
+        return IncrementalMarkdownSplit(
+            completedPrefix = prefix,
+            trailingBlock = ""
+        )
+    }
+    return IncrementalMarkdownSplit(
+        completedPrefix = prefix,
+        trailingBlock = tail
+    )
+}
+
 /**
  * Renders parsed [CoreBlock] entries in strict Carbon + Red Dot styling.
  */
 @Composable
 fun CoreBlockList(
     rawMarkdown: String,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    isStreaming: Boolean = false
 ) {
-    val blocks = remember(rawMarkdown) { parseCoreBlocks(rawMarkdown) }
+    val shouldOffloadFullParse = !isStreaming && rawMarkdown.length > LARGE_MARKDOWN_OFFLOAD_THRESHOLD_CHARS
+    val split = remember(rawMarkdown, shouldOffloadFullParse) {
+        if (shouldOffloadFullParse) {
+            null
+        } else {
+            splitStreamingMarkdownPrefixAndTail(rawMarkdown)
+        }
+    }
+    val prefixBlocks = remember(split?.completedPrefix) {
+        val prefix = split?.completedPrefix.orEmpty()
+        if (prefix.isEmpty()) emptyList() else parseCoreBlocks(prefix)
+    }
+    val tailBlocks = remember(split?.trailingBlock) {
+        val tail = split?.trailingBlock.orEmpty()
+        if (tail.isEmpty()) emptyList() else parseCoreBlocks(tail)
+    }
+    val incrementalBlocks = remember(prefixBlocks, tailBlocks) {
+        when {
+            prefixBlocks.isEmpty() -> tailBlocks
+            tailBlocks.isEmpty() -> prefixBlocks
+            else -> prefixBlocks + tailBlocks
+        }
+    }
+    val cachedFallback = remember { mutableStateOf<List<CoreBlock>>(emptyList()) }
+    if (!shouldOffloadFullParse) {
+        cachedFallback.value = incrementalBlocks
+    }
+    val offloadedBlocks by produceState<List<CoreBlock>?>(
+        initialValue = if (shouldOffloadFullParse) cachedFallback.value.takeIf { it.isNotEmpty() } else null,
+        key1 = rawMarkdown,
+        key2 = shouldOffloadFullParse
+    ) {
+        value = if (shouldOffloadFullParse) {
+            withContext(Dispatchers.Default) {
+                parseCoreBlocks(rawMarkdown)
+            }
+        } else {
+            null
+        }
+    }
+    val blocks = if (shouldOffloadFullParse) {
+        offloadedBlocks ?: cachedFallback.value
+    } else {
+        incrementalBlocks
+    }
+
     Column(
         modifier = modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         blocks.forEachIndexed { index, block ->
-            when (block) {
-                is CoreBlock.MarkdownBlock -> MarkdownBlockView(
-                    markdown = block.markdown,
-                    isFirstBlock = index == 0
-                )
-                is CoreBlock.CalloutBlock -> CalloutBlockCard(
-                    block = block,
-                    modifier = Modifier.testTag("core_callout_block_$index")
-                )
-                is CoreBlock.SvgBlock -> SvgBlockCard(
-                    svgCode = block.svgCode,
-                    isPending = block.isPending,
-                    modifier = Modifier.testTag("core_svg_block_$index")
-                )
-                is CoreBlock.MathBlock -> MathBlockCard(
-                    expression = block.expression,
-                    modifier = Modifier.testTag("core_math_block_$index")
-                )
-                is CoreBlock.MermaidBlock -> MermaidBlockCard(
-                    code = block.diagramCode,
-                    isPending = block.isPending,
-                    modifier = Modifier.testTag("core_mermaid_block_$index")
-                )
-                is CoreBlock.ChartBlock -> ChartBlockCard(
-                    spec = block.spec,
-                    modifier = Modifier.testTag("core_chart_block_$index")
-                )
-                is CoreBlock.QuizBlock -> QuizBlockCard(
-                    spec = block.spec,
-                    modifier = Modifier.testTag("core_quiz_block_$index")
-                )
+            key(index, block::class) {
+                when (block) {
+                    is CoreBlock.MarkdownBlock -> MarkdownBlockView(
+                        markdown = block.markdown,
+                        isFirstBlock = index == 0
+                    )
+                    is CoreBlock.CalloutBlock -> CalloutBlockCard(
+                        block = block,
+                        modifier = Modifier.testTag("core_callout_block_$index")
+                    )
+                    is CoreBlock.SvgBlock -> SvgBlockCard(
+                        svgCode = block.svgCode,
+                        isPending = block.isPending,
+                        modifier = Modifier.testTag("core_svg_block_$index")
+                    )
+                    is CoreBlock.MathBlock -> MathBlockCard(
+                        expression = block.expression,
+                        modifier = Modifier.testTag("core_math_block_$index")
+                    )
+                    is CoreBlock.MermaidBlock -> MermaidBlockCard(
+                        code = block.diagramCode,
+                        isPending = block.isPending,
+                        modifier = Modifier.testTag("core_mermaid_block_$index")
+                    )
+                    is CoreBlock.ChartBlock -> ChartBlockCard(
+                        spec = block.spec,
+                        modifier = Modifier.testTag("core_chart_block_$index")
+                    )
+                    is CoreBlock.QuizBlock -> QuizBlockCard(
+                        spec = block.spec,
+                        modifier = Modifier.testTag("core_quiz_block_$index")
+                    )
+                }
             }
         }
     }

@@ -24,7 +24,7 @@ class Phase2BugFixesVerificationTest {
     fun aiProvider_fromNameOrDefault_trimsWhitespace() {
         assertEquals(AiProvider.ANTHROPIC, AiProvider.fromNameOrDefault("  anthropic  "))
         assertEquals(AiProvider.OPENAI, AiProvider.fromNameOrDefault("\topenai\n"))
-        assertEquals(AiProvider.GEMINI, AiProvider.fromNameOrDefault("   "))
+        assertEquals(AiProvider.GITHUB_COPILOT, AiProvider.fromNameOrDefault("   "))
     }
 
     @Test

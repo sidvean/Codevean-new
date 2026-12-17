@@ -130,11 +130,23 @@ class LocalWebPreviewServer {
                 val requestLine = reader.readLine()?.trim().orEmpty()
                 if (requestLine.isEmpty()) return
 
-                // Drain headers up to blank line
+                // Parse headers (up to MAX_HEADERS) and enforce loopback Host header against DNS rebinding
                 var headerCount = 0
+                var hostHeaderCount = 0
+                var hostHeaderValue: String? = null
                 while (headerCount < MAX_HEADERS) {
                     val line = reader.readLine() ?: break
                     if (line.isEmpty()) break
+                    val colonIdx = line.indexOf(':')
+                    if (colonIdx > 0) {
+                        val headerName = line.substring(0, colonIdx).trim()
+                        if (headerName.equals("Host", ignoreCase = true)) {
+                            hostHeaderCount++
+                            if (hostHeaderValue == null) {
+                                hostHeaderValue = line.substring(colonIdx + 1).trim()
+                            }
+                        }
+                    }
                     headerCount++
                 }
 
@@ -146,6 +158,10 @@ class LocalWebPreviewServer {
 
                 val method = parts[0].uppercase(Locale.US)
                 val includeBody = method != "HEAD"
+                if (hostHeaderCount != 1 || !isAllowedHostHeader(hostHeaderValue, client.localPort)) {
+                    writeSimpleResponse(output, 403, "Forbidden", "Forbidden Host header.", includeBody = includeBody)
+                    return
+                }
                 if (method != "GET" && method != "HEAD") {
                     writeSimpleResponse(output, 405, "Method Not Allowed", "Only GET and HEAD are supported.", includeBody = true)
                     return
@@ -309,6 +325,15 @@ class LocalWebPreviewServer {
         private const val MAX_HEADERS = 64
         private const val MAX_WORKERS = 6
         private const val MAX_INJECTABLE_HTML_BYTES = 512L * 1024L
+
+        internal fun isAllowedHostHeader(hostHeader: String?, port: Int): Boolean {
+            val normalized = hostHeader?.trim()?.lowercase(Locale.US).orEmpty()
+            if (normalized.isEmpty()) return false
+            return normalized == LOOPBACK_HOST ||
+                normalized == "localhost" ||
+                normalized == "$LOOPBACK_HOST:$port" ||
+                normalized == "localhost:$port"
+        }
 
         /**
          * Decodes RFC 3986 percent-encoded URI paths in UTF-8 without converting literal `+` into spaces.

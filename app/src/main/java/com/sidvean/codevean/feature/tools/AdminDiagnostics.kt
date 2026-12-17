@@ -1,5 +1,6 @@
 package com.sidvean.codevean.feature.tools
 
+import com.sidvean.codevean.BuildConfig
 import com.sidvean.codevean.core.data.remote.AiProvider
 import com.sidvean.codevean.core.data.runtime.ExecutionRuntimeManager
 import kotlinx.serialization.json.Json
@@ -78,7 +79,7 @@ object AdminDiagnosticsHelper {
         baseUrl: String = AiProvider.GITHUB_COPILOT.defaultBaseUrl
     ): String {
         val trimmed = baseUrl.trim().trimEnd('/')
-        if (trimmed.isEmpty()) return "https://65-52-164-114.sslip.io/health"
+        if (trimmed.isEmpty()) return "${BuildConfig.DEFAULT_COPILOT_BRIDGE_URL.trimEnd('/')}/health"
         return runCatching {
             val uri = URI(trimmed)
             val scheme = uri.scheme?.takeIf { it.isNotBlank() } ?: "https"

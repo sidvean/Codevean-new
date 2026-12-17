@@ -260,6 +260,9 @@ class ExecutionRuntimeManager(
         projectTemplate = projectTemplate
     )
 
+    fun resolveRuntimeFromTemplate(projectTemplate: String): ExecutionRuntime =
+        Companion.resolveRuntimeFromTemplate(projectTemplate)
+
     // -------------------------------------------------------------------------
     // 0b. Custom Cloud Runner (POST /run & GET /health for C / Python)
     // -------------------------------------------------------------------------
@@ -1463,7 +1466,36 @@ class ExecutionRuntimeManager(
                 }
             }
 
-            return when (projectTemplate.trim().lowercase()) {
+            return resolveRuntimeFromTemplate(projectTemplate)
+        }
+
+        fun resolveRuntimeFromExtensionOrTemplate(
+            activeFilePath: String?,
+            projectTemplate: String
+        ): ExecutionRuntime {
+            val activeExt = activeFilePath
+                ?.trim()
+                ?.replace('\\', '/')
+                ?.substringAfterLast('/')
+                ?.takeIf { '.' in it }
+                ?.substringAfterLast('.')
+                ?.lowercase()
+
+            return when (activeExt) {
+                "c" -> ExecutionRuntime.C_RUNNER
+                "cpp", "cc", "cxx" -> ExecutionRuntime.CPP_RUNNER
+                "py" -> ExecutionRuntime.PYTHON_RUNNER
+                "sql" -> ExecutionRuntime.SQL_RUNNER
+                "js", "mjs" -> ExecutionRuntime.JS_RUNNER
+                "java" -> ExecutionRuntime.JAVA_RUNNER
+                "html", "htm" -> ExecutionRuntime.WEB_PREVIEW
+                "kt", "kts" -> ExecutionRuntime.ANDROID_APK
+                else -> resolveRuntimeFromTemplate(projectTemplate)
+            }
+        }
+
+        fun resolveRuntimeFromTemplate(projectTemplate: String): ExecutionRuntime =
+            when (projectTemplate.trim().lowercase()) {
                 "c" -> ExecutionRuntime.C_RUNNER
                 "cpp", "c++" -> ExecutionRuntime.CPP_RUNNER
                 "python", "py" -> ExecutionRuntime.PYTHON_RUNNER
@@ -1473,7 +1505,6 @@ class ExecutionRuntimeManager(
                 "web", "html" -> ExecutionRuntime.WEB_PREVIEW
                 else -> ExecutionRuntime.ANDROID_APK
             }
-        }
 
         fun buildTermuxCRunCommand(relativeFilePath: String): String {
             val escaped = escapeForDoubleQuotes(relativeFilePath)
@@ -1659,7 +1690,17 @@ class ExecutionRuntimeManager(
             return vaultToken?.trim().orEmpty()
         }
         private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
-        private val ALLOWED_CLEARTEXT_RUNNER_HOSTS = setOf("localhost", "127.0.0.1", "10.0.2.2")
+        private val ALLOWED_CLEARTEXT_RUNNER_HOSTS = setOf("localhost", "127.0.0.1")
+        private const val EMULATOR_LOOPBACK_HOST = "10.0.2.2"
+
+        internal fun isAllowedCleartextRunnerHost(
+            host: String,
+            allowEmulatorHost: Boolean = BuildConfig.DEBUG
+        ): Boolean {
+            val normalized = host.lowercase(Locale.US)
+            return normalized in ALLOWED_CLEARTEXT_RUNNER_HOSTS ||
+                (allowEmulatorHost && normalized == EMULATOR_LOOPBACK_HOST)
+        }
         private val RUNNER_SKIP_DIRS = setOf(".git", "build", "node_modules")
         private val C_RUNNER_EXTENSIONS = setOf("c", "h")
         private val CPP_RUNNER_EXTENSIONS = setOf("cpp", "cc", "cxx", "c", "h", "hh", "hpp")
@@ -1868,10 +1909,13 @@ class ExecutionRuntimeManager(
 
         /**
          * Validates and normalizes a Custom Cloud Runner URL using OkHttp [HttpUrl].
-         * Permits `https://` for any host, or `http://` strictly when host is `localhost`,
-         * `127.0.0.1`, or `10.0.2.2`. Accepts either `<base>` or `<base>/run`.
+         * Permits `https://` for any host, or `http://` strictly when host is `localhost` or
+         * `127.0.0.1` (plus `10.0.2.2` in debug builds). Accepts either `<base>` or `<base>/run`.
          */
-        internal fun normalizeCustomRunnerEndpoints(rawUrl: String): Result<NormalizedRunnerEndpoints> {
+        internal fun normalizeCustomRunnerEndpoints(
+            rawUrl: String,
+            allowEmulatorHost: Boolean = BuildConfig.DEBUG
+        ): Result<NormalizedRunnerEndpoints> {
             val cleaned = rawUrl.trim().trimEnd('/')
             if (cleaned.isEmpty()) {
                 return Result.failure(IllegalArgumentException("Cloud runner URL is empty."))
@@ -1885,13 +1929,18 @@ class ExecutionRuntimeManager(
             val host = parsed.host.lowercase(Locale.US)
             val isAllowed = when (scheme) {
                 "https" -> true
-                "http" -> host in ALLOWED_CLEARTEXT_RUNNER_HOSTS
+                "http" -> isAllowedCleartextRunnerHost(host, allowEmulatorHost)
                 else -> false
             }
             if (!isAllowed) {
+                val allowedHostsMsg = if (allowEmulatorHost) {
+                    "localhost, 127.0.0.1, or 10.0.2.2"
+                } else {
+                    "localhost or 127.0.0.1"
+                }
                 return Result.failure(
                     IllegalArgumentException(
-                        "Cloud runner URL must use https:// (http:// is only allowed for localhost, 127.0.0.1, or 10.0.2.2)."
+                        "Cloud runner URL must use https:// (http:// is only allowed for $allowedHostsMsg)."
                     )
                 )
             }

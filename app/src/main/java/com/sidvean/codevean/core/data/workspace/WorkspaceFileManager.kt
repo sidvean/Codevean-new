@@ -10,11 +10,13 @@ import java.io.BufferedOutputStream
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileInputStream
+import java.io.FileOutputStream
 import java.io.OutputStream
 import java.nio.ByteBuffer
 import java.nio.charset.CharacterCodingException
 import java.nio.charset.CodingErrorAction
 import java.util.Locale
+import java.util.UUID
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 
@@ -99,8 +101,7 @@ class WorkspaceFileManager(context: Context) {
         starterFiles.forEach { (relativePath, content) ->
             val targetFile = File(projectDir, relativePath).canonicalFile
             ensureConfined(projectDir.canonicalFile, targetFile)
-            targetFile.parentFile?.mkdirs()
-            targetFile.writeText(content, Charsets.UTF_8)
+            writeTextAtomically(targetFile, content)
         }
 
         projectDir
@@ -135,8 +136,7 @@ class WorkspaceFileManager(context: Context) {
             files.forEach { (relativePath, content) ->
                 val targetFile = File(canonicalProject, relativePath).canonicalFile
                 ensureConfined(canonicalProject, targetFile)
-                targetFile.parentFile?.mkdirs()
-                targetFile.writeText(content, Charsets.UTF_8)
+                writeTextAtomically(targetFile, content)
             }
             projectDir
         } catch (t: Throwable) {
@@ -306,8 +306,7 @@ class WorkspaceFileManager(context: Context) {
         content: String
     ) = withContext(Dispatchers.IO) {
         val target = resolveConfinedEntry(projectPath, relativePath)
-        target.parentFile?.mkdirs()
-        target.writeText(content, Charsets.UTF_8)
+        writeTextAtomically(target, content)
     }
 
     /**
@@ -321,8 +320,7 @@ class WorkspaceFileManager(context: Context) {
         val projectDir = resolveConfinedProjectDir(projectPath)
         val target = resolveConfinedEntry(projectPath, sanitized)
         require(!target.exists()) { "A file or folder named '$sanitized' already exists." }
-        target.parentFile?.mkdirs()
-        target.writeText(boilerplateForFilename(target.name), Charsets.UTF_8)
+        writeTextAtomically(target, boilerplateForFilename(target.name))
         val normalizedRel = target.relativeTo(projectDir).invariantSeparatorsPath
         WorkspaceFileNode(
             name = target.name,
@@ -435,6 +433,7 @@ class WorkspaceFileManager(context: Context) {
             ?: return
         for (child in children) {
             val canonicalChild = runCatching { child.canonicalFile }.getOrNull() ?: continue
+            if (canonicalChild.name.startsWith(ATOMIC_TEMP_FILE_PREFIX)) continue
             if (!isStrictlyInside(rootDir, canonicalChild)) continue
             val relPath = canonicalChild.relativeTo(rootDir).invariantSeparatorsPath
             out.add(
@@ -504,6 +503,36 @@ class WorkspaceFileManager(context: Context) {
         val basePath = baseDir.canonicalPath.trimEnd(File.separatorChar) + File.separator
         val targetPath = target.canonicalPath
         return targetPath.startsWith(basePath)
+    }
+
+    private fun writeTextAtomically(target: File, content: String) {
+        val parentDir = target.parentFile
+        if (parentDir != null && !parentDir.exists()) {
+            parentDir.mkdirs()
+        }
+        val bytes = content.toByteArray(Charsets.UTF_8)
+        val tempDir = parentDir ?: target.absoluteFile.parentFile ?: workspacesRoot
+        val tempFile = File(tempDir, "${ATOMIC_TEMP_FILE_PREFIX}${UUID.randomUUID()}")
+        try {
+            FileOutputStream(tempFile).use { fos ->
+                fos.write(bytes)
+                fos.flush()
+                fos.fd.sync()
+            }
+            if (!tempFile.renameTo(target)) {
+                tempFile.inputStream().use { input ->
+                    FileOutputStream(target, false).use { out ->
+                        input.copyTo(out)
+                        out.flush()
+                        out.fd.sync()
+                    }
+                }
+            }
+        } finally {
+            if (tempFile.exists()) {
+                tempFile.delete()
+            }
+        }
     }
 
     internal fun boilerplateForFilename(filename: String): String {
@@ -796,6 +825,7 @@ class WorkspaceFileManager(context: Context) {
 
     companion object {
         const val MAX_EDITOR_FILE_BYTES: Long = 1_048_576L // 1 MB
+        internal const val ATOMIC_TEMP_FILE_PREFIX = ".codevean_tmp_"
         private const val BINARY_SAMPLE_BYTES = 8 * 1024
         private const val ZIP_BUFFER_BYTES = 8 * 1024
 

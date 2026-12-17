@@ -8,7 +8,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.test.core.app.ApplicationProvider
 import com.sidvean.codevean.core.data.preferences.CodeveanSettings
 import com.sidvean.codevean.core.data.preferences.SettingsRepository
@@ -228,5 +230,62 @@ class RunScopeAndTerminalUiTest {
 
         composeRule.onNodeWithTag("run_build_fullscreen_button").performClick()
         composeRule.onNodeWithTag("run_build_modal_sheet").assertIsDisplayed()
+    }
+
+    @Test
+    fun runBuildSheet_rendersRuntimeInfoForSqlRunnerAndGppCommandForCppRunner() {
+        val sqlProject = WorkspaceProject(
+            id = "proj_sql",
+            name = "SqlLab",
+            template = LanguageTemplate.SQL,
+            source = ProjectSource.LOCAL,
+            branch = "main",
+            workspacePath = "/tmp/sql_lab",
+            lastOpenedLabel = "just now"
+        )
+        var runState by mutableStateOf(
+            RunBuildState(
+                visible = true,
+                status = RunBuildStatus.PASSED,
+                activeTab = RunBuildTab.LIVE_PREVIEW,
+                executionScope = RunExecutionScope.THIS_FILE,
+                resolvedRuntime = ExecutionRuntime.SQL_RUNNER,
+                targetFilePath = "lab.sql",
+                isBuiltInOfflineRuntime = true
+            )
+        )
+
+        composeRule.setContent {
+            CodeveanTheme {
+                RunBuildSheet(
+                    project = sqlProject,
+                    state = runState,
+                    onDismiss = {},
+                    onSelectTab = {},
+                    onStopBuild = {},
+                    onRerunCheck = {},
+                    onRunWithScope = {},
+                    onInstallDebugApk = {},
+                    onShareApk = {},
+                    onJumpToFileLine = { _, _ -> },
+                    activeFilePath = "lab.sql",
+                    terminalFontSizeSp = 15,
+                    onTerminalFontSizeChange = {}
+                )
+            }
+        }
+
+        composeRule.onNodeWithText("Runtime Info").assertIsDisplayed()
+        composeRule.onNodeWithTag("run_sheet_native_runtime_card").assertIsDisplayed()
+        composeRule.onNodeWithText("Offline Runtime").assertIsDisplayed()
+        composeRule.onNodeWithText("""sqlite3 "lab.sql" (offline)""").performScrollTo().assertIsDisplayed()
+
+        runState = runState.copy(
+            resolvedRuntime = ExecutionRuntime.CPP_RUNNER,
+            targetFilePath = "main.cpp",
+            isBuiltInOfflineRuntime = false
+        )
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("""g++ "main.cpp" -o /tmp/a.out && /tmp/a.out""").performScrollTo().assertIsDisplayed()
     }
 }

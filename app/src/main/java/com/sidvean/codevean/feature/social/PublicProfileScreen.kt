@@ -424,82 +424,88 @@ fun PublicProfileScreen(
                                 onConnectGitHub = {
                                     haptics.navTick()
                                     onConnectGitHub()
+                                },
+                                onUnblockUser = {
+                                    haptics.navTick()
+                                    onUnblockUser()
                                 }
                             )
                         }
 
-                        // Repos header
-                        item(key = "public_profile_repos_header") {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(top = 4.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween
-                            ) {
-                                Text(
-                                    text = stringResource(R.string.social_public_repos_header).uppercase(Locale.US),
-                                    style = TextStyle(
-                                        fontFamily = JetBrainsMonoFontFamily,
-                                        fontSize = 11.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                        letterSpacing = 1.1.sp
-                                    ),
-                                    color = colors.textMuted
-                                )
-                                if (uiState.isLoadingRepos) {
-                                    CircularProgressIndicator(
-                                        color = SocialRedDot,
-                                        strokeWidth = 1.8.dp,
-                                        modifier = Modifier.size(14.dp)
-                                    )
-                                } else {
+                        if (!uiState.isBlocked) {
+                            // Repos header
+                            item(key = "public_profile_repos_header") {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(top = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
                                     Text(
-                                        text = "${uiState.repos.size} PUBLIC",
+                                        text = stringResource(R.string.social_public_repos_header).uppercase(Locale.US),
                                         style = TextStyle(
                                             fontFamily = JetBrainsMonoFontFamily,
-                                            fontSize = 10.5.sp
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            letterSpacing = 1.1.sp
                                         ),
                                         color = colors.textMuted
                                     )
+                                    if (uiState.isLoadingRepos) {
+                                        CircularProgressIndicator(
+                                            color = SocialRedDot,
+                                            strokeWidth = 1.8.dp,
+                                            modifier = Modifier.size(14.dp)
+                                        )
+                                    } else {
+                                        Text(
+                                            text = "${uiState.repos.size} PUBLIC",
+                                            style = TextStyle(
+                                                fontFamily = JetBrainsMonoFontFamily,
+                                                fontSize = 10.5.sp
+                                            ),
+                                            color = colors.textMuted
+                                        )
+                                    }
                                 }
                             }
-                        }
 
-                        if (!uiState.isLoadingRepos && uiState.repos.isEmpty()) {
-                            item(key = "public_profile_repos_empty") {
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clip(cardShape)
-                                        .background(colors.surface)
-                                        .border(1.dp, colors.hairline, cardShape)
-                                        .padding(18.dp),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Text(
-                                        text = stringResource(R.string.social_public_repos_empty),
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        color = colors.textMuted
+                            if (!uiState.isLoadingRepos && uiState.repos.isEmpty()) {
+                                item(key = "public_profile_repos_empty") {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(cardShape)
+                                            .background(colors.surface)
+                                            .border(1.dp, colors.hairline, cardShape)
+                                            .padding(18.dp),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Text(
+                                            text = stringResource(R.string.social_public_repos_empty),
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = colors.textMuted
+                                        )
+                                    }
+                                }
+                            } else {
+                                items(
+                                    items = uiState.repos,
+                                    key = { it.id }
+                                ) { repo ->
+                                    val isPinned = repo.fullName.lowercase(Locale.US) in pinnedSet ||
+                                        repo.name.lowercase(Locale.US) in pinnedSet
+                                    PublicRepoCard(
+                                        repo = repo,
+                                        isPinned = isPinned,
+                                        cardShape = cardShape,
+                                        onCloneClick = {
+                                            haptics.navTick()
+                                            onCloneRepo(repo)
+                                        }
                                     )
                                 }
-                            }
-                        } else {
-                            items(
-                                items = uiState.repos,
-                                key = { it.id }
-                            ) { repo ->
-                                val isPinned = repo.fullName.lowercase(Locale.US) in pinnedSet ||
-                                    repo.name.lowercase(Locale.US) in pinnedSet
-                                PublicRepoCard(
-                                    repo = repo,
-                                    isPinned = isPinned,
-                                    cardShape = cardShape,
-                                    onCloneClick = {
-                                        haptics.navTick()
-                                        onCloneRepo(repo)
-                                    }
-                                )
                             }
                         }
                     }
@@ -571,7 +577,8 @@ private fun PublicProfileHeroCard(
     onFollowersClick: () -> Unit,
     onFollowingClick: () -> Unit,
     onOpenGitHubLink: (String) -> Unit,
-    onConnectGitHub: () -> Unit = {}
+    onConnectGitHub: () -> Unit = {},
+    onUnblockUser: () -> Unit = {}
 ) {
     val colors = LocalCodeveanColors.current
     Column(
@@ -662,7 +669,7 @@ private fun PublicProfileHeroCard(
                     )
                 }
             }
-            if (!isSelf) {
+            if (!isSelf && !isBlocked) {
                 if (profile.resolvedIsMutual) {
                     Row(
                         modifier = Modifier
@@ -824,104 +831,160 @@ private fun PublicProfileHeroCard(
             }
         }
 
-        Spacer(modifier = Modifier.height(6.dp))
+        if (!isBlocked) {
+            Spacer(modifier = Modifier.height(6.dp))
 
-        // Tappable Followers / Following compact counts + cached indicator
-        val followersStatCd = stringResource(R.string.social_followers_stat_cd)
-        val followingStatCd = stringResource(R.string.social_following_stat_cd)
-        Row(
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Box(
-                modifier = Modifier
-                    .defaultMinSize(minHeight = 48.dp)
-                    .clip(CircleShape)
-                    .clickable(role = Role.Button, onClick = onFollowersClick)
-                    .semantics { contentDescription = "$followersStatCd: ${profile.followersCount}" }
-                    .padding(horizontal = 10.dp, vertical = 12.dp)
-                    .testTag("public_profile_followers_stat"),
-                contentAlignment = Alignment.Center
+            // Tappable Followers / Following compact counts + cached indicator
+            val followersStatCd = stringResource(R.string.social_followers_stat_cd)
+            val followingStatCd = stringResource(R.string.social_following_stat_cd)
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                    verticalAlignment = Alignment.CenterVertically
+                Box(
+                    modifier = Modifier
+                        .defaultMinSize(minHeight = 48.dp)
+                        .clip(CircleShape)
+                        .clickable(role = Role.Button, onClick = onFollowersClick)
+                        .semantics { contentDescription = "$followersStatCd: ${profile.followersCount}" }
+                        .padding(horizontal = 10.dp, vertical = 12.dp)
+                        .testTag("public_profile_followers_stat"),
+                    contentAlignment = Alignment.Center
                 ) {
-                    Text(
-                        text = "${profile.followersCount}",
-                        style = TextStyle(
-                            fontFamily = JetBrainsMonoFontFamily,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.SemiBold
-                        ),
-                        color = colors.textPrimary
-                    )
-                    Text(
-                        text = "followers",
-                        style = TextStyle(
-                            fontFamily = JetBrainsMonoFontFamily,
-                            fontSize = 11.5.sp,
-                            fontWeight = FontWeight.Medium
-                        ),
-                        color = colors.textMuted
-                    )
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "${profile.followersCount}",
+                            style = TextStyle(
+                                fontFamily = JetBrainsMonoFontFamily,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold
+                            ),
+                            color = colors.textPrimary
+                        )
+                        Text(
+                            text = "followers",
+                            style = TextStyle(
+                                fontFamily = JetBrainsMonoFontFamily,
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.Medium
+                            ),
+                            color = colors.textMuted
+                        )
+                    }
                 }
-            }
-            Text(
-                text = "·",
-                style = TextStyle(
-                    fontFamily = JetBrainsMonoFontFamily,
-                    fontSize = 12.sp
-                ),
-                color = colors.textDim
-            )
-            Box(
-                modifier = Modifier
-                    .defaultMinSize(minHeight = 48.dp)
-                    .clip(CircleShape)
-                    .clickable(role = Role.Button, onClick = onFollowingClick)
-                    .semantics { contentDescription = "$followingStatCd: ${profile.followingCount}" }
-                    .padding(horizontal = 10.dp, vertical = 12.dp)
-                    .testTag("public_profile_following_stat"),
-                contentAlignment = Alignment.Center
-            ) {
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = "${profile.followingCount}",
-                        style = TextStyle(
-                            fontFamily = JetBrainsMonoFontFamily,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.SemiBold
-                        ),
-                        color = colors.textPrimary
-                    )
-                    Text(
-                        text = "following",
-                        style = TextStyle(
-                            fontFamily = JetBrainsMonoFontFamily,
-                            fontSize = 11.5.sp,
-                            fontWeight = FontWeight.Medium
-                        ),
-                        color = colors.textMuted
-                    )
-                }
-            }
-            if (isFromCache) {
                 Text(
-                    text = "· Cached",
+                    text = "·",
                     style = TextStyle(
                         fontFamily = JetBrainsMonoFontFamily,
-                        fontSize = 10.5.sp
+                        fontSize = 12.sp
                     ),
                     color = colors.textDim
                 )
+                Box(
+                    modifier = Modifier
+                        .defaultMinSize(minHeight = 48.dp)
+                        .clip(CircleShape)
+                        .clickable(role = Role.Button, onClick = onFollowingClick)
+                        .semantics { contentDescription = "$followingStatCd: ${profile.followingCount}" }
+                        .padding(horizontal = 10.dp, vertical = 12.dp)
+                        .testTag("public_profile_following_stat"),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "${profile.followingCount}",
+                            style = TextStyle(
+                                fontFamily = JetBrainsMonoFontFamily,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold
+                            ),
+                            color = colors.textPrimary
+                        )
+                        Text(
+                            text = "following",
+                            style = TextStyle(
+                                fontFamily = JetBrainsMonoFontFamily,
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.Medium
+                            ),
+                            color = colors.textMuted
+                        )
+                    }
+                }
+                if (isFromCache) {
+                    Text(
+                        text = "· Cached",
+                        style = TextStyle(
+                            fontFamily = JetBrainsMonoFontFamily,
+                            fontSize = 10.5.sp
+                        ),
+                        color = colors.textDim
+                    )
+                }
             }
         }
 
-        if (!isSelf && isGitHubConnected && !isBlocked) {
+        if (isBlocked) {
+            Spacer(modifier = Modifier.height(14.dp))
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(colors.canvas)
+                    .border(1.dp, colors.error.copy(alpha = 0.35f), RoundedCornerShape(14.dp))
+                    .padding(14.dp)
+                    .testTag("public_profile_blocked_banner"),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Block,
+                        contentDescription = null,
+                        tint = colors.error,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Text(
+                        text = stringResource(R.string.social_profile_blocked_title, profile.normalizedHandle),
+                        style = MaterialTheme.typography.titleSmall,
+                        color = colors.textPrimary,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+                Text(
+                    text = stringResource(R.string.social_profile_blocked_body),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.textMuted,
+                    textAlign = TextAlign.Center
+                )
+                OutlinedButton(
+                    onClick = onUnblockUser,
+                    shape = colors.pillShape,
+                    border = BorderStroke(1.dp, colors.hairlineStrong),
+                    colors = ButtonDefaults.outlinedButtonColors(
+                        containerColor = colors.surface,
+                        contentColor = colors.textPrimary
+                    ),
+                    modifier = Modifier
+                        .defaultMinSize(minHeight = 48.dp)
+                        .testTag("public_profile_unblock_button")
+                ) {
+                    Text(
+                        text = stringResource(R.string.social_menu_unblock_user),
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+            }
+        } else if (!isSelf && isGitHubConnected) {
             Spacer(modifier = Modifier.height(10.dp))
             if (profile.isFollowing) {
                 OutlinedButton(

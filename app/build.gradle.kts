@@ -46,20 +46,53 @@ android {
       .replace("\"", "\\\"")
     buildConfigField("String", "GOOGLE_WEB_CLIENT_ID", "\"$googleWebClientId\"")
     buildConfigField("String", "UPDATE_REPO", "\"sidvean/Codevean-new\"")
+    fun resolveBackendEndpoint(
+      gradleKeys: List<String>,
+      envKeys: List<String>,
+      fallback: String
+    ): String {
+      val fromProp = gradleKeys.firstNotNullOfOrNull { key ->
+        providers.gradleProperty(key).orNull?.trim()?.takeIf { it.isNotEmpty() }
+      }
+      val fromEnv = envKeys.firstNotNullOfOrNull { key ->
+        System.getenv(key)?.trim()?.takeIf { it.isNotEmpty() }
+      }
+      return (fromProp ?: fromEnv ?: fallback)
+        .trimEnd('/')
+        .replace("\\", "\\\\")
+        .replace("\"", "\\\"")
+    }
+
+    val defaultCloudRunnerUrl = resolveBackendEndpoint(
+      gradleKeys = listOf("codevean.cloudRunnerUrl", "DEFAULT_CLOUD_RUNNER_URL"),
+      envKeys = listOf("DEFAULT_CLOUD_RUNNER_URL", "CODEVEAN_CLOUD_RUNNER_URL"),
+      fallback = "https://runner.65-52-164-114.sslip.io"
+    )
+    val defaultSocialApiUrl = resolveBackendEndpoint(
+      gradleKeys = listOf("codevean.socialApiUrl", "DEFAULT_SOCIAL_API_URL"),
+      envKeys = listOf("DEFAULT_SOCIAL_API_URL", "CODEVEAN_SOCIAL_API_URL"),
+      fallback = "https://social.65-52-164-114.sslip.io"
+    )
+    val defaultCopilotBridgeUrl = resolveBackendEndpoint(
+      gradleKeys = listOf("codevean.copilotBridgeUrl", "DEFAULT_COPILOT_BRIDGE_URL"),
+      envKeys = listOf("DEFAULT_COPILOT_BRIDGE_URL", "CODEVEAN_COPILOT_BRIDGE_URL"),
+      fallback = "https://65-52-164-114.sslip.io"
+    )
+
     buildConfigField(
       "String",
       "DEFAULT_CLOUD_RUNNER_URL",
-      "\"https://runner.65-52-164-114.sslip.io\""
+      "\"$defaultCloudRunnerUrl\""
     )
     buildConfigField(
       "String",
       "DEFAULT_SOCIAL_API_URL",
-      "\"https://social.65-52-164-114.sslip.io\""
+      "\"$defaultSocialApiUrl\""
     )
     buildConfigField(
       "String",
       "DEFAULT_COPILOT_BRIDGE_URL",
-      "\"https://65-52-164-114.sslip.io\""
+      "\"$defaultCopilotBridgeUrl\""
     )
   }
 
@@ -114,6 +147,8 @@ android {
     unitTests {
       isIncludeAndroidResources = true
       all {
+        it.maxHeapSize = "2g"
+        it.forkEvery = 10
         it.systemProperty(
           "robolectric.dependency.repo.url",
           "https://maven-central.storage-download.googleapis.com/maven2"

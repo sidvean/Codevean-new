@@ -1,6 +1,8 @@
 package com.sidvean.codevean.feature.social
 
 import android.app.Application
+import androidx.lifecycle.ViewModelStore
+import androidx.lifecycle.viewModelScope
 import com.sidvean.codevean.core.data.local.SocialStoryCacheEntity
 import com.sidvean.codevean.core.data.preferences.SettingsRepository
 import com.sidvean.codevean.core.data.remote.GitHubApiClient
@@ -12,6 +14,8 @@ import com.sidvean.codevean.core.data.social.SocialRepository
 import com.sidvean.codevean.core.data.social.SocialStory
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.StandardTestDispatcher
@@ -37,6 +41,7 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 
+@OptIn(ExperimentalCoroutinesApi::class)
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [36], application = Application::class)
 class SocialPrivacyAndActivityTest {
@@ -474,11 +479,15 @@ class SocialPrivacyAndActivityTest {
 
         val mainDispatcher = StandardTestDispatcher()
         Dispatchers.setMain(mainDispatcher)
+        val vmStore = ViewModelStore()
+        val vmJobs = mutableListOf<Job?>()
         try {
             val viewModel = SocialViewModel(
                 socialRepository = repo,
                 gitHubApiClient = GitHubApiClient(secretVault = null)
             )
+            vmStore.put("vm_success", viewModel)
+            vmJobs += viewModel.viewModelScope.coroutineContext[Job]
             var confirmedCallbacks = 0
             val doneSignal = CompletableDeferred<Unit>()
 
@@ -520,6 +529,8 @@ class SocialPrivacyAndActivityTest {
                 socialRepository = SocialRepository(apiClient = failingApi, cacheDao = failingDao, clockMs = { now }),
                 gitHubApiClient = GitHubApiClient(secretVault = null)
             )
+            vmStore.put("vm_failing", failingVm)
+            vmJobs += failingVm.viewModelScope.coroutineContext[Job]
             var failedCallbackCount = 0
             failingVm.toggleStarStory(sampleStory) {
                 failedCallbackCount += 1
@@ -537,6 +548,13 @@ class SocialPrivacyAndActivityTest {
             val persisted = runBlocking { failingDao.observeActiveStories(now).first().first() }
             assertFalse("Failed 401 star must roll back cached state", persisted.isStarred)
         } finally {
+            vmStore.clear()
+            val deadline = System.currentTimeMillis() + 2_000L
+            while (vmJobs.any { it != null && !it.isCompleted } && System.currentTimeMillis() < deadline) {
+                mainDispatcher.scheduler.advanceUntilIdle()
+                if (vmJobs.any { it != null && !it.isCompleted }) Thread.sleep(10L)
+            }
+            mainDispatcher.scheduler.advanceUntilIdle()
             Dispatchers.resetMain()
         }
     }

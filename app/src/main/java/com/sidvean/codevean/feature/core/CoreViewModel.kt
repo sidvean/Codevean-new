@@ -26,43 +26,39 @@ import com.sidvean.codevean.core.data.remote.GitHubApiClient
 import com.sidvean.codevean.core.data.remote.GitHubApiException
 import com.sidvean.codevean.core.data.remote.GitHubRepoDto
 import com.sidvean.codevean.core.data.remote.MultiProviderAiClient
+import com.sidvean.codevean.core.data.remote.WorkflowFailureLogReport
 import com.sidvean.codevean.core.data.security.SecretVault
-import com.sidvean.codevean.core.data.workspace.EditorFileLoadResult
 import com.sidvean.codevean.core.data.workspace.WorkspaceCheckpointManager
 import com.sidvean.codevean.core.data.workspace.WorkspaceFileManager
 import com.sidvean.codevean.core.di.WorkspaceFileChangeEvent
 import com.sidvean.codevean.core.util.suspendRunCatching
 import com.sidvean.codevean.feature.projects.ProjectsRepository
-import com.sidvean.codevean.feature.weave.CodeDiagnosticsEngine
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
-import kotlinx.coroutines.isActive
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import java.security.MessageDigest
 import java.time.Instant
 import java.time.ZoneId
-import java.time.format.DateTimeFormatter
-import java.util.Locale
 import java.util.UUID
-import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Production UDF ViewModel for Core AI (M3 Pass 2).
- * Wires live Gemini SSE streaming via [AgentEngine] + [GeminiApiClient],
- * Room session/message persistence, real `@file`/`@folder`/`@terminal` context injection,
- * camera/photo/file/GitHub repo attachments, 3-gate approval suspension, and shared workspace file-change broadcasts to Weave.
+ * Coordinates session persistence, SSE streaming via [AgentEngine], and delegates
+ * delta batching ([CoreStreamDeltaBuffer]), gate approvals ([CoreGateCoordinator]),
+ * provider/quota state ([CoreProviderQuotaManager]), and prompt enrichment
+ * ([CoreContextPromptBuilder]) to focused cohesive modules.
  */
 class CoreViewModel(
     private val appContext: Context,
@@ -85,11 +81,11 @@ class CoreViewModel(
     )
     val uiState: StateFlow<CoreUiState> = _uiState.asStateFlow()
 
+    private val _composerInput = MutableStateFlow("")
+    val composerInput: StateFlow<String> = _composerInput.asStateFlow()
+
     private var streamingJob: Job? = null
     private var thinkingTimerJob: Job? = null
-    private var deltaFlushJob: Job? = null
-    private var refreshModelsJob: Job? = null
-    private var refreshCopilotUsageJob: Job? = null
     private var activeStreamToken: String? = null
     private var activeStreamSessionId: String? = null
     private var activeStreamAssistantMsgId: String? = null
@@ -102,94 +98,39 @@ class CoreViewModel(
     private var observedSettingsModelId: String? = null
     private var hasInitializedFirstThread: Boolean = false
 
-    private val deltaLock = Any()
-    private var pendingDeltaStreamToken: String? = null
-    private var pendingDeltaMessageId: String? = null
-    private var pendingTextDelta: String? = null
-    private var pendingThoughtDelta: String? = null
+    private val deltaBuffer = CoreStreamDeltaBuffer(scope = viewModelScope) { messageId, textToApply, thoughtToApply ->
+        updateActiveMessage(messageId) { msg ->
+            msg.copy(
+                text = textToApply ?: msg.text,
+                thoughtText = thoughtToApply ?: msg.thoughtText,
+                isStreaming = if (textToApply != null) true else msg.isStreaming
+            )
+        }
+    }
 
-    private val sessionAllowedCommands: MutableSet<String> = ConcurrentHashMap.newKeySet()
-    private val pendingWriteDeferreds = ConcurrentHashMap<String, CompletableDeferred<WriteGateDecision>>()
-    private val pendingExecuteDeferreds = ConcurrentHashMap<String, CompletableDeferred<ExecuteGateDecision>>()
-    private val resolvingWriteGateIds: MutableSet<String> = ConcurrentHashMap.newKeySet()
-    private val resolvingExecuteGateIds: MutableSet<String> = ConcurrentHashMap.newKeySet()
+    private val gateCoordinator = CoreGateCoordinator(
+        scope = viewModelScope,
+        uiState = _uiState,
+        projectsRepository = projectsRepository,
+        workspaceFileManager = workspaceFileManager,
+        workspaceCheckpointManager = workspaceCheckpointManager,
+        workspaceFileChanges = workspaceFileChanges
+    )
+
+    private val providerQuotaManager = CoreProviderQuotaManager(
+        scope = viewModelScope,
+        uiState = _uiState,
+        settingsRepository = settingsRepository,
+        secretVault = secretVault,
+        multiProviderAiClient = multiProviderAiClient
+    )
 
     init {
         observeWorkspaceAndSettings()
-        observeCloudQuota()
-        observeSecretVaultChanges()
-        refreshLocalApiKeyStatus(fetchModelsIfKeyPresent = true)
+        providerQuotaManager.observeCloudQuota()
+        providerQuotaManager.observeSecretVaultChanges()
+        providerQuotaManager.refreshLocalApiKeyStatus(fetchModelsIfKeyPresent = true)
     }
-
-    @Volatile
-    private var cachedCloudAccountKey: String = CodeveanCloudQuota.DEFAULT_ACCOUNT_KEY
-
-    @Volatile
-    private var lastCopilotUsageAttemptAtMs: Long = 0L
-
-    private fun observeCloudQuota() {
-        viewModelScope.launch {
-            settingsRepository.cloudQuotaFlow.collect { quota ->
-                _uiState.update { it.copy(cloudQuota = quota) }
-            }
-        }
-        viewModelScope.launch(Dispatchers.IO) {
-            val accountKey = resolveCloudAccountKey()
-            cachedCloudAccountKey = accountKey
-            settingsRepository.syncCloudQuotaAccount(accountKey)
-        }
-    }
-
-    private suspend fun resolveCloudAccountKey(): String {
-        val firebaseUid = runCatching {
-            com.google.firebase.auth.FirebaseAuth.getInstance().currentUser?.uid
-        }.getOrNull()?.trim()?.takeIf { it.isNotEmpty() }
-        if (firebaseUid != null) {
-            return "uid_$firebaseUid"
-        }
-        val ghToken = suspendRunCatching { secretVault.getGitHubToken() }.getOrNull()?.trim()
-            ?.takeIf { it.isNotEmpty() }
-        if (ghToken != null) {
-            val digest = MessageDigest.getInstance("SHA-256")
-                .digest(ghToken.toByteArray(Charsets.UTF_8))
-            val prefix = digest.take(8).joinToString("") { "%02x".format(Locale.US, it) }
-            return "gh_$prefix"
-        }
-        return CodeveanCloudQuota.DEFAULT_ACCOUNT_KEY
-    }
-
-    private fun observeSecretVaultChanges() {
-        viewModelScope.launch {
-            secretVault.vaultChanges.collect { changedKey ->
-                if (changedKey == SecretVault.KEY_GITHUB_OAUTH_TOKEN ||
-                    AiProvider.entries.any { it.vaultKey == changedKey }
-                ) {
-                    if (changedKey == SecretVault.KEY_GITHUB_OAUTH_TOKEN) {
-                        withContext(Dispatchers.IO) {
-                            val accountKey = resolveCloudAccountKey()
-                            cachedCloudAccountKey = accountKey
-                            settingsRepository.syncCloudQuotaAccount(accountKey)
-                        }
-                    }
-                    val activeProvider = _uiState.value.selectedProvider
-                    val affectsActiveProvider = changedKey == activeProvider.vaultKey ||
-                        (activeProvider == AiProvider.GITHUB_COPILOT && changedKey == SecretVault.KEY_GITHUB_OAUTH_TOKEN)
-                    val fetchModels = affectsActiveProvider && hasProviderCredential(activeProvider)
-                    refreshLocalApiKeyStatus(fetchModelsIfKeyPresent = fetchModels)
-                    if (activeProvider == AiProvider.GITHUB_COPILOT &&
-                        (changedKey == SecretVault.KEY_GITHUB_OAUTH_TOKEN ||
-                            changedKey == SecretVault.KEY_COPILOT_BRIDGE_TOKEN)
-                    ) {
-                        lastCopilotUsageAttemptAtMs = 0L
-                        refreshCopilotUsage(force = false)
-                    }
-                }
-            }
-        }
-    }
-
-    private fun hasProviderCredential(provider: AiProvider): Boolean =
-        secretVault.hasCredentialFor(provider)
 
     private fun observeWorkspaceAndSettings() {
         viewModelScope.launch {
@@ -249,9 +190,9 @@ class CoreViewModel(
                 }
 
                 if (providerChanged) {
-                    refreshLocalApiKeyStatus(fetchModelsIfKeyPresent = true)
+                    providerQuotaManager.refreshLocalApiKeyStatus(fetchModelsIfKeyPresent = true)
                     if (settings.selectedAiProvider == AiProvider.GITHUB_COPILOT) {
-                        refreshCopilotUsage(force = false)
+                        providerQuotaManager.refreshCopilotUsage(force = false)
                     }
                 }
 
@@ -260,7 +201,7 @@ class CoreViewModel(
                     val wasInitialAttach = observedProjectId == null && !hasInitializedFirstThread
                     observedProjectId = nextProjectId
                     hasInitializedFirstThread = false
-                    sessionAllowedCommands.clear()
+                    gateCoordinator.clearSessionAllowedCommands()
                     loadThreadJob?.cancel()
                     loadThreadJob = null
                     if (!wasInitialAttach) {
@@ -388,169 +329,14 @@ class CoreViewModel(
         }
     }
 
-    fun refreshLocalApiKeyStatus(fetchModelsIfKeyPresent: Boolean = false) {
-        viewModelScope.launch {
-            val provider = _uiState.value.selectedProvider
-            val (configured, hasDedicatedCopilot) = withContext(Dispatchers.IO) {
-                AiProvider.entries
-                    .filter { hasProviderCredential(it) }
-                    .toSet() to secretVault.hasCopilotBridgeToken()
-            }
-            val hasKey = provider in configured
-            val suffix = if (hasKey && provider != AiProvider.CODEVEAN_CLOUD) {
-                if (provider == AiProvider.GITHUB_COPILOT) {
-                    val token = secretVault.getEffectiveCopilotToken().orEmpty()
-                    if (token.length >= 4) token.takeLast(4) else null
-                } else {
-                    secretVault.getMaskedSuffix(provider.vaultKey)
-                }
-            } else {
-                null
-            }
-            _uiState.update {
-                it.copy(
-                    configuredProviders = configured,
-                    hasLocalApiKey = hasKey,
-                    hasDedicatedCopilotToken = hasDedicatedCopilot,
-                    maskedApiKeySuffix = suffix
-                )
-            }
-            if (fetchModelsIfKeyPresent && (hasKey || provider == AiProvider.CUSTOM_OPENAI || provider == AiProvider.CODEVEAN_CLOUD)) {
-                refreshAvailableModels()
-            }
-        }
-    }
+    fun refreshLocalApiKeyStatus(fetchModelsIfKeyPresent: Boolean = false) =
+        providerQuotaManager.refreshLocalApiKeyStatus(fetchModelsIfKeyPresent)
 
-    fun refreshAvailableModels() {
-        refreshModelsJob?.cancel()
-        refreshModelsJob = viewModelScope.launch {
-            val provider = _uiState.value.selectedProvider
-            if (provider == AiProvider.GITHUB_COPILOT) {
-                val hasCopilotToken = withContext(Dispatchers.IO) { secretVault.hasCopilotCredential() }
-                if (!hasCopilotToken) {
-                    _uiState.update { state ->
-                        if (state.selectedProvider != provider) return@update state
-                        state.copy(
-                            availableModels = provider.fallbackModels(),
-                            isFetchingModels = false,
-                            modelsLoadError = null
-                        )
-                    }
-                    return@launch
-                }
-            }
-            val customBaseUrl = _uiState.value.customBaseUrl
-            _uiState.update { it.copy(isFetchingModels = true, modelsLoadError = null) }
-            multiProviderAiClient.fetchAvailableModels(provider, customBaseUrl)
-                .onSuccess { descriptors ->
-                    val options = descriptors.map { dto ->
-                        CoreModelOption(
-                            id = dto.id,
-                            displayName = dto.displayName,
-                            contextWindowTokens = dto.contextWindowTokens,
-                            description = dto.description
-                        )
-                    }.ifEmpty { provider.fallbackModels() }
+    fun refreshAvailableModels() =
+        providerQuotaManager.refreshAvailableModels()
 
-                    var reconciledPersistedModelId: String? = null
-                    _uiState.update { state ->
-                        if (state.selectedProvider != provider) return@update state
-                        val updatedSelected = if (provider == AiProvider.GITHUB_COPILOT) {
-                            val resolvedId = AiProvider.resolveCopilotModelAfterLiveSync(
-                                savedModelId = state.selectedModel.id,
-                                liveModels = options
-                            )
-                            if (resolvedId != state.selectedModel.id) {
-                                reconciledPersistedModelId = resolvedId
-                            }
-                            options.firstOrNull { it.id == resolvedId } ?: options.first()
-                        } else {
-                            options.firstOrNull { it.id == state.selectedModel.id }
-                                ?: options.first()
-                        }
-                        state.copy(
-                            availableModels = options,
-                            selectedModel = updatedSelected,
-                            isFetchingModels = false,
-                            modelsLoadError = null
-                        )
-                    }
-                    reconciledPersistedModelId?.let { fallbackModelId ->
-                        settingsRepository.setSelectedModelId(fallbackModelId)
-                    }
-                }
-                .onFailure { err ->
-                    val msg = (err as? GeminiApiException)?.userMessage
-                        ?: "Using default ${provider.shortLabel} model list."
-                    _uiState.update { state ->
-                        if (state.selectedProvider != provider) return@update state
-                        state.copy(
-                            isFetchingModels = false,
-                            modelsLoadError = msg
-                        )
-                    }
-                }
-        }
-    }
-
-    fun refreshCopilotUsage(force: Boolean = false) {
-        refreshCopilotUsageWithCooldown(
-            cooldownMs = if (force) 0L else COPILOT_USAGE_COOLDOWN_MS,
-            showLoading = force || _uiState.value.copilotUsage == null,
-            force = force
-        )
-    }
-
-    private fun refreshCopilotUsageWithCooldown(
-        cooldownMs: Long,
-        showLoading: Boolean,
-        force: Boolean = false
-    ) {
-        if (_uiState.value.selectedProvider != AiProvider.GITHUB_COPILOT) return
-        val now = System.currentTimeMillis()
-        if (!force && lastCopilotUsageAttemptAtMs > 0L && (now - lastCopilotUsageAttemptAtMs) < cooldownMs) {
-            return
-        }
-        if (!force && refreshCopilotUsageJob?.isActive == true) return
-        if (force) {
-            refreshCopilotUsageJob?.cancel()
-        }
-        refreshCopilotUsageJob = viewModelScope.launch {
-            try {
-                val hasCopilotToken = withContext(Dispatchers.IO) { secretVault.hasCopilotCredential() }
-                if (!hasCopilotToken) {
-                    _uiState.update { state ->
-                        state.copy(
-                            copilotUsage = null,
-                            isRefreshingCopilotUsage = false
-                        )
-                    }
-                    return@launch
-                }
-                if (showLoading) {
-                    _uiState.update { it.copy(isRefreshingCopilotUsage = true) }
-                }
-                lastCopilotUsageAttemptAtMs = System.currentTimeMillis()
-                multiProviderAiClient.fetchCopilotUsage()
-                    .onSuccess { report ->
-                        lastCopilotUsageAttemptAtMs = System.currentTimeMillis()
-                        _uiState.update { state ->
-                            state.copy(
-                                copilotUsage = report,
-                                isRefreshingCopilotUsage = false
-                            )
-                        }
-                    }
-                    .onFailure {
-                        _uiState.update { it.copy(isRefreshingCopilotUsage = false) }
-                    }
-            } catch (ce: CancellationException) {
-                throw ce
-            } catch (_: Throwable) {
-                _uiState.update { it.copy(isRefreshingCopilotUsage = false) }
-            }
-        }
-    }
+    fun refreshCopilotUsage(force: Boolean = false) =
+        providerQuotaManager.refreshCopilotUsage(force)
 
     fun selectProvider(provider: AiProvider) {
         if (provider == _uiState.value.selectedProvider) return
@@ -559,82 +345,17 @@ class CoreViewModel(
         }
     }
 
-    fun saveCustomBaseUrl(baseUrl: String) {
-        val cleaned = baseUrl.trim().trimEnd('/')
-        val validated = SettingsRepository.sanitizeCustomProviderBaseUrl(cleaned)
-        if (validated == null) {
-            _uiState.update {
-                it.copy(
-                    statusMessage = "Invalid base URL. Use an https:// endpoint (cleartext http:// is only allowed for localhost, 127.0.0.1, or 10.0.2.2)."
-                )
-            }
-            return
-        }
-        viewModelScope.launch {
-            settingsRepository.setCustomProviderBaseUrl(validated)
-            _uiState.update {
-                it.copy(
-                    customBaseUrl = validated,
-                    statusMessage = "Saved custom endpoint base URL."
-                )
-            }
-            refreshAvailableModels()
-        }
-    }
+    fun saveCustomBaseUrl(baseUrl: String) =
+        providerQuotaManager.saveCustomBaseUrl(baseUrl)
 
-    fun saveLocalApiKey(rawKey: String) {
-        val trimmed = rawKey.trim()
-        val provider = _uiState.value.selectedProvider
-        if (provider == AiProvider.CODEVEAN_CLOUD || provider == AiProvider.GITHUB_COPILOT) return
-        if (trimmed.length < 8) {
-            _uiState.update { it.copy(statusMessage = "Enter a valid ${provider.displayName} API key (8+ chars).") }
-            return
-        }
-        viewModelScope.launch {
-            secretVault.putSecret(provider.vaultKey, trimmed)
-            refreshLocalApiKeyStatus(fetchModelsIfKeyPresent = true)
-            _uiState.update { state ->
-                val recoveredState = if (state.screenState is CoreScreenState.Error) {
-                    if (state.activeMessages.isEmpty()) CoreScreenState.Empty else CoreScreenState.Content
-                } else {
-                    state.screenState
-                }
-                state.copy(
-                    screenState = recoveredState,
-                    inlineError = null,
-                    statusMessage = "${provider.shortLabel} API key encrypted in Android Keystore."
-                )
-            }
-        }
-    }
+    fun saveLocalApiKey(rawKey: String) =
+        providerQuotaManager.saveLocalApiKey(rawKey)
 
-    fun clearLocalApiKey() {
-        val provider = _uiState.value.selectedProvider
-        // Never allow wiping KEY_GITHUB_OAUTH_TOKEN from the model sheet.
-        if (provider == AiProvider.CODEVEAN_CLOUD) return
-        viewModelScope.launch {
-            secretVault.removeSecret(provider.vaultKey)
-            val stillConnectedViaGitHub = provider == AiProvider.GITHUB_COPILOT &&
-                withContext(Dispatchers.IO) { secretVault.hasCopilotCredential() }
-            refreshLocalApiKeyStatus(fetchModelsIfKeyPresent = stillConnectedViaGitHub)
-            _uiState.update {
-                it.copy(
-                    availableModels = if (stillConnectedViaGitHub) it.availableModels else provider.fallbackModels(),
-                    statusMessage = when {
-                        provider == AiProvider.GITHUB_COPILOT && stillConnectedViaGitHub ->
-                            "Cleared dedicated Copilot token. Still connected via your GitHub account."
-                        provider == AiProvider.GITHUB_COPILOT ->
-                            "Disconnected GitHub Copilot."
-                        else ->
-                            "Removed local ${provider.shortLabel} API key."
-                    }
-                )
-            }
-        }
-    }
+    fun clearLocalApiKey() =
+        providerQuotaManager.clearLocalApiKey()
 
     fun onComposerInputChanged(input: String) {
-        _uiState.update { it.copy(composerInput = input) }
+        _composerInput.value = input
     }
 
     fun toggleAttachmentChipsRow() {
@@ -833,6 +554,7 @@ class CoreViewModel(
         stopStreaming()
         loadThreadJob?.cancel()
         loadThreadJob = null
+        _composerInput.value = ""
         _uiState.update { state ->
             state.copy(
                 activeThreadId = null,
@@ -840,7 +562,6 @@ class CoreViewModel(
                 activeThreadTokenCount = 0,
                 screenState = CoreScreenState.Empty,
                 inlineError = null,
-                composerInput = "",
                 editingUserMessageId = null,
                 selectedContextChips = emptySet(),
                 pendingAttachments = emptyList(),
@@ -862,8 +583,8 @@ class CoreViewModel(
 
     fun openModelPermissionsSheet() {
         val provider = _uiState.value.selectedProvider
-        val hasKey = hasProviderCredential(provider)
-        refreshLocalApiKeyStatus(
+        val hasKey = providerQuotaManager.hasProviderCredential(provider)
+        providerQuotaManager.refreshLocalApiKeyStatus(
             fetchModelsIfKeyPresent = hasKey && _uiState.value.availableModels == provider.fallbackModels()
         )
         _uiState.update { it.copy(isModelSheetVisible = true) }
@@ -931,453 +652,27 @@ class CoreViewModel(
         _uiState.update { it.copy(isReviewSideBySideOverride = !currentlySideBySide) }
     }
 
-    fun toggleInlineDiffExpanded(writeGateId: String) {
-        updateWriteApprovalById(writeGateId) { current ->
-            current.copy(isExpandedInline = !current.isExpandedInline)
-        }
-    }
+    fun toggleInlineDiffExpanded(writeGateId: String) =
+        gateCoordinator.toggleInlineDiffExpanded(writeGateId)
 
-    fun acceptWriteApproval(writeGateId: String, editedProposedLines: List<String>? = null) {
-        if (!resolvingWriteGateIds.add(writeGateId)) return
-        val overrideContent = editedProposedLines?.joinToString("\n")
-        val deferred = pendingWriteDeferreds.remove(writeGateId)
-        if (deferred != null) {
-            if (!deferred.complete(WriteGateDecision.Accept(overrideContent))) {
-                resolvingWriteGateIds.remove(writeGateId)
-            }
-            return
-        }
+    fun acceptWriteApproval(writeGateId: String, editedProposedLines: List<String>? = null) =
+        gateCoordinator.acceptWriteApproval(writeGateId, editedProposedLines)
 
-        // Direct fallback if user accepts a pending write gate after stream paused or from Review/Learn
-        val gate = findWriteApproval(writeGateId)
-        if (gate == null || gate.status != WriteGateStatus.PENDING) {
-            resolvingWriteGateIds.remove(writeGateId)
-            return
-        }
-        val workspacePath = _uiState.value.activeWorkspacePath
-        if (workspacePath == null) {
-            resolvingWriteGateIds.remove(writeGateId)
-            return
-        }
-        viewModelScope.launch {
-            try {
-                val projectId = _uiState.value.activeWorkspaceId
-                if (writeGateId.startsWith("write_replace_") || writeGateId.startsWith("write_issue_")) {
-                    val errMsg = if (writeGateId.startsWith("write_replace_")) {
-                        "This workspace replace action can only be applied while its Core session is active. Re-run your prompt to apply it."
-                    } else {
-                        "This issue tracker update can only be applied while its Core session is active. Re-run your prompt to apply it."
-                    }
-                    updateWriteApprovalById(writeGateId) { current ->
-                        current.copy(
-                            status = WriteGateStatus.CONFLICT,
-                            conflictMessage = errMsg,
-                            isExpandedInline = true
-                        )
-                    }
-                    _uiState.update { it.copy(statusMessage = errMsg) }
-                    return@launch
-                }
+    fun rejectWriteApproval(writeGateId: String) =
+        gateCoordinator.rejectWriteApproval(writeGateId)
 
-                if (writeGateId.startsWith("write_del_")) {
-                    val targetFile = withContext(Dispatchers.IO) {
-                        suspendRunCatching { workspaceFileManager.resolveConfinedFile(workspacePath, gate.filePath) }.getOrNull()
-                    }
-                    if (targetFile == null) {
-                        val errMsg = "Could not resolve target path '${gate.filePath}' inside the active workspace."
-                        updateWriteApprovalById(writeGateId) { current ->
-                            current.copy(
-                                status = WriteGateStatus.CONFLICT,
-                                conflictMessage = errMsg,
-                                isExpandedInline = true
-                            )
-                        }
-                        _uiState.update { it.copy(statusMessage = errMsg) }
-                        return@launch
-                    }
-                    if (gate.originalHash.isNotEmpty() && targetFile.exists() && targetFile.isFile) {
-                        val diskHash = withContext(Dispatchers.IO) { UnifiedDiffEngine.sha256Hex(targetFile) }
-                        if (diskHash != gate.originalHash) {
-                            val errMsg = "File '${gate.filePath}' changed on disk since deletion was proposed."
-                            updateWriteApprovalById(writeGateId) { current ->
-                                current.copy(
-                                    status = WriteGateStatus.CONFLICT,
-                                    conflictMessage = errMsg,
-                                    isExpandedInline = true
-                                )
-                            }
-                            _uiState.update { it.copy(statusMessage = errMsg) }
-                            return@launch
-                        }
-                    }
-                    if (!projectId.isNullOrBlank()) {
-                        suspendRunCatching {
-                            workspaceCheckpointManager.captureBeforeMutation(
-                                projectId = projectId,
-                                workspacePath = workspacePath,
-                                relativePaths = listOf(gate.filePath),
-                                label = "Core delete: ${gate.fileName}"
-                            )
-                        }
-                    }
-                    val deleted = withContext(Dispatchers.IO) {
-                        suspendRunCatching { workspaceFileManager.deleteWorkspaceEntry(workspacePath, gate.filePath) }.isSuccess
-                    }
-                    if (deleted) {
-                        updateWriteApprovalById(writeGateId) { current ->
-                            current.copy(status = WriteGateStatus.ACCEPTED, conflictMessage = null)
-                        }
-                        workspaceFileChanges.tryEmit(WorkspaceFileChangeEvent(workspacePath, gate.filePath))
-                        _uiState.update { it.copy(statusMessage = "Deleted ${gate.fileName}.") }
-                    } else {
-                        val errMsg = "Failed to delete '${gate.filePath}'."
-                        updateWriteApprovalById(writeGateId) { current ->
-                            current.copy(
-                                status = WriteGateStatus.CONFLICT,
-                                conflictMessage = errMsg,
-                                isExpandedInline = true
-                            )
-                        }
-                        _uiState.update { it.copy(statusMessage = errMsg) }
-                    }
-                    return@launch
-                }
+    fun approveExecuteCommand(executeGateId: String, allowForSession: Boolean) =
+        gateCoordinator.approveExecuteCommand(executeGateId, allowForSession)
 
-                if (writeGateId.startsWith("write_ren_")) {
-                    val oldPath = gate.originalContent
-                    val newPath = overrideContent ?: gate.proposedContent
-                    val renameResult = withContext(Dispatchers.IO) {
-                        suspendRunCatching {
-                            val sourceFile = workspaceFileManager.resolveConfinedFile(workspacePath, oldPath)
-                            val destFile = workspaceFileManager.resolveConfinedFile(workspacePath, newPath)
-                            require(sourceFile.exists()) { "Source '$oldPath' does not exist." }
-                            require(!destFile.exists()) { "Destination '$newPath' already exists." }
-                            if (!projectId.isNullOrBlank()) {
-                                workspaceCheckpointManager.captureBeforeMutation(
-                                    projectId = projectId,
-                                    workspacePath = workspacePath,
-                                    relativePaths = listOf(oldPath, newPath),
-                                    label = "Core rename: ${oldPath.substringAfterLast('/')} -> ${newPath.substringAfterLast('/')}"
-                                )
-                            }
-                            destFile.parentFile?.mkdirs()
-                            check(sourceFile.renameTo(destFile)) { "Could not rename '$oldPath' to '$newPath'." }
-                        }
-                    }
-                    renameResult.onSuccess {
-                        updateWriteApprovalById(writeGateId) { current ->
-                            current.copy(
-                                proposedContent = newPath,
-                                status = WriteGateStatus.ACCEPTED,
-                                conflictMessage = null
-                            )
-                        }
-                        workspaceFileChanges.tryEmit(WorkspaceFileChangeEvent(workspacePath, newPath))
-                        _uiState.update { it.copy(statusMessage = "Renamed to $newPath.") }
-                    }.onFailure { err ->
-                        val errMsg = err.message ?: "Rename failed."
-                        updateWriteApprovalById(writeGateId) { current ->
-                            current.copy(
-                                status = WriteGateStatus.CONFLICT,
-                                conflictMessage = errMsg,
-                                isExpandedInline = true
-                            )
-                        }
-                        _uiState.update { it.copy(statusMessage = errMsg) }
-                    }
-                    return@launch
-                }
-
-                if (writeGateId.startsWith("write_proj_ren_")) {
-                    val newName = (overrideContent ?: gate.proposedContent).trim()
-                    if (projectId.isNullOrBlank() || newName.isEmpty()) {
-                        val errMsg = "Cannot rename project: missing active project or name."
-                        updateWriteApprovalById(writeGateId) { current ->
-                            current.copy(
-                                status = WriteGateStatus.CONFLICT,
-                                conflictMessage = errMsg,
-                                isExpandedInline = true
-                            )
-                        }
-                        _uiState.update { it.copy(statusMessage = errMsg) }
-                        return@launch
-                    }
-                    val renameResult = suspendRunCatching {
-                        projectsRepository.renameProject(projectId, newName)
-                    }
-                    renameResult.onSuccess {
-                        updateWriteApprovalById(writeGateId) { current ->
-                            current.copy(
-                                proposedContent = newName,
-                                status = WriteGateStatus.ACCEPTED,
-                                conflictMessage = null
-                            )
-                        }
-                        _uiState.update {
-                            it.copy(
-                                workspaceName = newName,
-                                workspacePathLabel = "~/${newName.replace(" ", "")}",
-                                statusMessage = "Renamed project to '$newName'."
-                            )
-                        }
-                    }.onFailure { err ->
-                        val errMsg = err.message ?: "Project rename failed."
-                        updateWriteApprovalById(writeGateId) { current ->
-                            current.copy(
-                                status = WriteGateStatus.CONFLICT,
-                                conflictMessage = errMsg,
-                                isExpandedInline = true
-                            )
-                        }
-                        _uiState.update { it.copy(statusMessage = errMsg) }
-                    }
-                    return@launch
-                }
-
-                if (writeGateId.startsWith("write_mkdir_")) {
-                    val folderPath = (overrideContent ?: gate.proposedContent).trim().replace('\\', '/').trim('/')
-                    val mkdirResult = suspendRunCatching {
-                        workspaceFileManager.createWorkspaceFolder(workspacePath, folderPath)
-                    }
-                    mkdirResult.onSuccess { created ->
-                        updateWriteApprovalById(writeGateId) { current ->
-                            current.copy(
-                                proposedContent = created.relativePath,
-                                status = WriteGateStatus.ACCEPTED,
-                                conflictMessage = null
-                            )
-                        }
-                        workspaceFileChanges.tryEmit(WorkspaceFileChangeEvent(workspacePath, created.relativePath))
-                        _uiState.update { it.copy(statusMessage = "Created folder ${created.relativePath}/.") }
-                    }.onFailure { err ->
-                        val errMsg = err.message ?: "Failed to create folder '$folderPath'."
-                        updateWriteApprovalById(writeGateId) { current ->
-                            current.copy(
-                                status = WriteGateStatus.CONFLICT,
-                                conflictMessage = errMsg,
-                                isExpandedInline = true
-                            )
-                        }
-                        _uiState.update { it.copy(statusMessage = errMsg) }
-                    }
-                    return@launch
-                }
-
-                if (writeGateId.startsWith("write_chk_restore_")) {
-                    val checkpointId = gate.originalContent.trim()
-                    if (projectId.isNullOrBlank() || checkpointId.isEmpty()) {
-                        val errMsg = "Cannot restore checkpoint: missing active project or checkpoint ID."
-                        updateWriteApprovalById(writeGateId) { current ->
-                            current.copy(
-                                status = WriteGateStatus.CONFLICT,
-                                conflictMessage = errMsg,
-                                isExpandedInline = true
-                            )
-                        }
-                        _uiState.update { it.copy(statusMessage = errMsg) }
-                        return@launch
-                    }
-                    val restoreResult = workspaceCheckpointManager.restoreCheckpoint(
-                        checkpointId = checkpointId,
-                        workspacePath = workspacePath,
-                        projectId = projectId
-                    )
-                    restoreResult.onSuccess { restoredPaths ->
-                        restoredPaths.forEach { relPath ->
-                            workspaceFileChanges.tryEmit(WorkspaceFileChangeEvent(workspacePath, relPath))
-                        }
-                        updateWriteApprovalById(writeGateId) { current ->
-                            current.copy(status = WriteGateStatus.ACCEPTED, conflictMessage = null)
-                        }
-                        _uiState.update {
-                            it.copy(statusMessage = "Restored ${restoredPaths.size} file(s) from checkpoint.")
-                        }
-                    }.onFailure { err ->
-                        val errMsg = err.message ?: "Failed to restore checkpoint."
-                        updateWriteApprovalById(writeGateId) { current ->
-                            current.copy(
-                                status = WriteGateStatus.CONFLICT,
-                                conflictMessage = errMsg,
-                                isExpandedInline = true
-                            )
-                        }
-                        _uiState.update { it.copy(statusMessage = errMsg) }
-                    }
-                    return@launch
-                }
-
-                val targetFile = withContext(Dispatchers.IO) {
-                    suspendRunCatching {
-                        workspaceFileManager.resolveConfinedFile(workspacePath, gate.filePath)
-                    }.getOrNull()
-                }
-                if (targetFile == null) {
-                    val errMsg = "Could not resolve target path '${gate.filePath}' inside the active workspace."
-                    updateWriteApprovalById(writeGateId) { current ->
-                        current.copy(
-                            status = WriteGateStatus.CONFLICT,
-                            conflictMessage = errMsg,
-                            isExpandedInline = true
-                        )
-                    }
-                    _uiState.update { it.copy(statusMessage = errMsg) }
-                    return@launch
-                }
-
-                val finalContent = overrideContent ?: gate.proposedContent
-                if (!projectId.isNullOrBlank()) {
-                    suspendRunCatching {
-                        workspaceCheckpointManager.captureBeforeMutation(
-                            projectId = projectId,
-                            workspacePath = workspacePath,
-                            relativePaths = listOf(gate.filePath),
-                            label = "Core edit: ${gate.fileName}"
-                        )
-                    }
-                }
-                when (
-                    val result = UnifiedDiffEngine.applyPatchSafely(
-                        file = targetFile,
-                        expectedOriginalHash = gate.originalHash,
-                        proposedContent = finalContent,
-                        expectedExisted = gate.originalFileExisted
-                    )
-                ) {
-                    is PatchApplyResult.Applied -> {
-                        val recomputed = UnifiedDiffEngine.generateDiff(gate.originalContent, finalContent)
-                        updateWriteApprovalById(writeGateId) { current ->
-                            current.copy(
-                                proposedContent = finalContent,
-                                beforeLines = recomputed.beforeLines,
-                                proposedLines = recomputed.proposedLines,
-                                unifiedLines = recomputed.unifiedLines,
-                                status = WriteGateStatus.ACCEPTED,
-                                conflictMessage = null
-                            )
-                        }
-                        workspaceFileChanges.tryEmit(WorkspaceFileChangeEvent(workspacePath, gate.filePath))
-                        _uiState.update { it.copy(statusMessage = "Patched ${gate.fileName} (${result.bytesWritten} bytes).") }
-                    }
-                    is PatchApplyResult.Conflict -> {
-                        updateWriteApprovalById(writeGateId) { current ->
-                            current.copy(
-                                status = WriteGateStatus.CONFLICT,
-                                conflictMessage = result.message,
-                                isExpandedInline = true
-                            )
-                        }
-                        _uiState.update { it.copy(statusMessage = result.message) }
-                    }
-                    is PatchApplyResult.Failure -> {
-                        updateWriteApprovalById(writeGateId) { current ->
-                            current.copy(
-                                status = WriteGateStatus.CONFLICT,
-                                conflictMessage = result.message,
-                                isExpandedInline = true
-                            )
-                        }
-                        _uiState.update { it.copy(statusMessage = result.message) }
-                    }
-                }
-            } finally {
-                resolvingWriteGateIds.remove(writeGateId)
-            }
-        }
-    }
-
-    fun rejectWriteApproval(writeGateId: String) {
-        if (!resolvingWriteGateIds.add(writeGateId)) return
-        val deferred = pendingWriteDeferreds.remove(writeGateId)
-        if (deferred != null) {
-            if (!deferred.complete(WriteGateDecision.Reject)) {
-                resolvingWriteGateIds.remove(writeGateId)
-            }
-            return
-        }
-        try {
-            val gate = findWriteApproval(writeGateId) ?: return
-            if (gate.status != WriteGateStatus.PENDING) return
-            // Strictly no-op on disk: update gate UI status only without writing or broadcasting file changes.
-            updateWriteApprovalById(writeGateId) { current ->
-                current.copy(status = WriteGateStatus.REJECTED, conflictMessage = null)
-            }
-            _uiState.update { it.copy(statusMessage = "Rejected proposed edit. File left unchanged on disk.") }
-        } finally {
-            resolvingWriteGateIds.remove(writeGateId)
-        }
-    }
-
-    fun approveExecuteCommand(executeGateId: String, allowForSession: Boolean) {
-        val currentGate = findExecuteApproval(executeGateId)
-        if (currentGate != null && currentGate.status != ExecuteGateStatus.PENDING) return
-        if (!resolvingExecuteGateIds.add(executeGateId)) return
-        val decision = if (allowForSession) {
-            ExecuteGateDecision.ALLOW_FOR_SESSION
-        } else {
-            ExecuteGateDecision.RUN_ONCE
-        }
-        val deferred = pendingExecuteDeferreds.remove(executeGateId)
-        if (deferred != null) {
-            updateExecuteApprovalById(executeGateId) { gate ->
-                if (gate.status == ExecuteGateStatus.PENDING) {
-                    gate.copy(status = ExecuteGateStatus.RUNNING)
-                } else {
-                    gate
-                }
-            }
-            if (!deferred.complete(decision)) {
-                resolvingExecuteGateIds.remove(executeGateId)
-            }
-            return
-        }
-        try {
-            val status = if (allowForSession) {
-                ExecuteGateStatus.ALLOWED_FOR_SESSION
-            } else {
-                ExecuteGateStatus.RAN_ONCE
-            }
-            updateExecuteApprovalById(executeGateId) { gate ->
-                if (gate.status != ExecuteGateStatus.PENDING) return@updateExecuteApprovalById gate
-                if (allowForSession && gate.command.isNotBlank()) {
-                    sessionAllowedCommands += gate.command
-                }
-                gate.copy(
-                    status = status,
-                    commandOutput = "Command approved (${gate.command}). Run it via Termux or GitHub Codespaces in Tools."
-                )
-            }
-        } finally {
-            resolvingExecuteGateIds.remove(executeGateId)
-        }
-    }
-
-    fun denyExecuteCommand(executeGateId: String) {
-        val currentGate = findExecuteApproval(executeGateId)
-        if (currentGate != null && currentGate.status != ExecuteGateStatus.PENDING) return
-        if (!resolvingExecuteGateIds.add(executeGateId)) return
-        val deferred = pendingExecuteDeferreds.remove(executeGateId)
-        if (deferred != null) {
-            if (!deferred.complete(ExecuteGateDecision.DENY)) {
-                resolvingExecuteGateIds.remove(executeGateId)
-            }
-            return
-        }
-        try {
-            updateExecuteApprovalById(executeGateId) { gate ->
-                if (gate.status != ExecuteGateStatus.PENDING) return@updateExecuteApprovalById gate
-                gate.copy(
-                    status = ExecuteGateStatus.DENIED,
-                    commandOutput = "Execution denied by user."
-                )
-            }
-            _uiState.update { it.copy(statusMessage = "Blocked shell command execution.") }
-        } finally {
-            resolvingExecuteGateIds.remove(executeGateId)
-        }
-    }
+    fun denyExecuteCommand(executeGateId: String) =
+        gateCoordinator.denyExecuteCommand(executeGateId)
 
     fun openLearnModeForWriteGate(writeGateId: String? = null) {
-        val gate = if (writeGateId != null) findWriteApproval(writeGateId) else _uiState.value.latestWriteApproval
+        val gate = if (writeGateId != null) {
+            gateCoordinator.findWriteApproval(writeGateId)
+        } else {
+            _uiState.value.latestWriteApproval
+        }
         val steps = if (gate != null) {
             listOf(
                 LearnStep(
@@ -1463,7 +758,7 @@ class CoreViewModel(
     }
 
     fun sendQuickPrompt(prompt: String) {
-        _uiState.update { it.copy(composerInput = prompt) }
+        _composerInput.value = prompt
         sendMessage()
     }
 
@@ -1487,7 +782,7 @@ class CoreViewModel(
      * One-tap cross-feature entry point from Weave (Problems tab, failed Run & Build, or editor text selection).
      */
     fun launchContextualPrompt(prompt: String, autoSend: Boolean = true) {
-        _uiState.update { it.copy(composerInput = prompt) }
+        _composerInput.value = prompt
         if (autoSend) {
             sendMessage()
         }
@@ -1498,7 +793,7 @@ class CoreViewModel(
      * GitHub Actions workflow run ([report]). Never includes raw tokens or credentials.
      */
     fun diagnoseWorkflowFailure(
-        report: com.sidvean.codevean.core.data.remote.WorkflowFailureLogReport,
+        report: WorkflowFailureLogReport,
         autoSend: Boolean = true
     ) {
         val prompt = buildWorkflowFailureDiagnosisPrompt(report)
@@ -1557,9 +852,9 @@ class CoreViewModel(
         val target = state.activeMessages.firstOrNull {
             it.id == userMessageId && it.role == CoreMessageRole.USER
         } ?: return
+        _composerInput.value = target.text
         _uiState.update {
             it.copy(
-                composerInput = target.text,
                 editingUserMessageId = target.id,
                 inlineError = null
             )
@@ -1567,9 +862,12 @@ class CoreViewModel(
     }
 
     fun cancelEditingUserMessage() {
+        if (_uiState.value.editingUserMessageId != null) {
+            _composerInput.value = ""
+        }
         _uiState.update { state ->
             if (state.editingUserMessageId != null) {
-                state.copy(editingUserMessageId = null, composerInput = "")
+                state.copy(editingUserMessageId = null)
             } else {
                 state
             }
@@ -1619,11 +917,9 @@ class CoreViewModel(
     }
 
     fun sendMessage() {
-        // Watchdog/recovery guard: if UI or stream token claims streaming is active but the
-        // backing coroutine job is missing or no longer active, self-heal so the composer never locks.
         recoverStaleStreamIfNeeded()
         val stateSnapshot = _uiState.value
-        val rawInput = stateSnapshot.composerInput.trim()
+        val rawInput = _composerInput.value.trim()
         val attachments = stateSnapshot.pendingAttachments
         if ((rawInput.isEmpty() && attachments.isEmpty()) ||
             stateSnapshot.isStreaming ||
@@ -1690,9 +986,8 @@ class CoreViewModel(
         }
         lastSubmittedPrompt = rawPrompt
 
-        // Check active provider credential upfront without losing the user's draft prompt, attachments, or context chips
         val activeProvider = stateSnapshot.selectedProvider
-        if (activeProvider != AiProvider.CUSTOM_OPENAI && !hasProviderCredential(activeProvider)) {
+        if (activeProvider != AiProvider.CUSTOM_OPENAI && !providerQuotaManager.hasProviderCredential(activeProvider)) {
             if (isGitHubBackedProvider(activeProvider)) {
                 showRecoverableError(
                     title = GITHUB_SESSION_EXPIRED_TITLE,
@@ -1718,9 +1013,8 @@ class CoreViewModel(
             return
         }
 
-        // Enforce account-wide daily Codevean Cloud quota across all projects before hitting Cloudflare
         val streamCloudAccountKey = if (activeProvider == AiProvider.CODEVEAN_CLOUD) {
-            cachedCloudAccountKey
+            providerQuotaManager.cachedCloudAccountKey
         } else {
             CodeveanCloudQuota.DEFAULT_ACCOUNT_KEY
         }
@@ -1747,7 +1041,6 @@ class CoreViewModel(
             }
         }
 
-        // Capture workspace & settings context for this stream so switching workspaces never corrupts callbacks
         val streamWorkspaceId = stateSnapshot.activeWorkspaceId
         val streamWorkspacePath = stateSnapshot.activeWorkspacePath
         val streamWorkspaceName = stateSnapshot.workspaceName
@@ -1761,7 +1054,6 @@ class CoreViewModel(
         val streamEffortLevel = stateSnapshot.aiEffortLevel
         val streamPermissionMode = stateSnapshot.permissionMode
 
-        // Lock stream immediately before any suspending setup so rapid double-taps cannot duplicate turns
         val streamToken = "stream_${UUID.randomUUID()}"
         activeStreamToken = streamToken
         _uiState.update { it.copy(isStreaming = true, inlineError = null, editingUserMessageId = null) }
@@ -1771,19 +1063,19 @@ class CoreViewModel(
             var sessionId: String? = stateSnapshot.activeThreadId
             var assistantMsgId: String? = null
             var createdUserMsgId: String? = null
+            var completedNormally = false
             try {
                 sessionId = ensureActiveSessionPersisted(rawPrompt, stateSnapshot)
                 currentCoroutineContext().ensureActive()
 
-                // Remove replaced turns from Room when regenerating or editing a previous user turn
                 if (sessionId != null && removedMessageIds.isNotEmpty()) {
                     removedMessageIds.forEach { oldId ->
                         suspendRunCatching { chatMessageDao.deleteById(oldId) }
                     }
                 }
 
-                // Build bounded context injection from active workspace + device files + GitHub repos
-                val contextPayload = buildContextEnrichedPrompt(
+                val contextPayload = CoreContextPromptBuilder.buildContextEnrichedPrompt(
+                    workspaceFileManager = workspaceFileManager,
                     rawPrompt = rawPrompt,
                     chips = selectedChips,
                     attachments = attachments,
@@ -1807,7 +1099,6 @@ class CoreViewModel(
                     null
                 }
 
-                // Build multimodal user parts (text + inline images/PDFs)
                 val currentUserParts = buildList {
                     add(GeminiPart(text = contextPayload.prompt))
                     attachments.forEach { attachment ->
@@ -1833,7 +1124,6 @@ class CoreViewModel(
                     baseMessages
                 }
 
-                // Build Gemini conversation history prior to this turn + current user turn
                 val priorHistory = historySource
                     .filter { !it.isStreaming && it.text.isNotBlank() }
                     .takeLast(18)
@@ -1869,11 +1159,13 @@ class CoreViewModel(
                     baseMessages + streamingPlaceholder
                 }
 
+                if (reuseExistingUserMessage == null) {
+                    _composerInput.value = ""
+                }
                 _uiState.update { state ->
                     state.copy(
                         activeThreadId = sessionId,
                         activeMessages = updatedConversation,
-                        composerInput = if (reuseExistingUserMessage != null) state.composerInput else "",
                         editingUserMessageId = null,
                         selectedContextChips = if (reuseExistingUserMessage != null) state.selectedContextChips else emptySet(),
                         pendingAttachments = if (reuseExistingUserMessage != null) state.pendingAttachments else emptyList(),
@@ -1886,7 +1178,6 @@ class CoreViewModel(
                     )
                 }
 
-                // Persist new user turn to Room if a project exists (skipped when reusing an existing turn)
                 if (sessionId != null && newUserMessage != null) {
                     suspendRunCatching {
                         chatMessageDao.insert(
@@ -1910,7 +1201,7 @@ class CoreViewModel(
 
                     override fun onThoughtDelta(accumulatedThought: String) {
                         if (!isCurrentStream()) return
-                        scheduleDeltaFlush(
+                        deltaBuffer.scheduleDeltaFlush(
                             streamToken = streamToken,
                             messageId = createdAssistantMsgId,
                             thought = accumulatedThought
@@ -1942,7 +1233,7 @@ class CoreViewModel(
                                 }
                             }
                         } else {
-                            flushPendingDeltas(streamToken)
+                            deltaBuffer.flushPendingDeltas(streamToken)
                             thinkingTimerJob?.cancel()
                             thinkingTimerJob = null
                             updateActiveMessage(createdAssistantMsgId) { msg ->
@@ -1956,7 +1247,7 @@ class CoreViewModel(
 
                     override fun onTraceStepAdded(step: AgentTraceStep) {
                         if (!isCurrentStream()) return
-                        flushPendingDeltas(streamToken)
+                        deltaBuffer.flushPendingDeltas(streamToken)
                         updateActiveMessage(createdAssistantMsgId) { msg ->
                             msg.copy(traceSteps = msg.traceSteps + step)
                         }
@@ -1964,7 +1255,7 @@ class CoreViewModel(
 
                     override fun onTextDelta(accumulatedText: String) {
                         if (!isCurrentStream()) return
-                        scheduleDeltaFlush(
+                        deltaBuffer.scheduleDeltaFlush(
                             streamToken = streamToken,
                             messageId = createdAssistantMsgId,
                             text = accumulatedText
@@ -1995,20 +1286,26 @@ class CoreViewModel(
 
                     override fun onReadActivity(inspectedPaths: List<String>) {
                         if (!isCurrentStream()) return
+                        val current = _uiState.value.activeMessages.firstOrNull { it.id == createdAssistantMsgId }
+                        if (current != null && current.traceSteps.isNotEmpty()) return
                         updateActiveMessage(createdAssistantMsgId) { msg ->
-                            msg.copy(
-                                readStatus = ReadStatusCardData(
-                                    summary = "No files changed",
-                                    inspectedPaths = inspectedPaths
+                            if (msg.traceSteps.isNotEmpty()) {
+                                msg
+                            } else {
+                                msg.copy(
+                                    readStatus = ReadStatusCardData(
+                                        summary = "No files changed",
+                                        inspectedPaths = inspectedPaths
+                                    )
                                 )
-                            )
+                            }
                         }
                     }
 
                     override fun onWriteAutoApplied(writeApproval: WriteApprovalData, resultMessage: String) {
                         if (!isCurrentStream()) return
-                        flushPendingDeltas(streamToken)
-                        attachWriteApprovalToMessage(createdAssistantMsgId, writeApproval)
+                        deltaBuffer.flushPendingDeltas(streamToken)
+                        gateCoordinator.attachWriteApprovalToMessage(createdAssistantMsgId, writeApproval)
                         _uiState.update {
                             it.copy(
                                 activeReviewWriteId = writeApproval.id,
@@ -2019,16 +1316,8 @@ class CoreViewModel(
 
                     override suspend fun awaitWriteApproval(writeApproval: WriteApprovalData): WriteGateDecision {
                         if (!isCurrentStream()) return WriteGateDecision.Reject
-                        flushPendingDeltas(streamToken)
-                        val deferred = CompletableDeferred<WriteGateDecision>()
-                        pendingWriteDeferreds[writeApproval.id] = deferred
-                        attachWriteApprovalToMessage(createdAssistantMsgId, writeApproval)
-                        _uiState.update { it.copy(activeReviewWriteId = writeApproval.id) }
-                        return try {
-                            deferred.await()
-                        } finally {
-                            pendingWriteDeferreds.remove(writeApproval.id)
-                        }
+                        deltaBuffer.flushPendingDeltas(streamToken)
+                        return gateCoordinator.awaitWriteApproval(createdAssistantMsgId, writeApproval)
                     }
 
                     override fun onWriteResolved(
@@ -2036,62 +1325,30 @@ class CoreViewModel(
                         status: WriteGateStatus,
                         updatedProposedContent: String?,
                         message: String
-                    ) {
-                        resolvingWriteGateIds.remove(writeGateId)
-                        if (!isCurrentStream()) return
-                        updateWriteApprovalById(writeGateId) { current ->
-                            val conflictMsg = if (status == WriteGateStatus.CONFLICT) message else null
-                            val expandCard = if (status == WriteGateStatus.CONFLICT) true else current.isExpandedInline
-                            if (updatedProposedContent != null && updatedProposedContent != current.proposedContent) {
-                                val recomputed = UnifiedDiffEngine.generateDiff(
-                                    current.originalContent,
-                                    updatedProposedContent
-                                )
-                                current.copy(
-                                    proposedContent = updatedProposedContent,
-                                    beforeLines = recomputed.beforeLines,
-                                    proposedLines = recomputed.proposedLines,
-                                    unifiedLines = recomputed.unifiedLines,
-                                    status = status,
-                                    conflictMessage = conflictMsg,
-                                    isExpandedInline = expandCard
-                                )
-                            } else {
-                                current.copy(
-                                    status = status,
-                                    conflictMessage = conflictMsg,
-                                    isExpandedInline = expandCard
-                                )
-                            }
-                        }
-                        _uiState.update { it.copy(statusMessage = message) }
-                    }
+                    ) = gateCoordinator.onWriteResolved(
+                        writeGateId = writeGateId,
+                        status = status,
+                        updatedProposedContent = updatedProposedContent,
+                        message = message,
+                        isCurrentStream = isCurrentStream()
+                    )
 
                     override suspend fun awaitExecuteApproval(executeApproval: ExecuteApprovalData): ExecuteGateDecision {
                         if (!isCurrentStream()) return ExecuteGateDecision.DENY
-                        flushPendingDeltas(streamToken)
-                        val deferred = CompletableDeferred<ExecuteGateDecision>()
-                        pendingExecuteDeferreds[executeApproval.id] = deferred
-                        attachExecuteApprovalToMessage(createdAssistantMsgId, executeApproval)
-                        return try {
-                            deferred.await()
-                        } finally {
-                            pendingExecuteDeferreds.remove(executeApproval.id)
-                        }
+                        deltaBuffer.flushPendingDeltas(streamToken)
+                        return gateCoordinator.awaitExecuteApproval(createdAssistantMsgId, executeApproval)
                     }
 
                     override fun onExecuteResolved(
                         executeGateId: String,
                         status: ExecuteGateStatus,
                         outputMessage: String
-                    ) {
-                        resolvingExecuteGateIds.remove(executeGateId)
-                        if (!isCurrentStream()) return
-                        updateExecuteApprovalById(executeGateId) { current ->
-                            current.copy(status = status, commandOutput = outputMessage)
-                        }
-                        _uiState.update { it.copy(statusMessage = outputMessage) }
-                    }
+                    ) = gateCoordinator.onExecuteResolved(
+                        executeGateId = executeGateId,
+                        status = status,
+                        outputMessage = outputMessage,
+                        isCurrentStream = isCurrentStream()
+                    )
 
                     override suspend fun onBeforeWorkspaceWrite(relativePaths: List<String>, label: String) {
                         if (!isCurrentStream()) return
@@ -2149,7 +1406,7 @@ class CoreViewModel(
                     workspacePath = streamWorkspacePath,
                     permissionMode = streamPermissionMode,
                     conversationHistory = fullHistory,
-                    sessionAllowedCommands = sessionAllowedCommands,
+                    sessionAllowedCommands = gateCoordinator.sessionAllowedCommands,
                     callbacks = callbacks,
                     projectId = streamWorkspaceId,
                     projectTemplate = streamWorkspaceTemplate,
@@ -2160,7 +1417,7 @@ class CoreViewModel(
 
                 if (activeStreamToken != streamToken) return@launch
 
-                flushPendingDeltas(streamToken)
+                deltaBuffer.flushPendingDeltas(streamToken)
                 thinkingTimerJob?.cancel()
                 thinkingTimerJob = null
                 val finalText = finalizePartialMarkdown(
@@ -2216,8 +1473,8 @@ class CoreViewModel(
                         )
                     }
                 } else if (activeProvider == AiProvider.GITHUB_COPILOT) {
-                    refreshCopilotUsageWithCooldown(
-                        cooldownMs = COPILOT_USAGE_POST_TURN_THROTTLE_MS,
+                    providerQuotaManager.refreshCopilotUsageWithCooldown(
+                        cooldownMs = CoreProviderQuotaManager.COPILOT_USAGE_POST_TURN_THROTTLE_MS,
                         showLoading = false
                     )
                 }
@@ -2228,6 +1485,23 @@ class CoreViewModel(
                     timestampMs = finishedAt,
                     messageSnapshot = completedSnapshot
                 )
+                completedNormally = true
+            } catch (timeoutErr: TimeoutCancellationException) {
+                if (activeStreamToken == streamToken) {
+                    deltaBuffer.flushPendingDeltas(streamToken)
+                    handleStreamFailure(
+                        userMsgId = createdUserMsgId,
+                        assistantMsgId = assistantMsgId,
+                        sessionId = sessionId,
+                        title = "Core request timed out",
+                        message = timeoutErr.message?.takeIf { it.isNotBlank() }
+                            ?: "The AI request timed out before finishing. Check your connection and try again.",
+                        isKeyIssue = false,
+                        rawPrompt = rawPrompt,
+                        attachments = attachments,
+                        contextChips = selectedChips
+                    )
+                }
             } catch (ce: CancellationException) {
                 throw ce
             } catch (apiErr: GeminiApiException) {
@@ -2244,7 +1518,7 @@ class CoreViewModel(
                     authRepository?.reportGitHubAuthExpired()
                 }
                 if (activeStreamToken == streamToken) {
-                    flushPendingDeltas(streamToken)
+                    deltaBuffer.flushPendingDeltas(streamToken)
                     handleStreamFailure(
                         userMsgId = createdUserMsgId,
                         assistantMsgId = assistantMsgId,
@@ -2266,13 +1540,14 @@ class CoreViewModel(
             } catch (err: Exception) {
                 if (err is CancellationException) throw err
                 if (activeStreamToken == streamToken) {
-                    flushPendingDeltas(streamToken)
+                    deltaBuffer.flushPendingDeltas(streamToken)
+                    val (errorTitle, errorMessage) = classifyStreamExceptionTitleAndMessage(err)
                     handleStreamFailure(
                         userMsgId = createdUserMsgId,
                         assistantMsgId = assistantMsgId,
                         sessionId = sessionId,
-                        title = "Core request interrupted",
-                        message = err.message ?: "Connection dropped while streaming response.",
+                        title = errorTitle,
+                        message = errorMessage,
                         isKeyIssue = false,
                         rawPrompt = rawPrompt,
                         attachments = attachments,
@@ -2281,24 +1556,77 @@ class CoreViewModel(
                 }
             } finally {
                 if (activeStreamToken == streamToken) {
-                    flushPendingDeltas(streamToken)
+                    deltaBuffer.flushPendingDeltas(streamToken)
                     thinkingTimerJob?.cancel()
                     thinkingTimerJob = null
+                    if (!completedNormally) {
+                        gateCoordinator.cancelAndClearPendingGateDeferreds()
+                    }
+                    val finalizedAt = System.currentTimeMillis()
+                    val targetAssistantId = assistantMsgId
                     activeStreamToken = null
                     activeStreamSessionId = null
                     activeStreamAssistantMsgId = null
                     streamingJob = null
-                    _uiState.update { it.copy(isStreaming = false) }
+                    _uiState.update { state ->
+                        val updatedMessages = if (completedNormally) {
+                            state.activeMessages
+                        } else {
+                            state.activeMessages.map { msg ->
+                                if ((targetAssistantId != null && msg.id == targetAssistantId) ||
+                                    msg.isStreaming || msg.isThinking
+                                ) {
+                                    val elapsedMs = if (msg.turnStartedAtMs > 0L) {
+                                        (finalizedAt - msg.turnStartedAtMs).coerceAtLeast(1L)
+                                    } else {
+                                        msg.workedDurationMs
+                                    }
+                                    msg.copy(
+                                        isStreaming = false,
+                                        isThinking = false,
+                                        workedDurationMs = maxOf(msg.workedDurationMs, elapsedMs)
+                                    )
+                                } else {
+                                    msg
+                                }
+                            }
+                        }
+                        state.copy(
+                            activeMessages = updatedMessages,
+                            isStreaming = false
+                        )
+                    }
                 }
             }
         }
+    }
+
+    override fun onCleared() {
+        activeStreamToken?.let { deltaBuffer.flushPendingDeltas(it) }
+        deltaBuffer.clear()
+        thinkingTimerJob?.cancel()
+        thinkingTimerJob = null
+        streamingJob?.cancel()
+        streamingJob = null
+        providerQuotaManager.cancelJobs()
+        sessionsObserverJob?.cancel()
+        sessionsObserverJob = null
+        checkpointsObserverJob?.cancel()
+        checkpointsObserverJob = null
+        loadThreadJob?.cancel()
+        loadThreadJob = null
+        activeStreamToken = null
+        activeStreamSessionId = null
+        activeStreamAssistantMsgId = null
+        gateCoordinator.cancelAndClearPendingGateDeferreds()
+        super.onCleared()
     }
 
     fun retryAfterError() {
         recoverStaleStreamIfNeeded()
         val snapshot = _uiState.value
         if (snapshot.isStreaming || activeStreamToken != null) return
-        val draft = snapshot.composerInput.trim()
+        val draft = _composerInput.value.trim()
         val trailingUnansweredUser = snapshot.activeMessages.lastOrNull()
             ?.takeIf { it.role == CoreMessageRole.USER && it.text.isNotBlank() }
 
@@ -2322,11 +1650,11 @@ class CoreViewModel(
         }
 
         val resolvedDraft = draft.ifEmpty { lastSubmittedPrompt.orEmpty() }
+        _composerInput.value = resolvedDraft
         _uiState.update {
             it.copy(
                 inlineError = null,
-                screenState = if (it.activeMessages.isEmpty()) CoreScreenState.Empty else CoreScreenState.Content,
-                composerInput = resolvedDraft
+                screenState = if (it.activeMessages.isEmpty()) CoreScreenState.Empty else CoreScreenState.Content
             )
         }
         if (resolvedDraft.isNotEmpty()) {
@@ -2334,11 +1662,6 @@ class CoreViewModel(
         }
     }
 
-    /**
-     * Launches GitHub OAuth sign-in directly in place from a Cloud/Copilot 401 error card,
-     * clears any stale Copilot bridge token on success, refreshes credentials, and automatically
-     * retries the failed prompt.
-     */
     fun reconnectGitHubAndRetry(activity: Activity) {
         if (_uiState.value.isReconnectingGitHub) return
         val repo = authRepository
@@ -2354,8 +1677,6 @@ class CoreViewModel(
                 when (val outcome = repo.signInWithGitHub(activity)) {
                     is AuthOutcome.Success -> {
                         withContext(Dispatchers.IO) {
-                            // Clear any stale dedicated Copilot bridge token so Copilot immediately
-                            // authenticates with the newly issued GitHub OAuth token.
                             suspendRunCatching { secretVault.clearCopilotBridgeToken() }
                         }
                         refreshLocalApiKeyStatus(fetchModelsIfKeyPresent = true)
@@ -2393,10 +1714,6 @@ class CoreViewModel(
         }
     }
 
-    /**
-     * Self-healing watchdog guard: resets stale stream state if `isStreaming` or `activeStreamToken`
-     * is still set when `streamingJob` is null or no longer active.
-     */
     private fun recoverStaleStreamIfNeeded(): Boolean {
         val state = _uiState.value
         val job = streamingJob
@@ -2406,14 +1723,14 @@ class CoreViewModel(
             activeStreamAssistantMsgId != null
         if (!hasStaleLock || hasLiveJob) return false
 
-        clearPendingDeltaBuffer()
+        deltaBuffer.clear()
         thinkingTimerJob?.cancel()
         thinkingTimerJob = null
         streamingJob = null
         activeStreamToken = null
         activeStreamSessionId = null
         activeStreamAssistantMsgId = null
-        cancelAndClearPendingGateDeferreds()
+        gateCoordinator.cancelAndClearPendingGateDeferreds()
 
         _uiState.update { current ->
             val updatedMessages = current.activeMessages.map { msg ->
@@ -2467,26 +1784,6 @@ class CoreViewModel(
         return true
     }
 
-    private fun clearPendingDeltaBuffer() {
-        synchronized(deltaLock) {
-            deltaFlushJob?.cancel()
-            deltaFlushJob = null
-            pendingDeltaStreamToken = null
-            pendingDeltaMessageId = null
-            pendingTextDelta = null
-            pendingThoughtDelta = null
-        }
-    }
-
-    private fun cancelAndClearPendingGateDeferreds() {
-        pendingWriteDeferreds.values.forEach { it.cancel() }
-        pendingWriteDeferreds.clear()
-        pendingExecuteDeferreds.values.forEach { it.cancel() }
-        pendingExecuteDeferreds.clear()
-        resolvingWriteGateIds.clear()
-        resolvingExecuteGateIds.clear()
-    }
-
     internal fun simulateStaleStreamLockForTest(
         token: String? = "stale_token",
         assistantMsgId: String? = null,
@@ -2498,10 +1795,10 @@ class CoreViewModel(
         activeStreamAssistantMsgId = assistantMsgId
         streamingJob = deadJob
         if (pendingWriteGateId != null) {
-            pendingWriteDeferreds[pendingWriteGateId] = CompletableDeferred()
+            gateCoordinator.addTestPendingWriteDeferred(pendingWriteGateId)
         }
         if (pendingExecuteGateId != null) {
-            pendingExecuteDeferreds[pendingExecuteGateId] = CompletableDeferred()
+            gateCoordinator.addTestPendingExecuteDeferred(pendingExecuteGateId)
         }
         _uiState.update { it.copy(isStreaming = true) }
     }
@@ -2509,7 +1806,7 @@ class CoreViewModel(
     internal fun activeStreamTokenForTest(): String? = activeStreamToken
     internal fun activeStreamAssistantMsgIdForTest(): String? = activeStreamAssistantMsgId
     internal fun hasPendingGateDeferredsForTest(): Boolean =
-        pendingWriteDeferreds.isNotEmpty() || pendingExecuteDeferreds.isNotEmpty()
+        gateCoordinator.hasPendingGateDeferreds()
 
     fun stopStreaming() {
         val stoppedToken = activeStreamToken
@@ -2517,12 +1814,11 @@ class CoreViewModel(
         val stoppedAssistantMsgId = activeStreamAssistantMsgId
 
         if (stoppedToken != null) {
-            flushPendingDeltas(stoppedToken)
+            deltaBuffer.flushPendingDeltas(stoppedToken)
         } else {
-            clearPendingDeltaBuffer()
+            deltaBuffer.clear()
         }
 
-        // Always reset stream tokens, cancel active jobs, and clear all pending gate deferreds immediately.
         activeStreamToken = null
         activeStreamSessionId = null
         activeStreamAssistantMsgId = null
@@ -2531,7 +1827,7 @@ class CoreViewModel(
         thinkingTimerJob = null
         streamingJob?.cancel()
         streamingJob = null
-        cancelAndClearPendingGateDeferreds()
+        gateCoordinator.cancelAndClearPendingGateDeferreds()
 
         val hadStreamingUiState = _uiState.value.isStreaming ||
             stoppedAssistantMsgId != null ||
@@ -2617,58 +1913,6 @@ class CoreViewModel(
                     content = stoppedMessage.text,
                     timestampMs = stoppedAt,
                     messageSnapshot = stoppedMessage
-                )
-            }
-        }
-    }
-
-    private fun scheduleDeltaFlush(
-        streamToken: String,
-        messageId: String,
-        text: String? = null,
-        thought: String? = null
-    ) {
-        synchronized(deltaLock) {
-            pendingDeltaStreamToken = streamToken
-            pendingDeltaMessageId = messageId
-            if (text != null) pendingTextDelta = text
-            if (thought != null) pendingThoughtDelta = thought
-            if (deltaFlushJob?.isActive != true) {
-                deltaFlushJob = viewModelScope.launch {
-                    delay(DELTA_THROTTLE_MS)
-                    flushPendingDeltas(streamToken)
-                }
-            }
-        }
-    }
-
-    private fun flushPendingDeltas(expectedStreamToken: String? = null) {
-        val messageId: String?
-        val textToApply: String?
-        val thoughtToApply: String?
-        synchronized(deltaLock) {
-            if (expectedStreamToken != null &&
-                pendingDeltaStreamToken != null &&
-                pendingDeltaStreamToken != expectedStreamToken
-            ) {
-                return
-            }
-            deltaFlushJob?.cancel()
-            deltaFlushJob = null
-            messageId = pendingDeltaMessageId
-            textToApply = pendingTextDelta
-            thoughtToApply = pendingThoughtDelta
-            pendingDeltaStreamToken = null
-            pendingDeltaMessageId = null
-            pendingTextDelta = null
-            pendingThoughtDelta = null
-        }
-        if (messageId != null && (textToApply != null || thoughtToApply != null)) {
-            updateActiveMessage(messageId) { msg ->
-                msg.copy(
-                    text = textToApply ?: msg.text,
-                    thoughtText = thoughtToApply ?: msg.thoughtText,
-                    isStreaming = if (textToApply != null) true else msg.isStreaming
                 )
             }
         }
@@ -2775,8 +2019,6 @@ class CoreViewModel(
                 restoreContextChips = emptySet()
             )
         } else if (hasToolOrThoughtActivity) {
-            // Tool-only turn with zero streamed assistant text: preserve tool/thought cards cleanly
-            // without injecting the misleading "Partial response preserved." alert banner.
             val failedAt = System.currentTimeMillis()
             val workedMs = if (currentMsg.turnStartedAtMs > 0L) {
                 (failedAt - currentMsg.turnStartedAtMs).coerceAtLeast(1L)
@@ -2858,204 +2100,6 @@ class CoreViewModel(
         return newId
     }
 
-    private data class ContextInjectionPayload(
-        val prompt: String,
-        val badges: List<String>,
-        val truncationSummary: String?
-    )
-
-    private suspend fun buildContextEnrichedPrompt(
-        rawPrompt: String,
-        chips: Set<ComposerContextChip>,
-        attachments: List<ComposerAttachment>,
-        workspacePath: String?,
-        activeFilePath: String?
-    ): ContextInjectionPayload {
-        val blocks = mutableListOf<String>()
-        val badges = mutableListOf<String>()
-        val truncatedSources = mutableListOf<String>()
-
-        val effectiveChips = resolveEffectiveContextChips(
-            rawPrompt = rawPrompt,
-            selectedChips = chips
-        )
-
-        if (effectiveChips.isNotEmpty() && !workspacePath.isNullOrBlank()) {
-            if (ComposerContextChip.FILE in effectiveChips) {
-                val targetPath = activeFilePath?.takeIf { it.isNotBlank() } ?: suspendRunCatching {
-                    workspaceFileManager.listWorkspaceTree(workspacePath)
-                        .firstOrNull { !it.isDirectory }
-                        ?.relativePath
-                }.getOrNull()
-
-                var fileTruncated = false
-                if (!targetPath.isNullOrBlank()) {
-                    when (val load = workspaceFileManager.readEditorFileSafe(workspacePath, targetPath)) {
-                        is EditorFileLoadResult.Success -> {
-                            val bounded = CoreContextBudget.truncate(
-                                rawText = load.text,
-                                maxLines = CoreContextBudget.MAX_FILE_CONTEXT_LINES,
-                                maxChars = CoreContextBudget.MAX_FILE_CONTEXT_CHARS,
-                                unitLabel = "lines"
-                            )
-                            fileTruncated = bounded.wasTruncated
-                            if (fileTruncated) {
-                                truncatedSources += "@file (${bounded.includedLines}/${bounded.totalLines} lines)"
-                            }
-                            blocks += "<attached_file path=\"$targetPath\" truncated=\"${bounded.wasTruncated}\">\n${bounded.content}\n</attached_file>"
-                        }
-                        is EditorFileLoadResult.TooLarge -> {
-                            fileTruncated = true
-                            val kb = (load.sizeBytes / 1024L).coerceAtLeast(1L)
-                            truncatedSources += "@file (skipped >1 MB)"
-                            blocks += "<attached_file path=\"$targetPath\" skipped=\"too_large\">\n[File skipped: $kb KB exceeds 1 MB context cap]\n</attached_file>"
-                        }
-                        is EditorFileLoadResult.BinaryOrInvalidUtf8 -> {
-                            truncatedSources += "@file (binary skipped)"
-                            blocks += "<attached_file path=\"$targetPath\" skipped=\"binary\">\n[File skipped: binary or non-UTF-8 content]\n</attached_file>"
-                        }
-                        is EditorFileLoadResult.Error -> Unit
-                    }
-                }
-                val fileBadge = if (!targetPath.isNullOrBlank()) {
-                    "${ComposerContextChip.FILE.tag}:$targetPath"
-                } else {
-                    ComposerContextChip.FILE.tag
-                }
-                badges += if (fileTruncated) "$fileBadge (truncated)" else fileBadge
-            }
-
-            if (ComposerContextChip.FOLDER in effectiveChips) {
-                var folderTruncated = false
-                suspendRunCatching {
-                    val allEntries = workspaceFileManager.listWorkspaceTree(workspacePath)
-                        .map { node ->
-                            if (node.isDirectory) "${node.relativePath}/" else node.relativePath
-                        }
-                    if (allEntries.isNotEmpty()) {
-                        val bounded = CoreContextBudget.truncate(
-                            rawText = allEntries.joinToString("\n"),
-                            maxLines = CoreContextBudget.MAX_FOLDER_ENTRIES,
-                            maxChars = CoreContextBudget.MAX_FOLDER_CHARS,
-                            unitLabel = "entries"
-                        )
-                        folderTruncated = bounded.wasTruncated
-                        if (folderTruncated) {
-                            truncatedSources += "@folder (${bounded.includedLines}/${bounded.totalLines} entries)"
-                        }
-                        blocks += "<attached_workspace_tree truncated=\"${bounded.wasTruncated}\">\n${bounded.content}\n</attached_workspace_tree>"
-                    }
-                }
-                badges += if (folderTruncated) "${ComposerContextChip.FOLDER.tag} (truncated)" else ComposerContextChip.FOLDER.tag
-            }
-
-            if (ComposerContextChip.TERMINAL in effectiveChips) {
-                var terminalTruncated = false
-                suspendRunCatching {
-                    val nodes = workspaceFileManager.listWorkspaceTree(workspacePath)
-                    val fileContents = mutableMapOf<String, String>()
-                    nodes.filterNot { it.isDirectory }.take(MAX_DIAGNOSTIC_SCAN_FILES).forEach { node ->
-                        val load = workspaceFileManager.readEditorFileSafe(workspacePath, node.relativePath)
-                        if (load is EditorFileLoadResult.Success) {
-                            fileContents[node.relativePath] = load.text
-                        }
-                    }
-                    val diagnostics = fileContents.flatMap { (path, content) ->
-                        CodeDiagnosticsEngine.analyze(path, content)
-                    }
-                    val rawDiag = if (diagnostics.isEmpty()) {
-                        "0 static diagnostics across ${fileContents.size} workspace files."
-                    } else {
-                        diagnostics.joinToString("\n") { d ->
-                            "${d.filePath}:${d.line}:${d.column} — ${d.message}"
-                        }
-                    }
-                    val bounded = CoreContextBudget.truncate(
-                        rawText = rawDiag,
-                        maxLines = CoreContextBudget.MAX_TERMINAL_DIAGNOSTIC_LINES,
-                        maxChars = CoreContextBudget.MAX_TERMINAL_CHARS,
-                        unitLabel = "diagnostics"
-                    )
-                    terminalTruncated = bounded.wasTruncated
-                    if (terminalTruncated) {
-                        truncatedSources += "@terminal (${bounded.includedLines}/${bounded.totalLines} lines)"
-                    }
-                    blocks += "<attached_terminal_diagnostics truncated=\"${bounded.wasTruncated}\">\n${bounded.content}\n</attached_terminal_diagnostics>"
-                }
-                badges += if (terminalTruncated) "${ComposerContextChip.TERMINAL.tag} (truncated)" else ComposerContextChip.TERMINAL.tag
-            }
-        } else if (effectiveChips.isNotEmpty()) {
-            badges += effectiveChips.map { it.tag }
-        }
-
-        attachments.forEach { attachment ->
-            when (attachment.kind) {
-                CoreAttachmentKind.FILE -> {
-                    val text = attachment.textContent
-                    if (!text.isNullOrBlank()) {
-                        val bounded = CoreContextBudget.truncate(
-                            rawText = text,
-                            maxLines = CoreContextBudget.MAX_FILE_CONTEXT_LINES,
-                            maxChars = CoreContextBudget.MAX_FILE_CONTEXT_CHARS,
-                            unitLabel = "lines"
-                        )
-                        if (bounded.wasTruncated) {
-                            truncatedSources += "${attachment.displayName} (truncated)"
-                        }
-                        badges += if (bounded.wasTruncated) "${attachment.badgeTag} (truncated)" else attachment.badgeTag
-                        blocks += "<attached_device_file name=\"${attachment.displayName}\" truncated=\"${bounded.wasTruncated}\">\n${bounded.content}\n</attached_device_file>"
-                    } else if (!attachment.inlineDataBase64.isNullOrBlank()) {
-                        badges += attachment.badgeTag
-                        blocks += "<attached_binary_file name=\"${attachment.displayName}\" mime=\"${attachment.inlineDataMimeType}\" />"
-                    }
-                }
-                CoreAttachmentKind.GITHUB_REPO -> {
-                    val summary = attachment.textContent
-                    if (!summary.isNullOrBlank()) {
-                        val bounded = CoreContextBudget.truncate(
-                            rawText = summary,
-                            maxLines = CoreContextBudget.MAX_FILE_CONTEXT_LINES,
-                            maxChars = CoreContextBudget.MAX_FILE_CONTEXT_CHARS,
-                            unitLabel = "lines"
-                        )
-                        if (bounded.wasTruncated) {
-                            truncatedSources += "${attachment.displayName} (truncated)"
-                        }
-                        badges += if (bounded.wasTruncated) "${attachment.badgeTag} (truncated)" else attachment.badgeTag
-                        blocks += "<attached_github_repo name=\"${attachment.displayName}\" truncated=\"${bounded.wasTruncated}\">\n${bounded.content}\n</attached_github_repo>"
-                    }
-                }
-                CoreAttachmentKind.CAMERA,
-                CoreAttachmentKind.PHOTO -> {
-                    badges += attachment.badgeTag
-                    blocks += "<attached_image name=\"${attachment.displayName}\" source=\"${attachment.kind.name.lowercase()}\" />"
-                }
-            }
-        }
-
-        val prompt = if (blocks.isEmpty()) {
-            rawPrompt
-        } else {
-            buildString {
-                blocks.forEach { block ->
-                    appendLine(block)
-                    appendLine()
-                }
-                append(rawPrompt)
-            }
-        }
-        val summary = if (truncatedSources.isNotEmpty()) {
-            "Context capped to protect quota: ${truncatedSources.joinToString(", ")}"
-        } else {
-            null
-        }
-        return ContextInjectionPayload(
-            prompt = prompt,
-            badges = badges,
-            truncationSummary = summary
-        )
-    }
-
     private fun showRecoverableError(
         title: String,
         message: String,
@@ -3065,15 +2109,15 @@ class CoreViewModel(
         restoreAttachments: List<ComposerAttachment> = emptyList(),
         restoreContextChips: Set<ComposerContextChip> = emptySet()
     ) {
+        val keptDraft = _composerInput.value.ifBlank { restoreDraft }
+        _composerInput.value = keptDraft
         _uiState.update { state ->
-            val keptDraft = state.composerInput.ifBlank { restoreDraft }
             val keptAttachments = state.pendingAttachments.ifEmpty { restoreAttachments }
             val keptChips = state.selectedContextChips.ifEmpty { restoreContextChips }
             if (state.activeMessages.isEmpty()) {
                 state.copy(
                     screenState = CoreScreenState.Error(title, message, isKeyIssue, requiresGitHubReconnect),
                     inlineError = null,
-                    composerInput = keptDraft,
                     pendingAttachments = keptAttachments,
                     selectedContextChips = keptChips,
                     isStreaming = false
@@ -3082,7 +2126,6 @@ class CoreViewModel(
                 state.copy(
                     screenState = CoreScreenState.Content,
                     inlineError = CoreInlineError(title, message, isKeyIssue, requiresGitHubReconnect),
-                    composerInput = keptDraft,
                     pendingAttachments = keptAttachments,
                     selectedContextChips = keptChips,
                     isStreaming = false
@@ -3121,142 +2164,6 @@ class CoreViewModel(
         }
     }
 
-    private fun attachWriteApprovalToMessage(
-        messageId: String,
-        writeApproval: WriteApprovalData
-    ) {
-        _uiState.update { state ->
-            val updated = mutableListOf<CoreMessage>()
-            for (msg in state.activeMessages) {
-                if (msg.id == messageId) {
-                    val existing = msg.writeApproval
-                    if (existing != null && existing.id != writeApproval.id) {
-                        updated += CoreMessage(
-                            id = "${msg.id}_write_${existing.id}",
-                            role = CoreMessageRole.ASSISTANT,
-                            text = "",
-                            timestampLabel = msg.timestampLabel,
-                            writeApproval = existing,
-                            isStreaming = false
-                        )
-                    }
-                    updated += msg.copy(
-                        writeApproval = writeApproval,
-                        traceSteps = enrichTraceStepsWithWriteApproval(msg.traceSteps, writeApproval)
-                    )
-                } else {
-                    updated += msg
-                }
-            }
-            state.copy(activeMessages = updated)
-        }
-    }
-
-    private fun enrichTraceStepsWithWriteApproval(
-        steps: List<AgentTraceStep>,
-        writeApproval: WriteApprovalData
-    ): List<AgentTraceStep> {
-        if (steps.isEmpty()) return steps
-        val targetIdx = steps.indexOfLast { step ->
-            step is AgentTraceStep.ProposedEdit &&
-                (step.writeGateId == writeApproval.id ||
-                    step.path.equals(writeApproval.filePath, ignoreCase = true) ||
-                    step.path.substringAfterLast('/').equals(writeApproval.fileName, ignoreCase = true))
-        }
-        if (targetIdx < 0) return steps
-        val target = steps[targetIdx] as AgentTraceStep.ProposedEdit
-        val enriched = target.copy(
-            applied = writeApproval.status == WriteGateStatus.ACCEPTED,
-            isCreated = !writeApproval.originalFileExisted,
-            writeGateId = writeApproval.id,
-            unifiedLines = writeApproval.unifiedLines
-        )
-        return steps.toMutableList().also { it[targetIdx] = enriched }
-    }
-
-    private fun attachExecuteApprovalToMessage(
-        messageId: String,
-        executeApproval: ExecuteApprovalData
-    ) {
-        _uiState.update { state ->
-            val updated = mutableListOf<CoreMessage>()
-            for (msg in state.activeMessages) {
-                if (msg.id == messageId) {
-                    val existing = msg.executeApproval
-                    if (existing != null && existing.id != executeApproval.id) {
-                        updated += CoreMessage(
-                            id = "${msg.id}_exec_${existing.id}",
-                            role = CoreMessageRole.ASSISTANT,
-                            text = "",
-                            timestampLabel = msg.timestampLabel,
-                            executeApproval = existing,
-                            isStreaming = false
-                        )
-                    }
-                    updated += msg.copy(executeApproval = executeApproval)
-                } else {
-                    updated += msg
-                }
-            }
-            state.copy(activeMessages = updated)
-        }
-    }
-
-    private fun updateWriteApprovalById(
-        writeGateId: String,
-        transform: (WriteApprovalData) -> WriteApprovalData
-    ) {
-        _uiState.update { state ->
-            val updatedCustom = state.customReviewWriteApproval?.let { custom ->
-                if (custom.id == writeGateId) transform(custom) else custom
-            }
-            state.copy(
-                customReviewWriteApproval = updatedCustom,
-                activeMessages = state.activeMessages.map { msg ->
-                    val gate = msg.writeApproval
-                    if (gate != null && gate.id == writeGateId) {
-                        val nextGate = transform(gate)
-                        msg.copy(
-                            writeApproval = nextGate,
-                            traceSteps = enrichTraceStepsWithWriteApproval(msg.traceSteps, nextGate)
-                        )
-                    } else {
-                        msg
-                    }
-                }
-            )
-        }
-    }
-
-    private fun updateExecuteApprovalById(
-        executeGateId: String,
-        transform: (ExecuteApprovalData) -> ExecuteApprovalData
-    ) {
-        _uiState.update { state ->
-            state.copy(
-                activeMessages = state.activeMessages.map { msg ->
-                    val gate = msg.executeApproval
-                    if (gate != null && gate.id == executeGateId) {
-                        msg.copy(executeApproval = transform(gate))
-                    } else {
-                        msg
-                    }
-                }
-            )
-        }
-    }
-
-    private fun findWriteApproval(writeGateId: String): WriteApprovalData? =
-        _uiState.value.customReviewWriteApproval?.takeIf { it.id == writeGateId }
-            ?: _uiState.value.activeMessages.firstNotNullOfOrNull { msg ->
-                msg.writeApproval?.takeIf { it.id == writeGateId }
-            }
-
-    private fun findExecuteApproval(executeGateId: String): ExecuteApprovalData? =
-        _uiState.value.activeMessages.firstNotNullOfOrNull { msg ->
-            msg.executeApproval?.takeIf { it.id == executeGateId }
-        }
-
     private fun ChatSessionEntity.toCoreThread(tokenCount: Int): CoreThread {
         val now = System.currentTimeMillis()
         val group = classifyThreadGroup(updatedAt, now)
@@ -3286,7 +2193,9 @@ class CoreViewModel(
     )
 
     private fun formatTimeShort(timestampMs: Long): String =
-        TIME_SHORT_FORMATTER.format(Instant.ofEpochMilli(timestampMs).atZone(ZoneId.systemDefault()))
+        CoreContextPromptBuilder.TIME_SHORT_FORMATTER.format(
+            Instant.ofEpochMilli(timestampMs).atZone(ZoneId.systemDefault())
+        )
 
     private fun estimateTokens(text: String): Int = (text.length / 4).coerceAtLeast(1)
 
@@ -3294,203 +2203,53 @@ class CoreViewModel(
         private const val ROLE_USER = "user"
         private const val ROLE_ASSISTANT = "assistant"
         private const val MAX_PENDING_ATTACHMENTS = 5
-        private const val MAX_DIAGNOSTIC_SCAN_FILES = 15
-        private const val DELTA_THROTTLE_MS = 70L
-        private const val COPILOT_USAGE_COOLDOWN_MS = 5 * 60_000L
-        private const val COPILOT_USAGE_POST_TURN_THROTTLE_MS = 60_000L
-        private val TIME_SHORT_FORMATTER: DateTimeFormatter = DateTimeFormatter.ofPattern("h:mm a")
-        private val WEEKDAY_FORMATTER: DateTimeFormatter = DateTimeFormatter.ofPattern("EEEE")
-        private val MONTH_DAY_FORMATTER: DateTimeFormatter = DateTimeFormatter.ofPattern("MMM d")
+
+        internal const val CONTINUE_AGENT_TURN_PROMPT = CoreContextPromptBuilder.CONTINUE_AGENT_TURN_PROMPT
+        internal const val GITHUB_SESSION_EXPIRED_TITLE = CoreContextPromptBuilder.GITHUB_SESSION_EXPIRED_TITLE
+        internal const val GITHUB_SESSION_EXPIRED_MESSAGE = CoreContextPromptBuilder.GITHUB_SESSION_EXPIRED_MESSAGE
+        internal const val STOPPED_BY_USER_MARKER = CoreContextPromptBuilder.STOPPED_BY_USER_MARKER
+        internal const val STREAM_INTERRUPTED_MARKER = CoreContextPromptBuilder.STREAM_INTERRUPTED_MARKER
 
         internal fun classifyThreadGroup(
             timestampMs: Long,
             nowMs: Long,
             zone: ZoneId = ZoneId.systemDefault()
-        ): ThreadGroup {
-            val date = Instant.ofEpochMilli(timestampMs).atZone(zone).toLocalDate()
-            val today = Instant.ofEpochMilli(nowMs).atZone(zone).toLocalDate()
-            return when {
-                date == today -> ThreadGroup.TODAY
-                !date.isBefore(today.minusDays(7)) -> ThreadGroup.PAST_7_DAYS
-                else -> ThreadGroup.OLDER
-            }
-        }
+        ): ThreadGroup = CoreContextPromptBuilder.classifyThreadGroup(timestampMs, nowMs, zone)
 
         internal fun formatThreadTimestamp(
             timestampMs: Long,
             nowMs: Long,
             zone: ZoneId = ZoneId.systemDefault()
-        ): String {
-            val diffMin = ((nowMs - timestampMs) / 60_000L).coerceAtLeast(0L)
-            val zoned = Instant.ofEpochMilli(timestampMs).atZone(zone)
-            val date = zoned.toLocalDate()
-            val today = Instant.ofEpochMilli(nowMs).atZone(zone).toLocalDate()
-            return when {
-                diffMin < 1L -> "Just now"
-                date == today -> TIME_SHORT_FORMATTER.format(zoned)
-                date == today.minusDays(1) -> "Yesterday"
-                !date.isBefore(today.minusDays(7)) -> WEEKDAY_FORMATTER.format(zoned)
-                else -> MONTH_DAY_FORMATTER.format(zoned)
-            }
-        }
+        ): String = CoreContextPromptBuilder.formatThreadTimestamp(timestampMs, nowMs, zone)
 
-        internal const val STOPPED_BY_USER_MARKER = "> [!ALERT] Stopped by user before completion."
-        internal const val STREAM_INTERRUPTED_MARKER = "> [!ALERT] Connection interrupted. Partial response preserved."
-
-        private val UNBOUND_FILE_TOKEN_REGEX = Regex("(^|\\s)@file(?=\\s|$|[.,!?;:])", RegexOption.IGNORE_CASE)
-        private val UNBOUND_FOLDER_TOKEN_REGEX = Regex("(^|\\s)@folder(?=\\s|$|[.,!?;:])", RegexOption.IGNORE_CASE)
-        private val UNBOUND_TERMINAL_TOKEN_REGEX = Regex("(^|\\s)@terminal(?=\\s|$|[.,!?;:])", RegexOption.IGNORE_CASE)
-
-        /**
-         * Combines explicitly selected composer context chips with any unbound inline
-         * `@file`, `@folder`, or `@terminal` tokens typed directly in the prompt so they
-         * auto-resolve against the active Weave editor file and workspace file tree.
-         */
         internal fun resolveEffectiveContextChips(
             rawPrompt: String,
             selectedChips: Set<ComposerContextChip>
-        ): Set<ComposerContextChip> {
-            val resolved = selectedChips.toMutableSet()
-            if (UNBOUND_FILE_TOKEN_REGEX.containsMatchIn(rawPrompt)) {
-                resolved += ComposerContextChip.FILE
-            }
-            if (UNBOUND_FOLDER_TOKEN_REGEX.containsMatchIn(rawPrompt)) {
-                resolved += ComposerContextChip.FOLDER
-            }
-            if (UNBOUND_TERMINAL_TOKEN_REGEX.containsMatchIn(rawPrompt)) {
-                resolved += ComposerContextChip.TERMINAL
-            }
-            return resolved
-        }
+        ): Set<ComposerContextChip> =
+            CoreContextPromptBuilder.resolveEffectiveContextChips(rawPrompt, selectedChips)
 
-        /**
-         * Returns the finalized partial text for a stream failure, or empty string when
-         * zero assistant text was streamed (e.g., a tool-call-only turn) so we never
-         * inject `ALERT: Connection interrupted. Partial response preserved.` on empty text.
-         */
-        internal fun resolveStreamFailureText(currentText: String): String {
-            if (currentText.isBlank()) return ""
-            return finalizePartialMarkdown(
-                rawText = currentText,
-                appendMarker = STREAM_INTERRUPTED_MARKER
-            )
-        }
+        internal fun resolveStreamFailureText(currentText: String): String =
+            CoreContextPromptBuilder.resolveStreamFailureText(currentText)
 
-        /**
-         * Safely finalizes partial Markdown from an aborted or network-dropped SSE stream:
-         * - Closes any dangling unclosed fenced code block (```) or display math fence ($$)
-         *   so `CoreBlockRenderer` renders cleanly after streaming stops.
-         * - Appends [appendMarker] idempotently (never duplicating if already present).
-         */
         fun finalizePartialMarkdown(
             rawText: String,
             appendMarker: String? = null
-        ): String {
-            var cleaned = rawText.trimEnd()
-            if (cleaned.isEmpty()) {
-                return appendMarker.orEmpty()
-            }
-
-            // Detect unclosed fenced code blocks (lines starting with ```)
-            val lines = cleaned.replace("\r\n", "\n").split("\n")
-            var inCodeFence = false
-            var inMathFence = false
-            for (line in lines) {
-                val trimmed = line.trim()
-                if (!inMathFence && trimmed.startsWith("```")) {
-                    inCodeFence = !inCodeFence
-                } else if (!inCodeFence && trimmed == "$$") {
-                    inMathFence = !inMathFence
-                } else if (!inCodeFence && trimmed.startsWith("$$") && trimmed.endsWith("$$") && trimmed.length > 4) {
-                    // Single-line display math $$...$$ is self-closing
-                } else if (!inCodeFence && (trimmed.startsWith("$$") || trimmed.endsWith("$$"))) {
-                    inMathFence = !inMathFence
-                }
-            }
-
-            if (inCodeFence) {
-                cleaned = "$cleaned\n```"
-            }
-            if (inMathFence) {
-                cleaned = "$cleaned\n$$"
-            }
-
-            if (!appendMarker.isNullOrBlank() && !cleaned.endsWith(appendMarker)) {
-                cleaned = "$cleaned\n\n$appendMarker"
-            }
-            return cleaned
-        }
+        ): String = CoreContextPromptBuilder.finalizePartialMarkdown(rawText, appendMarker)
 
         internal fun buildWorkflowFailureDiagnosisPrompt(
-            report: com.sidvean.codevean.core.data.remote.WorkflowFailureLogReport
-        ): String {
-            val safeExcerpt = GitHubApiClient.redactSensitiveTokens(report.logExcerpt)
-                .take(6_000)
-                .ifBlank { "No log excerpt available. Call get_build_logs(run_id=${report.runId}) to inspect." }
-            val runLabel = if (report.runNumber > 0) {
-                "Run #${report.runNumber} (ID ${report.runId})"
-            } else {
-                "Run ID ${report.runId}"
-            }
-            val shaSuffix = report.headSha.takeIf { it.isNotBlank() }?.let { " · commit `${it.take(10)}`" }.orEmpty()
-            val failedStepsSummary = if (report.failedJobs.isNotEmpty()) {
-                report.failedJobs.joinToString("; ") { job ->
-                    val steps = job.failedStepNames.joinToString(", ").ifBlank { job.conclusion ?: "failure" }
-                    "${job.jobName} -> [$steps]"
-                }
-            } else {
-                listOfNotNull(report.primaryFailedJobName, report.primaryFailedStepName)
-                    .joinToString(" -> ")
-                    .ifBlank { "conclusion=${report.conclusion ?: "failure"}" }
-            }
-
-            val extractedFiles = com.sidvean.codevean.core.data.runtime.ExecutionRuntimeManager
-                .extractErrorFileReferences(errorText = safeExcerpt)
-
-            return buildString {
-                appendLine("GitHub Actions workflow **${report.workflowName}** failed on `${report.owner}/${report.repo}` ($runLabel, branch `${report.branch}`$shaSuffix).")
-                appendLine("Failed job / step: **$failedStepsSummary**")
-                if (extractedFiles.isNotEmpty()) {
-                    appendLine()
-                    appendLine("Referenced file(s) from failure logs:")
-                    extractedFiles.forEach { hint ->
-                        val lineSuffix = hint.line?.let { " (line $it)" }.orEmpty()
-                        appendLine("- `${hint.path}`$lineSuffix")
-                    }
-                }
-                appendLine()
-                appendLine("Extracted failure logs:")
-                appendLine("```text")
-                appendLine(safeExcerpt)
-                appendLine("```")
-                appendLine()
-                if (extractedFiles.size == 1) {
-                    val only = extractedFiles.first()
-                    append("Open `${only.path}` immediately on Turn 1 with `read_file` (do not scan the entire workspace), identify the root cause, and apply targeted edits (`patch_file`) to fix it.")
-                } else if (extractedFiles.size > 1) {
-                    val paths = extractedFiles.joinToString(", ") { "`${it.path}`" }
-                    append("Open $paths immediately on Turn 1 with `read_files` (do not scan the entire workspace), identify the root cause, and apply targeted edits (`patch_file`) to fix it.")
-                } else {
-                    append("Please inspect the referenced files in this workspace (`read_file` / `read_files` / `search_files`), identify the root cause of the build failure, and propose targeted edits (`patch_file` / `propose_edit`) to fix it.")
-                }
-            }
-        }
-
-        internal const val CONTINUE_AGENT_TURN_PROMPT =
-            "Continue from where you stopped and finish the remaining edits without re-reading already inspected files."
-        internal const val GITHUB_SESSION_EXPIRED_TITLE = "GitHub session expired"
-        internal const val GITHUB_SESSION_EXPIRED_MESSAGE =
-            "Your GitHub session expired — tap below to reconnect."
+            report: WorkflowFailureLogReport
+        ): String = CoreContextPromptBuilder.buildWorkflowFailureDiagnosisPrompt(report)
 
         internal fun isGitHubBackedProvider(provider: AiProvider): Boolean =
-            provider == AiProvider.CODEVEAN_CLOUD || provider == AiProvider.GITHUB_COPILOT
+            CoreContextPromptBuilder.isGitHubBackedProvider(provider)
+
+        internal fun classifyStreamExceptionTitleAndMessage(err: Throwable): Pair<String, String> =
+            CoreContextPromptBuilder.classifyStreamExceptionTitleAndMessage(err)
 
         internal fun isCloudOrCopilot401(
             provider: AiProvider,
             error: GeminiApiException
-        ): Boolean = isGitHubBackedProvider(provider) &&
-            error is GeminiApiException.InvalidApiKey &&
-            (error.httpCode == 401 || error.httpCode == 403)
+        ): Boolean = CoreContextPromptBuilder.isCloudOrCopilot401(provider, error)
     }
 
     class Factory(

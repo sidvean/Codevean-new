@@ -3,8 +3,12 @@ package com.sidvean.codevean.core.data.runtime
 import android.database.Cursor
 import android.database.SQLException
 import android.database.sqlite.SQLiteDatabase
+import android.os.CancellationSignal
+import android.os.OperationCanceledException
 import java.io.File
 import java.util.Locale
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 
 data class OfflineSqlExecutionResult(
     val success: Boolean,
@@ -16,18 +20,20 @@ data class OfflineSqlExecutionResult(
 /**
  * 100% offline SQL script runner backed exclusively by Android SDK's built-in
  * [SQLiteDatabase]. Executes each run against a clean SQLite database instance,
- * splits statements cleanly across quotes/comments, formats query Cursors into
- * monospace ASCII tables (capped at [MAX_ROWS_PER_QUERY]), and reports DML/DDL
- * summaries and [SQLException] statement errors cleanly.
+ * splits statements cleanly across quotes/comments/triggers, formats query Cursors into
+ * monospace ASCII tables (capped at [MAX_ROWS_PER_QUERY]), enforces per-query timeouts
+ * via [CancellationSignal], and reports DML/DDL summaries and [SQLException] statement errors cleanly.
  */
 object OfflineSqlRunner {
 
     internal const val MAX_ROWS_PER_QUERY = 200
+    internal const val DEFAULT_QUERY_TIMEOUT_MS = 10_000L
     private const val MAX_CELL_DISPLAY_WIDTH = 48
 
     fun execute(
         sqlText: String,
-        @Suppress("UNUSED_PARAMETER") workspaceDir: File? = null
+        @Suppress("UNUSED_PARAMETER") workspaceDir: File? = null,
+        queryTimeoutMs: Long = DEFAULT_QUERY_TIMEOUT_MS
     ): OfflineSqlExecutionResult {
         val statements = splitStatements(sqlText)
         if (statements.isEmpty()) {
@@ -54,14 +60,57 @@ object OfflineSqlRunner {
         try {
             statements.forEachIndexed { index, statement ->
                 val statementNumber = index + 1
+                var activeSignal: CancellationSignal? = null
                 try {
                     if (isQueryStatement(statement)) {
-                        executeQueryAndFormat(db, statement, outputLines)
+                        val signal = CancellationSignal()
+                        activeSignal = signal
+                        val finishedLatch = CountDownLatch(1)
+                        val effectiveTimeoutMs = queryTimeoutMs.coerceAtLeast(1L)
+                        val watchdog = Thread {
+                            try {
+                                if (!finishedLatch.await(effectiveTimeoutMs, TimeUnit.MILLISECONDS)) {
+                                    signal.cancel()
+                                }
+                            } catch (_: InterruptedException) {
+                                // Query completed before timeout.
+                            }
+                        }.apply {
+                            isDaemon = true
+                            name = "OfflineSqlQueryWatchdog"
+                            start()
+                        }
+                        try {
+                            executeQueryAndFormat(db, statement, outputLines, signal)
+                        } finally {
+                            finishedLatch.countDown()
+                            watchdog.interrupt()
+                        }
                     } else {
                         executeDmlOrDdl(db, statement, outputLines)
                     }
+                } catch (_: OperationCanceledException) {
+                    val formattedErr =
+                        "SQL Error at statement #$statementNumber: Query timed out after ${formatTimeoutLabel(queryTimeoutMs)}."
+                    val preview = singleLinePreview(statement)
+                    if (outputLines.isNotEmpty()) {
+                        outputLines.add("")
+                    }
+                    outputLines.add(formattedErr)
+                    outputLines.add("  > $preview")
+                    return OfflineSqlExecutionResult(
+                        success = false,
+                        statementCount = statementNumber,
+                        outputLines = outputLines,
+                        errorMessage = formattedErr
+                    )
                 } catch (sqlErr: SQLException) {
-                    val detail = sqlErr.message?.trim()?.takeIf { it.isNotEmpty() } ?: "SQL execution failed"
+                    val timedOut = activeSignal?.isCanceled == true
+                    val detail = if (timedOut) {
+                        "Query timed out after ${formatTimeoutLabel(queryTimeoutMs)}."
+                    } else {
+                        sqlErr.message?.trim()?.takeIf { it.isNotEmpty() } ?: "SQL execution failed"
+                    }
                     val formattedErr = "SQL Error at statement #$statementNumber: $detail"
                     val preview = singleLinePreview(statement)
                     if (outputLines.isNotEmpty()) {
@@ -87,15 +136,26 @@ object OfflineSqlRunner {
         }
     }
 
+    private fun formatTimeoutLabel(timeoutMs: Long): String {
+        val clamped = timeoutMs.coerceAtLeast(1L)
+        return if (clamped >= 1_000L && clamped % 1_000L == 0L) {
+            "${clamped / 1_000L}s"
+        } else {
+            "${clamped}ms"
+        }
+    }
+
     private fun executeQueryAndFormat(
         db: SQLiteDatabase,
         statement: String,
-        outputLines: MutableList<String>
+        outputLines: MutableList<String>,
+        cancellationSignal: CancellationSignal? = null
     ) {
         if (outputLines.isNotEmpty()) {
             outputLines.add("")
         }
-        db.rawQuery(statement, null).use { cursor ->
+        cancellationSignal?.throwIfCanceled()
+        db.rawQuery(statement, null, cancellationSignal).use { cursor ->
             val colCount = cursor.columnCount
             if (colCount <= 0) {
                 outputLines.add("OK (0 columns)")
@@ -106,6 +166,7 @@ object OfflineSqlRunner {
             val capturedRows = ArrayList<List<String>>()
             var totalRows = 0
             while (cursor.moveToNext()) {
+                cancellationSignal?.throwIfCanceled()
                 totalRows++
                 if (capturedRows.size < MAX_ROWS_PER_QUERY) {
                     val rowValues = ArrayList<String>(colCount)
@@ -212,6 +273,23 @@ object OfflineSqlRunner {
         var inBracketIdent = false
         var inLineComment = false
         var inBlockComment = false
+        val leadingTokens = ArrayList<String>(3)
+        val blockStack = ArrayDeque<String>()
+        var lastSignificantChar = '\u0000'
+
+        fun isTriggerStatement(): Boolean {
+            if (leadingTokens.size < 2 || leadingTokens[0] != "CREATE") return false
+            if (leadingTokens[1] == "TRIGGER") return true
+            return leadingTokens.size >= 3 &&
+                (leadingTokens[1] == "TEMP" || leadingTokens[1] == "TEMPORARY") &&
+                leadingTokens[2] == "TRIGGER"
+        }
+
+        fun resetStatementTracking() {
+            leadingTokens.clear()
+            blockStack.clear()
+            lastSignificantChar = '\u0000'
+        }
 
         var i = 0
         while (i < sql.length) {
@@ -244,6 +322,7 @@ object OfflineSqlRunner {
                             i += 2
                         } else {
                             inSingleQuote = false
+                            lastSignificantChar = ch
                             i++
                         }
                     } else {
@@ -258,6 +337,7 @@ object OfflineSqlRunner {
                             i += 2
                         } else {
                             inDoubleQuote = false
+                            lastSignificantChar = ch
                             i++
                         }
                     } else {
@@ -272,6 +352,7 @@ object OfflineSqlRunner {
                             i += 2
                         } else {
                             inBacktick = false
+                            lastSignificantChar = ch
                             i++
                         }
                     } else {
@@ -282,6 +363,7 @@ object OfflineSqlRunner {
                     current.append(ch)
                     if (ch == ']') {
                         inBracketIdent = false
+                        lastSignificantChar = ch
                     }
                     i++
                 }
@@ -316,15 +398,47 @@ object OfflineSqlRunner {
                     i++
                 }
                 ch == ';' -> {
-                    val trimmed = current.toString().trim()
-                    if (trimmed.isNotEmpty() && hasExecutableContent(trimmed)) {
-                        result.add(trimmed)
+                    if (blockStack.isNotEmpty()) {
+                        current.append(ch)
+                        lastSignificantChar = ch
+                    } else {
+                        val trimmed = current.toString().trim()
+                        if (trimmed.isNotEmpty() && hasExecutableContent(trimmed)) {
+                            result.add(trimmed)
+                        }
+                        current.clear()
+                        resetStatementTracking()
                     }
-                    current.clear()
                     i++
+                }
+                ch.isLetter() || ch == '_' -> {
+                    var end = i + 1
+                    while (end < sql.length && (sql[end].isLetterOrDigit() || sql[end] == '_')) {
+                        end++
+                    }
+                    val word = sql.substring(i, end)
+                    current.append(word)
+                    val upper = word.uppercase(Locale.US)
+                    if (lastSignificantChar != '.') {
+                        if (leadingTokens.size < 3) {
+                            leadingTokens.add(upper)
+                        }
+                        if (isTriggerStatement()) {
+                            when (upper) {
+                                "BEGIN" -> blockStack.addLast("BEGIN")
+                                "CASE" -> if (blockStack.isNotEmpty()) blockStack.addLast("CASE")
+                                "END" -> if (blockStack.isNotEmpty()) blockStack.removeLast()
+                            }
+                        }
+                    }
+                    lastSignificantChar = word.last()
+                    i = end
                 }
                 else -> {
                     current.append(ch)
+                    if (!ch.isWhitespace()) {
+                        lastSignificantChar = ch
+                    }
                     i++
                 }
             }

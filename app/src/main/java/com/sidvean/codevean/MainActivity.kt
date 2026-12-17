@@ -47,10 +47,14 @@ class MainActivity : ComponentActivity() {
             statusBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
             navigationBarStyle = SystemBarStyle.dark(Color.TRANSPARENT)
         )
+        restorePendingState(savedInstanceState)
         lifecycleScope.launch(Dispatchers.IO) {
             CodeveanMessagingService.ensureNotificationChannel(applicationContext)
             AppUpdateNotificationHelper.ensureNotificationChannel(applicationContext)
-            pendingCrashReport.value = BugReportHelper.readLastCrashReport(applicationContext.filesDir)
+            val diskReport = BugReportHelper.readLastCrashReport(applicationContext.filesDir)
+            if (!diskReport.isNullOrBlank()) {
+                pendingCrashReport.value = diskReport
+            }
         }
         extractBackgroundJobId(intent)
         extractWorkflowRunId(intent)
@@ -131,6 +135,38 @@ class MainActivity : ComponentActivity() {
         extractOpenUpdatePopup(intent)
         handleCopilotAuthDeepLink(intent)
         handlePublicProfileDeepLink(intent)
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        pendingBackgroundJobId.value?.let { outState.putString(STATE_PENDING_BACKGROUND_JOB_ID, it) }
+        pendingWorkflowRunId.value?.let { outState.putLong(STATE_PENDING_WORKFLOW_RUN_ID, it) }
+        pendingCopilotAuthMessage.value?.let { outState.putString(STATE_PENDING_COPILOT_AUTH_MESSAGE, it) }
+        pendingPublicProfileHandle.value?.let { outState.putString(STATE_PENDING_PUBLIC_PROFILE_HANDLE, it) }
+        outState.putBoolean(STATE_PENDING_OPEN_UPDATE_POPUP, pendingOpenUpdatePopup.value)
+        pendingCrashReport.value?.let { outState.putString(STATE_PENDING_CRASH_REPORT, it) }
+    }
+
+    private fun restorePendingState(savedInstanceState: Bundle?) {
+        if (savedInstanceState == null) return
+        savedInstanceState.getString(STATE_PENDING_BACKGROUND_JOB_ID)
+            ?.takeIf { it.isNotBlank() }
+            ?.let { pendingBackgroundJobId.value = it }
+        savedInstanceState.getLong(STATE_PENDING_WORKFLOW_RUN_ID, -1L)
+            .takeIf { it > 0L }
+            ?.let { pendingWorkflowRunId.value = it }
+        savedInstanceState.getString(STATE_PENDING_COPILOT_AUTH_MESSAGE)
+            ?.takeIf { it.isNotBlank() }
+            ?.let { pendingCopilotAuthMessage.value = it }
+        savedInstanceState.getString(STATE_PENDING_PUBLIC_PROFILE_HANDLE)
+            ?.takeIf { it.isNotBlank() }
+            ?.let { pendingPublicProfileHandle.value = it }
+        if (savedInstanceState.getBoolean(STATE_PENDING_OPEN_UPDATE_POPUP, false)) {
+            pendingOpenUpdatePopup.value = true
+        }
+        savedInstanceState.getString(STATE_PENDING_CRASH_REPORT)
+            ?.takeIf { it.isNotBlank() }
+            ?.let { pendingCrashReport.value = it }
     }
 
     override fun onResume() {
@@ -248,6 +284,12 @@ class MainActivity : ComponentActivity() {
     }
 
     companion object {
+        internal const val STATE_PENDING_BACKGROUND_JOB_ID = "state_pending_background_job_id"
+        internal const val STATE_PENDING_WORKFLOW_RUN_ID = "state_pending_workflow_run_id"
+        internal const val STATE_PENDING_COPILOT_AUTH_MESSAGE = "state_pending_copilot_auth_message"
+        internal const val STATE_PENDING_PUBLIC_PROFILE_HANDLE = "state_pending_public_profile_handle"
+        internal const val STATE_PENDING_OPEN_UPDATE_POPUP = "state_pending_open_update_popup"
+        internal const val STATE_PENDING_CRASH_REPORT = "state_pending_crash_report"
         internal const val COPILOT_AUTH_SCHEME = "codevean"
         internal const val COPILOT_AUTH_HOST = "copilot-auth"
         private const val MAX_COPILOT_TOKEN_LENGTH = 4096

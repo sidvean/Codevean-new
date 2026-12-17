@@ -1,5 +1,6 @@
 package com.sidvean.codevean.feature.core
 
+import androidx.compose.runtime.Immutable
 import androidx.compose.ui.graphics.ImageBitmap
 import com.sidvean.codevean.core.data.preferences.CodeveanCloudQuota
 import com.sidvean.codevean.core.data.preferences.CorePermissionMode
@@ -13,6 +14,7 @@ import com.sidvean.codevean.core.data.workspace.WorkspaceCheckpointItem
  * Dynamic Gemini model descriptor populated from `GET /v1beta/models` (filtered for `generateContent`),
  * with sensible fallback defaults when offline or before a BYOK key is saved.
  */
+@Immutable
 data class CoreModelOption(
     val id: String,
     val displayName: String,
@@ -62,6 +64,7 @@ enum class DiffLineKind {
     REMOVED
 }
 
+@Immutable
 data class DiffLine(
     val kind: DiffLineKind,
     val text: String,
@@ -86,11 +89,13 @@ enum class ExecuteGateStatus {
     PERMISSION_REQUIRED
 }
 
+@Immutable
 data class ReadStatusCardData(
     val summary: String = "No files changed",
     val inspectedPaths: List<String>
 )
 
+@Immutable
 data class WriteApprovalData(
     val id: String,
     val filePath: String,
@@ -110,6 +115,7 @@ data class WriteApprovalData(
     val isExpandedInline: Boolean = false
 )
 
+@Immutable
 data class ExecuteApprovalData(
     val id: String,
     val command: String,
@@ -125,15 +131,20 @@ enum class PlanStepStatus {
     COMPLETED
 }
 
+@Immutable
 data class CorePlanStep(
     val id: String,
     val label: String,
     val status: PlanStepStatus
 )
 
+@Immutable
 sealed interface AgentTraceStep {
+    @Immutable
     data class ReadFile(val path: String, val lineCount: Int) : AgentTraceStep
+    @Immutable
     data class ListFiles(val path: String, val count: Int) : AgentTraceStep
+    @Immutable
     data class ProposedEdit(
         val path: String,
         val added: Int,
@@ -143,13 +154,17 @@ sealed interface AgentTraceStep {
         val writeGateId: String? = null,
         val unifiedLines: List<DiffLine> = emptyList()
     ) : AgentTraceStep
+    @Immutable
     data class ExecutedCommand(val cmd: String, val success: Boolean) : AgentTraceStep
+    @Immutable
     data class SearchedFiles(val query: String, val matchCount: Int) : AgentTraceStep
+    @Immutable
     data class FileOperation(
         val actionLabel: String,
         val path: String,
         val success: Boolean = true
     ) : AgentTraceStep
+    @Immutable
     data class MemoryUpdated(
         val actionLabel: String,
         val summary: String,
@@ -157,6 +172,7 @@ sealed interface AgentTraceStep {
     ) : AgentTraceStep
 }
 
+@Immutable
 data class CoreMessage(
     val id: String,
     val role: CoreMessageRole,
@@ -180,6 +196,7 @@ data class CoreMessage(
             text.contains(AgentEngine.MAX_TOOL_TURNS_WARNING_MARKER)
 }
 
+@Immutable
 data class CoreThread(
     val id: String,
     val title: String,
@@ -191,6 +208,7 @@ data class CoreThread(
     val messages: List<CoreMessage> = emptyList()
 )
 
+@Immutable
 data class LearnStep(
     val index: Int,
     val label: String,
@@ -200,6 +218,7 @@ data class LearnStep(
     val checkpointQuiz: QuizSpec? = null
 )
 
+@Immutable
 data class LearnWalkthroughState(
     val sourceWriteGateId: String? = null,
     val isPauseEnabled: Boolean = true,
@@ -220,6 +239,7 @@ enum class CoreAttachmentKind {
     GITHUB_REPO
 }
 
+@Immutable
 data class ComposerAttachment(
     val id: String,
     val kind: CoreAttachmentKind,
@@ -240,6 +260,7 @@ data class ComposerAttachment(
         }
 }
 
+@Immutable
 data class CoreInlineError(
     val title: String,
     val message: String,
@@ -247,10 +268,12 @@ data class CoreInlineError(
     val requiresGitHubReconnect: Boolean = false
 )
 
+@Immutable
 sealed interface CoreScreenState {
     data object Loading : CoreScreenState
     data object Empty : CoreScreenState
     data object Content : CoreScreenState
+    @Immutable
     data class Error(
         val title: String,
         val message: String,
@@ -263,6 +286,7 @@ sealed interface CoreScreenState {
  * Immutable UDF state for Core AI powered by live [GeminiApiClient], [AgentEngine],
  * [UnifiedDiffEngine], and Room chat persistence.
  */
+@Immutable
 data class CoreUiState(
     val screenState: CoreScreenState = CoreScreenState.Loading,
     val inlineError: CoreInlineError? = null,
@@ -297,7 +321,6 @@ data class CoreUiState(
     val activeThreadTokenCount: Int = 0,
     val cloudQuota: CodeveanCloudQuota = CodeveanCloudQuota(),
     val drawerSearchQuery: String = "",
-    val composerInput: String = "",
     val editingUserMessageId: String? = null,
     val selectedContextChips: Set<ComposerContextChip> = emptySet(),
     val showAttachmentChips: Boolean = false,
@@ -388,3 +411,47 @@ data class CoreUiState(
             CorePermissionMode.PLAN_READ_ONLY -> "${selectedModel.displayName} · Read-Only"
         }
 }
+
+sealed interface WriteGateDecision {
+    data class Accept(val overrideContent: String? = null) : WriteGateDecision
+    data object Reject : WriteGateDecision
+}
+
+enum class ExecuteGateDecision {
+    DENY,
+    RUN_ONCE,
+    ALLOW_FOR_SESSION
+}
+
+data class AgentRunResult(
+    val finalText: String,
+    val totalTokens: Int,
+    val cumulativeTokens: Int = totalTokens,
+    val apiRequestCount: Int = 1,
+    val reachedMaxToolTurns: Boolean = false
+)
+
+/**
+ * Callbacks bridging `AgentEngine`'s multi-step tool loop to `CoreViewModel`'s UI state
+ * and human-in-the-loop permission gates.
+ */
+interface AgentGateCallbacks {
+    fun onThoughtDelta(accumulatedThought: String) {}
+    fun onThinkingStateChanged(isThinking: Boolean, durationMs: Long) {}
+    fun onTraceStepAdded(step: AgentTraceStep) {}
+    fun onTextDelta(accumulatedText: String)
+    fun onUsageUpdated(promptTokens: Int, candidatesTokens: Int, totalTokens: Int)
+    fun onCloudQuotaSynced(snapshot: com.sidvean.codevean.core.data.preferences.CloudQuotaServerSnapshot) {}
+    fun onReadActivity(inspectedPaths: List<String>)
+    fun onWriteAutoApplied(writeApproval: WriteApprovalData, resultMessage: String)
+    suspend fun awaitWriteApproval(writeApproval: WriteApprovalData): WriteGateDecision
+    fun onWriteResolved(writeGateId: String, status: WriteGateStatus, updatedProposedContent: String?, message: String)
+    suspend fun awaitExecuteApproval(executeApproval: ExecuteApprovalData): ExecuteGateDecision
+    fun onExecuteResolved(executeGateId: String, status: ExecuteGateStatus, outputMessage: String)
+    suspend fun onBeforeWorkspaceWrite(relativePaths: List<String>, label: String) {}
+    suspend fun onWorkspaceFilePatched(relativePath: String)
+    fun onProjectRenamed(newName: String) {}
+    fun onCheckpointsRestored(restoredPaths: List<String>) {}
+    fun onPlanUpdated(steps: List<CorePlanStep>) {}
+}
+

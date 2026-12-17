@@ -1,5 +1,6 @@
 package com.sidvean.codevean.core.data.remote
 
+import com.sidvean.codevean.BuildConfig
 import com.sidvean.codevean.core.data.security.SecretVault
 import com.sidvean.codevean.feature.core.CoreModelOption
 
@@ -54,7 +55,7 @@ enum class AiProvider(
         displayName = "GitHub Copilot",
         shortLabel = "Copilot",
         vaultKey = SecretVault.KEY_COPILOT_BRIDGE_TOKEN,
-        defaultBaseUrl = "https://65-52-164-114.sslip.io/v1",
+        defaultBaseUrl = "${BuildConfig.DEFAULT_COPILOT_BRIDGE_URL.trimEnd('/')}/v1",
         defaultModelId = "auto",
         keyPlaceholder = "cvb1…",
         keyTitle = "GitHub Copilot session",
@@ -266,7 +267,7 @@ enum class AiProvider(
 
     companion object {
         const val CODEVEAN_CLOUD_CONTEXT_WINDOW_TOKENS: Int = 32_000
-        const val COPILOT_BRIDGE_AUTH_URL: String = "https://65-52-164-114.sslip.io/auth/github"
+        val COPILOT_BRIDGE_AUTH_URL: String = "${BuildConfig.DEFAULT_COPILOT_BRIDGE_URL.trimEnd('/')}/auth/github"
         const val COPILOT_AUTO_MODEL_ID: String = "auto"
         const val COPILOT_AUTO_MODEL_DESCRIPTION: String = "Auto — Let Copilot choose the best available model"
         const val COPILOT_FUSION_MODEL_ID: String = "fusion"

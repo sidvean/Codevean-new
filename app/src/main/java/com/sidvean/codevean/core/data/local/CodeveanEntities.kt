@@ -142,6 +142,14 @@ data class IssueEntity(
 
 @Entity(
     tableName = "terminal_commands",
+    foreignKeys = [
+        ForeignKey(
+            entity = ProjectEntity::class,
+            parentColumns = ["id"],
+            childColumns = ["project_id"],
+            onDelete = ForeignKey.CASCADE
+        )
+    ],
     indices = [
         Index(value = ["project_id"]),
         Index(value = ["is_preset"]),

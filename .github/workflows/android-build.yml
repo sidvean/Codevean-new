@@ -213,15 +213,26 @@ jobs:
           chmod +x scripts/build_offline_runtimes.sh
           bash scripts/build_offline_runtimes.sh
 
-      - name: Verify bundled Offline C runtime (stdio.h, runmain.o & libtcc_cli.so)
+      - name: Verify bundled Offline C & Python runtimes (all 8 outputs)
         run: |
           set -euo pipefail
+          for artifact in \
+            app/src/main/jniLibs/arm64-v8a/libtcc_cli.so \
+            app/src/main/jniLibs/armeabi-v7a/libtcc_cli.so \
+            app/src/main/jniLibs/arm64-v8a/libpython3_cli.so \
+            app/src/main/jniLibs/armeabi-v7a/libpython3_cli.so \
+            app/src/main/jniLibs/arm64-v8a/libpython3.so \
+            app/src/main/jniLibs/armeabi-v7a/libpython3.so \
+            app/src/main/assets/offline_c_runtime.zip \
+            app/src/main/assets/offline_python_stdlib.zip; do
+            test -s "${artifact}"
+          done
           ZIP_ENTRIES="$(unzip -Z1 app/src/main/assets/offline_c_runtime.zip)"
           grep -q '^include/stdio\.h$' <<< "${ZIP_ENTRIES}"
           grep -q '^lib/runmain\.o$' <<< "${ZIP_ENTRIES}"
           grep -q '^lib/arm64-v8a/runmain\.o$' <<< "${ZIP_ENTRIES}"
-          test -f app/src/main/jniLibs/arm64-v8a/libtcc_cli.so
-          echo "Verified Offline C runtime archive (include/stdio.h, runmain.o) and arm64-v8a/libtcc_cli.so."
+          grep -q '^lib/armeabi-v7a/runmain\.o$' <<< "${ZIP_ENTRIES}"
+          echo "Verified all 8 Offline C & Python runtime artifacts (non-empty) and offline_c_runtime.zip entries."
 
       - name: Assemble Debug APK
         id: build_apk

@@ -1576,15 +1576,6 @@ internal fun AdminToolsModalSheet(
                                 .testTag("admin_ping_runner_pill")
                         )
                     }
-
-                    if (isFounderAccount) {
-                        AdminRunnerTelemetryCard(
-                            telemetryState = pingState.runnerTelemetry,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .testTag("admin_runner_telemetry_card")
-                        )
-                    }
                 }
 
                 HairlineDivider(modifier = Modifier.padding(horizontal = 16.dp))
@@ -1592,6 +1583,8 @@ internal fun AdminToolsModalSheet(
                 // 3. Force OTA Update Check
                 val isOtaBusy = updateUiState is UpdateUiState.Checking ||
                     updateUiState is UpdateUiState.Downloading
+                val hasActionableUpdate = updateUiState is UpdateUiState.UpdateAvailable ||
+                    updateUiState is UpdateUiState.ReadyToInstall
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -1600,7 +1593,11 @@ internal fun AdminToolsModalSheet(
                             role = Role.Button,
                             onClick = {
                                 haptics.navTick()
-                                onForceOtaCheck()
+                                if (hasActionableUpdate) {
+                                    onOpenUpdatePrompt()
+                                } else {
+                                    onForceOtaCheck()
+                                }
                             }
                         )
                         .padding(horizontal = 16.dp, vertical = 14.dp)
@@ -2080,159 +2077,6 @@ private fun FounderOtaNotesField(
                     .testTag(testTag)
             )
         }
-    }
-}
-
-@Composable
-private fun AdminRunnerTelemetryCard(
-    telemetryState: AdminRunnerTelemetryState,
-    modifier: Modifier = Modifier
-) {
-    val colors = LocalCodeveanColors.current
-    Column(
-        modifier = modifier
-            .clip(colors.innerCardShape)
-            .background(colors.surface)
-            .padding(horizontal = 12.dp, vertical = 10.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp)
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
-        ) {
-            Text(
-                text = stringResource(R.string.settings_admin_runner_telemetry_title),
-                style = MaterialTheme.typography.labelMedium.copy(
-                    fontWeight = FontWeight.SemiBold
-                ),
-                color = colors.textPrimary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f)
-            )
-            Spacer(modifier = Modifier.width(8.dp))
-            when (telemetryState) {
-                AdminRunnerTelemetryState.Idle -> Text(
-                    text = "Idle",
-                    style = MaterialTheme.typography.labelSmall.copy(
-                        fontFamily = JetBrainsMonoFontFamily,
-                        fontSize = 10.5.sp
-                    ),
-                    color = colors.textMuted
-                )
-                AdminRunnerTelemetryState.Loading -> AdminPillBadge(
-                    label = stringResource(R.string.settings_admin_pinging_cta),
-                    dotColor = colors.redDot,
-                    textColor = colors.textMuted
-                )
-                is AdminRunnerTelemetryState.Loaded -> AdminPillBadge(
-                    label = "${telemetryState.snapshot.status} · ${telemetryState.latencyMs}ms",
-                    dotColor = colors.success,
-                    textColor = colors.success
-                )
-                is AdminRunnerTelemetryState.Unavailable -> AdminPillBadge(
-                    label = telemetryState.reason,
-                    dotColor = null,
-                    textColor = colors.textMuted
-                )
-                is AdminRunnerTelemetryState.Failed -> AdminPillBadge(
-                    label = telemetryState.reason,
-                    dotColor = colors.error,
-                    textColor = colors.error
-                )
-            }
-        }
-
-        when (telemetryState) {
-            AdminRunnerTelemetryState.Idle -> {
-                Text(
-                    text = stringResource(R.string.settings_admin_runner_telemetry_idle),
-                    style = MaterialTheme.typography.bodySmall.copy(
-                        fontFamily = JetBrainsMonoFontFamily,
-                        fontSize = 11.sp
-                    ),
-                    color = colors.textMuted,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-            AdminRunnerTelemetryState.Loading -> {
-                Text(
-                    text = stringResource(R.string.settings_admin_runner_telemetry_loading),
-                    style = MaterialTheme.typography.bodySmall.copy(
-                        fontFamily = JetBrainsMonoFontFamily,
-                        fontSize = 11.sp
-                    ),
-                    color = colors.textMuted,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-            is AdminRunnerTelemetryState.Loaded -> {
-                val snap = telemetryState.snapshot
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    AdminTelemetryMetricPill(
-                        label = stringResource(R.string.settings_admin_runner_telemetry_uptime),
-                        value = snap.uptimeLabel ?: "—",
-                        modifier = Modifier.weight(1f)
-                    )
-                    AdminTelemetryMetricPill(
-                        label = stringResource(R.string.settings_admin_runner_telemetry_runs),
-                        value = snap.runsLabel ?: "—",
-                        modifier = Modifier.weight(1f)
-                    )
-                    AdminTelemetryMetricPill(
-                        label = stringResource(R.string.settings_admin_runner_telemetry_memory),
-                        value = snap.memoryLabel ?: "—",
-                        modifier = Modifier.weight(1f)
-                    )
-                }
-            }
-            is AdminRunnerTelemetryState.Unavailable,
-            is AdminRunnerTelemetryState.Failed -> Unit
-        }
-    }
-}
-
-@Composable
-private fun AdminTelemetryMetricPill(
-    label: String,
-    value: String,
-    modifier: Modifier = Modifier
-) {
-    val colors = LocalCodeveanColors.current
-    Column(
-        modifier = modifier
-            .clip(colors.chipShape)
-            .background(colors.canvas)
-            .padding(horizontal = 8.dp, vertical = 6.dp),
-        verticalArrangement = Arrangement.spacedBy(2.dp)
-    ) {
-        Text(
-            text = label,
-            style = MaterialTheme.typography.labelSmall.copy(
-                fontFamily = JetBrainsMonoFontFamily,
-                fontSize = 10.sp
-            ),
-            color = colors.textMuted,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis
-        )
-        Text(
-            text = value,
-            style = MaterialTheme.typography.labelMedium.copy(
-                fontFamily = JetBrainsMonoFontFamily,
-                fontWeight = FontWeight.SemiBold,
-                fontSize = 11.5.sp
-            ),
-            color = colors.textPrimary,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis
-        )
     }
 }
 

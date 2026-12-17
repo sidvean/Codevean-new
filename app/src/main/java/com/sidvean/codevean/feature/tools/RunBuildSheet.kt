@@ -67,9 +67,12 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -158,13 +161,34 @@ fun RunBuildSheet(
         }
         previousStatus = state.status
     }
-    val resolvedRuntime = state.resolvedRuntime ?: remember(activeFilePath, project.workspacePath, project.template) {
-        ExecutionRuntimeManager.resolveRuntime(
+    val fallbackRuntimeHint = remember(state.executionScope, activeFilePath, project.template) {
+        ExecutionRuntimeManager.resolveRuntimeFromExtensionOrTemplate(
             activeFilePath = if (state.executionScope == RunExecutionScope.THIS_FILE) activeFilePath else null,
-            workspaceDir = File(project.workspacePath),
             projectTemplate = project.template.name
         )
     }
+    val asyncFallbackRuntime by produceState(
+        initialValue = state.resolvedRuntime ?: fallbackRuntimeHint,
+        state.resolvedRuntime,
+        state.executionScope,
+        activeFilePath,
+        project.workspacePath,
+        project.template
+    ) {
+        val current = state.resolvedRuntime
+        value = if (current != null) {
+            current
+        } else {
+            withContext(Dispatchers.IO) {
+                ExecutionRuntimeManager.resolveRuntime(
+                    activeFilePath = if (state.executionScope == RunExecutionScope.THIS_FILE) activeFilePath else null,
+                    workspaceDir = File(project.workspacePath),
+                    projectTemplate = project.template.name
+                )
+            }
+        }
+    }
+    val resolvedRuntime = state.resolvedRuntime ?: asyncFallbackRuntime
 
     if (isFullscreen) {
         Dialog(
@@ -279,7 +303,8 @@ private fun RunBuildSheetContent(
         resolvedRuntime == ExecutionRuntime.CPP_RUNNER ||
         resolvedRuntime == ExecutionRuntime.PYTHON_RUNNER ||
         resolvedRuntime == ExecutionRuntime.JAVA_RUNNER ||
-        resolvedRuntime == ExecutionRuntime.JS_RUNNER
+        resolvedRuntime == ExecutionRuntime.JS_RUNNER ||
+        resolvedRuntime == ExecutionRuntime.SQL_RUNNER
     val secondTabLabel = when (resolvedRuntime) {
         ExecutionRuntime.WEB_PREVIEW -> stringResource(R.string.weave_run_tab_preview)
         ExecutionRuntime.ANDROID_APK -> stringResource(R.string.run_sheet_tab_apk_ready)
@@ -313,7 +338,12 @@ private fun RunBuildSheetContent(
         state.elapsedSeconds / 60,
         state.elapsedSeconds % 60
     )
-    val useFillHeightConsole = isFullscreen && state.activeTab == RunBuildTab.CONSOLE_OUTPUT
+    val hasLiveWebPreview = isWebRuntime &&
+        (state.webPreviewUrl != null || (state.webPreviewHtml != null && state.webPreviewBaseUrl != null))
+    val useFillHeightPane = isFullscreen && (
+        state.activeTab == RunBuildTab.CONSOLE_OUTPUT ||
+            (state.activeTab == RunBuildTab.LIVE_PREVIEW && hasLiveWebPreview)
+        )
     val containerModifier = if (isFullscreen) {
         val base = Modifier
             .fillMaxSize()
@@ -321,7 +351,7 @@ private fun RunBuildSheetContent(
             .navigationBarsPadding()
             .imePadding()
             .padding(horizontal = 16.dp, vertical = 12.dp)
-        if (useFillHeightConsole) base else base.verticalScroll(rememberScrollState())
+        if (useFillHeightPane) base else base.verticalScroll(rememberScrollState())
     } else {
         Modifier
             .fillMaxWidth()
@@ -558,7 +588,7 @@ private fun RunBuildSheetContent(
                     }
                 }
 
-                val consoleModifier = if (useFillHeightConsole) {
+                val consoleModifier = if (useFillHeightPane) {
                     Modifier
                         .fillMaxWidth()
                         .weight(1f)
@@ -841,6 +871,7 @@ private fun RunBuildSheetContent(
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .let { if (isFullscreen) it.weight(1f) else it }
                                 .clip(RoundedCornerShape(10.dp))
                                 .background(colors.canvas)
                                 .border(1.dp, colors.hairline, RoundedCornerShape(10.dp))
@@ -914,6 +945,11 @@ private fun RunBuildSheetContent(
                                 baseUrl = baseUrl,
                                 previewRevision = state.previewRevision,
                                 onWebViewCreated = { webViewRef = it },
+                                onWebViewReleased = { released ->
+                                    if (webViewRef === released) {
+                                        webViewRef = null
+                                    }
+                                },
                                 onNavigationStateChanged = { url, back, forward ->
                                     if (!url.isNullOrBlank()) currentUrl = url
                                     canGoBack = back
@@ -929,7 +965,7 @@ private fun RunBuildSheetContent(
                                 },
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .height(270.dp)
+                                    .let { if (isFullscreen) it.weight(1f) else it.height(270.dp) }
                                     .clip(RoundedCornerShape(8.dp))
                                     .testTag("run_sheet_webview")
                             )
@@ -992,12 +1028,36 @@ private fun RunBuildSheetContent(
                             )
                         }
                     } else if (isNativeScriptRuntime) {
-                        val targetLabel = state.targetFilePath ?: activeFilePath
-                            ?: if (resolvedRuntime == ExecutionRuntime.C_RUNNER) "main.c" else "main.py"
-                        val commandLabel = if (resolvedRuntime == ExecutionRuntime.C_RUNNER) {
-                            """clang "$targetLabel" -o /tmp/a.out && /tmp/a.out"""
-                        } else {
-                            """python3 "$targetLabel""""
+                        val defaultTargetLabel = when (resolvedRuntime) {
+                            ExecutionRuntime.C_RUNNER -> "main.c"
+                            ExecutionRuntime.CPP_RUNNER -> "main.cpp"
+                            ExecutionRuntime.PYTHON_RUNNER -> "main.py"
+                            ExecutionRuntime.JAVA_RUNNER -> "Main.java"
+                            ExecutionRuntime.JS_RUNNER -> "index.js"
+                            ExecutionRuntime.SQL_RUNNER -> "lab.sql"
+                            else -> "main"
+                        }
+                        val targetLabel = state.targetFilePath ?: activeFilePath ?: defaultTargetLabel
+                        val commandLabel = when (resolvedRuntime) {
+                            ExecutionRuntime.C_RUNNER -> if (state.isBuiltInOfflineRuntime) {
+                                """tcc -run "$targetLabel""""
+                            } else {
+                                """clang "$targetLabel" -o /tmp/a.out && /tmp/a.out"""
+                            }
+                            ExecutionRuntime.CPP_RUNNER -> """g++ "$targetLabel" -o /tmp/a.out && /tmp/a.out"""
+                            ExecutionRuntime.PYTHON_RUNNER -> """python3 "$targetLabel""""
+                            ExecutionRuntime.JAVA_RUNNER -> {
+                                val className = targetLabel.substringAfterLast('/').substringBeforeLast('.')
+                                """javac "$targetLabel" && java "$className""""
+                            }
+                            ExecutionRuntime.JS_RUNNER -> """node "$targetLabel""""
+                            ExecutionRuntime.SQL_RUNNER -> """sqlite3 "$targetLabel" (offline)"""
+                            else -> targetLabel
+                        }
+                        val engineLabel = state.runnerEngineLabel ?: when {
+                            resolvedRuntime == ExecutionRuntime.SQL_RUNNER || state.isBuiltInOfflineRuntime ->
+                                ExecutionRuntimeManager.RUNNER_LABEL_BUILTIN_OFFLINE
+                            else -> "Termux Bridge"
                         }
                         Column(
                             modifier = Modifier
@@ -1024,7 +1084,7 @@ private fun RunBuildSheetContent(
                                     CodeveanSectionLabel(text = resolvedRuntime.runnerLabel.uppercase(Locale.US))
                                 }
                                 Text(
-                                    text = state.runnerEngineLabel ?: "Termux Bridge",
+                                    text = engineLabel,
                                     style = MaterialTheme.typography.labelSmall.copy(
                                         fontFamily = RobotoMonoFontFamily
                                     ),
@@ -1393,6 +1453,7 @@ private fun RealLocalWebPreviewView(
     baseUrl: String?,
     previewRevision: Long,
     onWebViewCreated: (WebView) -> Unit,
+    onWebViewReleased: (WebView) -> Unit = {},
     onNavigationStateChanged: (url: String?, canGoBack: Boolean, canGoForward: Boolean) -> Unit,
     onOpenExternalUrl: (String) -> Unit,
     modifier: Modifier = Modifier
@@ -1479,6 +1540,7 @@ private fun RealLocalWebPreviewView(
             }
         },
         onRelease = { webView ->
+            onWebViewReleased(webView)
             runCatching {
                 webView.stopLoading()
                 webView.webChromeClient = null

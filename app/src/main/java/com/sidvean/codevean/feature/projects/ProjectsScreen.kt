@@ -57,9 +57,12 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -132,14 +135,6 @@ fun ProjectsScreen(
     onOpenCreateSheetWithTemplate: (LanguageTemplate) -> Unit = { onOpenCreateSheet() },
     onOpenCloneSheet: () -> Unit,
     onDismissSheet: () -> Unit,
-    onContinueWithGitHub: () -> Unit,
-    onContinueWithGoogle: () -> Unit,
-    onLinkGitHubAccount: () -> Unit,
-    onOpenGitHubPatFallback: () -> Unit,
-    onSignOut: (Boolean) -> Unit,
-    onOpenByokKeys: () -> Unit,
-    onSaveGitAuthorIdentity: (String, String) -> Unit,
-    onOpenAppSettings: () -> Unit,
     onTemplateSelected: (LanguageTemplate) -> Unit,
     onCreateNameChanged: (String) -> Unit,
     onSubmitCreateProject: () -> Unit,
@@ -677,15 +672,20 @@ fun ProjectsScreen(
 
     val publishCandidate = uiState.pendingPublishProject
     if (publishCandidate != null) {
-        val fileCount = remember(publishCandidate.workspacePath) {
-            runCatching {
-                java.io.File(publishCandidate.workspacePath)
-                    .walkTopDown()
-                    .onEnter { d -> d.name != ".git" && d.name != "build" && d.name != ".gradle" }
-                    .count { it.isFile }
-            }.getOrDefault(0)
+        val fileCount by produceState<Int?>(
+            initialValue = null,
+            publishCandidate.workspacePath
+        ) {
+            value = withContext(Dispatchers.IO) {
+                runCatching {
+                    File(publishCandidate.workspacePath)
+                        .walkTopDown()
+                        .onEnter { d -> d.name != ".git" && d.name != "build" && d.name != ".gradle" }
+                        .count { it.isFile }
+                }.getOrDefault(0)
+            }
         }
-        val canPublishGist = fileCount in 1..3
+        val canPublishGist = (fileCount ?: 0) in 1..3
         AlertDialog(
             onDismissRequest = { if (!uiState.isPublishingProject) onCancelPublishToProfile() },
             containerColor = colors.surface,
@@ -766,30 +766,6 @@ fun ProjectsScreen(
 
     when (val sheet = uiState.activeSheet) {
         ProjectsSheetState.None -> Unit
-
-        ProjectsSheetState.AccountConnections -> {
-            AccountConnectionsSheet(
-                accountState = uiState.account,
-                onDismiss = onDismissSheet,
-                onContinueWithGitHub = onContinueWithGitHub,
-                onContinueWithGoogle = onContinueWithGoogle,
-                onLinkGitHubAccount = onLinkGitHubAccount,
-                onOpenGitHubPatFallback = {
-                    onDismissSheet()
-                    onOpenGitHubPatFallback()
-                },
-                onSignOut = onSignOut,
-                onOpenByokKeys = {
-                    onDismissSheet()
-                    onOpenByokKeys()
-                },
-                onSaveGitAuthorIdentity = onSaveGitAuthorIdentity,
-                onOpenAppSettings = {
-                    onDismissSheet()
-                    onOpenAppSettings()
-                }
-            )
-        }
 
         is ProjectsSheetState.CreateLocalProject -> {
             CreateProjectSheet(

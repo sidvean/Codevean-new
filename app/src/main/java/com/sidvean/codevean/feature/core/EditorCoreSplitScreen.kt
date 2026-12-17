@@ -52,6 +52,7 @@ import com.sidvean.codevean.core.designsystem.SecondaryPillButton
 import com.sidvean.codevean.feature.weave.SoraEditorHost
 import com.sidvean.codevean.feature.weave.WeaveUiState
 import com.sidvean.codevean.feature.weave.rememberSoraEditorController
+import kotlinx.coroutines.flow.StateFlow
 
 /**
  * Screen 13: Editor + Core split view.
@@ -61,6 +62,7 @@ import com.sidvean.codevean.feature.weave.rememberSoraEditorController
 @Composable
 fun EditorCoreSplitScreen(
     coreUiState: CoreUiState,
+    composerInputFlow: StateFlow<String>,
     weaveUiState: WeaveUiState,
     onSplitRatioDelta: (Float) -> Unit,
     onEditorTextChanged: (String, String) -> Unit,
@@ -75,7 +77,6 @@ fun EditorCoreSplitScreen(
     onStopStreaming: () -> Unit,
     onExpandCore: () -> Unit,
     onReviewEdit: () -> Unit,
-    onQuickPromptClick: (String) -> Unit = {},
     onToggleWriteInlineExpand: (String) -> Unit = {},
     onOpenFullReviewEdit: (String) -> Unit = { onReviewEdit() },
     onAcceptWriteGate: (String) -> Unit = {},
@@ -360,6 +361,7 @@ fun EditorCoreSplitScreen(
                         if (latestAssistant != null && latestAssistant.text.isNotBlank()) {
                             CoreBlockList(
                                 rawMarkdown = latestAssistant.text,
+                                isStreaming = latestAssistant.isStreaming,
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .testTag("split_core_latest_blocks")
@@ -446,7 +448,7 @@ fun EditorCoreSplitScreen(
                     }
 
                     CoreComposerBar(
-                        input = coreUiState.composerInput,
+                        inputFlow = composerInputFlow,
                         selectedChips = coreUiState.selectedContextChips,
                         showExtraChips = coreUiState.showAttachmentChips,
                         hasAttachments = coreUiState.pendingAttachments.isNotEmpty(),

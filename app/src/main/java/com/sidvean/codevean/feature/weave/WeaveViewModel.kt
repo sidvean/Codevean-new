@@ -2316,7 +2316,7 @@ class WeaveViewModel(
                     }
                 }
 
-                "clang", "gcc", "g++", "cc", "python3", "python" -> {
+                "clang", "gcc", "g++", "cc", "python3", "python", "java", "node" -> {
                     executeTerminalToolchainCommand(raw = raw, cmd = cmd, parts = parts, project = project)
                 }
 
@@ -2368,18 +2368,47 @@ class WeaveViewModel(
             )
         }
 
-        val isC = cmd in setOf("clang", "gcc", "g++", "cc")
-        val languageKey = if (isC) "c" else "python"
+        val (languageKey, extensions, runtime, defaultFileName) = when (cmd) {
+            "clang", "gcc", "cc" -> TerminalToolchainSpec(
+                languageKey = "c",
+                extensions = listOf(".c"),
+                runtime = ExecutionRuntime.C_RUNNER,
+                defaultFileName = "main.c"
+            )
+            "g++" -> TerminalToolchainSpec(
+                languageKey = "cpp",
+                extensions = listOf(".cpp", ".cc", ".cxx"),
+                runtime = ExecutionRuntime.CPP_RUNNER,
+                defaultFileName = "main.cpp"
+            )
+            "java" -> TerminalToolchainSpec(
+                languageKey = "java",
+                extensions = listOf(".java"),
+                runtime = ExecutionRuntime.JAVA_RUNNER,
+                defaultFileName = "Main.java"
+            )
+            "node" -> TerminalToolchainSpec(
+                languageKey = "javascript",
+                extensions = listOf(".js", ".mjs"),
+                runtime = ExecutionRuntime.JS_RUNNER,
+                defaultFileName = "index.js"
+            )
+            else -> TerminalToolchainSpec(
+                languageKey = "python",
+                extensions = listOf(".py"),
+                runtime = ExecutionRuntime.PYTHON_RUNNER,
+                defaultFileName = "main.py"
+            )
+        }
         val customRunnerUrl = _uiState.value.settings.customRunnerUrl.trim()
             .ifEmpty { executionRuntimeManager.getConfiguredCustomRunnerUrl() }
         if (customRunnerUrl.isNotBlank() || executionRuntimeManager.isBuiltInOfflineAvailable(languageKey)) {
-            val ext = if (isC) ".c" else ".py"
-            val runtime = if (isC) ExecutionRuntime.C_RUNNER else ExecutionRuntime.PYTHON_RUNNER
+            fun String.matchesExt(): Boolean = extensions.any { ext -> endsWith(ext, ignoreCase = true) }
             val requestedFile = parts.drop(1)
                 .map { it.trim('"', '\'') }
-                .firstOrNull { !it.startsWith("-") && it.endsWith(ext, ignoreCase = true) }
-                ?: _uiState.value.activeTab?.relativePath?.takeIf { it.endsWith(ext, ignoreCase = true) }
-                ?: if (isC) "main.c" else "main.py"
+                .firstOrNull { !it.startsWith("-") && it.matchesExt() }
+                ?: _uiState.value.activeTab?.relativePath?.takeIf { it.matchesExt() }
+                ?: defaultFileName
 
             val tabsSnapshot = _uiState.value.openTabs.filterNot { it.isBufferEvicted }
             val fileContent = tabsSnapshot.firstOrNull { it.relativePath == requestedFile }?.content
@@ -2485,6 +2514,7 @@ class WeaveViewModel(
         val snapshot = _uiState.value
         val project = snapshot.activeProject ?: return
         if (scope == RunExecutionScope.THIS_FILE && snapshot.activeTab == null) {
+            val fallbackRuntime = executionRuntimeManager.resolveRuntimeFromTemplate(project.template.name)
             _uiState.update { state ->
                 state.copy(
                     runBuild = RunBuildState(
@@ -2492,6 +2522,7 @@ class WeaveViewModel(
                         activeTab = RunBuildTab.CONSOLE_OUTPUT,
                         status = RunBuildStatus.FAILED,
                         executionScope = scope,
+                        resolvedRuntime = fallbackRuntime,
                         runtimeNotice = "Open a file in the editor first to run just that file.",
                         logs = listOf(
                             TerminalLine(
@@ -2627,10 +2658,15 @@ class WeaveViewModel(
                 )
             }
 
-            // Always prefer live non-evicted open tab buffers so checks match on-screen code
-            val openTabsByPath = _uiState.value.openTabs
-                .filterNot { it.isBufferEvicted }
-                .associateBy { it.relativePath }
+            // Prefer live non-evicted open tab buffers only when saving/running current buffers;
+            // when running saved copy ("Run Saved Copy"), always read from disk.
+            val openTabsByPath = if (saveDirtyTabsFirst) {
+                _uiState.value.openTabs
+                    .filterNot { it.isBufferEvicted }
+                    .associateBy { it.relativePath }
+            } else {
+                emptyMap()
+            }
             val (diagnostics, symbols) = withContext(Dispatchers.Default) {
                 val diagList = mutableListOf<CodeDiagnostic>()
                 val symList = mutableListOf<CodeSymbol>()
@@ -2867,7 +2903,11 @@ class WeaveViewModel(
                             ?: "lab.sql"
                     }
 
-                    val currentTabsSnapshot = _uiState.value.openTabs.filterNot { it.isBufferEvicted }
+                    val currentTabsSnapshot = if (saveDirtyTabsFirst) {
+                        _uiState.value.openTabs.filterNot { it.isBufferEvicted }
+                    } else {
+                        emptyList()
+                    }
                     val sqlContent = currentTabsSnapshot
                         .firstOrNull { it.relativePath == targetFile }
                         ?.content
@@ -3032,7 +3072,11 @@ class WeaveViewModel(
                             isBuiltInOffline -> ExecutionRuntimeManager.RUNNER_LABEL_BUILTIN_OFFLINE
                             else -> ExecutionRuntimeManager.RUNNER_LABEL_CLOUD_CODE_RUNNER
                         }
-                        val currentTabsSnapshot = _uiState.value.openTabs.filterNot { it.isBufferEvicted }
+                        val currentTabsSnapshot = if (saveDirtyTabsFirst) {
+                            _uiState.value.openTabs.filterNot { it.isBufferEvicted }
+                        } else {
+                            emptyList()
+                        }
                         val fileContent = currentTabsSnapshot
                             .firstOrNull { it.relativePath == targetFile }
                             ?.content
@@ -3487,15 +3531,19 @@ class WeaveViewModel(
     }
 
     fun dismissRunBuildSheet() {
-        if (activeInteractiveSession != null) {
-            activeInteractiveSession?.stop()
-            activeInteractiveSession = null
-            runBuildJob?.cancel()
-        }
-        _uiState.update {
-            it.copy(
-                runBuild = it.runBuild.copy(
+        activeInteractiveSession?.stop()
+        activeInteractiveSession = null
+        runBuildJob?.cancel()
+        runBuildJob = null
+        _uiState.update { state ->
+            state.copy(
+                runBuild = state.runBuild.copy(
                     visible = false,
+                    status = if (state.runBuild.status == RunBuildStatus.RUNNING) {
+                        RunBuildStatus.IDLE
+                    } else {
+                        state.runBuild.status
+                    },
                     isInteractiveSessionActive = false,
                     interactiveInputDraft = "",
                     hasOpenPartialOutputLine = false
@@ -3688,6 +3736,13 @@ class WeaveViewModel(
     fun consumeStatusMessage() {
         _uiState.update { it.copy(statusMessage = null) }
     }
+
+    private data class TerminalToolchainSpec(
+        val languageKey: String,
+        val extensions: List<String>,
+        val runtime: ExecutionRuntime,
+        val defaultFileName: String
+    )
 
     class Factory(
         private val appContext: Context,

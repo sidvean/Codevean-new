@@ -14,7 +14,8 @@ import java.util.Locale
 data class PublicProfileFetchResult(
     val profile: SocialProfile?,
     val isFromCache: Boolean,
-    val errorMessage: String? = null
+    val errorMessage: String? = null,
+    val isBlocked: Boolean = false
 )
 
 /**
@@ -145,6 +146,12 @@ class SocialRepository(
     suspend fun clearAnnouncement(): Result<Unit> =
         apiClient.clearAnnouncement()
 
+    suspend fun isHandleBlocked(handle: String): Boolean {
+        val key = normalizeHandleKey(handle)
+        if (key.isEmpty()) return false
+        return cacheDao.getProfileByHandleKey(key)?.isBlocked == true
+    }
+
     /**
      * Fetches a developer's public profile, caching successful responses in Room and falling back
      * gracefully to the cached Room profile when offline or unreachable.
@@ -158,15 +165,25 @@ class SocialRepository(
                 errorMessage = "Invalid developer handle."
             )
         }
-        val cached = cacheDao.getProfileByHandleKey(key)?.takeIf { !it.isBlocked }?.toDomain(cacheJson)
+        val existingEntity = cacheDao.getProfileByHandleKey(key)
+        val isCachedBlocked = existingEntity?.isBlocked == true
+        val cached = existingEntity?.takeIf { !it.isBlocked }?.toDomain(cacheJson)
         val remote = apiClient.getUserProfile(key)
         return remote.fold(
             onSuccess = { fresh ->
-                upsertDeduplicatedProfile(fresh.toEntity(cacheJson, clockMs()))
+                val sanitizedFresh = if (isCachedBlocked) {
+                    fresh.copy(isFollowing = false, followsYou = false, isMutual = false)
+                } else {
+                    fresh
+                }
+                upsertDeduplicatedProfile(
+                    sanitizedFresh.toEntity(cacheJson, clockMs()).copy(isBlocked = isCachedBlocked)
+                )
                 PublicProfileFetchResult(
-                    profile = fresh,
+                    profile = sanitizedFresh,
                     isFromCache = false,
-                    errorMessage = null
+                    errorMessage = null,
+                    isBlocked = isCachedBlocked
                 )
             },
             onFailure = { err ->
@@ -175,13 +192,15 @@ class SocialRepository(
                     PublicProfileFetchResult(
                         profile = cached,
                         isFromCache = true,
-                        errorMessage = null
+                        errorMessage = null,
+                        isBlocked = isCachedBlocked
                     )
                 } else {
                     PublicProfileFetchResult(
                         profile = cached,
                         isFromCache = cached != null,
-                        errorMessage = apiErr?.message ?: "Profile unavailable offline."
+                        errorMessage = apiErr?.message ?: "Profile unavailable offline.",
+                        isBlocked = isCachedBlocked
                     )
                 }
             }
@@ -380,9 +399,9 @@ class SocialRepository(
     suspend fun blockUser(githubId: Long): Result<Unit> {
         val result = apiClient.blockUser(githubId)
         result.onSuccess {
-            // Strict 2-way block: immediately purge blocked user from local Room profile/following/stories caches.
+            // Strict 2-way block: purge stories and mark profile blocked + unfollowed in Room cache.
             cacheDao.deleteStoriesByAuthor(githubId)
-            cacheDao.deleteProfileByGithubId(githubId)
+            cacheDao.updateBlockedByGithubId(githubId, isBlocked = true)
         }
         return result
     }

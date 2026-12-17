@@ -8,6 +8,7 @@ import android.content.pm.PackageManager
 import android.content.pm.Signature
 import android.net.Uri
 import android.os.Build
+import android.util.Log
 import com.sidvean.codevean.BuildConfig
 import com.sidvean.codevean.core.data.security.SecretVault
 import com.sidvean.codevean.core.util.suspendRunCatching
@@ -64,6 +65,7 @@ data class UpdateManifestDto(
     val apkFileName: String = "",
     val apkUrl: String = "",
     val apkSha256: String = "",
+    val requireApkSha256: Boolean = false,
     val tagName: String = "",
     val publishedAt: String = "",
     val runId: Long = 0L,
@@ -152,6 +154,7 @@ data class AppUpdateInfo(
     val remoteCommitSha: String = "",
     val publishedAtEpochMs: Long = 0L,
     val expectedSha256: String? = null,
+    val requireExpectedSha256: Boolean = false,
     val remoteBuildNumber: Int = 0,
     val whatsNew: List<String> = emptyList(),
     val whatsFixed: List<String> = emptyList(),
@@ -511,8 +514,11 @@ class AppUpdateManager(
         apkFile: File
     ) {
         if (apkValidator == null) {
-            val preInstallError = verifyApkSha256(apkFile, info.expectedSha256)
-                ?: verifyApkSigningCertificate(appContext, apkFile)
+            val preInstallError = verifyApkSha256(
+                apkFile = apkFile,
+                expectedSha256 = info.expectedSha256,
+                requireExpectedSha256 = info.isOfficialRelease && info.requireExpectedSha256
+            ) ?: verifyApkSigningCertificate(appContext, apkFile)
             if (!preInstallError.isNullOrBlank()) {
                 runCatching { apkFile.delete() }
                 _uiState.value = UpdateUiState.Error(
@@ -681,8 +687,14 @@ class AppUpdateManager(
         val publishedIso = manifest?.publishedAt?.takeIf { it.isNotBlank() }
             ?: release.published_at.ifBlank { release.created_at }
         val publishedMs = parseIso8601EpochMs(publishedIso)
-        val resolvedExpectedSha256 = normalizeSha256Hex(manifest?.apkSha256)
-            ?: parseSha256FromReleaseBody(release.body)
+        val requireExpectedSha256 = manifest?.requireApkSha256 == true ||
+            !manifest?.apkSha256.isNullOrBlank()
+        val resolvedExpectedSha256 = if (manifest != null && !manifest.apkSha256.isBlank()) {
+            normalizeSha256Hex(manifest.apkSha256)
+        } else {
+            normalizeSha256Hex(manifest?.apkSha256)
+                ?: if (requireExpectedSha256) null else parseSha256FromReleaseBody(release.body)
+        }
 
         return AppUpdateInfo(
             currentVersionCode = currentVersionCode,
@@ -698,6 +710,7 @@ class AppUpdateManager(
             remoteCommitSha = manifest?.commitSha.orEmpty(),
             publishedAtEpochMs = publishedMs,
             expectedSha256 = resolvedExpectedSha256,
+            requireExpectedSha256 = requireExpectedSha256,
             whatsNew = structuredNotes.whatsNew,
             whatsFixed = structuredNotes.whatsFixed,
             isOfficialRelease = true
@@ -1060,15 +1073,20 @@ class AppUpdateManager(
             )
         }
 
+        val requireExpectedSha256 = info.isOfficialRelease && info.requireExpectedSha256
         val validationError = if (apkValidator != null) {
-            verifyApkSha256(finalSourceFile, info.expectedSha256)
-                ?: apkValidator.invoke(appContext, finalSourceFile)
+            verifyApkSha256(
+                apkFile = finalSourceFile,
+                expectedSha256 = info.expectedSha256,
+                requireExpectedSha256 = requireExpectedSha256
+            ) ?: apkValidator.invoke(appContext, finalSourceFile)
         } else {
             validateApkForInstall(
                 context = appContext,
                 apkFile = finalSourceFile,
                 currentVersionCode = currentVersionCode,
-                expectedSha256 = info.expectedSha256
+                expectedSha256 = info.expectedSha256,
+                requireExpectedSha256 = requireExpectedSha256
             )
         }
         if (!validationError.isNullOrBlank()) {
@@ -1097,6 +1115,7 @@ class AppUpdateManager(
     }
 
     companion object {
+        private const val TAG = "AppUpdateManager"
         private const val GITHUB_API_BASE_URL = "https://api.github.com"
         private const val GITHUB_API_VERSION = "2022-11-28"
         private const val USER_AGENT = "Codevean-Android"
@@ -1444,8 +1463,22 @@ class AppUpdateManager(
             return digest.digest().joinToString("") { byte -> "%02x".format(Locale.US, byte) }
         }
 
-        internal fun verifyApkSha256(apkFile: File, expectedSha256: String?): String? {
-            if (expectedSha256.isNullOrBlank()) return null
+        internal fun verifyApkSha256(
+            apkFile: File,
+            expectedSha256: String?,
+            requireExpectedSha256: Boolean = false
+        ): String? {
+            if (expectedSha256.isNullOrBlank()) {
+                Log.w(
+                    TAG,
+                    "event=ota_sha256_missing require_expected_sha256=$requireExpectedSha256 file=${apkFile.name}"
+                )
+                if (requireExpectedSha256) {
+                    runCatching { apkFile.delete() }
+                    return "Official release update metadata requires an APK SHA-256 checksum; update aborted."
+                }
+                return null
+            }
             val expectedNormalized = normalizeSha256Hex(expectedSha256)
             if (expectedNormalized == null) {
                 runCatching { apkFile.delete() }
@@ -1563,10 +1596,15 @@ class AppUpdateManager(
             apkFile: File,
             currentVersionCode: Int = BuildConfig.VERSION_CODE,
             expectedSha256: String? = null,
+            requireExpectedSha256: Boolean = false,
             installedCertsProvider: (Context) -> Set<String> = ::getInstalledSigningCertSha256s,
             archiveCertsProvider: (Context, File) -> Set<String> = ::getArchiveSigningCertSha256s
         ): String? {
-            verifyApkSha256(apkFile, expectedSha256)?.let { return it }
+            verifyApkSha256(
+                apkFile = apkFile,
+                expectedSha256 = expectedSha256,
+                requireExpectedSha256 = requireExpectedSha256
+            )?.let { return it }
             if (!isValidApkArchive(apkFile)) {
                 runCatching { apkFile.delete() }
                 return "Downloaded update file is not a valid Android APK (${ApkInstaller.formatSize(apkFile.length())})."

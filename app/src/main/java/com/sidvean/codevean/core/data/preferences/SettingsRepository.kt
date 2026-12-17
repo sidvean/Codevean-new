@@ -11,6 +11,7 @@ import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.sidvean.codevean.BuildConfig
 import com.sidvean.codevean.core.data.remote.AiEffortLevel
 import com.sidvean.codevean.core.data.remote.AiProvider
 import kotlinx.coroutines.flow.Flow
@@ -609,9 +610,22 @@ class SettingsRepository(context: Context) {
             return family to surfaceMode
         }
 
-        private val ALLOWED_LOCAL_HTTP_HOSTS = setOf("localhost", "127.0.0.1", "10.0.2.2")
+        private val ALLOWED_LOCAL_HTTP_HOSTS = setOf("localhost", "127.0.0.1")
+        private const val EMULATOR_LOOPBACK_HOST = "10.0.2.2"
 
-        internal fun sanitizeCustomProviderBaseUrl(rawUrl: String): String? {
+        internal fun isAllowedLocalHttpHost(
+            host: String,
+            allowEmulatorHost: Boolean = BuildConfig.DEBUG
+        ): Boolean {
+            val normalized = host.lowercase(java.util.Locale.US)
+            return normalized in ALLOWED_LOCAL_HTTP_HOSTS ||
+                (allowEmulatorHost && normalized == EMULATOR_LOOPBACK_HOST)
+        }
+
+        internal fun sanitizeCustomProviderBaseUrl(
+            rawUrl: String,
+            allowEmulatorHost: Boolean = BuildConfig.DEBUG
+        ): String? {
             val cleaned = rawUrl.trim().trimEnd('/')
             if (cleaned.isEmpty()) return null
             val uri = runCatching { java.net.URI(cleaned) }.getOrNull() ?: return null
@@ -619,7 +633,7 @@ class SettingsRepository(context: Context) {
             if (scheme != "http" && scheme != "https") return null
             val host = uri.host?.trim().orEmpty()
             if (host.isEmpty()) return null
-            if (scheme == "http" && host.lowercase(java.util.Locale.US) !in ALLOWED_LOCAL_HTTP_HOSTS) {
+            if (scheme == "http" && !isAllowedLocalHttpHost(host, allowEmulatorHost)) {
                 return null
             }
             return cleaned

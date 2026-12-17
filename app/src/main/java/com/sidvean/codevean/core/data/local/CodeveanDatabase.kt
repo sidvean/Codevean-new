@@ -18,7 +18,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         SocialProfileCacheEntity::class,
         SocialStoryCacheEntity::class
     ],
-    version = 7,
+    version = 8,
     exportSchema = true
 )
 abstract class CodeveanDatabase : RoomDatabase() {
@@ -257,6 +257,45 @@ abstract class CodeveanDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_7_8: Migration = object : Migration(7, 8) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    DELETE FROM `terminal_commands`
+                    WHERE `project_id` NOT IN (SELECT `id` FROM `projects`)
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `terminal_commands_new` (
+                        `id` TEXT NOT NULL,
+                        `project_id` TEXT NOT NULL,
+                        `command` TEXT NOT NULL,
+                        `label` TEXT,
+                        `is_preset` INTEGER NOT NULL,
+                        `executed_at` INTEGER NOT NULL,
+                        PRIMARY KEY(`id`),
+                        FOREIGN KEY(`project_id`) REFERENCES `projects`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    """
+                    INSERT INTO `terminal_commands_new` (
+                        `id`, `project_id`, `command`, `label`, `is_preset`, `executed_at`
+                    )
+                    SELECT `id`, `project_id`, `command`, `label`, `is_preset`, `executed_at`
+                    FROM `terminal_commands`
+                    """.trimIndent()
+                )
+                db.execSQL("DROP TABLE `terminal_commands`")
+                db.execSQL("ALTER TABLE `terminal_commands_new` RENAME TO `terminal_commands`")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_terminal_commands_project_id` ON `terminal_commands` (`project_id`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_terminal_commands_is_preset` ON `terminal_commands` (`is_preset`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_terminal_commands_executed_at` ON `terminal_commands` (`executed_at`)")
+            }
+        }
+
         fun create(context: Context): CodeveanDatabase =
             Room.databaseBuilder(
                 context.applicationContext,
@@ -269,7 +308,8 @@ abstract class CodeveanDatabase : RoomDatabase() {
                     MIGRATION_3_4,
                     MIGRATION_4_5,
                     MIGRATION_5_6,
-                    MIGRATION_6_7
+                    MIGRATION_6_7,
+                    MIGRATION_7_8
                 )
                 .build()
     }

@@ -237,7 +237,7 @@ class MultiProviderAiClient private constructor(
         val baseUrl = resolveBaseUrl(provider, customBaseUrl)
             ?: throw GeminiApiException.ServerError(
                 httpCode = 0,
-                detail = "Invalid base URL. Use an https:// endpoint (cleartext http:// is only allowed for localhost, 127.0.0.1, or 10.0.2.2)."
+                detail = localHttpErrorDetail()
             )
 
         val normalizedModel = modelId.trim().ifEmpty { provider.defaultModelId }
@@ -722,7 +722,7 @@ class MultiProviderAiClient private constructor(
             ?: return@withContext Result.failure(
                 GeminiApiException.ServerError(
                     httpCode = 0,
-                    detail = "Invalid base URL. Use an https:// endpoint (cleartext http:// is only allowed for localhost, 127.0.0.1, or 10.0.2.2)."
+                    detail = localHttpErrorDetail()
                 )
             )
 
@@ -2279,8 +2279,18 @@ class MultiProviderAiClient private constructor(
         }
     }
 
-    private fun isAllowedLocalHttpHost(host: String): Boolean =
-        host == "localhost" || host == "127.0.0.1" || host == "10.0.2.2"
+    private fun localHttpErrorDetail(): String = if (BuildConfig.DEBUG) {
+        "Invalid base URL. Use an https:// endpoint (cleartext http:// is only allowed for localhost, 127.0.0.1, or 10.0.2.2)."
+    } else {
+        "Invalid base URL. Use an https:// endpoint (cleartext http:// is only allowed for localhost or 127.0.0.1)."
+    }
+
+    internal fun isAllowedLocalHttpHost(
+        host: String,
+        allowEmulatorHost: Boolean = BuildConfig.DEBUG
+    ): Boolean = host == "localhost" ||
+        host == "127.0.0.1" ||
+        (allowEmulatorHost && host == "10.0.2.2")
 
     private fun normalizeJsonSchemaForStandardApi(element: JsonElement): JsonElement = when (element) {
         is JsonObject -> buildJsonObject {
@@ -2540,10 +2550,10 @@ class MultiProviderAiClient private constructor(
                 idleJob.cancel()
                 ceilingJob.cancel()
                 val timedOut = timeoutException.get()
-                if (timedOut != null) {
-                    close(timedOut)
-                } else {
-                    throw ce
+                when {
+                    timedOut != null -> close(timedOut)
+                    ce is kotlinx.coroutines.TimeoutCancellationException -> close(ce)
+                    else -> throw ce
                 }
             } catch (t: Throwable) {
                 idleJob.cancel()

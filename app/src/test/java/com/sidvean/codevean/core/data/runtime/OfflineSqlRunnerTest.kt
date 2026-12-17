@@ -103,4 +103,55 @@ class OfflineSqlRunnerTest {
         assertNotNull(result.errorMessage)
         assertTrue(result.errorMessage!!.contains("statement #3"))
     }
+
+    @Test
+    fun splitStatements_preservesCompoundCreateTriggerBodiesWhileSplittingTransactions() {
+        val sql = """
+            BEGIN TRANSACTION;
+            CREATE TABLE items (id INTEGER PRIMARY KEY, name TEXT);
+            CREATE TABLE audit (msg TEXT);
+            CREATE TRIGGER items_after_insert AFTER INSERT ON items
+            BEGIN
+                INSERT INTO audit(msg) VALUES (
+                    CASE WHEN NEW.name IS NULL THEN 'unnamed; item' ELSE NEW.name END
+                );
+                UPDATE audit SET msg = msg || '; logged';
+            END;
+            INSERT INTO items VALUES (1, 'widget');
+            COMMIT;
+            SELECT msg FROM audit;
+        """.trimIndent()
+
+        val statements = OfflineSqlRunner.splitStatements(sql)
+        assertEquals(7, statements.size)
+        assertEquals("BEGIN TRANSACTION", statements[0])
+        assertTrue(statements[3].startsWith("CREATE TRIGGER items_after_insert"))
+        assertTrue(statements[3].contains("CASE WHEN"))
+        assertTrue(statements[3].endsWith("END"))
+
+        val result = OfflineSqlRunner.execute(sql)
+        assertTrue("Expected trigger script to execute cleanly, got: ${result.errorMessage}", result.success)
+        assertEquals(7, result.statementCount)
+        assertTrue(result.outputLines.joinToString("\n").contains("widget; logged"))
+    }
+
+    @Test
+    fun execute_enforcesQueryTimeoutViaCancellationSignalOnInfiniteRecursiveCte() {
+        val infiniteSql = """
+            WITH RECURSIVE inf(x) AS (
+                SELECT 1
+                UNION ALL
+                SELECT x + 1 FROM inf
+            )
+            SELECT x FROM inf;
+        """.trimIndent()
+
+        val result = OfflineSqlRunner.execute(infiniteSql, queryTimeoutMs = 150L)
+        assertFalse("Infinite recursive CTE must be aborted by query timeout", result.success)
+        assertNotNull(result.errorMessage)
+        assertTrue(
+            "Expected timeout error message, got: ${result.errorMessage}",
+            result.errorMessage!!.contains("timed out", ignoreCase = true)
+        )
+    }
 }

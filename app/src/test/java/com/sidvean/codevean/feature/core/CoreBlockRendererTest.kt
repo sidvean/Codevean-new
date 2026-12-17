@@ -143,4 +143,92 @@ class CoreBlockRendererTest {
         assertEquals("\$5", formatInlineRichText("\$5", colors).text)
         assertEquals("\$19.99", formatInlineRichText("\$19.99", colors).text)
     }
+
+    @Test
+    fun splitStreamingMarkdownPrefixAndTail_handlesBlankAndSingleBlockInput() {
+        assertEquals(
+            IncrementalMarkdownSplit(completedPrefix = "", trailingBlock = ""),
+            splitStreamingMarkdownPrefixAndTail("   \n\n  ")
+        )
+        assertEquals(
+            IncrementalMarkdownSplit(completedPrefix = "", trailingBlock = "Streaming first paragraph"),
+            splitStreamingMarkdownPrefixAndTail("Streaming first paragraph")
+        )
+    }
+
+    @Test
+    fun splitStreamingMarkdownPrefixAndTail_keepsDoubleNewlinesInsideOpenFenceTogether() {
+        val streamingWithOpenFence = """
+            Intro paragraph.
+
+            ```kotlin
+            fun first() = 1
+
+
+            fun stillStreaming()
+        """.trimIndent()
+
+        val split = splitStreamingMarkdownPrefixAndTail(streamingWithOpenFence)
+        assertEquals("Intro paragraph.", split.completedPrefix)
+        assertTrue(split.trailingBlock.startsWith("```kotlin"))
+        assertTrue(split.trailingBlock.contains("fun stillStreaming()"))
+
+        val withMoreDelta = streamingWithOpenFence + "\nval x = 2"
+        val split2 = splitStreamingMarkdownPrefixAndTail(withMoreDelta)
+        assertEquals(split.completedPrefix, split2.completedPrefix)
+    }
+
+    @Test
+    fun splitStreamingMarkdownPrefixAndTail_splitsAfterClosedFenceOnNewParagraphAndMatchesFullParse() {
+        val part1 = """
+            ## Title
+
+            ```kotlin
+            fun alpha() {
+                println("a")
+            }
+
+            fun beta() {
+                println("b")
+            }
+            ```
+
+            Closing explanation
+        """.trimIndent()
+
+        val part2 = part1 + " continues streaming smoothly."
+
+        val split1 = splitStreamingMarkdownPrefixAndTail(part1)
+        val split2 = splitStreamingMarkdownPrefixAndTail(part2)
+
+        assertTrue(split1.completedPrefix.endsWith("```"))
+        assertEquals(split1.completedPrefix, split2.completedPrefix)
+        assertEquals("Closing explanation continues streaming smoothly.", split2.trailingBlock)
+
+        val incrementalBlocks = parseCoreBlocks(split2.completedPrefix) + parseCoreBlocks(split2.trailingBlock)
+        assertEquals(2, incrementalBlocks.size)
+        assertEquals(part2, "${split2.completedPrefix}\n\n${split2.trailingBlock}")
+        assertTrue(incrementalBlocks[0] is CoreBlock.MarkdownBlock)
+        assertTrue(incrementalBlocks[1] is CoreBlock.MarkdownBlock)
+        assertEquals(
+            "Closing explanation continues streaming smoothly.",
+            (incrementalBlocks[1] as CoreBlock.MarkdownBlock).markdown
+        )
+    }
+
+    @Test
+    fun splitStreamingMarkdownPrefixAndTail_protectsBlankLinesInsideDisplayMath() {
+        val withOpenMath = """
+            Formula below:
+
+            $$
+            a^2 + b^2
+
+            = c^2
+        """.trimIndent()
+
+        val split = splitStreamingMarkdownPrefixAndTail(withOpenMath)
+        assertEquals("Formula below:", split.completedPrefix)
+        assertTrue(split.trailingBlock.startsWith("$$"))
+    }
 }

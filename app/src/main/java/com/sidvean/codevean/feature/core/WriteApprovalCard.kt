@@ -11,21 +11,22 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Close
@@ -71,6 +72,7 @@ import com.sidvean.codevean.core.designsystem.rememberCodeveanHaptics
 internal val DIFF_ADDED_ROW_BG = Color(0x1822C55E)
 internal val DIFF_REMOVED_ROW_BG = Color(0x1CEF4444)
 internal const val NO_LIGATURES_FEATURE_SETTINGS = "liga 0, calt 0"
+private const val MAX_INLINE_DIFF_LINES = 80
 
 internal fun corePlushCardShape(colors: CodeveanColors): RoundedCornerShape =
     if (colors.isPaperTheme) RoundedCornerShape(8.dp) else RoundedCornerShape(18.dp)
@@ -249,7 +251,8 @@ fun WriteApprovalCard(
             WriteDiffLinesView(
                 unifiedLines = data.unifiedLines,
                 fileName = data.fileName,
-                maxHeight = 264.dp
+                maxHeight = 264.dp,
+                onOpenFullReview = onOpenFullReview
             )
         }
 
@@ -404,39 +407,102 @@ internal fun WriteDiffLinesView(
     unifiedLines: List<DiffLine>,
     fileName: String,
     maxHeight: Dp = 240.dp,
+    onOpenFullReview: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val colors = LocalCodeveanColors.current
     val fileLanguage = remember(fileName) {
         fileName.substringAfterLast('.', "").lowercase()
     }
+    val isTruncated = unifiedLines.size > MAX_INLINE_DIFF_LINES
+    val visibleLines = remember(unifiedLines) {
+        if (unifiedLines.size > MAX_INLINE_DIFF_LINES) {
+            unifiedLines.take(MAX_INLINE_DIFF_LINES)
+        } else {
+            unifiedLines
+        }
+    }
+    val maxLineChars = remember(visibleLines) {
+        visibleLines.maxOfOrNull { it.text.length } ?: 0
+    }
 
-    BoxWithConstraints(
+    Column(
         modifier = modifier
             .fillMaxWidth()
             .background(colors.canvas.copy(alpha = 0.55f))
     ) {
-        val minDiffWidth = maxWidth
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .heightIn(max = maxHeight)
-                .verticalScroll(rememberScrollState())
-                .horizontalScroll(rememberScrollState())
-                .padding(vertical = 6.dp)
-        ) {
-            Column(
+        BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+            val minDiffWidth = maxWidth
+            val precomputedContentWidth = remember(minDiffWidth, maxLineChars) {
+                val estimatedWidth = 80.dp + (maxLineChars * 7.8f).dp
+                maxOf(minDiffWidth, estimatedWidth)
+            }
+            val resolvedHeight = remember(visibleLines.size, maxHeight) {
+                val estimatedHeight = (visibleLines.size * 24 + 12).dp
+                minOf(maxHeight, estimatedHeight).coerceAtLeast(36.dp)
+            }
+
+            Box(
                 modifier = Modifier
-                    .width(IntrinsicSize.Max)
-                    .widthIn(min = minDiffWidth)
+                    .fillMaxWidth()
+                    .height(resolvedHeight)
+                    .horizontalScroll(rememberScrollState())
             ) {
-                unifiedLines.forEachIndexed { index, diffLine ->
-                    DiffCodeRow(
-                        diffLine = diffLine,
-                        fallbackLineNumber = index + 1,
-                        fileLanguage = fileLanguage
-                    )
+                LazyColumn(
+                    modifier = Modifier
+                        .width(precomputedContentWidth)
+                        .fillMaxHeight(),
+                    contentPadding = PaddingValues(vertical = 6.dp)
+                ) {
+                    itemsIndexed(
+                        items = visibleLines,
+                        key = { index, line ->
+                            "${index}_${line.kind.name}_${line.oldLineNumber ?: -1}_${line.newLineNumber ?: -1}"
+                        }
+                    ) { index, diffLine ->
+                        DiffCodeRow(
+                            diffLine = diffLine,
+                            fallbackLineNumber = index + 1,
+                            fileLanguage = fileLanguage
+                        )
+                    }
                 }
+            }
+        }
+
+        if (isTruncated) {
+            HairlineDivider()
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .let { base ->
+                        if (onOpenFullReview != null) {
+                            base
+                                .defaultMinSize(minHeight = 42.dp)
+                                .clickable(role = Role.Button, onClick = onOpenFullReview)
+                                .testTag("write_diff_view_all_button")
+                        } else {
+                            base
+                        }
+                    }
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.Center
+            ) {
+                Text(
+                    text = if (onOpenFullReview != null) {
+                        "View all ${unifiedLines.size} lines in Review"
+                    } else {
+                        "Showing first $MAX_INLINE_DIFF_LINES of ${unifiedLines.size} lines"
+                    },
+                    style = MaterialTheme.typography.labelMedium.copy(
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium
+                    ),
+                    color = if (onOpenFullReview != null) colors.accent else colors.textMuted,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
             }
         }
     }
