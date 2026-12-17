@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
@@ -162,10 +163,14 @@ fun CoreMemoryScreen(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .defaultMinSize(minHeight = 56.dp)
-                                    .clickable(role = Role.Switch) {
-                                        haptics.navTick()
-                                        onToggleEnabled(!memoryProfile.enabled)
-                                    }
+                                    .toggleable(
+                                        value = memoryProfile.enabled,
+                                        role = Role.Switch,
+                                        onValueChange = { checked ->
+                                            haptics.navTick()
+                                            onToggleEnabled(checked)
+                                        }
+                                    )
                                     .padding(horizontal = 16.dp, vertical = 12.dp)
                                     .testTag("core_memory_toggle_row"),
                                 verticalAlignment = Alignment.CenterVertically,
@@ -180,10 +185,7 @@ fun CoreMemoryScreen(
                                 Spacer(modifier = Modifier.width(12.dp))
                                 Switch(
                                     checked = memoryProfile.enabled,
-                                    onCheckedChange = { checked ->
-                                        haptics.navTick()
-                                        onToggleEnabled(checked)
-                                    },
+                                    onCheckedChange = null,
                                     modifier = Modifier.testTag("core_memory_toggle"),
                                     colors = SwitchDefaults.colors(
                                         checkedThumbColor = colors.canvas,

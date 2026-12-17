@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -902,16 +903,21 @@ internal fun CustomRunnerModalSheet(
                     color = colors.textMuted
                 )
                 if (uiState.hasCustomRunnerToken) {
-                    Text(
-                        text = stringResource(R.string.settings_cloud_runner_clear_token),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = colors.textMuted,
+                    Box(
                         modifier = Modifier
-                            .clip(RoundedCornerShape(4.dp))
+                            .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                            .clip(colors.chipShape)
                             .clickable(role = Role.Button, onClick = onClearCustomRunnerToken)
-                            .padding(horizontal = 6.dp, vertical = 4.dp)
-                            .testTag("settings_cloud_runner_clear_token_button")
-                    )
+                            .padding(horizontal = 10.dp, vertical = 10.dp)
+                            .testTag("settings_cloud_runner_clear_token_button"),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = stringResource(R.string.settings_cloud_runner_clear_token),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = colors.textMuted
+                        )
+                    }
                 }
             }
             Spacer(modifier = Modifier.height(6.dp))
@@ -1694,11 +1700,12 @@ internal fun AdminToolsModalSheet(
                     modifier = Modifier
                         .fillMaxWidth()
                         .defaultMinSize(minHeight = 56.dp)
-                        .clickable(
+                        .toggleable(
+                            value = nightlyEnabled,
                             role = Role.Switch,
-                            onClick = {
+                            onValueChange = { checked ->
                                 haptics.navTick()
-                                onReceiveNightlyCiBuildsChanged(!nightlyEnabled)
+                                onReceiveNightlyCiBuildsChanged(checked)
                             }
                         )
                         .padding(horizontal = 16.dp, vertical = 14.dp)
@@ -1733,10 +1740,7 @@ internal fun AdminToolsModalSheet(
                     Spacer(modifier = Modifier.width(12.dp))
                     CarbonWhiteSwitch(
                         checked = nightlyEnabled,
-                        onCheckedChange = { checked ->
-                            haptics.navTick()
-                            onReceiveNightlyCiBuildsChanged(checked)
-                        },
+                        onCheckedChange = null,
                         modifier = Modifier.testTag("admin_nightly_ci_builds_toggle")
                     )
                 }
@@ -1886,7 +1890,7 @@ private fun FounderSendOtaCard(
     val colors = LocalCodeveanColors.current
     val isBusy = state.isDraftingWithCopilot || state.isPublishing
 
-        Column(
+    Column(
         modifier = modifier
             .clip(colors.cardShape)
             .background(colors.canvas)

@@ -3,6 +3,7 @@ package com.sidvean.codevean.feature.social
 import android.graphics.Bitmap
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -27,7 +28,6 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.BrokenImage
@@ -72,7 +72,11 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.SpanStyle
@@ -92,16 +96,19 @@ import com.sidvean.codevean.core.data.social.StoryAuthorRing
 import com.sidvean.codevean.core.designsystem.CodeveanIcons
 import com.sidvean.codevean.core.designsystem.InterFontFamily
 import com.sidvean.codevean.core.designsystem.JetBrainsMonoFontFamily
+import com.sidvean.codevean.core.designsystem.LocalCodeveanColors
+import com.sidvean.codevean.core.designsystem.LocalReducedMotion
+import com.sidvean.codevean.core.designsystem.cardShape
+import com.sidvean.codevean.core.designsystem.chipShape
+import com.sidvean.codevean.core.designsystem.innerCardShape
+import com.sidvean.codevean.core.designsystem.pillShape
+import com.sidvean.codevean.core.designsystem.popoverShape
 import com.sidvean.codevean.core.designsystem.rememberCodeveanHaptics
 import com.sidvean.codevean.feature.projects.RemoteAvatarImage
 import kotlinx.coroutines.delay
 import okhttp3.OkHttpClient
 import java.util.concurrent.TimeUnit
 
-private val ViewerCanvas = Color(0xFF050505)
-private val ViewerSurface = Color(0xFF0C0C0C)
-private val ViewerBorder = Color(0xFF232323)
-private val ViewerRedDot = Color(0xFFFF2A3C)
 private const val STORY_DURATION_MS = 8_000L
 
 internal fun canShowStoryStarAction(
@@ -154,6 +161,8 @@ fun StoryViewerScreen(
     onStarHintShown: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
+    val colors = LocalCodeveanColors.current
+    val reducedMotion = LocalReducedMotion.current
     val haptics = rememberCodeveanHaptics()
     val context = LocalContext.current
     BackHandler(onBack = onClose)
@@ -265,8 +274,10 @@ fun StoryViewerScreen(
         showReportDialog,
         storyViewersState.isVisible,
         isPhotoLoading,
-        photoLoadError
+        photoLoadError,
+        reducedMotion
     ) {
+        if (reducedMotion) return@LaunchedEffect
         val tickMs = 50L
         while (progress < 1f) {
             delay(tickMs)
@@ -287,14 +298,34 @@ fun StoryViewerScreen(
 
     val photoFadeAlpha by animateFloatAsState(
         targetValue = if (photoBitmap != null) 1f else 0f,
-        animationSpec = tween(durationMillis = 220),
+        animationSpec = if (reducedMotion) snap() else tween(durationMillis = 220),
         label = "photo_story_fade"
     )
+
+    val isPhoto = currentStory.isPhotoStory
+    val canvasColor = if (isPhoto) Color.Black else colors.canvas
+    val chromePrimary = if (isPhoto) Color(0xFFF5F5F5) else colors.textPrimary
+    val chromeSecondary = if (isPhoto) Color(0xFFE0E0E0) else colors.textSecondary
+    val chromeMuted = if (isPhoto) Color(0xFFBDBDBD) else colors.textMuted
+    val chromeAccent = if (isPhoto) Color(0xFFFF6670) else colors.accent
+    val pillBg = if (isPhoto) Color(0xCC141418) else colors.surfaceElevated
+    val pillBorder = if (isPhoto) Color.White.copy(alpha = 0.22f) else colors.hairlineStrong
+    val primaryCtaBg = if (isPhoto) Color(0xFFF5F2EC) else colors.primaryButtonBg
+    val primaryCtaFg = if (isPhoto) Color(0xFF111111) else colors.primaryButtonContent
+    val progressTrack = if (isPhoto) Color.White.copy(alpha = 0.26f) else colors.hairlineStrong
+    val progressFilled = if (isPhoto) Color.White else colors.textPrimary
+
+    val actionPreviousLabel = stringResource(R.string.social_story_action_previous)
+    val actionNextLabel = stringResource(R.string.social_story_action_next)
+    val actionPauseLabel = stringResource(R.string.social_story_action_pause)
+    val actionResumeLabel = stringResource(R.string.social_story_action_resume)
+    val pausedStateDesc = stringResource(R.string.social_story_state_paused)
+    val playingStateDesc = stringResource(R.string.social_story_state_playing)
 
     Box(
         modifier = modifier
             .fillMaxSize()
-            .background(ViewerCanvas)
+            .background(canvasColor)
             .pointerInput(currentStory.id, ringIndex, safeStoryIndex) {
                 detectTapGestures(
                     onPress = {
@@ -311,14 +342,31 @@ fun StoryViewerScreen(
                     }
                 )
             }
+            .semantics {
+                stateDescription = if (isPaused || reducedMotion) pausedStateDesc else playingStateDesc
+                customActions = listOf(
+                    CustomAccessibilityAction(actionPreviousLabel) {
+                        goPrevious()
+                        true
+                    },
+                    CustomAccessibilityAction(actionNextLabel) {
+                        goNext()
+                        true
+                    },
+                    CustomAccessibilityAction(if (isPaused) actionResumeLabel else actionPauseLabel) {
+                        isPaused = !isPaused
+                        true
+                    }
+                )
+            }
             .testTag("story_viewer_screen")
     ) {
         // Full-bleed Photo Story layer behind chrome overlays
-        if (currentStory.isPhotoStory) {
+        if (isPhoto) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .background(ViewerCanvas)
+                    .background(Color.Black)
                     .testTag("story_viewer_photo_layer"),
                 contentAlignment = Alignment.Center
             ) {
@@ -343,7 +391,7 @@ fun StoryViewerScreen(
                         verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         CircularProgressIndicator(
-                            color = ViewerRedDot,
+                            color = chromeAccent,
                             strokeWidth = 2.dp,
                             modifier = Modifier.size(28.dp)
                         )
@@ -353,7 +401,7 @@ fun StoryViewerScreen(
                                 fontFamily = JetBrainsMonoFontFamily,
                                 fontSize = 11.5.sp
                             ),
-                            color = Color(0xFF9E9E9E)
+                            color = chromeMuted
                         )
                     }
                 } else if (photoLoadError != null) {
@@ -362,15 +410,15 @@ fun StoryViewerScreen(
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                         modifier = Modifier
                             .padding(horizontal = 32.dp)
-                            .clip(RoundedCornerShape(18.dp))
-                            .background(ViewerSurface)
-                            .border(1.dp, ViewerBorder, RoundedCornerShape(18.dp))
+                            .clip(colors.cardShape)
+                            .background(Color(0xFF141418))
+                            .border(1.dp, Color.White.copy(alpha = 0.2f), colors.cardShape)
                             .padding(horizontal = 20.dp, vertical = 18.dp)
                     ) {
                         Icon(
                             imageVector = Icons.Outlined.BrokenImage,
                             contentDescription = null,
-                            tint = Color(0xFF8A8A8A),
+                            tint = chromeMuted,
                             modifier = Modifier.size(28.dp)
                         )
                         Text(
@@ -380,15 +428,17 @@ fun StoryViewerScreen(
                                 fontSize = 13.5.sp,
                                 fontWeight = FontWeight.Medium
                             ),
-                            color = Color(0xFFE6E6E6)
+                            color = chromePrimary
                         )
                         TextButton(
                             onClick = { photoRetryNonce++ },
-                            modifier = Modifier.testTag("story_viewer_photo_retry")
+                            modifier = Modifier
+                                .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                                .testTag("story_viewer_photo_retry")
                         ) {
                             Text(
                                 text = stringResource(R.string.social_retry_cta),
-                                color = ViewerRedDot,
+                                color = chromeAccent,
                                 fontWeight = FontWeight.SemiBold
                             )
                         }
@@ -453,13 +503,13 @@ fun StoryViewerScreen(
                             .weight(1f)
                             .height(2.5.dp)
                             .clip(CircleShape)
-                            .background(Color.White.copy(alpha = 0.24f))
+                            .background(progressTrack)
                     ) {
                         Box(
                             modifier = Modifier
                                 .fillMaxHeight()
                                 .fillMaxWidth(barFill)
-                                .background(if (idx == safeStoryIndex) ViewerRedDot else Color.White)
+                                .background(if (idx == safeStoryIndex) chromeAccent else progressFilled)
                         )
                     }
                 }
@@ -473,12 +523,13 @@ fun StoryViewerScreen(
                 Row(
                     modifier = Modifier
                         .weight(1f)
-                        .clip(RoundedCornerShape(12.dp))
+                        .defaultMinSize(minHeight = 48.dp)
+                        .clip(colors.innerCardShape)
                         .clickable(role = Role.Button) {
                             haptics.navTick()
                             onOpenAuthorProfile(currentStory.normalizedAuthorHandle)
                         }
-                        .padding(vertical = 4.dp, horizontal = 2.dp)
+                        .padding(vertical = 6.dp, horizontal = 4.dp)
                         .testTag("story_viewer_author_header"),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -492,7 +543,7 @@ fun StoryViewerScreen(
                         contentDescription = currentStory.normalizedAuthorHandle,
                         modifier = Modifier
                             .size(36.dp)
-                            .border(1.dp, ViewerBorder, CircleShape)
+                            .border(1.dp, pillBorder, CircleShape)
                     )
                     Column {
                         Row(
@@ -506,7 +557,7 @@ fun StoryViewerScreen(
                                     fontSize = 13.sp,
                                     fontWeight = FontWeight.SemiBold
                                 ),
-                                color = Color(0xFFF4F4F4),
+                                color = chromePrimary,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
@@ -514,7 +565,7 @@ fun StoryViewerScreen(
                                 Icon(
                                     imageVector = CodeveanIcons.CoreHex,
                                     contentDescription = null,
-                                    tint = ViewerRedDot,
+                                    tint = chromeAccent,
                                     modifier = Modifier.size(12.dp)
                                 )
                             }
@@ -524,7 +575,7 @@ fun StoryViewerScreen(
                                     fontFamily = JetBrainsMonoFontFamily,
                                     fontSize = 11.sp
                                 ),
-                                color = Color(0xFFB8B8B8)
+                                color = chromeMuted
                             )
                         }
                         if (currentStory.authorLogin.isNotBlank()) {
@@ -534,7 +585,7 @@ fun StoryViewerScreen(
                                     fontFamily = JetBrainsMonoFontFamily,
                                     fontSize = 10.5.sp
                                 ),
-                                color = Color(0xFF9C9C9C),
+                                color = chromeMuted,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
@@ -558,13 +609,15 @@ fun StoryViewerScreen(
                             Icon(
                                 imageVector = Icons.Rounded.MoreVert,
                                 contentDescription = stringResource(R.string.workspace_more_actions_cd),
-                                tint = Color(0xFFE0E0E0)
+                                tint = chromeSecondary
                             )
                         }
                         DropdownMenu(
                             expanded = menuExpanded,
                             onDismissRequest = { menuExpanded = false },
-                            modifier = Modifier.background(Color(0xFF141414))
+                            modifier = Modifier
+                                .clip(colors.popoverShape)
+                                .background(colors.surfaceElevated)
                         ) {
                             if (isOwnStory) {
                                 DropdownMenuItem(
@@ -572,14 +625,14 @@ fun StoryViewerScreen(
                                         Icon(
                                             imageVector = Icons.Outlined.DeleteOutline,
                                             contentDescription = null,
-                                            tint = ViewerRedDot,
+                                            tint = colors.error,
                                             modifier = Modifier.size(18.dp)
                                         )
                                     },
                                     text = {
                                         Text(
                                             text = stringResource(R.string.social_story_delete),
-                                            color = ViewerRedDot
+                                            color = colors.error
                                         )
                                     },
                                     onClick = {
@@ -595,14 +648,14 @@ fun StoryViewerScreen(
                                             Icon(
                                                 imageVector = Icons.Outlined.Flag,
                                                 contentDescription = null,
-                                                tint = Color(0xFFF4F4F4),
+                                                tint = colors.textPrimary,
                                                 modifier = Modifier.size(18.dp)
                                             )
                                         },
                                         text = {
                                             Text(
                                                 text = stringResource(R.string.social_menu_report),
-                                                color = Color(0xFFF4F4F4)
+                                                color = colors.textPrimary
                                             )
                                         },
                                         onClick = {
@@ -619,14 +672,14 @@ fun StoryViewerScreen(
                                             Icon(
                                                 imageVector = Icons.Outlined.DeleteOutline,
                                                 contentDescription = null,
-                                                tint = ViewerRedDot,
+                                                tint = colors.error,
                                                 modifier = Modifier.size(18.dp)
                                             )
                                         },
                                         text = {
                                             Text(
                                                 text = stringResource(R.string.social_story_founder_delete),
-                                                color = ViewerRedDot
+                                                color = colors.error
                                             )
                                         },
                                         onClick = {
@@ -648,25 +701,25 @@ fun StoryViewerScreen(
                     Icon(
                         imageVector = Icons.Rounded.Close,
                         contentDescription = stringResource(R.string.sheet_close_cd),
-                        tint = Color(0xFFE0E0E0)
+                        tint = chromeSecondary
                     )
                 }
             }
 
             // Center content: Photo spacer (photo renders full-bleed behind) OR syntax-highlighted code card
-            if (currentStory.isPhotoStory) {
+            if (isPhoto) {
                 Spacer(modifier = Modifier.weight(1f))
             } else {
-                val highlightedCode = remember(currentStory.id, currentStory.code) {
-                    highlightStoryCode(currentStory.code)
+                val highlightedCode = remember(currentStory.id, currentStory.code, colors.isLightSurface) {
+                    highlightStoryCode(currentStory.code, isPaperTheme = colors.isLightSurface)
                 }
                 Column(
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(18.dp))
-                        .background(ViewerSurface)
-                        .border(1.dp, ViewerBorder, RoundedCornerShape(18.dp))
+                        .clip(colors.cardShape)
+                        .background(colors.surface)
+                        .border(1.dp, colors.hairlineStrong, colors.cardShape)
                         .padding(16.dp)
                 ) {
                     Row(
@@ -676,9 +729,9 @@ fun StoryViewerScreen(
                     ) {
                         Box(
                             modifier = Modifier
-                                .clip(CircleShape)
-                                .background(ViewerRedDot.copy(alpha = 0.14f))
-                                .border(1.dp, ViewerRedDot.copy(alpha = 0.4f), CircleShape)
+                                .clip(colors.chipShape)
+                                .background(colors.accent.copy(alpha = 0.14f))
+                                .border(1.dp, colors.accent.copy(alpha = 0.4f), colors.chipShape)
                                 .padding(horizontal = 10.dp, vertical = 3.dp)
                         ) {
                             Text(
@@ -689,7 +742,7 @@ fun StoryViewerScreen(
                                     fontWeight = FontWeight.SemiBold,
                                     letterSpacing = 0.8.sp
                                 ),
-                                color = ViewerRedDot
+                                color = colors.accent
                             )
                         }
                         if (!currentStory.repoSlug.isNullOrBlank()) {
@@ -699,7 +752,7 @@ fun StoryViewerScreen(
                                     fontFamily = JetBrainsMonoFontFamily,
                                     fontSize = 11.sp
                                 ),
-                                color = Color(0xFF9A9A9A),
+                                color = colors.textMuted,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
@@ -730,8 +783,8 @@ fun StoryViewerScreen(
 
             // Caption overlay (with sanitized https://github.com-only clickable links)
             if (currentStory.caption.isNotBlank()) {
-                val annotatedCaption = remember(currentStory.id, currentStory.caption) {
-                    buildSanitizedStoryCaption(currentStory.caption)
+                val annotatedCaption = remember(currentStory.id, currentStory.caption, chromeAccent) {
+                    buildSanitizedStoryCaption(currentStory.caption, linkColor = chromeAccent)
                 }
                 Text(
                     text = annotatedCaption,
@@ -739,7 +792,7 @@ fun StoryViewerScreen(
                         fontFamily = InterFontFamily,
                         fontSize = 14.sp,
                         lineHeight = 20.sp,
-                        color = Color(0xFFF2F2F2)
+                        color = chromePrimary
                     ),
                     maxLines = 4,
                     overflow = TextOverflow.Ellipsis,
@@ -755,9 +808,9 @@ fun StoryViewerScreen(
                 Box(
                     modifier = Modifier
                         .align(Alignment.CenterHorizontally)
-                        .clip(CircleShape)
-                        .background(Color(0xE6141418))
-                        .border(1.dp, ViewerRedDot.copy(alpha = 0.45f), CircleShape)
+                        .clip(colors.pillShape)
+                        .background(pillBg)
+                        .border(1.dp, chromeAccent.copy(alpha = 0.45f), colors.pillShape)
                         .padding(horizontal = 14.dp, vertical = 7.dp)
                         .testTag("story_viewer_first_star_hint")
                 ) {
@@ -768,7 +821,7 @@ fun StoryViewerScreen(
                             fontSize = 12.sp,
                             fontWeight = FontWeight.Medium
                         ),
-                        color = Color(0xFFF4F4F4),
+                        color = chromePrimary,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
@@ -789,9 +842,9 @@ fun StoryViewerScreen(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                         modifier = Modifier
                             .defaultMinSize(minHeight = 48.dp)
-                            .clip(CircleShape)
-                            .background(Color(0xCC141418))
-                            .border(1.dp, Color.White.copy(alpha = 0.16f), CircleShape)
+                            .clip(colors.pillShape)
+                            .background(pillBg)
+                            .border(1.dp, pillBorder, colors.pillShape)
                             .clickable(role = Role.Button) {
                                 haptics.navTick()
                                 onOpenStoryViewers(currentStory.id)
@@ -802,7 +855,7 @@ fun StoryViewerScreen(
                         Icon(
                             imageVector = Icons.Outlined.Visibility,
                             contentDescription = null,
-                            tint = Color(0xFFE6E6E6),
+                            tint = chromeSecondary,
                             modifier = Modifier.size(16.dp)
                         )
                         Text(
@@ -812,17 +865,17 @@ fun StoryViewerScreen(
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.Medium
                             ),
-                            color = Color(0xFFF0F0F0)
+                            color = chromePrimary
                         )
                     }
-                } else if (currentStory.isPhotoStory && !currentStory.repoSlug.isNullOrBlank() && !currentStory.allowClone) {
+                } else if (isPhoto && !currentStory.repoSlug.isNullOrBlank() && !currentStory.allowClone) {
                     Text(
                         text = currentStory.repoSlug,
                         style = TextStyle(
                             fontFamily = JetBrainsMonoFontFamily,
                             fontSize = 11.5.sp
                         ),
-                        color = Color(0xFFC4C4C4),
+                        color = chromeMuted,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f, fill = false)
@@ -832,7 +885,7 @@ fun StoryViewerScreen(
                 }
 
                 val linkedSlug = currentStory.repoSlug?.takeIf { it.isNotBlank() && currentStory.allowClone }
-                val canTryCode = !currentStory.isPhotoStory &&
+                val canTryCode = !isPhoto &&
                     currentStory.code.isNotBlank() &&
                     (currentStory.allowClone || currentStory.repoSlug.isNullOrBlank())
 
@@ -841,15 +894,16 @@ fun StoryViewerScreen(
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     if (canTryCode) {
+                        val tryIsPrimary = linkedSlug == null
                         Row(
                             modifier = Modifier
                                 .defaultMinSize(minHeight = 48.dp)
-                                .clip(CircleShape)
-                                .background(if (linkedSlug == null) ViewerRedDot else Color(0xFF1A1A20))
+                                .clip(colors.pillShape)
+                                .background(if (tryIsPrimary) primaryCtaBg else pillBg)
                                 .border(
                                     width = 1.dp,
-                                    color = if (linkedSlug == null) ViewerRedDot else Color.White.copy(alpha = 0.22f),
-                                    shape = CircleShape
+                                    color = if (tryIsPrimary) primaryCtaBg else pillBorder,
+                                    shape = colors.pillShape
                                 )
                                 .clickable(role = Role.Button) {
                                     haptics.navTick()
@@ -863,7 +917,7 @@ fun StoryViewerScreen(
                             Icon(
                                 imageVector = Icons.Rounded.Code,
                                 contentDescription = null,
-                                tint = Color.White,
+                                tint = if (tryIsPrimary) primaryCtaFg else chromePrimary,
                                 modifier = Modifier.size(16.dp)
                             )
                             Text(
@@ -873,7 +927,7 @@ fun StoryViewerScreen(
                                     fontSize = 13.sp,
                                     fontWeight = FontWeight.SemiBold
                                 ),
-                                color = Color.White,
+                                color = if (tryIsPrimary) primaryCtaFg else chromePrimary,
                                 maxLines = 1
                             )
                         }
@@ -885,10 +939,10 @@ fun StoryViewerScreen(
                                 haptics.navTick()
                                 onCloneLinkedRepo(linkedSlug)
                             },
-                            shape = CircleShape,
+                            shape = colors.pillShape,
                             colors = ButtonDefaults.buttonColors(
-                                containerColor = ViewerRedDot,
-                                contentColor = Color.White
+                                containerColor = primaryCtaBg,
+                                contentColor = primaryCtaFg
                             ),
                             modifier = Modifier
                                 .defaultMinSize(minHeight = 48.dp)
@@ -916,16 +970,16 @@ fun StoryViewerScreen(
                             modifier = Modifier
                                 .defaultMinSize(minHeight = 48.dp)
                                 .alpha(if (isStarBusy) 0.6f else 1f)
-                                .clip(CircleShape)
+                                .clip(colors.pillShape)
                                 .background(
-                                    if (isStarred) ViewerRedDot.copy(alpha = 0.18f)
-                                    else Color(0xCC141418)
+                                    if (isStarred) chromeAccent.copy(alpha = 0.16f)
+                                    else pillBg
                                 )
                                 .border(
                                     width = 1.dp,
-                                    color = if (isStarred) ViewerRedDot.copy(alpha = 0.72f)
-                                    else Color.White.copy(alpha = 0.22f),
-                                    shape = CircleShape
+                                    color = if (isStarred) chromeAccent.copy(alpha = 0.65f)
+                                    else pillBorder,
+                                    shape = colors.pillShape
                                 )
                                 .clickable(enabled = !isStarBusy, role = Role.Button) {
                                     haptics.navTick()
@@ -949,7 +1003,7 @@ fun StoryViewerScreen(
                             Icon(
                                 imageVector = if (isStarred) Icons.Rounded.Star else Icons.Outlined.StarBorder,
                                 contentDescription = null,
-                                tint = if (isStarred) ViewerRedDot else Color(0xFFF0F0F0),
+                                tint = if (isStarred) chromeAccent else chromePrimary,
                                 modifier = Modifier.size(17.dp)
                             )
                             Text(
@@ -962,7 +1016,7 @@ fun StoryViewerScreen(
                                     fontSize = 13.sp,
                                     fontWeight = FontWeight.SemiBold
                                 ),
-                                color = if (isStarred) Color(0xFFFFD6DA) else Color(0xFFF4F4F4),
+                                color = if (isStarred) chromeAccent else chromePrimary,
                                 maxLines = 1
                             )
                         }
@@ -987,10 +1041,10 @@ fun StoryViewerScreen(
     if (showReportDialog) {
         AlertDialog(
             onDismissRequest = { showReportDialog = false },
-            containerColor = Color(0xFF121212),
-            titleContentColor = Color(0xFFF4F4F4),
-            textContentColor = Color(0xFFBDBDBD),
-            shape = RoundedCornerShape(18.dp),
+            containerColor = colors.surface,
+            titleContentColor = colors.textPrimary,
+            textContentColor = colors.textSecondary,
+            shape = colors.cardShape,
             title = {
                 Text(
                     text = stringResource(R.string.social_report_dialog_title),
@@ -1008,7 +1062,7 @@ fun StoryViewerScreen(
             },
             dismissButton = {
                 TextButton(onClick = { showReportDialog = false }) {
-                    Text(stringResource(R.string.account_sign_out_cancel), color = Color(0xFF9E9E9E))
+                    Text(stringResource(R.string.account_sign_out_cancel), color = colors.textMuted)
                 }
             },
             confirmButton = {
@@ -1020,7 +1074,7 @@ fun StoryViewerScreen(
                 ) {
                     Text(
                         text = stringResource(R.string.social_menu_report),
-                        color = ViewerRedDot,
+                        color = colors.error,
                         fontWeight = FontWeight.SemiBold
                     )
                 }
@@ -1029,7 +1083,10 @@ fun StoryViewerScreen(
     }
 }
 
-private fun buildSanitizedStoryCaption(caption: String): AnnotatedString = buildAnnotatedString {
+private fun buildSanitizedStoryCaption(
+    caption: String,
+    linkColor: Color
+): AnnotatedString = buildAnnotatedString {
     val segments = BioLinkSanitizer.parseBioSegments(caption)
     segments.forEach { segment ->
         val url = segment.clickableUrl
@@ -1039,7 +1096,7 @@ private fun buildSanitizedStoryCaption(caption: String): AnnotatedString = build
                     url = url,
                     styles = TextLinkStyles(
                         style = SpanStyle(
-                            color = ViewerRedDot,
+                            color = linkColor,
                             fontWeight = FontWeight.Medium,
                             textDecoration = TextDecoration.Underline
                         )

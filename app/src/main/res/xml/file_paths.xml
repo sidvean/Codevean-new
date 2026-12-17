@@ -25,6 +25,11 @@
         name="story_cards"
         path="story_cards/" />
 
+    <!-- Offline Practical PDF and raw file exports shared via Android Share Sheet -->
+    <cache-path
+        name="exports"
+        path="exports/" />
+
     <!-- App-scoped external workspace exports and ZIP archives -->
     <external-files-path
         name="external_workspaces"

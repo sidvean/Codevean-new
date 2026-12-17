@@ -99,7 +99,11 @@ import com.sidvean.codevean.core.designsystem.RedDotIndicator
 import com.sidvean.codevean.core.designsystem.RobotoMonoFontFamily
 import com.sidvean.codevean.core.designsystem.SecondaryPillButton
 import com.sidvean.codevean.core.designsystem.cardShape
+import com.sidvean.codevean.core.designsystem.chipShape
+import com.sidvean.codevean.core.designsystem.innerCardShape
 import com.sidvean.codevean.core.designsystem.inputShape
+import com.sidvean.codevean.core.designsystem.pillShape
+import com.sidvean.codevean.core.designsystem.sheetTopShape
 import com.sidvean.codevean.feature.projects.CodeveanSheetDragHandle
 import java.io.File
 import java.time.Duration
@@ -215,12 +219,12 @@ fun GitHubBuildsScreen(
                 if (isWorkspaceTab) {
                     Row(
                         modifier = Modifier
-                            .defaultMinSize(minHeight = 40.dp)
-                            .clip(CircleShape)
+                            .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                            .clip(colors.pillShape)
                             .background(colors.surface)
-                            .border(1.dp, colors.hairline, CircleShape)
+                            .border(1.dp, colors.hairline, colors.pillShape)
                             .clickable(role = Role.Button, onClick = onNavigateBack)
-                            .padding(start = 6.dp, end = 12.dp, top = 6.dp, bottom = 6.dp)
+                            .padding(start = 8.dp, end = 12.dp, top = 10.dp, bottom = 10.dp)
                             .testTag("github_back_button"),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
@@ -333,7 +337,7 @@ fun GitHubBuildsScreen(
                 }
                 IconButton(
                     onClick = onSyncNow,
-                    modifier = Modifier.testTag("github_history_button")
+                    modifier = Modifier.testTag("github_sync_top_button")
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.Sync,
@@ -868,9 +872,9 @@ fun GitHubBuildsScreen(
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clip(RoundedCornerShape(14.dp))
+                                .clip(colors.cardShape)
                                 .background(colors.surface)
-                                .border(0.5.dp, colors.hairlineStrong, RoundedCornerShape(14.dp))
+                                .border(0.5.dp, colors.hairlineStrong, colors.cardShape)
                                 .padding(16.dp)
                                 .testTag("github_local_publish_card")
                         ) {
@@ -953,11 +957,12 @@ fun GitHubBuildsScreen(
                                 ) {
                                     Row(
                                         modifier = Modifier
-                                            .clip(CircleShape)
+                                            .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                                            .clip(colors.pillShape)
                                             .background(colors.surface)
-                                            .border(1.dp, colors.hairline, CircleShape)
+                                            .border(1.dp, colors.hairline, colors.pillShape)
                                             .clickable(role = Role.Button, onClick = onOpenCreateRepoSheet)
-                                            .padding(horizontal = 10.dp, vertical = 5.dp)
+                                            .padding(horizontal = 12.dp, vertical = 10.dp)
                                             .testTag("github_create_repo_button"),
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
@@ -969,11 +974,12 @@ fun GitHubBuildsScreen(
                                     }
                                     Row(
                                         modifier = Modifier
-                                            .clip(CircleShape)
+                                            .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                                            .clip(colors.pillShape)
                                             .background(colors.surface)
-                                            .border(1.dp, colors.hairline, CircleShape)
+                                            .border(1.dp, colors.hairline, colors.pillShape)
                                             .clickable(role = Role.Button, onClick = onOpenRepoPicker)
-                                            .padding(horizontal = 10.dp, vertical = 5.dp)
+                                            .padding(horizontal = 12.dp, vertical = 10.dp)
                                             .testTag("github_link_repo_button"),
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
@@ -1008,12 +1014,12 @@ fun GitHubBuildsScreen(
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clip(RoundedCornerShape(10.dp))
+                                .clip(colors.innerCardShape)
                                 .background(colors.surface)
                                 .border(
                                     1.dp,
                                     if (github.isConflictBanner) colors.redDot else colors.hairlineStrong,
-                                    RoundedCornerShape(10.dp)
+                                    colors.innerCardShape
                                 )
                                 .padding(14.dp)
                                 .testTag("github_error_banner")
@@ -1135,9 +1141,9 @@ fun GitHubBuildsScreen(
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(10.dp))
+                            .clip(colors.innerCardShape)
                             .background(colors.surface)
-                            .border(1.dp, colors.hairline, RoundedCornerShape(10.dp))
+                            .border(1.dp, colors.hairline, colors.innerCardShape)
                             .padding(
                                 horizontal = 14.dp,
                                 vertical = if (github.hasGitHubToken && !github.isTokenEditorVisible) 10.dp else 14.dp
@@ -1264,9 +1270,9 @@ fun GitHubBuildsScreen(
                         modifier = Modifier
                             .fillMaxWidth()
                             .defaultMinSize(minHeight = 115.dp)
-                            .clip(RoundedCornerShape(10.dp))
+                            .clip(colors.innerCardShape)
                             .background(colors.surface)
-                            .border(1.dp, colors.hairline, RoundedCornerShape(10.dp))
+                            .border(1.dp, colors.hairline, colors.innerCardShape)
                             .padding(16.dp)
                             .testTag("github_branch_panel")
                     ) {
@@ -1389,9 +1395,9 @@ fun GitHubBuildsScreen(
                         modifier = Modifier
                             .fillMaxWidth()
                             .defaultMinSize(minHeight = 155.dp)
-                            .clip(RoundedCornerShape(10.dp))
+                            .clip(colors.innerCardShape)
                             .background(colors.surface)
-                            .border(1.dp, colors.hairline, RoundedCornerShape(10.dp))
+                            .border(1.dp, colors.hairline, colors.innerCardShape)
                             .padding(16.dp)
                             .testTag("github_latest_build_card")
                     ) {
@@ -1491,9 +1497,9 @@ fun GitHubBuildsScreen(
                                 Box(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .clip(RoundedCornerShape(8.dp))
+                                        .clip(colors.innerCardShape)
                                         .background(colors.canvas)
-                                        .border(1.dp, colors.hairline, RoundedCornerShape(8.dp))
+                                        .border(1.dp, colors.hairline, colors.innerCardShape)
                                         .padding(10.dp)
                                         .testTag("github_failure_logs_preview_box")
                                 ) {
@@ -1780,9 +1786,9 @@ fun GitHubBuildsScreen(
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(10.dp))
+                            .clip(colors.innerCardShape)
                             .background(colors.surface)
-                            .border(1.dp, colors.hairline, RoundedCornerShape(10.dp))
+                            .border(1.dp, colors.hairline, colors.innerCardShape)
                             .padding(16.dp)
                             .testTag("github_commit_panel")
                     ) {
@@ -1803,20 +1809,25 @@ fun GitHubBuildsScreen(
                                 color = colors.textPrimary
                             )
                             if (github.modifiedFiles.isNotEmpty()) {
-                                Text(
-                                    text = if (allSelected) "Deselect all" else "Select all",
-                                    style = MaterialTheme.typography.labelSmall.copy(
-                                        fontFamily = RobotoMonoFontFamily
-                                    ),
-                                    color = colors.textMuted,
+                                Box(
                                     modifier = Modifier
-                                        .clip(RoundedCornerShape(6.dp))
+                                        .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                                        .clip(colors.chipShape)
                                         .clickable(role = Role.Button) {
                                             onSetAllModifiedFilesSelected(!allSelected)
                                         }
-                                        .padding(horizontal = 6.dp, vertical = 4.dp)
-                                        .testTag("github_toggle_select_all_files")
-                                )
+                                        .padding(horizontal = 10.dp, vertical = 10.dp)
+                                        .testTag("github_toggle_select_all_files"),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        text = if (allSelected) "Deselect all" else "Select all",
+                                        style = MaterialTheme.typography.labelSmall.copy(
+                                            fontFamily = RobotoMonoFontFamily
+                                        ),
+                                        color = colors.textMuted
+                                    )
+                                }
                             }
                         }
                         Spacer(modifier = Modifier.height(10.dp))
@@ -1838,9 +1849,9 @@ fun GitHubBuildsScreen(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .defaultMinSize(minHeight = 48.dp)
-                                        .clip(RoundedCornerShape(8.dp))
+                                        .clip(colors.innerCardShape)
                                         .background(colors.canvas)
-                                        .border(1.dp, colors.hairline, RoundedCornerShape(8.dp))
+                                        .border(1.dp, colors.hairline, colors.innerCardShape)
                                         .clickable(role = Role.Button) {
                                             onOpenModifiedFileDiff(fileItem)
                                         }
@@ -1850,7 +1861,7 @@ fun GitHubBuildsScreen(
                                 ) {
                                     Box(
                                         modifier = Modifier
-                                            .size(36.dp)
+                                            .size(48.dp)
                                             .clickable(role = Role.Checkbox) {
                                                 onToggleModifiedFileSelected(fileItem.relativePath)
                                             }
@@ -1860,12 +1871,12 @@ fun GitHubBuildsScreen(
                                         Box(
                                             modifier = Modifier
                                                 .size(18.dp)
-                                                .clip(RoundedCornerShape(4.dp))
+                                                .clip(colors.chipShape)
                                                 .background(if (fileItem.isSelected) colors.textPrimary else colors.surface)
                                                 .border(
                                                     width = 1.dp,
                                                     color = if (fileItem.isSelected) colors.textPrimary else colors.textSubtle,
-                                                    shape = RoundedCornerShape(4.dp)
+                                                    shape = colors.chipShape
                                                 ),
                                             contentAlignment = Alignment.Center
                                         ) {
@@ -2081,12 +2092,12 @@ private fun GitHubQuickActionPill(
     val colors = LocalCodeveanColors.current
     Row(
         modifier = Modifier
-            .defaultMinSize(minHeight = 36.dp)
-            .clip(CircleShape)
+            .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+            .clip(colors.pillShape)
             .background(colors.surface)
-            .border(1.dp, colors.hairlineStrong, CircleShape)
+            .border(1.dp, colors.hairlineStrong, colors.pillShape)
             .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
-            .padding(horizontal = 12.dp, vertical = 7.dp)
+            .padding(horizontal = 14.dp, vertical = 10.dp)
             .testTag(testTag),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -2125,7 +2136,7 @@ private fun WorkflowFailureLogSheet(
         containerColor = colors.surface,
         contentColor = colors.textPrimary,
         scrimColor = Color.Black.copy(alpha = if (colors.isLightSurface) 0.36f else 0.72f),
-        shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp),
+        shape = colors.sheetTopShape,
         dragHandle = { CodeveanSheetDragHandle() },
         modifier = Modifier.testTag("github_failure_logs_sheet")
     ) {
@@ -2190,9 +2201,9 @@ private fun WorkflowFailureLogSheet(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(320.dp)
-                    .clip(RoundedCornerShape(10.dp))
+                    .clip(colors.innerCardShape)
                     .background(colors.canvas)
-                    .border(1.dp, colors.hairline, RoundedCornerShape(10.dp))
+                    .border(1.dp, colors.hairline, colors.innerCardShape)
                     .padding(12.dp)
                     .testTag("github_failure_logs_sheet_content")
             ) {
@@ -2268,7 +2279,7 @@ fun RepoLinkPickerSheet(
         containerColor = colors.surface,
         contentColor = colors.textPrimary,
         scrimColor = Color.Black.copy(alpha = if (colors.isLightSurface) 0.36f else 0.72f),
-        shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp),
+        shape = colors.sheetTopShape,
         dragHandle = { CodeveanSheetDragHandle() },
         modifier = Modifier.testTag("github_repo_picker_sheet")
     ) {
@@ -2411,7 +2422,7 @@ private fun BranchSelectorSheet(
         containerColor = colors.surface,
         contentColor = colors.textPrimary,
         scrimColor = Color.Black.copy(alpha = if (colors.isLightSurface) 0.36f else 0.72f),
-        shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp),
+        shape = colors.sheetTopShape,
         dragHandle = { CodeveanSheetDragHandle() },
         modifier = Modifier.testTag("github_branch_sheet")
     ) {
@@ -2519,9 +2530,9 @@ private fun CompactBackgroundJobsSection(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(12.dp))
+            .clip(colors.cardShape)
             .background(colors.surface)
-            .border(1.dp, colors.hairlineStrong, RoundedCornerShape(12.dp))
+            .border(1.dp, colors.hairlineStrong, colors.cardShape)
             .padding(14.dp)
             .testTag("github_bg_jobs_section")
     ) {
@@ -2544,9 +2555,7 @@ private fun CompactBackgroundJobsSection(
             IconButton(
                 onClick = onRefresh,
                 enabled = !isLoading,
-                modifier = Modifier
-                    .size(40.dp)
-                    .testTag("github_bg_jobs_refresh_button")
+                modifier = Modifier.testTag("github_bg_jobs_refresh_button")
             ) {
                 if (isLoading) {
                     CircularProgressIndicator(

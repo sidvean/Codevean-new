@@ -58,13 +58,14 @@ import com.sidvean.codevean.core.designsystem.InterFontFamily
 import com.sidvean.codevean.core.designsystem.JetBrainsMonoFontFamily
 import com.sidvean.codevean.core.designsystem.LocalCodeveanColors
 import com.sidvean.codevean.core.designsystem.NewsreaderFontFamily
+import com.sidvean.codevean.core.designsystem.chipShape
+import com.sidvean.codevean.core.designsystem.innerCardShape
 import com.sidvean.codevean.core.designsystem.pillShape
 import com.sidvean.codevean.core.designsystem.rememberCodeveanHaptics
+import com.sidvean.codevean.core.designsystem.sheetTopShape
 import com.sidvean.codevean.feature.projects.CodeveanSheetDragHandle
 import com.sidvean.codevean.feature.projects.RemoteAvatarImage
 import java.util.concurrent.TimeUnit
-
-private val StoryViewersRedDot = Color(0xFFFF2A3C)
 
 /**
  * Private Story Viewers bottom sheet shown ONLY on the author's own story.
@@ -83,13 +84,8 @@ fun StoryViewersSheet(
     val colors = LocalCodeveanColors.current
     val haptics = rememberCodeveanHaptics()
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    val sheetShape = remember(colors.isPaperTheme) {
-        val radius = if (colors.isPaperTheme) 12.dp else 24.dp
-        RoundedCornerShape(topStart = radius, topEnd = radius)
-    }
-    val rowShape = remember(colors.isPaperTheme) {
-        RoundedCornerShape(if (colors.isPaperTheme) 6.dp else 14.dp)
-    }
+    val sheetShape = colors.sheetTopShape
+    val rowShape = colors.innerCardShape
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -143,16 +139,16 @@ fun StoryViewersSheet(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(3.dp),
                                 modifier = Modifier
-                                    .clip(CircleShape)
-                                    .background(StoryViewersRedDot.copy(alpha = 0.14f))
-                                    .border(1.dp, StoryViewersRedDot.copy(alpha = 0.4f), CircleShape)
+                                    .clip(colors.chipShape)
+                                    .background(colors.accent.copy(alpha = 0.14f))
+                                    .border(1.dp, colors.accent.copy(alpha = 0.4f), colors.chipShape)
                                     .padding(horizontal = 7.dp, vertical = 2.dp)
                                     .testTag("story_viewers_star_count_pill")
                             ) {
                                 Icon(
                                     imageVector = Icons.Rounded.Star,
                                     contentDescription = null,
-                                    tint = StoryViewersRedDot,
+                                    tint = colors.accent,
                                     modifier = Modifier.size(11.dp)
                                 )
                                 Text(
@@ -162,7 +158,7 @@ fun StoryViewersSheet(
                                         fontSize = 10.5.sp,
                                         fontWeight = FontWeight.SemiBold
                                     ),
-                                    color = StoryViewersRedDot
+                                    color = colors.accent
                                 )
                             }
                         }
@@ -206,7 +202,7 @@ fun StoryViewersSheet(
                             CircularProgressIndicator(
                                 modifier = Modifier.size(26.dp),
                                 strokeWidth = 2.2.dp,
-                                color = StoryViewersRedDot
+                                color = colors.accent
                             )
                             Text(
                                 text = stringResource(R.string.social_story_viewers_loading),
@@ -346,7 +342,7 @@ private fun StoryViewerRow(
             .background(colors.canvas)
             .border(
                 width = 1.dp,
-                color = if (viewer.hasStarred) StoryViewersRedDot.copy(alpha = 0.36f) else colors.hairline,
+                color = if (viewer.hasStarred) colors.accent.copy(alpha = 0.36f) else colors.hairline,
                 shape = rowShape
             )
             .clickable(role = Role.Button, onClick = onClick)
@@ -408,7 +404,7 @@ private fun StoryViewerRow(
                     Icon(
                         imageVector = Icons.Rounded.Star,
                         contentDescription = null,
-                        tint = StoryViewersRedDot,
+                        tint = colors.accent,
                         modifier = Modifier.size(12.dp)
                     )
                     Text(
@@ -418,7 +414,7 @@ private fun StoryViewerRow(
                             fontSize = 12.sp,
                             fontWeight = FontWeight.Medium
                         ),
-                        color = StoryViewersRedDot,
+                        color = colors.accent,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
@@ -442,14 +438,14 @@ private fun StoryViewerRow(
                 modifier = Modifier
                     .size(30.dp)
                     .clip(CircleShape)
-                    .background(StoryViewersRedDot.copy(alpha = 0.14f))
-                    .border(1.dp, StoryViewersRedDot.copy(alpha = 0.45f), CircleShape),
+                    .background(colors.accent.copy(alpha = 0.14f))
+                    .border(1.dp, colors.accent.copy(alpha = 0.45f), CircleShape),
                 contentAlignment = Alignment.Center
             ) {
                 Icon(
                     imageVector = Icons.Rounded.Star,
                     contentDescription = stringResource(R.string.social_story_viewers_starred_sublabel),
-                    tint = StoryViewersRedDot,
+                    tint = colors.accent,
                     modifier = Modifier.size(16.dp)
                 )
             }

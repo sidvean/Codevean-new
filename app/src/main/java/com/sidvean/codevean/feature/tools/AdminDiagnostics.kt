@@ -301,9 +301,12 @@ object AdminDiagnosticsHelper {
             sanitized = sanitized.replace(secret, "[REDACTED]")
         }
         return sanitized
+            .replace(URL_USERINFO_SECRET_REGEX, "$1[REDACTED]$3")
+            .replace(AUTH_HEADER_REGEX, "$1[REDACTED]")
             .replace(BEARER_REGEX, "$1[REDACTED]")
+            .replace(API_KEY_HEADER_REGEX, "$1[REDACTED]")
             .replace(KNOWN_KEY_PREFIX_REGEX, "[REDACTED]")
-            .replace(QUERY_SECRET_REGEX, "$1=[REDACTED]")
+            .replace(KEY_VALUE_SECRET_REGEX, "$1[REDACTED]")
     }
 
     fun buildSanitizedDiagnosticsSummary(
@@ -335,9 +338,14 @@ object AdminDiagnosticsHelper {
         return redactSensitiveTokens(report)
     }
 
-    private val BEARER_REGEX = Regex("""(?i)(Bearer\s+|Authorization:\s*Bearer\s+)([^\s"'`,;]+)""")
+    private val URL_USERINFO_SECRET_REGEX = Regex("""(https?://[^\s/:@]+:)([^\s/@]+)(@)""")
+    private val AUTH_HEADER_REGEX = Regex("""(?i)(Authorization\s*:\s*(?:(?:Bearer|Basic|Token)\s+)?)([^\s"'`,;\r\n]+)""")
+    private val BEARER_REGEX = Regex("""(?i)(\bBearer\s+)([^\s"'`,;\r\n]+)""")
+    private val API_KEY_HEADER_REGEX = Regex("""(?i)((?:x-api-key|x-goog-api-key|x-auth-token)\s*:\s*)([^\s"'`,;\r\n]+)""")
     private val KNOWN_KEY_PREFIX_REGEX = Regex(
-        """\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9_]{8,}|github_pat_[A-Za-z0-9_]{8,}|cvb1[0-9A-Za-z._-]{8,}|sk-(?:proj-|ant-|or-v1-|or-)?[A-Za-z0-9_-]{8,}|AIza[0-9A-Za-z_-]{10,}|gsk_[A-Za-z0-9]{8,}\b"""
+        """\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9_]{4,}\b|\bgithub_pat_[A-Za-z0-9_]{4,}\b|\bcvb1[0-9A-Za-z._-]{4,}|\bsk-(?:proj-|ant-|or-v1-|or-)?[A-Za-z0-9_-]{4,}|\bAIza[0-9A-Za-z_-]{6,}|\bgsk_[A-Za-z0-9_-]{4,}"""
     )
-    private val QUERY_SECRET_REGEX = Regex("""(?i)(token|api_?key|secret|auth|password)=([^\s&]+)""")
+    private val KEY_VALUE_SECRET_REGEX = Regex(
+        """(?i)(\b(?:access_?token|refresh_?token|id_?token|auth_?token|session_?token|token|api_?key|secret|client_secret|private_?key|auth|password)\b["']?\s*[:=]\s*["']?)([^\s&"',;\r\n}]+)"""
+    )
 }

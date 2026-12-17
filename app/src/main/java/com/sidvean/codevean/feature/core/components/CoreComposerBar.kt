@@ -321,9 +321,7 @@ fun CoreComposerBar(
             Box(contentAlignment = Alignment.Center) {
                 IconButton(
                     onClick = onToggleExtraChips,
-                    modifier = Modifier
-                        .size(40.dp)
-                        .testTag("core_composer_attach_button")
+                    modifier = Modifier.testTag("core_composer_attach_button")
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.Add,

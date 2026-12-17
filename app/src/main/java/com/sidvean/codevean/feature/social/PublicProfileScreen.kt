@@ -88,14 +88,14 @@ import com.sidvean.codevean.core.designsystem.InterFontFamily
 import com.sidvean.codevean.core.designsystem.JetBrainsMonoFontFamily
 import com.sidvean.codevean.core.designsystem.LocalCodeveanColors
 import com.sidvean.codevean.core.designsystem.NewsreaderFontFamily
+import com.sidvean.codevean.core.designsystem.PrimaryPillButton
 import com.sidvean.codevean.core.designsystem.cardShape
+import com.sidvean.codevean.core.designsystem.innerCardShape
 import com.sidvean.codevean.core.designsystem.pillShape
 import com.sidvean.codevean.core.designsystem.rememberCodeveanHaptics
 import com.sidvean.codevean.feature.projects.RemoteAvatarImage
 import com.sidvean.codevean.feature.projects.formatGitHubStars
 import java.util.Locale
-
-private val SocialRedDot = Color(0xFFFF2A3C)
 
 internal fun canShowPublicProfileModerationActions(
     isSelf: Boolean,
@@ -136,9 +136,7 @@ fun PublicProfileScreen(
     val colors = LocalCodeveanColors.current
     val haptics = rememberCodeveanHaptics()
     val context = LocalContext.current
-    val cardShape = remember(colors.isPaperTheme) {
-        if (colors.isPaperTheme) RoundedCornerShape(6.dp) else RoundedCornerShape(18.dp)
-    }
+    val cardShape = colors.cardShape
 
     var menuExpanded by remember { mutableStateOf(false) }
     var showReportDialog by remember { mutableStateOf(false) }
@@ -340,7 +338,7 @@ fun PublicProfileScreen(
                         contentAlignment = Alignment.Center
                     ) {
                         CircularProgressIndicator(
-                            color = SocialRedDot,
+                            color = colors.accent,
                             strokeWidth = 2.dp,
                             modifier = Modifier.size(28.dp)
                         )
@@ -454,7 +452,7 @@ fun PublicProfileScreen(
                                     )
                                     if (uiState.isLoadingRepos) {
                                         CircularProgressIndicator(
-                                            color = SocialRedDot,
+                                            color = colors.accent,
                                             strokeWidth = 1.8.dp,
                                             modifier = Modifier.size(14.dp)
                                         )
@@ -554,7 +552,7 @@ fun PublicProfileScreen(
                 ) {
                     Text(
                         text = stringResource(R.string.social_menu_report),
-                        color = SocialRedDot,
+                        color = colors.error,
                         fontWeight = FontWeight.SemiBold
                     )
                 }
@@ -644,8 +642,8 @@ private fun PublicProfileHeroCard(
                     modifier = Modifier
                         .align(Alignment.CenterVertically)
                         .clip(CircleShape)
-                        .background(SocialRedDot.copy(alpha = 0.14f))
-                        .border(1.dp, SocialRedDot.copy(alpha = 0.45f), CircleShape)
+                        .background(colors.accent.copy(alpha = 0.14f))
+                        .border(1.dp, colors.accent.copy(alpha = 0.45f), CircleShape)
                         .padding(horizontal = 8.dp, vertical = 3.dp)
                         .testTag("public_profile_founder_badge"),
                     verticalAlignment = Alignment.CenterVertically,
@@ -654,7 +652,7 @@ private fun PublicProfileHeroCard(
                     Icon(
                         imageVector = CodeveanIcons.CoreHex,
                         contentDescription = null,
-                        tint = SocialRedDot,
+                        tint = colors.accent,
                         modifier = Modifier.size(11.dp)
                     )
                     Text(
@@ -665,7 +663,7 @@ private fun PublicProfileHeroCard(
                             fontWeight = FontWeight.SemiBold,
                             letterSpacing = 0.4.sp
                         ),
-                        color = SocialRedDot
+                        color = colors.accent
                     )
                 }
             }
@@ -686,7 +684,7 @@ private fun PublicProfileHeroCard(
                             modifier = Modifier
                                 .size(5.dp)
                                 .clip(CircleShape)
-                                .background(SocialRedDot)
+                                .background(colors.redDot)
                         )
                         Text(
                             text = stringResource(R.string.social_badge_mutual),
@@ -753,7 +751,7 @@ private fun PublicProfileHeroCard(
         if (profile.bio.isNotBlank()) {
             Spacer(modifier = Modifier.height(10.dp))
             val bioSegments = remember(profile.bio) { BioLinkSanitizer.parseBioSegments(profile.bio) }
-            val annotatedBio = remember(bioSegments, colors.textSecondary) {
+            val annotatedBio = remember(bioSegments, colors.textSecondary, colors.accent) {
                 buildAnnotatedString {
                     bioSegments.forEach { seg ->
                         if (seg.clickableUrl != null) {
@@ -761,7 +759,7 @@ private fun PublicProfileHeroCard(
                             append(seg.text)
                             addStyle(
                                 style = SpanStyle(
-                                    color = SocialRedDot,
+                                    color = colors.accent,
                                     textDecoration = TextDecoration.Underline
                                 ),
                                 start = start,
@@ -935,9 +933,9 @@ private fun PublicProfileHeroCard(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(14.dp))
+                    .clip(colors.innerCardShape)
                     .background(colors.canvas)
-                    .border(1.dp, colors.error.copy(alpha = 0.35f), RoundedCornerShape(14.dp))
+                    .border(1.dp, colors.error.copy(alpha = 0.35f), colors.innerCardShape)
                     .padding(14.dp)
                     .testTag("public_profile_blocked_banner"),
                 horizontalAlignment = Alignment.CenterHorizontally,
@@ -1020,40 +1018,25 @@ private fun PublicProfileHeroCard(
                     }
                 }
             } else {
-                Button(
-                    onClick = onToggleFollow,
-                    enabled = !isFollowBusy,
-                    shape = colors.pillShape,
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = SocialRedDot,
-                        contentColor = Color.White
-                    ),
-                    modifier = Modifier
-                        .defaultMinSize(minWidth = 148.dp, minHeight = 48.dp)
-                        .testTag("public_profile_follow_button")
-                ) {
-                    if (isFollowBusy) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(15.dp),
-                            strokeWidth = 1.8.dp,
-                            color = Color.White
+                PrimaryPillButton(
+                    text = if (isFollowBusy) {
+                        stringResource(
+                            if (profile.followsYou) R.string.social_follow_back_cta
+                            else R.string.social_follow_cta
                         )
                     } else {
-                        Icon(
-                            imageVector = Icons.Rounded.PersonAdd,
-                            contentDescription = null,
-                            modifier = Modifier.size(16.dp)
+                        stringResource(
+                            if (profile.followsYou) R.string.social_follow_back_cta
+                            else R.string.social_follow_cta
                         )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(
-                            text = stringResource(
-                                if (profile.followsYou) R.string.social_follow_back_cta
-                                else R.string.social_follow_cta
-                            ),
-                            fontWeight = FontWeight.SemiBold
-                        )
-                    }
-                }
+                    },
+                    onClick = onToggleFollow,
+                    enabled = !isFollowBusy,
+                    leadingIcon = if (isFollowBusy) null else Icons.Rounded.PersonAdd,
+                    minHeight = 48.dp,
+                    modifier = Modifier.defaultMinSize(minWidth = 148.dp),
+                    testTag = "public_profile_follow_button"
+                )
             }
         } else if (!isSelf && !isGitHubConnected) {
             Spacer(modifier = Modifier.height(10.dp))
@@ -1072,7 +1055,7 @@ private fun PublicProfileHeroCard(
                 Icon(
                     imageVector = CodeveanIcons.GitBranch,
                     contentDescription = null,
-                    tint = SocialRedDot,
+                    tint = colors.accent,
                     modifier = Modifier.size(15.dp)
                 )
                 Text(
@@ -1104,7 +1087,7 @@ private fun PublicRepoCard(
             .background(colors.surface)
             .border(
                 width = 1.dp,
-                color = if (isPinned) SocialRedDot.copy(alpha = 0.35f) else colors.hairline,
+                color = if (isPinned) colors.accent.copy(alpha = 0.35f) else colors.hairline,
                 shape = cardShape
             )
             .padding(14.dp)
@@ -1132,7 +1115,7 @@ private fun PublicRepoCard(
                     Box(
                         modifier = Modifier
                             .clip(CircleShape)
-                            .background(SocialRedDot.copy(alpha = 0.14f))
+                            .background(colors.accent.copy(alpha = 0.14f))
                             .padding(horizontal = 7.dp, vertical = 2.dp)
                     ) {
                         Text(
@@ -1142,7 +1125,7 @@ private fun PublicRepoCard(
                                 fontSize = 9.5.sp,
                                 fontWeight = FontWeight.SemiBold
                             ),
-                            color = SocialRedDot
+                            color = colors.accent
                         )
                     }
                 }
@@ -1211,12 +1194,12 @@ private fun PublicRepoCard(
 
             Row(
                 modifier = Modifier
-                    .defaultMinSize(minHeight = 36.dp)
+                    .defaultMinSize(minHeight = 48.dp)
                     .clip(colors.pillShape)
                     .background(colors.canvas)
                     .border(1.dp, colors.hairlineStrong, colors.pillShape)
                     .clickable(role = Role.Button, onClick = onCloneClick)
-                    .padding(horizontal = 12.dp, vertical = 6.dp)
+                    .padding(horizontal = 14.dp, vertical = 10.dp)
                     .testTag("public_repo_clone_${repo.name}"),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(5.dp)

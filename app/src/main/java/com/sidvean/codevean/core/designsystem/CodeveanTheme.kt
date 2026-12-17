@@ -1,5 +1,6 @@
 package com.sidvean.codevean.core.designsystem
 
+import android.provider.Settings
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Shapes
@@ -13,6 +14,7 @@ import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
@@ -47,8 +49,8 @@ object CodeveanPalette {
     val CarbonTextSecondary = Color(0xFFA1A1AA)
     val CarbonTextTertiary = Color(0xFF9A9AA4)
     val CarbonTextMuted = Color(0xFF8E8E98)
-    val CarbonTextSubtle = Color(0xFF767680)
-    val CarbonTextDim = Color(0xFF686872)
+    val CarbonTextSubtle = Color(0xFF868690)
+    val CarbonTextDim = Color(0xFF808088)
     val CarbonAccent = Color(0xFFFF453A)
     val CarbonAccentSoft = Color(0xFF2A1212)
     val CarbonRedDot = Color(0xFFFF453A)
@@ -69,9 +71,9 @@ object CodeveanPalette {
     val Bone = Color(0xFFD7CFC6)
     val InkOnBone = Color(0xFF090807)
 
-    val Sun = Color(0xFFE2342A)
+    val Sun = Color(0xFFE64A41)
     val SunSoft = Color(0xFF241412)
-    val Alert = Color(0xFFD33B32)
+    val Alert = Color(0xFFDC554D)
 
     val PaperHairline = Ink.copy(alpha = 0.10f)
     val PaperHairlineStrong = Ink.copy(alpha = 0.20f)
@@ -148,6 +150,8 @@ data class CodeveanColors(
 val LocalCodeveanColors = staticCompositionLocalOf {
     resolveCodeveanColors(ThemeFamily.DEFAULT, ThemeSurfaceMode.TRUE_DARK)
 }
+
+val LocalReducedMotion = staticCompositionLocalOf { false }
 
 val LocalFloatingDockBottomPadding = compositionLocalOf { 0.dp }
 
@@ -379,8 +383,8 @@ fun resolveCodeveanColors(
                 textSecondary = inkDim,
                 textTertiary = Color(0xFF9696A0),
                 textMuted = Color(0xFF8C8C96),
-                textSubtle = Color(0xFF7B7B85),
-                textDim = Color(0xFF71717A),
+                textSubtle = Color(0xFF868690),
+                textDim = Color(0xFF808088),
                 redDot = error,
                 codeBlue = Color(0xFF7DB3FF),
                 gitModified = Color(0xFF5B9BFF),
@@ -401,9 +405,9 @@ fun resolveCodeveanColors(
             val hairlineStrong = ink.copy(alpha = 0.20f)
             val bone = Color(0xFFF4F4F6)
             val inkOnBone = Color(0xFF111114)
-            val accent = Color(0xFFFF453A)
+            val accent = Color(0xFFFF4E42)
             val accentSoft = Color(0xFF301515)
-            val error = Color(0xFFFF453A)
+            val error = Color(0xFFFF4E42)
             CodeveanColors(
                 isPaperTheme = false,
                 isLightSurface = false,
@@ -431,9 +435,9 @@ fun resolveCodeveanColors(
                 textPrimary = ink,
                 textSecondary = inkDim,
                 textTertiary = Color(0xFF9B9BA6),
-                textMuted = Color(0xFF91919C),
-                textSubtle = Color(0xFF81818D),
-                textDim = Color(0xFF787885),
+                textMuted = Color(0xFF93939E),
+                textSubtle = Color(0xFF8F8F9A),
+                textDim = Color(0xFF8B8B96),
                 redDot = error,
                 codeBlue = Color(0xFF87BAFF),
                 gitModified = Color(0xFF63A0FF),
@@ -454,9 +458,9 @@ fun resolveCodeveanColors(
             val hairlineStrong = ink.copy(alpha = 0.20f)
             val bone = Color(0xFF14171F)
             val inkOnBone = Color(0xFFFFFFFF)
-            val accent = Color(0xFFDC2626)
+            val accent = Color(0xFFC81E1E)
             val accentSoft = Color(0xFFFCE8E6)
-            val error = Color(0xFFDC2626)
+            val error = Color(0xFFC81E1E)
             CodeveanColors(
                 isPaperTheme = false,
                 isLightSurface = true,
@@ -485,13 +489,13 @@ fun resolveCodeveanColors(
                 textSecondary = inkDim,
                 textTertiary = Color(0xFF5A6170),
                 textMuted = Color(0xFF5A6170),
-                textSubtle = Color(0xFF636B7A),
-                textDim = Color(0xFF677080),
+                textSubtle = Color(0xFF606877),
+                textDim = Color(0xFF636C7B),
                 redDot = error,
                 codeBlue = Color(0xFF1D4ED8),
-                gitModified = Color(0xFF2563EB),
-                success = Color(0xFF15803D),
-                warning = Color(0xFFB45309),
+                gitModified = Color(0xFF225DE0),
+                success = Color(0xFF147B3B),
+                warning = Color(0xFFA84C07),
                 error = error,
                 primaryButtonBg = bone,
                 primaryButtonContent = inkOnBone,
@@ -510,9 +514,9 @@ fun resolveCodeveanColors(
             val hairlineStrong = ink.copy(alpha = 0.20f)
             val bone = Color(0xFFD7CFC6)
             val inkOnBone = Color(0xFF090807)
-            val accent = Color(0xFFE2342A)
+            val accent = Color(0xFFE64A41)
             val accentSoft = Color(0xFF241412)
-            val alert = Color(0xFFD33B32)
+            val alert = Color(0xFFDC554D)
             CodeveanColors(
                 isPaperTheme = true,
                 isLightSurface = false,
@@ -541,8 +545,8 @@ fun resolveCodeveanColors(
                 textSecondary = inkDim,
                 textTertiary = Color(0xFFA29A91),
                 textMuted = Color(0xFF918A81),
-                textSubtle = Color(0xFF817A72),
-                textDim = Color(0xFF77716A),
+                textSubtle = Color(0xFF8A837B),
+                textDim = Color(0xFF85807A),
                 redDot = accent,
                 codeBlue = Color(0xFF9BBCE8),
                 gitModified = Color(0xFF60A5FA),
@@ -563,9 +567,9 @@ fun resolveCodeveanColors(
             val hairlineStrong = ink.copy(alpha = 0.20f)
             val bone = Color(0xFFD7CFC6)
             val inkOnBone = Color(0xFF090807)
-            val accent = Color(0xFFE2342A)
+            val accent = Color(0xFFE85B53)
             val accentSoft = Color(0xFF2A1715)
-            val alert = Color(0xFFD33B32)
+            val alert = Color(0xFFDE655D)
             CodeveanColors(
                 isPaperTheme = true,
                 isLightSurface = false,
@@ -594,8 +598,8 @@ fun resolveCodeveanColors(
                 textSecondary = inkDim,
                 textTertiary = Color(0xFFA79F96),
                 textMuted = Color(0xFF999188),
-                textSubtle = Color(0xFF8A837B),
-                textDim = Color(0xFF807971),
+                textSubtle = Color(0xFF948D85),
+                textDim = Color(0xFF8F8982),
                 redDot = accent,
                 codeBlue = Color(0xFF9BBCE8),
                 gitModified = Color(0xFF60A5FA),
@@ -616,9 +620,9 @@ fun resolveCodeveanColors(
             val hairlineStrong = ink.copy(alpha = 0.20f)
             val bone = Color(0xFF292620)
             val inkOnBone = Color(0xFFEEE8DE)
-            val accent = Color(0xFFE2342A)
+            val accent = Color(0xFFB02921)
             val accentSoft = Color(0xFFF6E4E1)
-            val alert = Color(0xFFD33B32)
+            val alert = Color(0xFFAB3029)
             CodeveanColors(
                 isPaperTheme = true,
                 isLightSurface = true,
@@ -647,13 +651,13 @@ fun resolveCodeveanColors(
                 textSecondary = inkDim,
                 textTertiary = Color(0xFF524C45),
                 textMuted = Color(0xFF565048),
-                textSubtle = Color(0xFF625B52),
-                textDim = Color(0xFF686056),
+                textSubtle = Color(0xFF5F584F),
+                textDim = Color(0xFF635B51),
                 redDot = accent,
                 codeBlue = Color(0xFF1D4ED8),
-                gitModified = Color(0xFF2563EB),
-                success = Color(0xFF15803D),
-                warning = Color(0xFFB45309),
+                gitModified = Color(0xFF1F54C8),
+                success = Color(0xFF126B33),
+                warning = Color(0xFF944307),
                 error = alert,
                 primaryButtonBg = bone,
                 primaryButtonContent = inkOnBone,
@@ -675,6 +679,17 @@ fun CodeveanTheme(
     themeSurfaceMode: ThemeSurfaceMode = ThemeSurfaceMode.TRUE_DARK,
     content: @Composable () -> Unit
 ) {
+    val context = LocalContext.current
+    val reducedMotion = remember(context) {
+        val scale = runCatching {
+            Settings.Global.getFloat(
+                context.contentResolver,
+                Settings.Global.ANIMATOR_DURATION_SCALE,
+                1f
+            )
+        }.getOrDefault(1f)
+        scale == 0f
+    }
     val codeveanColors = remember(themeFamily, themeSurfaceMode) {
         resolveCodeveanColors(themeFamily, themeSurfaceMode)
     }
@@ -718,7 +733,7 @@ fun CodeveanTheme(
                 secondaryContainer = codeveanColors.surface,
                 onSecondaryContainer = codeveanColors.textPrimary,
                 tertiary = codeveanColors.accent,
-                onTertiary = Color.White,
+                onTertiary = codeveanColors.primaryButtonContent,
                 background = codeveanColors.canvas,
                 onBackground = codeveanColors.textPrimary,
                 surface = codeveanColors.surface,
@@ -733,7 +748,7 @@ fun CodeveanTheme(
                 outline = codeveanColors.hairlineStrong,
                 outlineVariant = codeveanColors.hairline,
                 error = codeveanColors.error,
-                onError = Color.White
+                onError = codeveanColors.primaryButtonContent
             )
         }
     }
@@ -743,7 +758,8 @@ fun CodeveanTheme(
         CodeveanDefaultShapes
     }
     CompositionLocalProvider(
-        LocalCodeveanColors provides codeveanColors
+        LocalCodeveanColors provides codeveanColors,
+        LocalReducedMotion provides reducedMotion
     ) {
         MaterialTheme(
             colorScheme = materialScheme,

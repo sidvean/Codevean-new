@@ -68,6 +68,10 @@ import com.sidvean.codevean.core.designsystem.LocalCodeveanColors
 import com.sidvean.codevean.core.designsystem.LocalFloatingDockBottomPadding
 import com.sidvean.codevean.core.designsystem.PrimaryPillButton
 import com.sidvean.codevean.core.designsystem.RobotoMonoFontFamily
+import com.sidvean.codevean.core.designsystem.chipShape
+import com.sidvean.codevean.core.designsystem.innerCardShape
+import com.sidvean.codevean.core.designsystem.pillShape
+import com.sidvean.codevean.core.designsystem.sheetTopShape
 import com.sidvean.codevean.feature.projects.CodeveanSheetDragHandle
 
 /**
@@ -244,9 +248,9 @@ fun IssuesMilestonesScreen(
                         modifier = Modifier
                             .fillMaxWidth()
                             .defaultMinSize(minHeight = 117.dp)
-                            .clip(RoundedCornerShape(10.dp))
+                            .clip(colors.innerCardShape)
                             .background(colors.surface)
-                            .border(1.dp, colors.hairline, RoundedCornerShape(10.dp))
+                            .border(1.dp, colors.hairline, colors.innerCardShape)
                             .padding(16.dp)
                             .testTag("issues_milestone_card"),
                         verticalArrangement = Arrangement.SpaceBetween
@@ -289,7 +293,7 @@ fun IssuesMilestonesScreen(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .height(4.dp)
-                                .clip(RoundedCornerShape(2.dp))
+                                .clip(colors.chipShape)
                         )
                     }
                     Spacer(modifier = Modifier.height(22.dp))
@@ -301,9 +305,9 @@ fun IssuesMilestonesScreen(
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clip(RoundedCornerShape(8.dp))
+                                .clip(colors.innerCardShape)
                                 .background(colors.surface)
-                                .border(1.dp, colors.hairline, RoundedCornerShape(8.dp))
+                                .border(1.dp, colors.hairline, colors.innerCardShape)
                                 .padding(horizontal = 12.dp, vertical = 8.dp)
                         ) {
                             Text(
@@ -346,9 +350,9 @@ fun IssuesMilestonesScreen(
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clip(RoundedCornerShape(10.dp))
+                                .clip(colors.innerCardShape)
                                 .background(colors.surface)
-                                .border(1.dp, colors.hairline, RoundedCornerShape(10.dp))
+                                .border(1.dp, colors.hairline, colors.innerCardShape)
                                 .padding(20.dp),
                             horizontalAlignment = Alignment.CenterHorizontally
                         ) {
@@ -421,16 +425,16 @@ private fun IssueFilterPill(
     val colors = LocalCodeveanColors.current
     Box(
         modifier = Modifier
-            .defaultMinSize(minHeight = 40.dp)
-            .clip(CircleShape)
+            .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+            .clip(colors.pillShape)
             .background(if (selected) colors.textPrimary else colors.surface)
             .border(
                 width = 1.dp,
                 color = if (selected) colors.textPrimary else colors.hairline,
-                shape = CircleShape
+                shape = colors.pillShape
             )
             .clickable(role = Role.Tab, onClick = onClick)
-            .padding(horizontal = 14.dp, vertical = 6.dp)
+            .padding(horizontal = 14.dp, vertical = 10.dp)
             .testTag(testTag),
         contentAlignment = Alignment.Center
     ) {
@@ -464,7 +468,7 @@ private fun IssueChecklistRow(
         // Checkbox touch target
         Box(
             modifier = Modifier
-                .size(44.dp)
+                .size(48.dp)
                 .clickable(enabled = !isBusy, role = Role.Checkbox, onClick = onToggleDone)
                 .testTag("issue_checkbox_${issue.id}"),
             contentAlignment = Alignment.CenterStart
@@ -472,12 +476,12 @@ private fun IssueChecklistRow(
             Box(
                 modifier = Modifier
                     .size(22.dp)
-                    .clip(RoundedCornerShape(6.dp))
+                    .clip(colors.chipShape)
                     .background(if (issue.isDone) colors.textPrimary else colors.surface)
                     .border(
                         width = 1.dp,
                         color = if (issue.isDone) colors.textPrimary else colors.textSubtle,
-                        shape = RoundedCornerShape(6.dp)
+                        shape = colors.chipShape
                     ),
                 contentAlignment = Alignment.Center
             ) {
@@ -522,12 +526,13 @@ private fun IssueChecklistRow(
 
             val fileLoc = issue.fileLocationLabel
             if (fileLoc != null) {
-                Spacer(modifier = Modifier.height(4.dp))
+                Spacer(modifier = Modifier.height(2.dp))
                 Row(
                     modifier = Modifier
-                        .clip(RoundedCornerShape(6.dp))
+                        .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                        .clip(colors.chipShape)
                         .clickable(role = Role.Button, onClick = onJumpToFileLine)
-                        .padding(vertical = 2.dp)
+                        .padding(vertical = 8.dp, horizontal = 4.dp)
                         .testTag("issue_file_link_${issue.id}"),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
@@ -607,7 +612,7 @@ private fun AddIssueModalSheet(
         containerColor = colors.surface,
         contentColor = colors.textPrimary,
         scrimColor = Color.Black.copy(alpha = if (colors.isLightSurface) 0.36f else 0.72f),
-        shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp),
+        shape = colors.sheetTopShape,
         dragHandle = { CodeveanSheetDragHandle() },
         modifier = Modifier.testTag("add_issue_modal_sheet")
     ) {
@@ -647,9 +652,9 @@ private fun AddIssueModalSheet(
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(8.dp))
+                        .clip(colors.innerCardShape)
                         .background(colors.canvas)
-                        .border(1.dp, colors.error.copy(alpha = 0.45f), RoundedCornerShape(8.dp))
+                        .border(1.dp, colors.error.copy(alpha = 0.45f), colors.innerCardShape)
                         .padding(horizontal = 12.dp, vertical = 10.dp)
                         .testTag("add_issue_error_banner")
                 ) {
@@ -684,13 +689,15 @@ private fun AddIssueModalSheet(
                         val selected = candidate == filePath
                         Box(
                             modifier = Modifier
-                                .clip(CircleShape)
+                                .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                                .clip(colors.chipShape)
                                 .background(if (selected) colors.textPrimary else colors.canvas)
-                                .border(1.dp, colors.hairline, CircleShape)
+                                .border(1.dp, colors.hairline, colors.chipShape)
                                 .clickable(enabled = !isSubmitting, role = Role.Button) {
                                     onFilePathChanged(candidate)
                                 }
-                                .padding(horizontal = 12.dp, vertical = 6.dp)
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            contentAlignment = Alignment.Center
                         ) {
                             Text(
                                 text = candidate.substringAfterLast('/'),

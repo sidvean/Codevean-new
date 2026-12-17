@@ -50,6 +50,8 @@ import com.sidvean.codevean.core.designsystem.CodeveanSectionLabel
 import com.sidvean.codevean.core.designsystem.LocalCodeveanColors
 import com.sidvean.codevean.core.designsystem.PrimaryPillButton
 import com.sidvean.codevean.core.designsystem.SheetTwoTabSwitcher
+import com.sidvean.codevean.core.designsystem.chipShape
+import com.sidvean.codevean.core.designsystem.sheetTopShape
 
 /**
  * Screen 17 — New local project modal bottom sheet.
@@ -81,7 +83,7 @@ fun CreateProjectSheet(
         containerColor = colors.surface,
         contentColor = colors.textPrimary,
         scrimColor = Color.Black.copy(alpha = if (colors.isLightSurface) 0.36f else 0.72f),
-        shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp),
+        shape = colors.sheetTopShape,
         dragHandle = { CodeveanSheetDragHandle() },
         modifier = Modifier.testTag("create_project_sheet")
     ) {
@@ -229,10 +231,10 @@ private fun TemplateOptionChip(
     testTag: String
 ) {
     val colors = LocalCodeveanColors.current
-    val shape = RoundedCornerShape(8.dp)
+    val shape = colors.chipShape
     Box(
         modifier = Modifier
-            .defaultMinSize(minHeight = 40.dp)
+            .defaultMinSize(minHeight = 48.dp)
             .clip(shape)
             .then(
                 if (selected) {
@@ -240,11 +242,13 @@ private fun TemplateOptionChip(
                         .background(colors.surfaceMuted)
                         .border(1.dp, colors.surfaceElevated, shape)
                 } else {
-                    Modifier.background(Color.Transparent)
+                    Modifier
+                        .background(Color.Transparent)
+                        .border(1.dp, colors.hairline, shape)
                 }
             )
             .clickable(role = Role.RadioButton, onClick = onClick)
-            .padding(horizontal = 12.dp, vertical = 9.dp)
+            .padding(horizontal = 14.dp, vertical = 10.dp)
             .testTag(testTag),
         contentAlignment = Alignment.Center
     ) {

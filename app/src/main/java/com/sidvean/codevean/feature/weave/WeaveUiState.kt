@@ -149,6 +149,8 @@ data class RunBuildState(
     val webPreviewHtml: String? = null,
     val webPreviewBaseUrl: String? = null,
     val webPreviewUrl: String? = null,
+    val previewDocumentContent: String? = null,
+    val previewDocumentPath: String? = null,
     val filesCheckedCount: Int = 0,
     val downloadedApkPath: String? = null,
     val apkPackageName: String? = null,

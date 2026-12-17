@@ -46,7 +46,7 @@
     <string name="account_connecting">Connecting…</string>
     <string name="account_github_connected_badge">Connected</string>
     <string name="account_github_connected_oauth_badge">CONNECTED · OAuth</string>
-    <string name="account_github_connected_pat_badge">CONNECTED · PAT</string>
+    <string name="account_github_connected_pat_badge">CONNECTED · Token</string>
     <string name="account_github_expired_badge">EXPIRED</string>
     <string name="account_github_offline_badge">OFFLINE</string>
     <string name="account_github_reconnect">Reconnect</string>
@@ -57,7 +57,7 @@
     <string name="account_sign_out">Sign out</string>
     <string name="account_sign_out_dialog_title">Sign out of Codevean?</string>
     <string name="account_sign_out_dialog_body">Workspaces, chats, and keys stay on device.</string>
-    <string name="account_sign_out_clear_pat">Also remove saved GitHub PAT</string>
+    <string name="account_sign_out_clear_pat">Also remove saved GitHub token</string>
     <string name="account_sign_out_cancel">Cancel</string>
     <string name="account_git_identity_title">Git commit identity</string>
     <string name="account_git_identity_placeholder">Not set</string>
@@ -65,7 +65,7 @@
     <string name="account_git_identity_name_label">Author name</string>
     <string name="account_git_identity_email_label">Author email</string>
     <string name="account_git_identity_save">Save</string>
-    <string name="account_byok_title">AI Brain &amp; BYOK keys</string>
+    <string name="account_byok_title">AI Brain &amp; Custom API Keys</string>
     <string name="account_app_settings">App settings</string>
 
     <!-- Create Project Sheet -->
@@ -98,10 +98,10 @@
     <string name="workspace_delete_cancel">Cancel</string>
     <string name="clone_placeholder_url">https://github.com/owner/repo</string>
     <string name="clone_cta_cloning">Cloning…</string>
-    <string name="clone_public_or_pat_hint">Public repos open · PAT for private</string>
+    <string name="clone_public_or_pat_hint">Public repos open · Token for private</string>
     <string name="clone_mode_my_repos">My repos</string>
     <string name="clone_mode_all_github">All GitHub</string>
-    <string name="clone_my_repos_empty_hint">Sign in with GitHub or add a PAT to browse repos.</string>
+    <string name="clone_my_repos_empty_hint">Sign in with GitHub or add a token to browse repos.</string>
     <string name="clone_global_search_placeholder">Search all GitHub repositories…</string>
     <string name="clone_global_search_clear_cd">Clear GitHub search</string>
     <string name="clone_global_search_min_chars">Type at least 2 characters to search GitHub</string>
@@ -270,8 +270,8 @@
     <string name="core_drawer_current_thread">Current · %1$s</string>
     <string name="core_drawer_no_matches">No matching threads.</string>
     <string name="core_drawer_live_context">Live context</string>
-    <string name="core_drawer_byok_badge">BYOK</string>
-    <string name="core_drawer_byok_active">BYOK · Ready</string>
+    <string name="core_drawer_byok_badge">API Key</string>
+    <string name="core_drawer_byok_active">Custom Key · Ready</string>
     <string name="core_drawer_model_footer">%1$s · current thread</string>
     <string name="core_drawer_cloud_quota_title">Daily Cloud quota</string>
     <string name="core_drawer_cloud_beta_badge">Cloud · Beta</string>
@@ -379,7 +379,7 @@
     <string name="tools_github_sync_now">Sync now</string>
     <string name="tools_github_actions_label">GITHUB ACTIONS</string>
     <string name="tools_github_actions_live_tag">Connected</string>
-    <string name="tools_github_actions_connect_tag">Link repo + PAT</string>
+    <string name="tools_github_actions_connect_tag">Link repo + token</string>
     <string name="tools_github_download_apk">Download APK</string>
     <string name="tools_github_download_run_apk">Download APK (#%1$d)</string>
     <string name="tools_github_downloading_apk">Downloading…</string>
@@ -391,9 +391,9 @@
     <string name="tools_github_starting_cloud_shell">Preparing Codespace…</string>
     <string name="tools_github_link_repo">Link repo</string>
     <string name="tools_github_change_repo">Change repo</string>
-    <string name="tools_github_no_repos_found">No repositories returned yet. Check your GitHub PAT Contents permission and tap Sync now.</string>
-    <string name="tools_github_pat_title">GitHub Fine-Grained PAT</string>
-    <string name="tools_github_add_pat">Add PAT</string>
+    <string name="tools_github_no_repos_found">No repositories returned yet. Check your GitHub token Contents permission and tap Sync now.</string>
+    <string name="tools_github_pat_title">GitHub Fine-Grained Token</string>
+    <string name="tools_github_add_pat">Add Token</string>
     <string name="tools_github_pat_input_label">GITHUB PERSONAL ACCESS TOKEN</string>
     <string name="tools_github_pat_placeholder">github_pat_… or ghp_…</string>
     <string name="tools_github_pat_scopes_hint">Encrypted in Keystore · Needs Contents, Actions, Codespaces</string>
@@ -533,9 +533,11 @@
     <string name="update_sheet_update_now_cta">Update Now</string>
     <string name="update_sheet_retry_cta">Retry</string>
     <string name="update_sheet_install_now_cta">Install Now</string>
+    <string name="update_sheet_share_apk_cta">Share APK</string>
     <string name="update_sheet_downloading_label">Downloading app update…</string>
     <string name="update_sheet_permission_hint">Enable \u2018Install unknown apps\u2019 for Codevean in Settings, then tap Install Now.</string>
     <string name="update_sheet_ready_hint">Update downloaded and verified. Tap Install Now to upgrade.</string>
+    <string name="update_sheet_store_managed_hint">Direct in-app APK installation is disabled in this distribution build. Update through your app store or share the downloaded APK.</string>
     <string name="update_notification_channel_name">App Updates</string>
     <string name="update_notification_channel_description">Alerts when a new Codevean release is ready to install</string>
     <string name="update_notification_fallback_body">Tap to view what\u2019s new and update.</string>
@@ -595,9 +597,9 @@
     <string name="onboarding_connecting_github">Connecting…</string>
     <string name="onboarding_connected_handle">Connected · @%1$s</string>
     <string name="onboarding_connected_generic">Connected</string>
-    <string name="onboarding_use_pat">Use PAT</string>
+    <string name="onboarding_use_pat">Use Token</string>
     <string name="onboarding_continue_offline">Continue offline</string>
-    <string name="onboarding_pat_sheet_title">GitHub PAT</string>
+    <string name="onboarding_pat_sheet_title">GitHub Token</string>
     <string name="onboarding_pat_placeholder">ghp_… or github_pat_…</string>
     <string name="onboarding_pat_save">Connect Token</string>
     <string name="onboarding_step3_eyebrow">FIRST WORKSPACE</string>
@@ -635,8 +637,8 @@
     <string name="profile_field_stack">Stack</string>
     <string name="profile_save_cta">Save</string>
     <string name="profile_saved_badge">Saved</string>
-    <string name="profile_github_use_pat">Use Personal Access Token (PAT)</string>
-    <string name="profile_github_manage_pat">Manage PAT</string>
+    <string name="profile_github_use_pat">Use Personal Access Token</string>
+    <string name="profile_github_manage_pat">Manage Token</string>
     <string name="profile_github_switch_account">Switch Account</string>
     <string name="profile_github_disconnect">Disconnect GitHub</string>
     <string name="profile_github_disconnected_hint">Connect GitHub for repos, Actions, and Copilot</string>
@@ -797,6 +799,12 @@
     <string name="social_story_founder_delete">Founder Delete</string>
     <string name="social_story_open_clone_repo">Open / Clone Repo</string>
     <string name="social_story_try_in_codevean">Try in Codevean</string>
+    <string name="social_story_action_previous">Previous story</string>
+    <string name="social_story_action_next">Next story</string>
+    <string name="social_story_action_pause">Pause story</string>
+    <string name="social_story_action_resume">Resume story</string>
+    <string name="social_story_state_paused">Paused</string>
+    <string name="social_story_state_playing">Playing</string>
     <string name="weave_share_to_story">Share to Story</string>
     <string name="projects_pin_to_profile">Pin to Profile</string>
     <string name="projects_unpin_from_profile">Pinned on Profile</string>
@@ -1001,4 +1009,16 @@
     <string name="core_checkpoints_restore_dialog_title">Restore checkpoint?</string>
     <string name="core_checkpoints_restore_dialog_body">Restore checkpoint? Unsaved edits in modified files will be replaced.</string>
     <string name="core_checkpoints_restore_cancel">Cancel</string>
+
+    <!-- Phase 7: Practical PDF & File Export, Text/Markdown Preview, and Starter Templates -->
+    <string name="weave_export_practical_pdf">Export Practical (PDF)</string>
+    <string name="weave_export_raw_file">Export File</string>
+    <string name="run_sheet_export_pdf_cta">Export PDF</string>
+    <string name="run_sheet_tab_text_preview">Text Preview</string>
+    <string name="run_sheet_tab_markdown_preview">Markdown Preview</string>
+    <string name="run_sheet_text_preview_ready">Text preview ready</string>
+    <string name="run_sheet_markdown_preview_ready">Markdown preview ready</string>
+    <string name="weave_new_from_template">New from template</string>
+    <string name="weave_export_pdf_failed">Unable to export Practical PDF.</string>
+    <string name="weave_export_file_failed">Unable to export file.</string>
 </resources>

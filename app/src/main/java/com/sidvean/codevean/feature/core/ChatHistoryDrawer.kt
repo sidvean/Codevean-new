@@ -188,9 +188,7 @@ fun ChatHistoryDrawerContent(
                     if (uiState.drawerSearchQuery.isNotEmpty()) {
                         IconButton(
                             onClick = { onSearchChanged("") },
-                            modifier = Modifier
-                                .size(28.dp)
-                                .testTag("core_drawer_search_clear")
+                            modifier = Modifier.testTag("core_drawer_search_clear")
                         ) {
                             Icon(
                                 imageVector = Icons.Rounded.Close,

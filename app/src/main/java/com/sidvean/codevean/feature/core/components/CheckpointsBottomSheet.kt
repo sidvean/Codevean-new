@@ -289,9 +289,7 @@ private fun CheckpointRow(
 
         IconButton(
             onClick = onDelete,
-            modifier = Modifier
-                .size(40.dp)
-                .testTag("checkpoint_delete_${item.id}")
+            modifier = Modifier.testTag("checkpoint_delete_${item.id}")
         ) {
             Icon(
                 imageVector = Icons.Outlined.DeleteOutline,

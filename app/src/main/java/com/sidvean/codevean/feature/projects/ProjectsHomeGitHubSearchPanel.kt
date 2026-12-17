@@ -552,9 +552,7 @@ private fun HomeAuthorizedRepoCard(
         }
         IconButton(
             onClick = onTogglePin,
-            modifier = Modifier
-                .size(44.dp)
-                .testTag("projects_home_auth_repo_pin_${repo.slug}")
+            modifier = Modifier.testTag("projects_home_auth_repo_pin_${repo.slug}")
         ) {
             Icon(
                 imageVector = if (isPinnedToProfile) Icons.Filled.PushPin else Icons.Outlined.PushPin,

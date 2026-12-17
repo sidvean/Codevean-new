@@ -21,8 +21,8 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Lock
@@ -58,6 +58,10 @@ import com.sidvean.codevean.core.designsystem.LocalCodeveanColors
 import com.sidvean.codevean.core.designsystem.PrimaryPillButton
 import com.sidvean.codevean.core.designsystem.RobotoMonoFontFamily
 import com.sidvean.codevean.core.designsystem.SecondaryPillButton
+import com.sidvean.codevean.core.designsystem.chipShape
+import com.sidvean.codevean.core.designsystem.innerCardShape
+import com.sidvean.codevean.core.designsystem.inputShape
+import com.sidvean.codevean.core.designsystem.sheetTopShape
 import com.sidvean.codevean.core.ui.ReportBugButton
 import com.sidvean.codevean.feature.projects.CodeveanSheetDragHandle
 
@@ -104,7 +108,7 @@ fun CreateGitHubRepoSheet(
         containerColor = colors.surface,
         contentColor = colors.textPrimary,
         scrimColor = Color.Black.copy(alpha = if (colors.isLightSurface) 0.36f else 0.72f),
-        shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp),
+        shape = colors.sheetTopShape,
         dragHandle = { CodeveanSheetDragHandle() },
         modifier = Modifier.testTag("create_github_repo_sheet")
     ) {
@@ -150,10 +154,10 @@ fun CreateGitHubRepoSheet(
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(44.dp)
-                        .clip(RoundedCornerShape(10.dp))
+                        .defaultMinSize(minHeight = 48.dp)
+                        .clip(colors.inputShape)
                         .background(colors.canvas)
-                        .border(1.dp, colors.hairline, RoundedCornerShape(10.dp))
+                        .border(1.dp, colors.hairline, colors.inputShape)
                         .padding(horizontal = 12.dp),
                     contentAlignment = Alignment.CenterStart
                 ) {
@@ -188,10 +192,10 @@ fun CreateGitHubRepoSheet(
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(44.dp)
-                        .clip(RoundedCornerShape(10.dp))
+                        .defaultMinSize(minHeight = 48.dp)
+                        .clip(colors.inputShape)
                         .background(colors.canvas)
-                        .border(1.dp, colors.hairline, RoundedCornerShape(10.dp))
+                        .border(1.dp, colors.hairline, colors.inputShape)
                         .padding(horizontal = 12.dp),
                     contentAlignment = Alignment.CenterStart
                 ) {
@@ -223,10 +227,15 @@ fun CreateGitHubRepoSheet(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(10.dp))
+                    .defaultMinSize(minHeight = 48.dp)
+                    .clip(colors.innerCardShape)
                     .background(colors.canvas)
-                    .border(1.dp, colors.hairline, RoundedCornerShape(10.dp))
-                    .clickable(role = Role.Switch) { onPrivateChanged(!isPrivate) }
+                    .border(1.dp, colors.hairline, colors.innerCardShape)
+                    .toggleable(
+                        value = isPrivate,
+                        role = Role.Switch,
+                        onValueChange = onPrivateChanged
+                    )
                     .padding(horizontal = 14.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
@@ -257,7 +266,7 @@ fun CreateGitHubRepoSheet(
                 }
                 Switch(
                     checked = isPrivate,
-                    onCheckedChange = onPrivateChanged,
+                    onCheckedChange = null,
                     colors = SwitchDefaults.colors(
                         checkedThumbColor = colors.canvas,
                         checkedTrackColor = colors.textPrimary,
@@ -320,8 +329,8 @@ fun PullPreviewSheet(
         sheetState = sheetState,
         containerColor = colors.surface,
         contentColor = colors.textPrimary,
-        scrimColor = Color.Black.copy(alpha = 0.72f),
-        shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp),
+        scrimColor = Color.Black.copy(alpha = if (colors.isLightSurface) 0.36f else 0.72f),
+        shape = colors.sheetTopShape,
         dragHandle = { CodeveanSheetDragHandle() },
         modifier = Modifier.testTag("pull_preview_sheet")
     ) {
@@ -413,9 +422,9 @@ fun PullPreviewSheet(
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(12.dp))
+                            .clip(colors.innerCardShape)
                             .background(colors.canvas)
-                            .border(1.dp, colors.hairline, RoundedCornerShape(12.dp))
+                            .border(1.dp, colors.hairline, colors.innerCardShape)
                             .padding(20.dp),
                         contentAlignment = Alignment.Center
                     ) {
@@ -445,9 +454,9 @@ fun PullPreviewSheet(
                         modifier = Modifier
                             .fillMaxWidth()
                             .heightIn(max = 320.dp)
-                            .clip(RoundedCornerShape(10.dp))
+                            .clip(colors.innerCardShape)
                             .background(colors.canvas)
-                            .border(1.dp, colors.hairline, RoundedCornerShape(10.dp)),
+                            .border(1.dp, colors.hairline, colors.innerCardShape),
                         verticalArrangement = Arrangement.spacedBy(0.dp)
                     ) {
                         items(changedItems, key = { it.relativePath }) { item ->
@@ -543,8 +552,8 @@ fun CreateBranchSheet(
         sheetState = sheetState,
         containerColor = colors.surface,
         contentColor = colors.textPrimary,
-        scrimColor = Color.Black.copy(alpha = 0.72f),
-        shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp),
+        scrimColor = Color.Black.copy(alpha = if (colors.isLightSurface) 0.36f else 0.72f),
+        shape = colors.sheetTopShape,
         dragHandle = { CodeveanSheetDragHandle() },
         modifier = Modifier.testTag("create_branch_sheet")
     ) {
@@ -590,10 +599,10 @@ fun CreateBranchSheet(
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(44.dp)
-                        .clip(RoundedCornerShape(10.dp))
+                        .defaultMinSize(minHeight = 48.dp)
+                        .clip(colors.inputShape)
                         .background(colors.canvas)
-                        .border(1.dp, colors.hairline, RoundedCornerShape(10.dp))
+                        .border(1.dp, colors.hairline, colors.inputShape)
                         .padding(horizontal = 12.dp),
                     contentAlignment = Alignment.CenterStart
                 ) {
@@ -680,8 +689,8 @@ fun CreatePullRequestSheet(
         sheetState = sheetState,
         containerColor = colors.surface,
         contentColor = colors.textPrimary,
-        scrimColor = Color.Black.copy(alpha = 0.72f),
-        shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp),
+        scrimColor = Color.Black.copy(alpha = if (colors.isLightSurface) 0.36f else 0.72f),
+        shape = colors.sheetTopShape,
         dragHandle = { CodeveanSheetDragHandle() },
         modifier = Modifier.testTag("create_pr_sheet")
     ) {
@@ -737,12 +746,14 @@ fun CreatePullRequestSheet(
                         val selected = candidate == baseBranch
                         Box(
                             modifier = Modifier
-                                .clip(CircleShape)
+                                .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                                .clip(colors.chipShape)
                                 .background(if (selected) colors.textPrimary else colors.canvas)
-                                .border(1.dp, if (selected) colors.textPrimary else colors.hairline, CircleShape)
+                                .border(1.dp, if (selected) colors.textPrimary else colors.hairline, colors.chipShape)
                                 .clickable(role = Role.RadioButton) { onBaseBranchChanged(candidate) }
-                                .padding(horizontal = 12.dp, vertical = 7.dp)
-                                .testTag("create_pr_base_$candidate")
+                                .padding(horizontal = 14.dp, vertical = 10.dp)
+                                .testTag("create_pr_base_$candidate"),
+                            contentAlignment = Alignment.Center
                         ) {
                             Text(
                                 text = candidate,
@@ -762,10 +773,10 @@ fun CreatePullRequestSheet(
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(44.dp)
-                        .clip(RoundedCornerShape(10.dp))
+                        .defaultMinSize(minHeight = 48.dp)
+                        .clip(colors.inputShape)
                         .background(colors.canvas)
-                        .border(1.dp, colors.hairline, RoundedCornerShape(10.dp))
+                        .border(1.dp, colors.hairline, colors.inputShape)
                         .padding(horizontal = 12.dp),
                     contentAlignment = Alignment.CenterStart
                 ) {
@@ -800,9 +811,9 @@ fun CreatePullRequestSheet(
                     modifier = Modifier
                         .fillMaxWidth()
                         .heightIn(min = 84.dp, max = 140.dp)
-                        .clip(RoundedCornerShape(10.dp))
+                        .clip(colors.inputShape)
                         .background(colors.canvas)
-                        .border(1.dp, colors.hairline, RoundedCornerShape(10.dp))
+                        .border(1.dp, colors.hairline, colors.inputShape)
                         .padding(horizontal = 12.dp, vertical = 10.dp),
                     contentAlignment = Alignment.TopStart
                 ) {

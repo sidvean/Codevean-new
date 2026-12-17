@@ -44,12 +44,15 @@ object BugReportHelper {
         """\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9_]{4,}\b|\bgithub_pat_[A-Za-z0-9_]{4,}\b|\bcvb1[0-9A-Za-z._-]{4,}|\bsk-(?:proj-|ant-|or-v1-|or-)?[A-Za-z0-9_-]{4,}|\bAIza[0-9A-Za-z_-]{6,}|\bgsk_[A-Za-z0-9_-]{4,}"""
     )
     private val KEY_VALUE_SECRET_REGEX = Regex(
-        """(?i)(\b(?:access_?token|refresh_?token|id_?token|token|api_?key|secret|client_secret|password)\b\s*[:=]\s*["']?)([^\s&"',;\r\n]+)"""
+        """(?i)(\b(?:access_?token|refresh_?token|id_?token|auth_?token|session_?token|token|api_?key|secret|client_secret|private_?key|password)\b["']?\s*[:=]\s*["']?)([^\s&"',;\r\n}]+)"""
+    )
+    private val URL_USERINFO_SECRET_REGEX = Regex(
+        """(https?://[^\s/:@]+:)([^\s/@]+)(@)"""
     )
 
     /**
-     * Redacts tokens, API keys, and Authorization headers from arbitrary diagnostic text,
-     * replacing matched secret values with `[REDACTED]`.
+     * Redacts tokens, API keys, URL userinfo credentials, and Authorization headers from arbitrary
+     * diagnostic text, replacing matched secret values with `[REDACTED]`.
      */
     fun sanitizeForBugReport(
         raw: String?,
@@ -64,6 +67,7 @@ object BugReportHelper {
             }
         }
         return cleaned
+            .replace(URL_USERINFO_SECRET_REGEX, "$1[REDACTED]$3")
             .replace(AUTHORIZATION_HEADER_REGEX, "$1[REDACTED]")
             .replace(BEARER_TOKEN_REGEX, "$1[REDACTED]")
             .replace(API_KEY_HEADER_REGEX, "$1[REDACTED]")

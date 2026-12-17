@@ -1198,43 +1198,59 @@ fun AnimatedCoreHexIndicator(
     color: Color = LocalCodeveanColors.current.redDot,
     modifier: Modifier = Modifier
 ) {
-    val infiniteTransition = rememberInfiniteTransition(label = "core_hex_thinking")
-    val outerRotation by infiniteTransition.animateFloat(
-        initialValue = 0f,
-        targetValue = 360f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 2_400, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart
-        ),
-        label = "core_hex_outer_rotation"
-    )
-    val outerScale by infiniteTransition.animateFloat(
-        initialValue = 0.95f,
-        targetValue = 1.04f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 1_200, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "core_hex_outer_scale"
-    )
-    val coreScale by infiniteTransition.animateFloat(
-        initialValue = 0.82f,
-        targetValue = 1.18f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 1_100, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "core_hex_center_scale"
-    )
-    val coreAlpha by infiniteTransition.animateFloat(
-        initialValue = 0.65f,
-        targetValue = 1.0f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 1_100, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "core_hex_center_alpha"
-    )
+    val reducedMotion = com.sidvean.codevean.core.designsystem.LocalReducedMotion.current
+    val outerRotation: Float
+    val outerScale: Float
+    val coreScale: Float
+    val coreAlpha: Float
+    if (reducedMotion) {
+        outerRotation = 0f
+        outerScale = 1f
+        coreScale = 1f
+        coreAlpha = 0.9f
+    } else {
+        val infiniteTransition = rememberInfiniteTransition(label = "core_hex_thinking")
+        val rot by infiniteTransition.animateFloat(
+            initialValue = 0f,
+            targetValue = 360f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 2_400, easing = LinearEasing),
+                repeatMode = RepeatMode.Restart
+            ),
+            label = "core_hex_outer_rotation"
+        )
+        val oScale by infiniteTransition.animateFloat(
+            initialValue = 0.95f,
+            targetValue = 1.04f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 1_200, easing = FastOutSlowInEasing),
+                repeatMode = RepeatMode.Reverse
+            ),
+            label = "core_hex_outer_scale"
+        )
+        val cScale by infiniteTransition.animateFloat(
+            initialValue = 0.82f,
+            targetValue = 1.18f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 1_100, easing = FastOutSlowInEasing),
+                repeatMode = RepeatMode.Reverse
+            ),
+            label = "core_hex_center_scale"
+        )
+        val cAlpha by infiniteTransition.animateFloat(
+            initialValue = 0.65f,
+            targetValue = 1.0f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 1_100, easing = FastOutSlowInEasing),
+                repeatMode = RepeatMode.Reverse
+            ),
+            label = "core_hex_center_alpha"
+        )
+        outerRotation = rot
+        outerScale = oScale
+        coreScale = cScale
+        coreAlpha = cAlpha
+    }
 
     val upperLeftPath = remember { Path() }
     val lowerRightPath = remember { Path() }

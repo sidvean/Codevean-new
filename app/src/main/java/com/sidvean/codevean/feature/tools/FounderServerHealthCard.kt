@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Refresh
@@ -256,11 +257,12 @@ internal fun FounderServerHealthCard(
             modifier = Modifier
                 .fillMaxWidth()
                 .defaultMinSize(minHeight = 52.dp)
-                .clickable(
+                .toggleable(
+                    value = alertsEnabled,
                     role = Role.Switch,
-                    onClick = {
+                    onValueChange = { checked ->
                         haptics.navTick()
-                        onAlertsEnabledChanged(!alertsEnabled)
+                        onAlertsEnabledChanged(checked)
                     }
                 )
                 .testTag("admin_server_health_alerts_row"),
@@ -294,10 +296,7 @@ internal fun FounderServerHealthCard(
             Spacer(modifier = Modifier.width(12.dp))
             CarbonWhiteSwitch(
                 checked = alertsEnabled,
-                onCheckedChange = { checked ->
-                    haptics.navTick()
-                    onAlertsEnabledChanged(checked)
-                },
+                onCheckedChange = null,
                 modifier = Modifier.testTag("admin_server_health_alerts_switch")
             )
         }

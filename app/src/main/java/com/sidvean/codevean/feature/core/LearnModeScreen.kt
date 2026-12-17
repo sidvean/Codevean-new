@@ -21,6 +21,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -125,7 +126,11 @@ fun LearnModeScreen(
             modifier = Modifier
                 .fillMaxWidth()
                 .defaultMinSize(minHeight = 56.dp)
-                .clickable(role = Role.Switch) { onTogglePause(!learnState.isPauseEnabled) }
+                .toggleable(
+                    value = learnState.isPauseEnabled,
+                    role = Role.Switch,
+                    onValueChange = onTogglePause
+                )
                 .padding(horizontal = 16.dp, vertical = 10.dp)
                 .testTag("learn_mode_pause_toggle"),
             verticalAlignment = Alignment.CenterVertically

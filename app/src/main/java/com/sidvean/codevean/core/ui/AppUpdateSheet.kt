@@ -28,10 +28,12 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -79,6 +81,8 @@ fun AppUpdateSheet(
         else -> return
     }
     val colors = LocalCodeveanColors.current
+    val context = LocalContext.current
+    val directInstallSupported = remember(context) { ApkInstaller.isDirectApkInstallSupported(context) }
     val isDownloading = state is UpdateUiState.Downloading
 
     val cleanWhatsNew = info.whatsNew.mapNotNull { AppUpdateManager.sanitizeOtaNoteLine(it) }
@@ -322,6 +326,7 @@ fun AppUpdateSheet(
                     }
 
                     is UpdateUiState.ReadyToInstall -> {
+                        val showPermissionWarning = !directInstallSupported || state.needsUnknownSourcesPermission
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -332,21 +337,24 @@ fun AppUpdateSheet(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Icon(
-                                imageVector = if (state.needsUnknownSourcesPermission) {
+                                imageVector = if (showPermissionWarning) {
                                     Icons.Rounded.ErrorOutline
                                 } else {
                                     Icons.Rounded.CheckCircle
                                 },
                                 contentDescription = null,
-                                tint = if (state.needsUnknownSourcesPermission) colors.warning else colors.success,
+                                tint = if (showPermissionWarning) colors.warning else colors.success,
                                 modifier = Modifier.size(18.dp)
                             )
                             Spacer(modifier = Modifier.width(10.dp))
                             Text(
-                                text = if (state.needsUnknownSourcesPermission) {
-                                    stringResource(R.string.update_sheet_permission_hint)
-                                } else {
-                                    stringResource(R.string.update_sheet_ready_hint)
+                                text = when {
+                                    !directInstallSupported ->
+                                        stringResource(R.string.update_sheet_store_managed_hint)
+                                    state.needsUnknownSourcesPermission ->
+                                        stringResource(R.string.update_sheet_permission_hint)
+                                    else ->
+                                        stringResource(R.string.update_sheet_ready_hint)
                                 },
                                 style = MaterialTheme.typography.bodySmall,
                                 color = colors.textSecondary
@@ -365,8 +373,18 @@ fun AppUpdateSheet(
                                 testTag = "update_sheet_later_button"
                             )
                             PrimaryPillButton(
-                                text = stringResource(R.string.update_sheet_install_now_cta),
-                                onClick = onInstallDownloaded,
+                                text = if (directInstallSupported) {
+                                    stringResource(R.string.update_sheet_install_now_cta)
+                                } else {
+                                    stringResource(R.string.update_sheet_share_apk_cta)
+                                },
+                                onClick = {
+                                    if (directInstallSupported) {
+                                        onInstallDownloaded()
+                                    } else {
+                                        ApkInstaller.shareApk(context, state.apkFile)
+                                    }
+                                },
                                 minHeight = 48.dp,
                                 modifier = Modifier.weight(1.3f),
                                 testTag = "update_sheet_install_button"

@@ -26,6 +26,7 @@ import com.sidvean.codevean.core.data.security.SecretVault
 import com.sidvean.codevean.core.data.workspace.EditorFileLoadResult
 import com.sidvean.codevean.core.data.workspace.GitLineDiffSummary
 import com.sidvean.codevean.core.data.workspace.GitSyncBaselineStore
+import com.sidvean.codevean.core.data.workspace.PracticalStarterTemplate
 import com.sidvean.codevean.core.data.workspace.WorkspaceFileManager
 import com.sidvean.codevean.core.data.workspace.WorkspaceFileNode
 import com.sidvean.codevean.core.data.workspace.WorkspaceSearchEngine
@@ -1902,6 +1903,48 @@ class WeaveViewModel(
         _uiState.update { it.copy(filesDialog = FilesDialogState.None) }
     }
 
+    fun createFileFromStarterTemplate(starter: PracticalStarterTemplate) {
+        val project = _uiState.value.activeProject ?: return
+        val expectedProjectId = project.id
+        viewModelScope.launch {
+            suspendRunCatching {
+                val created = workspaceFileManager.createFilesFromStarterTemplate(
+                    projectPath = project.workspacePath,
+                    starter = starter,
+                    projectTitle = project.name
+                )
+                val refreshedTree = workspaceFileManager.listWorkspaceTree(project.workspacePath)
+                created to refreshedTree
+            }.onSuccess { (created, tree) ->
+                _uiState.update { state ->
+                    if (state.activeProject?.id != expectedProjectId) return@update state
+                    state.copy(
+                        fileTree = tree,
+                        filesDialog = FilesDialogState.None,
+                        statusMessage = "Created ${created.name} (${starter.label})"
+                    )
+                }
+                if (_uiState.value.activeProject?.id == expectedProjectId) {
+                    openFile(created.relativePath)
+                }
+            }.onFailure { error ->
+                _uiState.update { state ->
+                    if (state.activeProject?.id != expectedProjectId) return@update state
+                    val currentDialog = state.filesDialog
+                    val updatedDialog = if (currentDialog is FilesDialogState.NewFile) {
+                        currentDialog.copy(error = error.message ?: "Unable to create starter template.")
+                    } else {
+                        currentDialog
+                    }
+                    state.copy(
+                        filesDialog = updatedDialog,
+                        statusMessage = error.message ?: "Unable to create starter template."
+                    )
+                }
+            }
+        }
+    }
+
     fun submitFilesDialog() {
         val project = _uiState.value.activeProject ?: return
         val expectedProjectId = project.id
@@ -2667,24 +2710,36 @@ class WeaveViewModel(
             } else {
                 emptyMap()
             }
+            val isDocumentPreviewRuntime =
+                resolvedRuntime == ExecutionRuntime.TEXT_PREVIEW ||
+                    resolvedRuntime == ExecutionRuntime.MARKDOWN_PREVIEW
             val (diagnostics, symbols) = withContext(Dispatchers.Default) {
                 val diagList = mutableListOf<CodeDiagnostic>()
                 val symList = mutableListOf<CodeSymbol>()
-                filesToAnalyze.forEach { node ->
-                    val content = openTabsByPath[node.relativePath]?.content
-                        ?: when (
-                            val res = workspaceFileManager.readEditorFileSafe(project.workspacePath, node.relativePath)
-                        ) {
-                            is EditorFileLoadResult.Success -> res.text
-                            else -> null
-                        } ?: return@forEach
-                    diagList += CodeDiagnosticsEngine.analyze(node.relativePath, content)
-                    symList += CodeDiagnosticsEngine.extractSymbols(node.relativePath, content)
+                if (!isDocumentPreviewRuntime) {
+                    filesToAnalyze.forEach { node ->
+                        val content = openTabsByPath[node.relativePath]?.content
+                            ?: when (
+                                val res = workspaceFileManager.readEditorFileSafe(project.workspacePath, node.relativePath)
+                            ) {
+                                is EditorFileLoadResult.Success -> res.text
+                                else -> null
+                            } ?: return@forEach
+                        diagList += CodeDiagnosticsEngine.analyze(node.relativePath, content)
+                        symList += CodeDiagnosticsEngine.extractSymbols(node.relativePath, content)
+                    }
                 }
                 diagList to symList
             }
 
-            val staticLogs = if (diagnostics.isNotEmpty()) {
+            val staticLogs = if (isDocumentPreviewRuntime) {
+                listOf(
+                    TerminalLine(
+                        text = "✓ Loaded document for offline preview.",
+                        isSuccess = true
+                    )
+                )
+            } else if (diagnostics.isNotEmpty()) {
                 buildList {
                     add(
                         TerminalLine(
@@ -2781,6 +2836,79 @@ class WeaveViewModel(
                                 activeTab = if (webHandle != null) RunBuildTab.LIVE_PREVIEW else RunBuildTab.CONSOLE_OUTPUT
                             )
                         )
+                    }
+                }
+
+                ExecutionRuntime.TEXT_PREVIEW,
+                ExecutionRuntime.MARKDOWN_PREVIEW -> {
+                    val isMarkdown = resolvedRuntime == ExecutionRuntime.MARKDOWN_PREVIEW
+                    val matchingExtensions = if (isMarkdown) listOf(".md", ".markdown") else listOf(".txt")
+                    val candidatePath = when {
+                        scope == RunExecutionScope.THIS_FILE && activeFilePath != null -> activeFilePath
+                        activeFilePath != null && matchingExtensions.any { activeFilePath.endsWith(it, ignoreCase = true) } ->
+                            activeFilePath
+                        else -> files.firstOrNull { node ->
+                            matchingExtensions.any { ext -> node.relativePath.endsWith(ext, ignoreCase = true) }
+                        }?.relativePath ?: activeFilePath
+                    }
+                    val loadedDoc = candidatePath?.let { docPath ->
+                        val fromTab = openTabsByPath[docPath]?.content
+                        if (fromTab != null) {
+                            docPath to fromTab
+                        } else {
+                            withContext(Dispatchers.IO) {
+                                when (val res = workspaceFileManager.readEditorFileSafe(project.workspacePath, docPath)) {
+                                    is EditorFileLoadResult.Success -> docPath to res.text
+                                    else -> null
+                                }
+                            }
+                        }
+                    }
+                    val elapsedSec = ((System.currentTimeMillis() - startMs) / 1000L).toInt().coerceAtLeast(1)
+                    if (loadedDoc != null) {
+                        val (docPath, docContent) = loadedDoc
+                        val lineCount = if (docContent.isEmpty()) 0 else docContent.replace("\r\n", "\n").split('\n').size
+                        val wordCount = docContent.trim().takeIf { it.isNotEmpty() }?.split(Regex("\\s+"))?.size ?: 0
+                        val charCount = docContent.length
+                        val previewSummary = if (isMarkdown) {
+                            "✓ Markdown preview ready ($docPath) — $lineCount lines · $wordCount words · $charCount chars."
+                        } else {
+                            "✓ Text preview ready ($docPath) — $lineCount lines · $wordCount words · $charCount chars."
+                        }
+                        _uiState.update { state ->
+                            if (state.activeProject?.id != expectedProjectId) return@update state
+                            state.copy(
+                                runBuild = state.runBuild.copy(
+                                    status = RunBuildStatus.PASSED,
+                                    targetFilePath = docPath,
+                                    elapsedSeconds = elapsedSec,
+                                    progressFraction = 1f,
+                                    isBuiltInOfflineRuntime = true,
+                                    runnerEngineLabel = ExecutionRuntimeManager.RUNNER_LABEL_BUILTIN_OFFLINE,
+                                    runtimeNotice = null,
+                                    previewDocumentPath = docPath,
+                                    previewDocumentContent = docContent,
+                                    logs = state.runBuild.logs + TerminalLine(text = previewSummary, isSuccess = true),
+                                    activeTab = RunBuildTab.LIVE_PREVIEW
+                                )
+                            )
+                        }
+                    } else {
+                        _uiState.update { state ->
+                            if (state.activeProject?.id != expectedProjectId) return@update state
+                            state.copy(
+                                runBuild = state.runBuild.copy(
+                                    status = RunBuildStatus.FAILED,
+                                    elapsedSeconds = elapsedSec,
+                                    progressFraction = 1f,
+                                    logs = state.runBuild.logs + TerminalLine(
+                                        text = "Could not read preview file from workspace.",
+                                        isError = true
+                                    ),
+                                    activeTab = RunBuildTab.CONSOLE_OUTPUT
+                                )
+                            )
+                        }
                     }
                 }
 

@@ -31,8 +31,8 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -100,17 +100,21 @@ import com.sidvean.codevean.core.designsystem.InterFontFamily
 import com.sidvean.codevean.core.designsystem.JetBrainsMonoFontFamily
 import com.sidvean.codevean.core.designsystem.LocalCodeveanColors
 import com.sidvean.codevean.core.designsystem.NewsreaderFontFamily
+import com.sidvean.codevean.core.designsystem.cardShape
+import com.sidvean.codevean.core.designsystem.chipShape
+import com.sidvean.codevean.core.designsystem.innerCardShape
+import com.sidvean.codevean.core.designsystem.pillShape
 import com.sidvean.codevean.core.designsystem.rememberCodeveanHaptics
+import com.sidvean.codevean.core.designsystem.sheetTopShape
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 
-private val ComposerCanvas = Color(0xFF050505)
-private val ComposerSurface = Color(0xFF0E0E10)
-private val ComposerSurfaceTranslucent = Color(0xCC111114)
-private val ComposerBorder = Color(0xFF25252A)
-private val ComposerRedDot = Color(0xFFFF2A3C)
+// Exportable Ray.so code card preview surface pairs (user toggles Carbon vs Paper card artifact)
+private val CarbonCardSurface = Color(0xFF0E0E10)
+private val CarbonCardBorder = Color(0xFF25252A)
+private val CarbonCardText = Color(0xFFEAEAEF)
 private val PaperCardSurface = Color(0xFFFAF8F4)
 private val PaperCardBorder = Color(0xFFD9D3C7)
 private val PaperCardText = Color(0xFF1A1918)
@@ -271,6 +275,13 @@ fun CreateStorySheet(
         }.distinct()
     }
 
+    val isPhotoPreviewActive = storyMode == CreateStoryMode.PHOTO && previewBitmap != null && preparedPhoto != null
+    val chromeSurface = if (isPhotoPreviewActive) Color.Black.copy(alpha = 0.68f) else appColors.surface
+    val chromeBorder = if (isPhotoPreviewActive) Color.White.copy(alpha = 0.22f) else appColors.hairlineStrong
+    val chromePrimaryInk = if (isPhotoPreviewActive) Color.White else appColors.textPrimary
+    val chromeSecondaryInk = if (isPhotoPreviewActive) Color.White.copy(alpha = 0.78f) else appColors.textMuted
+    val chromeAccent = if (isPhotoPreviewActive) Color(0xFFFF6B76) else appColors.accent
+
     Dialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(
@@ -279,8 +290,8 @@ fun CreateStorySheet(
         )
     ) {
         Surface(
-            color = ComposerCanvas,
-            contentColor = Color(0xFFF4F4F4),
+            color = if (isPhotoPreviewActive) Color.Black else appColors.canvas,
+            contentColor = chromePrimaryInk,
             modifier = Modifier
                 .fillMaxSize()
                 .testTag("create_story_sheet")
@@ -288,10 +299,10 @@ fun CreateStorySheet(
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .background(ComposerCanvas)
+                    .background(if (isPhotoPreviewActive) Color.Black else appColors.canvas)
             ) {
                 // Full-bleed Photo layer behind translucent chrome when Photo mode has a preview
-                if (storyMode == CreateStoryMode.PHOTO && previewBitmap != null && preparedPhoto != null) {
+                if (isPhotoPreviewActive) {
                     Image(
                         bitmap = previewBitmap!!,
                         contentDescription = stringResource(R.string.social_photo_preview_cd),
@@ -301,7 +312,7 @@ fun CreateStorySheet(
                             .testTag("create_story_photo_preview")
                     )
 
-                    // Subtle top & bottom gradient scrims for crisp chrome contrast
+                    // Subtle top & bottom gradient scrims for crisp chrome contrast over photo media
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -341,12 +352,13 @@ fun CreateStorySheet(
                         .navigationBarsPadding()
                         .imePadding()
                 ) {
-                    // 1. Minimal 3-item Top Bar: Close | Link Repo pill | Red Dot Post pill
+                    // 1. Minimal 3-item Top Bar: Close | Link Repo pill | Post pill
                     ComposerTopBar(
                         selectedRepoSlug = selectedRepoSlug,
                         allowClone = allowClone,
                         canPost = canPost,
                         isSubmitting = isSubmitting,
+                        isPhotoOverlay = isPhotoPreviewActive,
                         onClose = onDismiss,
                         onOpenRepoPicker = {
                             haptics.navTick()
@@ -495,9 +507,9 @@ fun CreateStorySheet(
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .clip(RoundedCornerShape(14.dp))
-                                    .background(Color(0xE622080C))
-                                    .border(1.dp, ComposerRedDot.copy(alpha = 0.65f), RoundedCornerShape(14.dp))
+                                    .clip(appColors.innerCardShape)
+                                    .background(appColors.accentSoft)
+                                    .border(1.dp, appColors.error.copy(alpha = 0.65f), appColors.innerCardShape)
                                     .padding(horizontal = 12.dp, vertical = 9.dp)
                                     .testTag(
                                         if (photoPrepError != null || guardWarning != null) {
@@ -512,7 +524,7 @@ fun CreateStorySheet(
                                 Icon(
                                     imageVector = Icons.Rounded.WarningAmber,
                                     contentDescription = null,
-                                    tint = ComposerRedDot,
+                                    tint = appColors.error,
                                     modifier = Modifier.size(16.dp)
                                 )
                                 Text(
@@ -522,28 +534,28 @@ fun CreateStorySheet(
                                         fontSize = 12.sp,
                                         fontWeight = FontWeight.Medium
                                     ),
-                                    color = Color(0xFFFFA8B0),
+                                    color = appColors.textPrimary,
                                     maxLines = 2,
                                     overflow = TextOverflow.Ellipsis
                                 )
                             }
                         }
 
-                        // Floating translucent caption pill
+                        // Floating caption pill
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .defaultMinSize(minHeight = 46.dp)
-                                .clip(CircleShape)
-                                .background(ComposerSurfaceTranslucent)
+                                .defaultMinSize(minHeight = 48.dp)
+                                .clip(appColors.pillShape)
+                                .background(chromeSurface)
                                 .border(
                                     width = 1.dp,
                                     color = when {
-                                        guardWarning != null && storyMode == CreateStoryMode.PHOTO -> ComposerRedDot
-                                        isCaptionFocused -> Color.White.copy(alpha = 0.34f)
-                                        else -> Color.White.copy(alpha = 0.14f)
+                                        guardWarning != null && storyMode == CreateStoryMode.PHOTO -> appColors.error
+                                        isCaptionFocused -> chromePrimaryInk.copy(alpha = 0.45f)
+                                        else -> chromeBorder
                                     },
-                                    shape = CircleShape
+                                    shape = appColors.pillShape
                                 )
                                 .padding(horizontal = 16.dp, vertical = 10.dp),
                             verticalAlignment = Alignment.CenterVertically,
@@ -557,7 +569,7 @@ fun CreateStorySheet(
                                             fontFamily = InterFontFamily,
                                             fontSize = 14.sp
                                         ),
-                                        color = Color(0xFF8A8A92)
+                                        color = chromeSecondaryInk
                                     )
                                 }
                                 BasicTextField(
@@ -570,9 +582,9 @@ fun CreateStorySheet(
                                     textStyle = TextStyle(
                                         fontFamily = InterFontFamily,
                                         fontSize = 14.sp,
-                                        color = Color(0xFFF4F4F4)
+                                        color = chromePrimaryInk
                                     ),
-                                    cursorBrush = SolidColor(ComposerRedDot),
+                                    cursorBrush = SolidColor(chromeAccent),
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .onFocusChanged { isCaptionFocused = it.isFocused }
@@ -586,7 +598,7 @@ fun CreateStorySheet(
                                         fontFamily = JetBrainsMonoFontFamily,
                                         fontSize = 10.5.sp
                                     ),
-                                    color = Color(0xFF9A9AA2)
+                                    color = chromeSecondaryInk
                                 )
                             }
                         }
@@ -594,9 +606,9 @@ fun CreateStorySheet(
                         // 2-option segmented audience selector: "Followers" (default) | "Mutuals Only"
                         Row(
                             modifier = Modifier
-                                .clip(CircleShape)
-                                .background(ComposerSurfaceTranslucent)
-                                .border(1.dp, Color.White.copy(alpha = 0.14f), CircleShape)
+                                .clip(appColors.pillShape)
+                                .background(chromeSurface)
+                                .border(1.dp, chromeBorder, appColors.pillShape)
                                 .padding(3.dp)
                                 .testTag("create_story_audience_selector"),
                             horizontalArrangement = Arrangement.spacedBy(2.dp),
@@ -606,6 +618,7 @@ fun CreateStorySheet(
                                 label = stringResource(R.string.social_story_audience_followers),
                                 selected = selectedAudience == STORY_AUDIENCE_FOLLOWERS,
                                 showAccentDot = false,
+                                isPhotoOverlay = isPhotoPreviewActive,
                                 onClick = {
                                     if (selectedAudience != STORY_AUDIENCE_FOLLOWERS) {
                                         haptics.navTick()
@@ -618,6 +631,7 @@ fun CreateStorySheet(
                                 label = stringResource(R.string.social_story_audience_mutuals),
                                 selected = selectedAudience == STORY_AUDIENCE_MUTUALS,
                                 showAccentDot = selectedAudience == STORY_AUDIENCE_MUTUALS,
+                                isPhotoOverlay = isPhotoPreviewActive,
                                 onClick = {
                                     if (selectedAudience != STORY_AUDIENCE_MUTUALS) {
                                         haptics.navTick()
@@ -631,9 +645,9 @@ fun CreateStorySheet(
                         // Compact 2-item bottom mode switcher: "Photo" | "Code"
                         Row(
                             modifier = Modifier
-                                .clip(CircleShape)
-                                .background(ComposerSurfaceTranslucent)
-                                .border(1.dp, Color.White.copy(alpha = 0.14f), CircleShape)
+                                .clip(appColors.pillShape)
+                                .background(chromeSurface)
+                                .border(1.dp, chromeBorder, appColors.pillShape)
                                 .padding(3.dp),
                             horizontalArrangement = Arrangement.spacedBy(2.dp),
                             verticalAlignment = Alignment.CenterVertically
@@ -641,6 +655,7 @@ fun CreateStorySheet(
                             ComposerModePill(
                                 label = stringResource(R.string.social_story_tab_photo),
                                 selected = storyMode == CreateStoryMode.PHOTO,
+                                isPhotoOverlay = isPhotoPreviewActive,
                                 onClick = {
                                     haptics.navTick()
                                     onClearError()
@@ -651,6 +666,7 @@ fun CreateStorySheet(
                             ComposerModePill(
                                 label = stringResource(R.string.social_story_tab_code),
                                 selected = storyMode == CreateStoryMode.CODE_CARD,
+                                isPhotoOverlay = isPhotoPreviewActive,
                                 onClick = {
                                     haptics.navTick()
                                     onClearError()
@@ -713,10 +729,18 @@ private fun ComposerTopBar(
     allowClone: Boolean,
     canPost: Boolean,
     isSubmitting: Boolean,
+    isPhotoOverlay: Boolean,
     onClose: () -> Unit,
     onOpenRepoPicker: () -> Unit,
     onPost: () -> Unit
 ) {
+    val colors = LocalCodeveanColors.current
+    val chromeSurface = if (isPhotoOverlay) Color.Black.copy(alpha = 0.68f) else colors.surface
+    val chromeBorder = if (isPhotoOverlay) Color.White.copy(alpha = 0.22f) else colors.hairlineStrong
+    val chromePrimaryInk = if (isPhotoOverlay) Color.White else colors.textPrimary
+    val chromeMutedInk = if (isPhotoOverlay) Color.White.copy(alpha = 0.80f) else colors.textMuted
+    val chromeAccent = if (isPhotoOverlay) Color(0xFFFF6B76) else colors.accent
+
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -729,86 +753,100 @@ private fun ComposerTopBar(
             onClick = onClose,
             modifier = Modifier
                 .size(48.dp)
-                .clip(CircleShape)
-                .background(ComposerSurfaceTranslucent)
-                .border(1.dp, Color.White.copy(alpha = 0.14f), CircleShape)
+                .clip(colors.pillShape)
+                .background(chromeSurface)
+                .border(1.dp, chromeBorder, colors.pillShape)
                 .testTag("create_story_close_button")
         ) {
             Icon(
                 imageVector = Icons.Rounded.Close,
                 contentDescription = stringResource(R.string.sheet_close_cd),
-                tint = Color(0xFFF4F4F4),
+                tint = chromePrimaryInk,
                 modifier = Modifier.size(20.dp)
             )
         }
 
-        // 2. Center: Compact "Link Repo" pill
+        // 2. Center: Compact "Link Repo" pill with 48dp touch wrapper
         val repoLabel = selectedRepoSlug?.substringAfter('/')?.takeIf { it.isNotBlank() }
             ?: stringResource(R.string.social_composer_no_repo)
-        Row(
-            modifier = Modifier
-                .padding(horizontal = 8.dp)
-                .defaultMinSize(minHeight = 40.dp)
-                .clip(CircleShape)
-                .background(ComposerSurfaceTranslucent)
-                .border(
-                    width = 1.dp,
-                    color = if (selectedRepoSlug != null) ComposerRedDot.copy(alpha = 0.6f) else Color.White.copy(alpha = 0.14f),
-                    shape = CircleShape
-                )
-                .clickable(role = Role.Button, onClick = onOpenRepoPicker)
-                .padding(horizontal = 12.dp, vertical = 8.dp)
-                .testTag("create_story_repo_pill"),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(5.dp)
-        ) {
-            Icon(
-                imageVector = Icons.Outlined.Link,
-                contentDescription = null,
-                tint = if (selectedRepoSlug != null) ComposerRedDot else Color(0xFFA0A0A8),
-                modifier = Modifier.size(14.dp)
-            )
-            Text(
-                text = repoLabel,
-                style = TextStyle(
-                    fontFamily = JetBrainsMonoFontFamily,
-                    fontSize = 11.5.sp,
-                    fontWeight = FontWeight.Medium
-                ),
-                color = if (selectedRepoSlug != null) Color(0xFFF4F4F4) else Color(0xFFB4B4BC),
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-            if (selectedRepoSlug != null && allowClone) {
-                Box(
-                    modifier = Modifier
-                        .size(6.dp)
-                        .clip(CircleShape)
-                        .background(ComposerRedDot)
-                )
-            }
-            Icon(
-                imageVector = Icons.Rounded.KeyboardArrowDown,
-                contentDescription = null,
-                tint = Color(0xFF9A9AA2),
-                modifier = Modifier.size(15.dp)
-            )
-        }
-
-        // 3. Right: Solid Red Dot "Post" pill
         Box(
             modifier = Modifier
-                .defaultMinSize(minWidth = 76.dp, minHeight = 42.dp)
-                .clip(CircleShape)
-                .background(if (canPost) ComposerRedDot else Color(0xFF26262C))
+                .padding(horizontal = 8.dp)
+                .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                .clip(colors.pillShape)
+                .clickable(role = Role.Button, onClick = onOpenRepoPicker)
+                .testTag("create_story_repo_pill"),
+            contentAlignment = Alignment.Center
+        ) {
+            Row(
+                modifier = Modifier
+                    .defaultMinSize(minHeight = 40.dp)
+                    .clip(colors.pillShape)
+                    .background(chromeSurface)
+                    .border(
+                        width = 1.dp,
+                        color = if (selectedRepoSlug != null) chromeAccent.copy(alpha = 0.65f) else chromeBorder,
+                        shape = colors.pillShape
+                    )
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.Link,
+                    contentDescription = null,
+                    tint = if (selectedRepoSlug != null) chromeAccent else chromeMutedInk,
+                    modifier = Modifier.size(14.dp)
+                )
+                Text(
+                    text = repoLabel,
+                    style = TextStyle(
+                        fontFamily = JetBrainsMonoFontFamily,
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.Medium
+                    ),
+                    color = if (selectedRepoSlug != null) chromePrimaryInk else chromeMutedInk,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                if (selectedRepoSlug != null && allowClone) {
+                    Box(
+                        modifier = Modifier
+                            .size(6.dp)
+                            .clip(CircleShape)
+                            .background(chromeAccent)
+                    )
+                }
+                Icon(
+                    imageVector = Icons.Rounded.KeyboardArrowDown,
+                    contentDescription = null,
+                    tint = chromeMutedInk,
+                    modifier = Modifier.size(15.dp)
+                )
+            }
+        }
+
+        // 3. Right: Primary Bone / Ink-on-Bone "Post" pill (zero red primary CTAs)
+        val postContainer = if (canPost) colors.primaryButtonBg else colors.surfaceElevated
+        val postContent = if (canPost) colors.primaryButtonContent else colors.textMuted
+        Box(
+            modifier = Modifier
+                .defaultMinSize(minWidth = 76.dp, minHeight = 48.dp)
+                .clip(colors.pillShape)
+                .background(postContainer)
+                .border(
+                    width = if (canPost) 0.dp else 1.dp,
+                    color = if (canPost) Color.Transparent else colors.hairline,
+                    shape = colors.pillShape
+                )
                 .clickable(enabled = canPost, role = Role.Button, onClick = onPost)
-                .padding(horizontal = 18.dp, vertical = 9.dp)
+                .padding(horizontal = 18.dp, vertical = 10.dp)
                 .testTag("create_story_submit_button"),
             contentAlignment = Alignment.Center
         ) {
             if (isSubmitting) {
                 CircularProgressIndicator(
-                    color = Color.White,
+                    color = postContent,
                     strokeWidth = 2.dp,
                     modifier = Modifier.size(16.dp)
                 )
@@ -820,7 +858,7 @@ private fun ComposerTopBar(
                         fontSize = 13.5.sp,
                         fontWeight = FontWeight.SemiBold
                     ),
-                    color = if (canPost) Color.White else Color(0xFF72727A)
+                    color = postContent
                 )
             }
         }
@@ -834,6 +872,7 @@ private fun PhotoCanvasOverlay(
     isProcessing: Boolean,
     onPickPhoto: () -> Unit
 ) {
+    val colors = LocalCodeveanColors.current
     Box(modifier = Modifier.fillMaxSize()) {
         if (!hasPreview) {
             Box(
@@ -842,9 +881,9 @@ private fun PhotoCanvasOverlay(
                     .padding(horizontal = 28.dp)
                     .fillMaxWidth()
                     .heightIn(min = 240.dp)
-                    .clip(RoundedCornerShape(22.dp))
-                    .background(ComposerSurface)
-                    .border(1.dp, ComposerBorder, RoundedCornerShape(22.dp))
+                    .clip(colors.cardShape)
+                    .background(colors.surface)
+                    .border(1.dp, colors.hairlineStrong, colors.cardShape)
                     .clickable(enabled = !isProcessing, role = Role.Button, onClick = onPickPhoto)
                     .padding(28.dp)
                     .testTag("create_story_pick_photo_button"),
@@ -856,7 +895,7 @@ private fun PhotoCanvasOverlay(
                         verticalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
                         CircularProgressIndicator(
-                            color = ComposerRedDot,
+                            color = colors.accent,
                             strokeWidth = 2.dp,
                             modifier = Modifier.size(28.dp)
                         )
@@ -866,7 +905,7 @@ private fun PhotoCanvasOverlay(
                                 fontFamily = JetBrainsMonoFontFamily,
                                 fontSize = 12.sp
                             ),
-                            color = Color(0xFFB8B8C0)
+                            color = colors.textSecondary
                         )
                     }
                 } else {
@@ -878,14 +917,14 @@ private fun PhotoCanvasOverlay(
                             modifier = Modifier
                                 .size(54.dp)
                                 .clip(CircleShape)
-                                .background(ComposerRedDot.copy(alpha = 0.14f))
-                                .border(1.dp, ComposerRedDot.copy(alpha = 0.45f), CircleShape),
+                                .background(colors.accent.copy(alpha = 0.14f))
+                                .border(1.dp, colors.accent.copy(alpha = 0.45f), CircleShape),
                             contentAlignment = Alignment.Center
                         ) {
                             Icon(
                                 imageVector = Icons.Outlined.AddPhotoAlternate,
                                 contentDescription = null,
-                                tint = ComposerRedDot,
+                                tint = colors.accent,
                                 modifier = Modifier.size(26.dp)
                             )
                         }
@@ -896,7 +935,7 @@ private fun PhotoCanvasOverlay(
                                 fontSize = 16.sp,
                                 fontWeight = FontWeight.SemiBold
                             ),
-                            color = Color(0xFFF4F4F4)
+                            color = colors.textPrimary
                         )
                         Text(
                             text = stringResource(R.string.social_photo_hint),
@@ -904,23 +943,24 @@ private fun PhotoCanvasOverlay(
                                 fontFamily = JetBrainsMonoFontFamily,
                                 fontSize = 11.sp
                             ),
-                            color = Color(0xFF8C8C94)
+                            color = colors.textMuted
                         )
                     }
                 }
             }
         } else {
-            // Subtle size pill top-left + translucent "Change" pill top-right
+            // Subtle size pill top-left + translucent "Change" pill top-right over photo media
+            val photoOverlayBg = Color.Black.copy(alpha = 0.72f)
             val photo = preparedPhoto
             if (photo != null) {
                 val sizeKb = ((photo.sizeBytes + 512L) / 1024L).coerceAtLeast(1L)
                 Box(
                     modifier = Modifier
                         .align(Alignment.TopStart)
-                        .padding(horizontal = 16.dp, vertical = 6.dp)
-                        .clip(CircleShape)
-                        .background(ComposerSurfaceTranslucent)
-                        .border(1.dp, Color.White.copy(alpha = 0.14f), CircleShape)
+                        .padding(horizontal = 16.dp, vertical = 10.dp)
+                        .clip(colors.chipShape)
+                        .background(photoOverlayBg)
+                        .border(1.dp, Color.White.copy(alpha = 0.18f), colors.chipShape)
                         .padding(horizontal = 10.dp, vertical = 5.dp)
                 ) {
                     Text(
@@ -929,40 +969,47 @@ private fun PhotoCanvasOverlay(
                             fontFamily = JetBrainsMonoFontFamily,
                             fontSize = 10.5.sp
                         ),
-                        color = Color(0xFFDCDCE2)
+                        color = Color.White
                     )
                 }
             }
 
-            Row(
+            Box(
                 modifier = Modifier
                     .align(Alignment.TopEnd)
-                    .padding(horizontal = 16.dp, vertical = 4.dp)
-                    .defaultMinSize(minHeight = 40.dp)
-                    .clip(CircleShape)
-                    .background(ComposerSurfaceTranslucent)
-                    .border(1.dp, Color.White.copy(alpha = 0.22f), CircleShape)
+                    .padding(horizontal = 16.dp, vertical = 2.dp)
+                    .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                    .clip(colors.pillShape)
                     .clickable(enabled = !isProcessing, role = Role.Button, onClick = onPickPhoto)
-                    .padding(horizontal = 12.dp, vertical = 8.dp)
                     .testTag("create_story_change_photo_button"),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(5.dp)
+                contentAlignment = Alignment.Center
             ) {
-                Icon(
-                    imageVector = Icons.Rounded.SwapHoriz,
-                    contentDescription = null,
-                    tint = Color.White,
-                    modifier = Modifier.size(15.dp)
-                )
-                Text(
-                    text = stringResource(R.string.social_photo_change_cta),
-                    style = TextStyle(
-                        fontFamily = InterFontFamily,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.SemiBold
-                    ),
-                    color = Color.White
-                )
+                Row(
+                    modifier = Modifier
+                        .defaultMinSize(minHeight = 40.dp)
+                        .clip(colors.pillShape)
+                        .background(photoOverlayBg)
+                        .border(1.dp, Color.White.copy(alpha = 0.24f), colors.pillShape)
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.SwapHoriz,
+                        contentDescription = null,
+                        tint = Color.White,
+                        modifier = Modifier.size(15.dp)
+                    )
+                    Text(
+                        text = stringResource(R.string.social_photo_change_cta),
+                        style = TextStyle(
+                            fontFamily = InterFontFamily,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold
+                        ),
+                        color = Color.White
+                    )
+                }
             }
 
             if (isProcessing) {
@@ -973,7 +1020,7 @@ private fun PhotoCanvasOverlay(
                     contentAlignment = Alignment.Center
                 ) {
                     CircularProgressIndicator(
-                        color = ComposerRedDot,
+                        color = colors.accent,
                         strokeWidth = 2.dp,
                         modifier = Modifier.size(28.dp)
                     )
@@ -999,15 +1046,17 @@ private fun CodeCardCanvas(
     onExportSharePng: () -> Unit,
     hasGuardWarning: Boolean
 ) {
-    val cardBg = if (isPaperCard) PaperCardSurface else ComposerSurface
+    val colors = LocalCodeveanColors.current
+    val cardBg = if (isPaperCard) PaperCardSurface else CarbonCardSurface
     val cardBorder = when {
-        hasGuardWarning -> ComposerRedDot.copy(alpha = 0.8f)
+        hasGuardWarning -> colors.error.copy(alpha = 0.8f)
         isPaperCard -> PaperCardBorder
-        else -> ComposerBorder
+        else -> CarbonCardBorder
     }
-    val dotMuted = if (isPaperCard) Color(0xFFC7C1B5) else Color(0xFF3A3A40)
-    val placeholderColor = if (isPaperCard) Color(0xFF8C857A) else Color(0xFF66666E)
-    val textColor = if (isPaperCard) PaperCardText else Color(0xFFEAEAEF)
+    val cardAccent = if (isPaperCard) Color(0xFFB02921) else Color(0xFFFF4E42)
+    val dotMuted = if (isPaperCard) Color(0xFFC7C1B5) else Color(0xFF4A4A52)
+    val placeholderColor = if (isPaperCard) Color(0xFF635B51) else Color(0xFF8C8C96)
+    val textColor = if (isPaperCard) PaperCardText else CarbonCardText
     val visualTransformation = remember(isPaperCard) {
         StoryCodeVisualTransformation(isPaperTheme = isPaperCard)
     }
@@ -1023,83 +1072,98 @@ private fun CodeCardCanvas(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(bottom = 10.dp),
+                .padding(bottom = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
             if (hasWorkspaceSnippets) {
-                Row(
+                Box(
                     modifier = Modifier
-                        .defaultMinSize(minHeight = 38.dp)
-                        .clip(CircleShape)
-                        .background(ComposerSurface)
-                        .border(1.dp, ComposerBorder, CircleShape)
+                        .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                        .clip(colors.pillShape)
                         .clickable(role = Role.Button, onClick = onOpenWorkspacePicker)
-                        .padding(horizontal = 12.dp, vertical = 7.dp)
                         .testTag("create_story_from_workspace_button"),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    contentAlignment = Alignment.CenterStart
                 ) {
-                    Icon(
-                        imageVector = Icons.Outlined.FolderOpen,
-                        contentDescription = null,
-                        tint = ComposerRedDot,
-                        modifier = Modifier.size(15.dp)
-                    )
-                    Text(
-                        text = stringResource(R.string.social_composer_from_workspace),
-                        style = TextStyle(
-                            fontFamily = InterFontFamily,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Medium
-                        ),
-                        color = Color(0xFFE4E4EA)
-                    )
+                    Row(
+                        modifier = Modifier
+                            .defaultMinSize(minHeight = 38.dp)
+                            .clip(colors.pillShape)
+                            .background(colors.surface)
+                            .border(1.dp, colors.hairlineStrong, colors.pillShape)
+                            .padding(horizontal = 12.dp, vertical = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.FolderOpen,
+                            contentDescription = null,
+                            tint = colors.accent,
+                            modifier = Modifier.size(15.dp)
+                        )
+                        Text(
+                            text = stringResource(R.string.social_composer_from_workspace),
+                            style = TextStyle(
+                                fontFamily = InterFontFamily,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Medium
+                            ),
+                            color = colors.textPrimary
+                        )
+                    }
                 }
             } else {
                 Spacer(modifier = Modifier.width(1.dp))
             }
 
             // Save / Share PNG button (Ray.so-style)
-            Row(
+            val pngEnabled = codeText.isNotBlank() && !isExportingPng
+            Box(
                 modifier = Modifier
-                    .defaultMinSize(minHeight = 38.dp)
-                    .clip(CircleShape)
-                    .background(ComposerSurface)
-                    .border(1.dp, ComposerBorder, CircleShape)
+                    .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                    .clip(colors.pillShape)
                     .clickable(
-                        enabled = codeText.isNotBlank() && !isExportingPng,
+                        enabled = pngEnabled,
                         role = Role.Button,
                         onClick = onExportSharePng
                     )
-                    .padding(horizontal = 12.dp, vertical = 7.dp)
                     .testTag("create_story_share_png_button"),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(5.dp)
+                contentAlignment = Alignment.CenterEnd
             ) {
-                if (isExportingPng) {
-                    CircularProgressIndicator(
-                        color = ComposerRedDot,
-                        strokeWidth = 1.8.dp,
-                        modifier = Modifier.size(14.dp)
-                    )
-                } else {
-                    Icon(
-                        imageVector = Icons.Outlined.IosShare,
-                        contentDescription = stringResource(R.string.social_composer_share_png_cd),
-                        tint = if (codeText.isNotBlank()) Color(0xFFE4E4EA) else Color(0xFF66666E),
-                        modifier = Modifier.size(15.dp)
+                Row(
+                    modifier = Modifier
+                        .defaultMinSize(minHeight = 38.dp)
+                        .clip(colors.pillShape)
+                        .background(colors.surface)
+                        .border(1.dp, colors.hairlineStrong, colors.pillShape)
+                        .padding(horizontal = 12.dp, vertical = 7.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                ) {
+                    if (isExportingPng) {
+                        CircularProgressIndicator(
+                            color = colors.accent,
+                            strokeWidth = 1.8.dp,
+                            modifier = Modifier.size(14.dp)
+                        )
+                    } else {
+                        Icon(
+                            imageVector = Icons.Outlined.IosShare,
+                            contentDescription = stringResource(R.string.social_composer_share_png_cd),
+                            tint = if (codeText.isNotBlank()) colors.textPrimary else colors.textDim,
+                            modifier = Modifier.size(15.dp)
+                        )
+                    }
+                    Text(
+                        text = "PNG",
+                        style = TextStyle(
+                            fontFamily = JetBrainsMonoFontFamily,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Medium
+                        ),
+                        color = if (codeText.isNotBlank()) colors.textPrimary else colors.textDim
                     )
                 }
-                Text(
-                    text = "PNG",
-                    style = TextStyle(
-                        fontFamily = JetBrainsMonoFontFamily,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Medium
-                    ),
-                    color = if (codeText.isNotBlank()) Color(0xFFE4E4EA) else Color(0xFF66666E)
-                )
             }
         }
 
@@ -1109,15 +1173,15 @@ private fun CodeCardCanvas(
                 .fillMaxWidth()
                 .weight(1f, fill = false)
                 .heightIn(min = 240.dp, max = 460.dp)
-                .clip(RoundedCornerShape(20.dp))
+                .clip(colors.cardShape)
                 .background(cardBg)
-                .border(1.dp, cardBorder, RoundedCornerShape(20.dp))
+                .border(1.dp, cardBorder, colors.cardShape)
         ) {
             // Card chrome header: window dots + theme toggle + language dropdown pill
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 11.dp),
+                    .padding(horizontal = 16.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
@@ -1129,7 +1193,7 @@ private fun CodeCardCanvas(
                         modifier = Modifier
                             .size(9.dp)
                             .clip(CircleShape)
-                            .background(ComposerRedDot)
+                            .background(cardAccent)
                     )
                     Box(
                         modifier = Modifier
@@ -1147,63 +1211,77 @@ private fun CodeCardCanvas(
 
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
-                    // Carbon / Paper Code Card theme toggle
+                    // Carbon / Paper Code Card theme toggle with 48dp touch target
                     Box(
                         modifier = Modifier
-                            .size(34.dp)
+                            .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
                             .clip(CircleShape)
-                            .background(
-                                if (isPaperCard) Color.Black.copy(alpha = 0.06f)
-                                else Color.White.copy(alpha = 0.06f)
-                            )
                             .clickable(role = Role.Button, onClick = onTogglePaperCard)
                             .testTag("create_story_card_theme_toggle"),
                         contentAlignment = Alignment.Center
                     ) {
-                        Icon(
-                            imageVector = if (isPaperCard) Icons.Outlined.DarkMode else Icons.Outlined.LightMode,
-                            contentDescription = stringResource(R.string.social_composer_card_theme_cd),
-                            tint = if (isPaperCard) PaperCardText else Color(0xFFD6D6DC),
-                            modifier = Modifier.size(16.dp)
-                        )
+                        Box(
+                            modifier = Modifier
+                                .size(34.dp)
+                                .clip(CircleShape)
+                                .background(
+                                    if (isPaperCard) Color.Black.copy(alpha = 0.06f)
+                                    else Color.White.copy(alpha = 0.08f)
+                                ),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = if (isPaperCard) Icons.Outlined.DarkMode else Icons.Outlined.LightMode,
+                                contentDescription = stringResource(R.string.social_composer_card_theme_cd),
+                                tint = if (isPaperCard) PaperCardText else Color(0xFFD6D6DC),
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
                     }
 
-                    // Compact language selector pill ("Python ▾")
+                    // Compact language selector pill ("Python ▾") with 48dp touch target
                     Box {
-                        Row(
+                        Box(
                             modifier = Modifier
-                                .clip(CircleShape)
-                                .background(ComposerRedDot.copy(alpha = 0.14f))
-                                .border(1.dp, ComposerRedDot.copy(alpha = 0.42f), CircleShape)
+                                .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                                .clip(colors.chipShape)
                                 .clickable(role = Role.DropdownList) { onToggleLanguageMenu(true) }
-                                .padding(horizontal = 10.dp, vertical = 5.dp)
                                 .testTag("create_story_language_pill"),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(2.dp)
+                            contentAlignment = Alignment.Center
                         ) {
-                            Text(
-                                text = selectedLanguage,
-                                style = TextStyle(
-                                    fontFamily = JetBrainsMonoFontFamily,
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.SemiBold
-                                ),
-                                color = ComposerRedDot
-                            )
-                            Icon(
-                                imageVector = Icons.Rounded.KeyboardArrowDown,
-                                contentDescription = null,
-                                tint = ComposerRedDot,
-                                modifier = Modifier.size(14.dp)
-                            )
+                            Row(
+                                modifier = Modifier
+                                    .clip(colors.chipShape)
+                                    .background(cardAccent.copy(alpha = 0.14f))
+                                    .border(1.dp, cardAccent.copy(alpha = 0.42f), colors.chipShape)
+                                    .padding(horizontal = 10.dp, vertical = 5.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(2.dp)
+                            ) {
+                                Text(
+                                    text = selectedLanguage,
+                                    style = TextStyle(
+                                        fontFamily = JetBrainsMonoFontFamily,
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.SemiBold
+                                    ),
+                                    color = cardAccent
+                                )
+                                Icon(
+                                    imageVector = Icons.Rounded.KeyboardArrowDown,
+                                    contentDescription = null,
+                                    tint = cardAccent,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                            }
                         }
 
                         DropdownMenu(
                             expanded = showLanguageMenu,
                             onDismissRequest = { onToggleLanguageMenu(false) },
-                            modifier = Modifier.background(Color(0xFF16161A))
+                            modifier = Modifier.background(colors.surfaceElevated)
                         ) {
                             StoryCodeCardExporter.SUPPORTED_LANGUAGES.forEach { lang ->
                                 DropdownMenuItem(
@@ -1219,7 +1297,7 @@ private fun CodeCardCanvas(
                                                     FontWeight.Normal
                                                 }
                                             ),
-                                            color = if (lang == selectedLanguage) ComposerRedDot else Color(0xFFF0F0F4)
+                                            color = if (lang == selectedLanguage) colors.accent else colors.textPrimary
                                         )
                                     },
                                     trailingIcon = if (lang == selectedLanguage) {
@@ -1227,7 +1305,7 @@ private fun CodeCardCanvas(
                                             Icon(
                                                 imageVector = Icons.Rounded.Check,
                                                 contentDescription = null,
-                                                tint = ComposerRedDot,
+                                                tint = colors.accent,
                                                 modifier = Modifier.size(16.dp)
                                             )
                                         }
@@ -1277,7 +1355,7 @@ private fun CodeCardCanvas(
                         lineHeight = 20.sp,
                         color = textColor
                     ),
-                    cursorBrush = SolidColor(ComposerRedDot),
+                    cursorBrush = SolidColor(cardAccent),
                     visualTransformation = visualTransformation,
                     modifier = Modifier
                         .fillMaxWidth()
@@ -1293,32 +1371,47 @@ private fun CodeCardCanvas(
 private fun ComposerModePill(
     label: String,
     selected: Boolean,
+    isPhotoOverlay: Boolean,
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val colors = LocalCodeveanColors.current
+    val selectedBg = if (isPhotoOverlay) Color.White.copy(alpha = 0.22f) else colors.surfaceElevated
+    val selectedBorder = if (isPhotoOverlay) Color.White.copy(alpha = 0.28f) else colors.hairlineStrong
+    val selectedText = if (isPhotoOverlay) Color.White else colors.textPrimary
+    val unselectedText = if (isPhotoOverlay) Color.White.copy(alpha = 0.72f) else colors.textMuted
+
     Box(
         modifier = modifier
-            .defaultMinSize(minWidth = 82.dp, minHeight = 36.dp)
-            .clip(CircleShape)
-            .background(if (selected) Color(0xFF26262C) else Color.Transparent)
-            .border(
-                width = if (selected) 1.dp else 0.dp,
-                color = if (selected) Color.White.copy(alpha = 0.18f) else Color.Transparent,
-                shape = CircleShape
-            )
+            .defaultMinSize(minWidth = 82.dp, minHeight = 48.dp)
+            .clip(colors.pillShape)
             .clickable(role = Role.Tab, onClick = onClick)
-            .padding(horizontal = 18.dp, vertical = 8.dp),
+            .padding(horizontal = 2.dp, vertical = 4.dp),
         contentAlignment = Alignment.Center
     ) {
-        Text(
-            text = label,
-            style = TextStyle(
-                fontFamily = InterFontFamily,
-                fontSize = 13.sp,
-                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium
-            ),
-            color = if (selected) Color.White else Color(0xFF8C8C94)
-        )
+        Box(
+            modifier = Modifier
+                .defaultMinSize(minWidth = 78.dp, minHeight = 36.dp)
+                .clip(colors.pillShape)
+                .background(if (selected) selectedBg else Color.Transparent)
+                .border(
+                    width = if (selected) 1.dp else 0.dp,
+                    color = if (selected) selectedBorder else Color.Transparent,
+                    shape = colors.pillShape
+                )
+                .padding(horizontal = 16.dp, vertical = 8.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            Text(
+                text = label,
+                style = TextStyle(
+                    fontFamily = InterFontFamily,
+                    fontSize = 13.sp,
+                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium
+                ),
+                color = if (selected) selectedText else unselectedText
+            )
+        }
     }
 }
 
@@ -1327,46 +1420,63 @@ private fun ComposerAudiencePill(
     label: String,
     selected: Boolean,
     showAccentDot: Boolean,
+    isPhotoOverlay: Boolean,
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    Row(
+    val colors = LocalCodeveanColors.current
+    val selectedBg = if (isPhotoOverlay) Color.White.copy(alpha = 0.22f) else colors.surfaceElevated
+    val selectedBorder = when {
+        !selected -> Color.Transparent
+        showAccentDot -> if (isPhotoOverlay) Color(0xFFFF6B76).copy(alpha = 0.7f) else colors.accent.copy(alpha = 0.55f)
+        isPhotoOverlay -> Color.White.copy(alpha = 0.28f)
+        else -> colors.hairlineStrong
+    }
+    val dotColor = if (isPhotoOverlay) Color(0xFFFF6B76) else colors.accent
+    val selectedText = if (isPhotoOverlay) Color.White else colors.textPrimary
+    val unselectedText = if (isPhotoOverlay) Color.White.copy(alpha = 0.72f) else colors.textMuted
+
+    Box(
         modifier = modifier
-            .defaultMinSize(minHeight = 36.dp)
-            .clip(CircleShape)
-            .background(if (selected) Color(0xFF26262C) else Color.Transparent)
-            .border(
-                width = if (selected) 1.dp else 0.dp,
-                color = if (selected) {
-                    if (showAccentDot) ComposerRedDot.copy(alpha = 0.55f) else Color.White.copy(alpha = 0.18f)
-                } else {
-                    Color.Transparent
-                },
-                shape = CircleShape
-            )
+            .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+            .clip(colors.pillShape)
             .clickable(role = Role.Tab, onClick = onClick)
-            .padding(horizontal = 14.dp, vertical = 7.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp)
+            .padding(horizontal = 2.dp, vertical = 4.dp),
+        contentAlignment = Alignment.Center
     ) {
-        if (showAccentDot) {
-            Box(
-                modifier = Modifier
-                    .size(5.dp)
-                    .clip(CircleShape)
-                    .background(ComposerRedDot)
+        Row(
+            modifier = Modifier
+                .defaultMinSize(minHeight = 36.dp)
+                .clip(colors.pillShape)
+                .background(if (selected) selectedBg else Color.Transparent)
+                .border(
+                    width = if (selected) 1.dp else 0.dp,
+                    color = selectedBorder,
+                    shape = colors.pillShape
+                )
+                .padding(horizontal = 14.dp, vertical = 7.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            if (showAccentDot) {
+                Box(
+                    modifier = Modifier
+                        .size(5.dp)
+                        .clip(CircleShape)
+                        .background(dotColor)
+                )
+            }
+            Text(
+                text = label,
+                style = TextStyle(
+                    fontFamily = JetBrainsMonoFontFamily,
+                    fontSize = 11.5.sp,
+                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium
+                ),
+                color = if (selected) selectedText else unselectedText,
+                maxLines = 1
             )
         }
-        Text(
-            text = label,
-            style = TextStyle(
-                fontFamily = JetBrainsMonoFontFamily,
-                fontSize = 11.5.sp,
-                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium
-            ),
-            color = if (selected) Color.White else Color(0xFF8C8C94),
-            maxLines = 1
-        )
     }
 }
 
@@ -1380,13 +1490,14 @@ private fun LinkRepoPickerSheet(
     onToggleAllowClone: (Boolean) -> Unit,
     onDismiss: () -> Unit
 ) {
+    val colors = LocalCodeveanColors.current
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        containerColor = Color(0xFF101013),
-        contentColor = Color(0xFFF4F4F4),
-        shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp),
+        containerColor = colors.surface,
+        contentColor = colors.textPrimary,
+        shape = colors.sheetTopShape,
         modifier = Modifier.testTag("create_story_repo_sheet")
     ) {
         Column(
@@ -1403,7 +1514,7 @@ private fun LinkRepoPickerSheet(
                     fontSize = 21.sp,
                     fontWeight = FontWeight.Medium
                 ),
-                color = Color(0xFFF4F4F4)
+                color = colors.textPrimary
             )
 
             // Allow Clone toggle — visible ONLY when a repo is selected
@@ -1411,9 +1522,15 @@ private fun LinkRepoPickerSheet(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(ComposerSurface)
-                        .border(1.dp, ComposerBorder, RoundedCornerShape(14.dp))
+                        .defaultMinSize(minHeight = 56.dp)
+                        .clip(colors.innerCardShape)
+                        .background(colors.canvas)
+                        .border(1.dp, colors.hairlineStrong, colors.innerCardShape)
+                        .toggleable(
+                            value = allowClone,
+                            role = Role.Switch,
+                            onValueChange = onToggleAllowClone
+                        )
                         .padding(horizontal = 14.dp, vertical = 10.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
@@ -1426,7 +1543,7 @@ private fun LinkRepoPickerSheet(
                                 fontSize = 14.sp,
                                 fontWeight = FontWeight.SemiBold
                             ),
-                            color = Color(0xFFF4F4F4)
+                            color = colors.textPrimary
                         )
                         Text(
                             text = selectedRepoSlug,
@@ -1434,19 +1551,20 @@ private fun LinkRepoPickerSheet(
                                 fontFamily = JetBrainsMonoFontFamily,
                                 fontSize = 11.sp
                             ),
-                            color = Color(0xFF94949C),
+                            color = colors.textMuted,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
                     }
                     Switch(
                         checked = allowClone,
-                        onCheckedChange = onToggleAllowClone,
+                        onCheckedChange = null,
                         colors = SwitchDefaults.colors(
-                            checkedThumbColor = Color.White,
-                            checkedTrackColor = ComposerRedDot,
-                            uncheckedThumbColor = Color(0xFFB4B4BC),
-                            uncheckedTrackColor = Color(0xFF26262C)
+                            checkedThumbColor = colors.canvas,
+                            checkedTrackColor = colors.accent,
+                            uncheckedThumbColor = colors.textMuted,
+                            uncheckedTrackColor = colors.surfaceElevated,
+                            uncheckedBorderColor = colors.hairlineStrong
                         ),
                         modifier = Modifier.testTag("create_story_allow_clone_switch")
                     )
@@ -1497,15 +1615,16 @@ private fun RepoPickerRow(
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val colors = LocalCodeveanColors.current
     Row(
         modifier = modifier
             .fillMaxWidth()
             .defaultMinSize(minHeight = 48.dp)
-            .clip(RoundedCornerShape(14.dp))
-            .background(if (selected) ComposerRedDot.copy(alpha = 0.14f) else ComposerSurface)
+            .clip(colors.innerCardShape)
+            .background(if (selected) colors.accent.copy(alpha = 0.14f) else colors.canvas)
             .border(
-                BorderStroke(1.dp, if (selected) ComposerRedDot else ComposerBorder),
-                RoundedCornerShape(14.dp)
+                BorderStroke(1.dp, if (selected) colors.accent else colors.hairline),
+                colors.innerCardShape
             )
             .clickable(role = Role.RadioButton, onClick = onClick)
             .padding(horizontal = 14.dp, vertical = 10.dp),
@@ -1520,7 +1639,7 @@ private fun RepoPickerRow(
                     fontSize = 13.sp,
                     fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium
                 ),
-                color = if (selected) Color.White else Color(0xFFE4E4EA),
+                color = colors.textPrimary,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
@@ -1531,7 +1650,7 @@ private fun RepoPickerRow(
                         fontFamily = JetBrainsMonoFontFamily,
                         fontSize = 10.5.sp
                     ),
-                    color = Color(0xFF8C8C94),
+                    color = colors.textMuted,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
@@ -1541,7 +1660,7 @@ private fun RepoPickerRow(
             Icon(
                 imageVector = Icons.Rounded.Check,
                 contentDescription = null,
-                tint = ComposerRedDot,
+                tint = colors.accent,
                 modifier = Modifier.size(18.dp)
             )
         }
@@ -1555,13 +1674,14 @@ private fun WorkspaceSnippetPickerSheet(
     onPickSnippet: (LocalSnippetCandidate) -> Unit,
     onDismiss: () -> Unit
 ) {
+    val colors = LocalCodeveanColors.current
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        containerColor = Color(0xFF101013),
-        contentColor = Color(0xFFF4F4F4),
-        shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp),
+        containerColor = colors.surface,
+        contentColor = colors.textPrimary,
+        shape = colors.sheetTopShape,
         modifier = Modifier.testTag("create_story_workspace_sheet")
     ) {
         Column(
@@ -1578,7 +1698,7 @@ private fun WorkspaceSnippetPickerSheet(
                     fontSize = 21.sp,
                     fontWeight = FontWeight.Medium
                 ),
-                color = Color(0xFFF4F4F4)
+                color = colors.textPrimary
             )
             LazyColumn(
                 modifier = Modifier
@@ -1591,9 +1711,9 @@ private fun WorkspaceSnippetPickerSheet(
                         modifier = Modifier
                             .fillMaxWidth()
                             .defaultMinSize(minHeight = 52.dp)
-                            .clip(RoundedCornerShape(14.dp))
-                            .background(ComposerSurface)
-                            .border(1.dp, ComposerBorder, RoundedCornerShape(14.dp))
+                            .clip(colors.innerCardShape)
+                            .background(colors.canvas)
+                            .border(1.dp, colors.hairline, colors.innerCardShape)
                             .clickable(role = Role.Button) { onPickSnippet(snippet) }
                             .padding(horizontal = 14.dp, vertical = 10.dp)
                             .testTag("create_story_snippet_pick_$idx"),
@@ -1608,7 +1728,7 @@ private fun WorkspaceSnippetPickerSheet(
                                     fontSize = 13.sp,
                                     fontWeight = FontWeight.SemiBold
                                 ),
-                                color = Color(0xFFF4F4F4),
+                                color = colors.textPrimary,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
@@ -1618,15 +1738,15 @@ private fun WorkspaceSnippetPickerSheet(
                                     fontFamily = JetBrainsMonoFontFamily,
                                     fontSize = 10.5.sp
                                 ),
-                                color = Color(0xFF8C8C94),
+                                color = colors.textMuted,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
                         }
                         Box(
                             modifier = Modifier
-                                .clip(CircleShape)
-                                .background(ComposerRedDot.copy(alpha = 0.14f))
+                                .clip(colors.chipShape)
+                                .background(colors.accent.copy(alpha = 0.14f))
                                 .padding(horizontal = 8.dp, vertical = 3.dp)
                         ) {
                             Text(
@@ -1636,7 +1756,7 @@ private fun WorkspaceSnippetPickerSheet(
                                     fontSize = 10.sp,
                                     fontWeight = FontWeight.SemiBold
                                 ),
-                                color = ComposerRedDot
+                                color = colors.accent
                             )
                         }
                     }

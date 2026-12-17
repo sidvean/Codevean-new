@@ -45,6 +45,12 @@
 -keep class com.sidvean.codevean.core.data.workspace.CheckpointSnapshotPayload$* { *; }
 -keep class com.sidvean.codevean.core.data.workspace.CheckpointFileEntry { *; }
 -keep class com.sidvean.codevean.core.data.workspace.CheckpointFileEntry$* { *; }
+-keep class com.sidvean.codevean.core.data.memory.UserMemoryItem { *; }
+-keep class com.sidvean.codevean.core.data.memory.UserMemoryItem$* { *; }
+-keep class com.sidvean.codevean.core.data.memory.UserMemoryProfile { *; }
+-keep class com.sidvean.codevean.core.data.memory.UserMemoryProfile$* { *; }
+-keep class com.sidvean.codevean.feature.core.PersistedDiffLineDto { *; }
+-keep class com.sidvean.codevean.feature.core.PersistedDiffLineDto$* { *; }
 -keep class com.sidvean.codevean.feature.core.PersistedTraceStepDto { *; }
 -keep class com.sidvean.codevean.feature.core.PersistedTraceStepDto$* { *; }
 -keep class com.sidvean.codevean.feature.core.PersistedAttachmentDto { *; }
@@ -117,11 +123,20 @@
 -dontwarn org.openjsse.**
 
 # ------------------------------------------------------------------------------
-# 5. Firebase Auth & Android Credential Manager (bundled consumer rules apply)
+# 5. Firebase Auth, Messaging, Credential Manager, WorkManager & IPC Providers
 # ------------------------------------------------------------------------------
 -keep class com.google.firebase.auth.** { *; }
 -keep class androidx.credentials.** { *; }
 -keep class com.google.android.libraries.identity.googleid.** { *; }
+-keep class * extends androidx.work.ListenableWorker {
+    public <init>(android.content.Context, androidx.work.WorkerParameters);
+}
+-keep class com.sidvean.codevean.core.data.runtime.ServerHealthWorker {
+    public <init>(android.content.Context, androidx.work.WorkerParameters);
+}
+-keep class com.sidvean.codevean.core.notifications.CodeveanMessagingService { *; }
+-keep class com.sidvean.codevean.core.data.auth.SharedAuthContentProvider { *; }
+-keep class com.sidvean.codevean.core.data.workspace.CodeveanDocumentsProvider { *; }
 
 # ------------------------------------------------------------------------------
 # 6. Strip verbose debug logging (Log.d / Log.v) in minified release builds

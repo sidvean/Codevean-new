@@ -26,6 +26,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -448,15 +449,13 @@ fun AppSettingsScreen(
                             if (searchQuery.isNotEmpty()) {
                                 IconButton(
                                     onClick = { searchQuery = "" },
-                                    modifier = Modifier
-                                        .size(28.dp)
-                                        .testTag("settings_search_clear_button")
+                                    modifier = Modifier.testTag("settings_search_clear_button")
                                 ) {
                                     Icon(
                                         imageVector = Icons.Rounded.Close,
                                         contentDescription = stringResource(R.string.projects_clear_search_cd),
                                         tint = colors.textMuted,
-                                        modifier = Modifier.size(16.dp)
+                                        modifier = Modifier.size(18.dp)
                                     )
                                 }
                             }
@@ -474,6 +473,7 @@ fun AppSettingsScreen(
                                 val chipShape = colors.chipShape
                                 Box(
                                     modifier = Modifier
+                                        .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
                                         .clip(chipShape)
                                         .background(if (selected) colors.accentSoft else colors.surface)
                                         .border(
@@ -487,7 +487,7 @@ fun AppSettingsScreen(
                                                 selectedCategory = category
                                             }
                                         }
-                                        .padding(horizontal = 12.dp, vertical = 6.dp)
+                                        .padding(horizontal = 14.dp, vertical = 10.dp)
                                         .testTag("settings_category_${category.name.lowercase(Locale.US)}"),
                                     contentAlignment = Alignment.Center
                                 ) {
@@ -1114,9 +1114,11 @@ fun AppSettingsScreen(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .defaultMinSize(minHeight = 56.dp)
-                                        .clickable(role = Role.Switch) {
-                                            onPreferOfflineRunnerChanged(!settings.preferOfflineRunner)
-                                        }
+                                        .toggleable(
+                                            value = settings.preferOfflineRunner,
+                                            role = Role.Switch,
+                                            onValueChange = onPreferOfflineRunnerChanged
+                                        )
                                         .padding(horizontal = 16.dp, vertical = 12.dp)
                                         .testTag("settings_prefer_offline_runner_row"),
                                     verticalAlignment = Alignment.CenterVertically,
@@ -1133,7 +1135,7 @@ fun AppSettingsScreen(
                                     Spacer(modifier = Modifier.width(12.dp))
                                     CarbonWhiteSwitch(
                                         checked = settings.preferOfflineRunner,
-                                        onCheckedChange = onPreferOfflineRunnerChanged,
+                                        onCheckedChange = null,
                                         modifier = Modifier.testTag("settings_prefer_offline_runner_toggle")
                                     )
                                 }
@@ -1162,13 +1164,15 @@ fun AppSettingsScreen(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .defaultMinSize(minHeight = 56.dp)
-                                        .clickable(
+                                        .toggleable(
+                                            value = privacySettings.hideFollowLists,
                                             enabled = !privacySettings.isUpdatingToggle,
-                                            role = Role.Switch
-                                        ) {
-                                            haptics.navTick()
-                                            onToggleHideFollowLists(!privacySettings.hideFollowLists)
-                                        }
+                                            role = Role.Switch,
+                                            onValueChange = { enabled ->
+                                                haptics.navTick()
+                                                onToggleHideFollowLists(enabled)
+                                            }
+                                        )
                                         .padding(horizontal = 16.dp, vertical = 14.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.SpaceBetween
@@ -1182,10 +1186,7 @@ fun AppSettingsScreen(
                                     Spacer(modifier = Modifier.width(12.dp))
                                     CarbonWhiteSwitch(
                                         checked = privacySettings.hideFollowLists,
-                                        onCheckedChange = { enabled ->
-                                            haptics.navTick()
-                                            onToggleHideFollowLists(enabled)
-                                        },
+                                        onCheckedChange = null,
                                         modifier = Modifier.testTag("settings_privacy_hide_follow_lists_switch")
                                     )
                                 }
@@ -1589,10 +1590,14 @@ fun AppSettingsScreen(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .defaultMinSize(minHeight = 56.dp)
-                                        .clickable(role = Role.Switch) {
-                                            haptics.navTick()
-                                            onDeveloperModeChanged(!isDeveloperMode)
-                                        }
+                                        .toggleable(
+                                            value = isDeveloperMode,
+                                            role = Role.Switch,
+                                            onValueChange = { enabled ->
+                                                haptics.navTick()
+                                                onDeveloperModeChanged(enabled)
+                                            }
+                                        )
                                         .padding(horizontal = 16.dp, vertical = 12.dp)
                                         .testTag("settings_developer_mode_row"),
                                     verticalAlignment = Alignment.CenterVertically,
@@ -1620,10 +1625,7 @@ fun AppSettingsScreen(
                                     Spacer(modifier = Modifier.width(12.dp))
                                     CarbonWhiteSwitch(
                                         checked = isDeveloperMode,
-                                        onCheckedChange = { enabled ->
-                                            haptics.navTick()
-                                            onDeveloperModeChanged(enabled)
-                                        },
+                                        onCheckedChange = null,
                                         modifier = Modifier.testTag("settings_developer_mode_toggle")
                                     )
                                 }
@@ -2069,7 +2071,11 @@ private fun SettingsToggleRow(
         modifier = Modifier
             .fillMaxWidth()
             .defaultMinSize(minHeight = 56.dp)
-            .clickable(role = Role.Switch) { onCheckedChange(!checked) }
+            .toggleable(
+                value = checked,
+                role = Role.Switch,
+                onValueChange = onCheckedChange
+            )
             .padding(horizontal = 16.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween
@@ -2083,7 +2089,7 @@ private fun SettingsToggleRow(
         Spacer(modifier = Modifier.width(12.dp))
         CarbonWhiteSwitch(
             checked = checked,
-            onCheckedChange = onCheckedChange,
+            onCheckedChange = null,
             modifier = Modifier.testTag(testTag)
         )
     }
@@ -2098,7 +2104,7 @@ private fun StepperIconButton(
     testTag: String
 ) {
     val colors = LocalCodeveanColors.current
-    val buttonShape = if (colors.isPaperTheme) RoundedCornerShape(4.dp) else CircleShape
+    val buttonShape = if (colors.isPaperTheme) colors.chipShape else colors.pillShape
     Box(
         modifier = Modifier
             .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)

@@ -26,12 +26,20 @@ class BugReportHelperTest {
             Bridge token cvb1.eyJhbGciOiJIUzI1NiJ9.sig
             Groq gsk_livekey12345 and OpenAI sk-proj-9999aaaaBBBB
             Query ?access_token=my_raw_secret_value&ok=1
+            URL https://gituser:superSecretPass99@github.com/sidvean/Codevean-new
+            Header Authorization: Token ghp_headerToken123456
+            JSON {"token":"jsonSecretValue42","client_secret":"cliSec8899"}
+            Groq gsk_live-key_12345
             Normal hyphenated words task-manager and read-only stay intact.
         """.trimIndent()
 
         val scrubbed = BugReportHelper.sanitizeForBugReport(
             raw = sample,
             explicitSecrets = listOf("my_explicit_secret_42")
+        )
+        val adminScrubbed = com.sidvean.codevean.feature.tools.AdminDiagnosticsHelper.redactSensitiveTokens(
+            raw = sample,
+            explicitSecret = "my_explicit_secret_42"
         )
 
         val forbiddenTokens = listOf(
@@ -43,16 +51,26 @@ class BugReportHelperTest {
             "ghp_abc123XYZ789",
             "cvb1.eyJhbGciOiJIUzI1NiJ9.sig",
             "gsk_livekey12345",
+            "gsk_live-key_12345",
             "sk-proj-9999aaaaBBBB",
-            "my_raw_secret_value"
+            "my_raw_secret_value",
+            "superSecretPass99",
+            "ghp_headerToken123456",
+            "jsonSecretValue42",
+            "cliSec8899",
+            "my_explicit_secret_42"
         )
         forbiddenTokens.forEach { secret ->
-            assertFalse("Expected secret '$secret' to be redacted in:\n$scrubbed", scrubbed.contains(secret))
+            assertFalse("Expected secret '$secret' to be redacted in BugReportHelper:\n$scrubbed", scrubbed.contains(secret))
+            assertFalse("Expected secret '$secret' to be redacted in AdminDiagnosticsHelper:\n$adminScrubbed", adminScrubbed.contains(secret))
         }
 
         assertTrue(scrubbed.contains("[REDACTED]"))
+        assertTrue(scrubbed.contains("}"))
         assertTrue(scrubbed.contains("task-manager"))
         assertTrue(scrubbed.contains("read-only"))
+        assertTrue(adminScrubbed.contains("task-manager"))
+        assertTrue(adminScrubbed.contains("read-only"))
     }
 
     @Test

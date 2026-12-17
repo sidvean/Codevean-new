@@ -762,9 +762,7 @@ private fun GlobalGitHubSearchControls(
                 Spacer(modifier = Modifier.width(4.dp))
                 IconButton(
                     onClick = { onGlobalSearchQueryChanged("") },
-                    modifier = Modifier
-                        .size(32.dp)
-                        .testTag("clone_global_search_clear_button")
+                    modifier = Modifier.testTag("clone_global_search_clear_button")
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.Close,

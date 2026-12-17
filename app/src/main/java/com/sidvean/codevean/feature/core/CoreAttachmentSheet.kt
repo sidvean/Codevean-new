@@ -722,9 +722,7 @@ fun CoreAttachmentSheet(
                 ) {
                     IconButton(
                         onClick = { showGitHubRepoPicker = false },
-                        modifier = Modifier
-                            .size(40.dp)
-                            .testTag("core_github_picker_back")
+                        modifier = Modifier.testTag("core_github_picker_back")
                     ) {
                         Icon(
                             imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
@@ -750,9 +748,7 @@ fun CoreAttachmentSheet(
                     }
                     IconButton(
                         onClick = onLoadGitHubRepos,
-                        modifier = Modifier
-                            .size(40.dp)
-                            .testTag("core_github_picker_refresh")
+                        modifier = Modifier.testTag("core_github_picker_refresh")
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.Refresh,

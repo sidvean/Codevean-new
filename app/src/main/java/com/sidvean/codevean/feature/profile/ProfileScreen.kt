@@ -32,6 +32,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -112,8 +113,6 @@ import com.sidvean.codevean.feature.projects.invalidateProfileAvatarCache
 import kotlinx.coroutines.launch
 import java.util.Locale
 
-private val ProfileRedDotAccent = Color(0xFFFF2A3C)
-
 /**
  * Codevean Account & Profile Screen.
  * Lets users customize their local developer identity (photo via zero-permission Android Photo Picker,
@@ -150,9 +149,7 @@ fun ProfileScreen(
     val haptics = rememberCodeveanHaptics()
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val profileCardShape = remember(colors.isPaperTheme) {
-        if (colors.isPaperTheme) RoundedCornerShape(6.dp) else RoundedCornerShape(18.dp)
-    }
+    val profileCardShape = colors.cardShape
 
     var isSavingPhoto by remember { mutableStateOf(false) }
     var legalSheetTab by rememberSaveable { mutableStateOf<LegalTab?>(null) }
@@ -363,9 +360,10 @@ fun ProfileScreen(
                                         val canSaveIdentity = !isReservedHandleError
                                         Box(
                                             modifier = Modifier
+                                                .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
                                                 .clip(colors.pillShape)
                                                 .background(
-                                                    if (canSaveIdentity) ProfileRedDotAccent else colors.hairlineStrong
+                                                    if (canSaveIdentity) colors.primaryButtonBg else colors.surfaceElevated
                                                 )
                                                 .clickable(
                                                     enabled = canSaveIdentity,
@@ -382,7 +380,7 @@ fun ProfileScreen(
                                                         )
                                                     }
                                                 }
-                                                .padding(horizontal = 14.dp, vertical = 5.dp)
+                                                .padding(horizontal = 16.dp, vertical = 10.dp)
                                                 .testTag("profile_save_identity_button"),
                                             contentAlignment = Alignment.Center
                                         ) {
@@ -390,10 +388,10 @@ fun ProfileScreen(
                                                 text = stringResource(R.string.profile_save_cta),
                                                 style = TextStyle(
                                                     fontFamily = InterFontFamily,
-                                                    fontSize = 12.sp,
+                                                    fontSize = 12.5.sp,
                                                     fontWeight = FontWeight.SemiBold
                                                 ),
-                                                color = if (canSaveIdentity) Color.White else colors.textMuted
+                                                color = if (canSaveIdentity) colors.primaryButtonContent else colors.textMuted
                                             )
                                         }
                                     } else {
@@ -572,7 +570,7 @@ fun ProfileScreen(
                         ProfileCard(shape = profileCardShape) {
                             ProfileLinkRow(
                                 icon = CodeveanIcons.CoreHex,
-                                iconTint = ProfileRedDotAccent,
+                                iconTint = colors.accent,
                                 title = stringResource(R.string.account_byok_title),
                                 subtitle = accountState.byokProviderSummary,
                                 onClick = onOpenByokKeys,
@@ -623,16 +621,18 @@ fun ProfileScreen(
                                 .fillMaxWidth()
                                 .defaultMinSize(minHeight = 48.dp)
                                 .clip(colors.innerCardShape)
-                                .clickable(role = Role.Checkbox) {
-                                    clearPatOnSignOut = !clearPatOnSignOut
-                                }
+                                .toggleable(
+                                    value = clearPatOnSignOut,
+                                    role = Role.Checkbox,
+                                    onValueChange = { clearPatOnSignOut = it }
+                                )
                                 .padding(vertical = 4.dp)
                                 .testTag("profile_sign_out_clear_pat_checkbox"),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Checkbox(
                                 checked = clearPatOnSignOut,
-                                onCheckedChange = { clearPatOnSignOut = it },
+                                onCheckedChange = null,
                                 colors = CheckboxDefaults.colors(
                                     checkedColor = colors.error,
                                     uncheckedColor = colors.textMuted,
@@ -792,14 +792,15 @@ private fun ProfileHeroCard(
                         .border(1.5.dp, colors.hairlineStrong, CircleShape)
                 )
 
-                // #FF2A3C edit badge
+                // Accent edit badge
+                val badgeContentTint = if (colors.isLightSurface) Color.White else Color(0xFF0A0A0A)
                 Box(
                     modifier = Modifier
                         .align(Alignment.BottomEnd)
                         .offset(x = (-1).dp, y = (-1).dp)
                         .size(28.dp)
                         .clip(CircleShape)
-                        .background(ProfileRedDotAccent)
+                        .background(colors.accent)
                         .border(2.dp, colors.surface, CircleShape)
                         .testTag("profile_avatar_edit_badge"),
                     contentAlignment = Alignment.Center
@@ -808,13 +809,13 @@ private fun ProfileHeroCard(
                         CircularProgressIndicator(
                             modifier = Modifier.size(13.dp),
                             strokeWidth = 1.8.dp,
-                            color = Color.White
+                            color = badgeContentTint
                         )
                     } else {
                         Icon(
                             imageVector = Icons.Rounded.Edit,
                             contentDescription = null,
-                            tint = Color.White,
+                            tint = badgeContentTint,
                             modifier = Modifier.size(14.dp)
                         )
                     }
@@ -986,7 +987,7 @@ private fun ProfileHeroCard(
                     ),
                     contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
                     modifier = Modifier
-                        .defaultMinSize(minHeight = 40.dp)
+                        .defaultMinSize(minHeight = 48.dp)
                         .testTag("profile_change_photo_button")
                 ) {
                     Icon(
@@ -1019,7 +1020,7 @@ private fun ProfileHeroCard(
                         ),
                         contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
                         modifier = Modifier
-                            .defaultMinSize(minHeight = 40.dp)
+                            .defaultMinSize(minHeight = 48.dp)
                             .testTag("profile_use_github_photo_button")
                     ) {
                         Text(
@@ -1084,7 +1085,7 @@ private fun ProfileActivitySnapshotRow(
         SnapshotPillCard(
             label = stringResource(R.string.profile_snapshot_stack),
             value = accountState.primaryStackLabel,
-            dotColor = if (accountState.profileLanguages.isNotEmpty()) ProfileRedDotAccent else null,
+            dotColor = if (accountState.profileLanguages.isNotEmpty()) colors.redDot else null,
             shape = cardShape,
             modifier = Modifier
                 .weight(0.95f)
@@ -1183,7 +1184,7 @@ private fun ProfileFieldInput(
                 .background(colors.canvas)
                 .border(
                     width = 1.dp,
-                    color = if (isError) ProfileRedDotAccent else colors.hairlineStrong,
+                    color = if (isError) colors.error else colors.hairlineStrong,
                     shape = colors.inputShape
                 )
                 .padding(horizontal = 12.dp, vertical = 11.dp),
@@ -1210,7 +1211,7 @@ private fun ProfileFieldInput(
                     fontSize = 14.sp,
                     color = colors.textPrimary
                 ),
-                cursorBrush = SolidColor(ProfileRedDotAccent),
+                cursorBrush = SolidColor(colors.accent),
                 modifier = Modifier
                     .weight(1f)
                     .testTag(testTag),
@@ -1241,7 +1242,7 @@ private fun ProfileFieldInput(
                     fontSize = 12.sp,
                     fontWeight = FontWeight.Medium
                 ),
-                color = ProfileRedDotAccent,
+                color = colors.error,
                 modifier = Modifier
                     .padding(horizontal = 2.dp)
                     .let { if (errorTestTag != null) it.testTag(errorTestTag) else it }
@@ -1255,10 +1256,11 @@ internal fun FounderBadgePill(
     modifier: Modifier = Modifier
 ) {
     val colors = LocalCodeveanColors.current
+    val badgeFg = if (colors.isLightSurface) Color.White else Color(0xFF0A0A0A)
     Row(
         modifier = modifier
             .clip(colors.pillShape)
-            .background(ProfileRedDotAccent)
+            .background(colors.accent)
             .padding(horizontal = 8.dp, vertical = 2.5.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(4.dp)
@@ -1266,7 +1268,7 @@ internal fun FounderBadgePill(
         Icon(
             imageVector = CodeveanIcons.CoreHex,
             contentDescription = null,
-            tint = Color.White,
+            tint = badgeFg,
             modifier = Modifier.size(11.dp)
         )
         Text(
@@ -1277,7 +1279,7 @@ internal fun FounderBadgePill(
                 fontWeight = FontWeight.SemiBold,
                 letterSpacing = 0.4.sp
             ),
-            color = Color.White,
+            color = badgeFg,
             maxLines = 1
         )
     }
@@ -1291,22 +1293,22 @@ private fun ProfileStackChip(
 ) {
     val colors = LocalCodeveanColors.current
     val chipShape = colors.chipShape
-    val bgColor = if (selected) ProfileRedDotAccent.copy(alpha = 0.14f) else colors.canvas
-    val borderColor = if (selected) ProfileRedDotAccent else colors.hairlineStrong
+    val bgColor = if (selected) colors.accent.copy(alpha = 0.14f) else colors.canvas
+    val borderColor = if (selected) colors.accent else colors.hairlineStrong
     val textColor = if (selected) {
-        if (colors.isLightSurface) ProfileRedDotAccent else Color.White
+        if (colors.isLightSurface) colors.accent else colors.textPrimary
     } else {
         colors.textSecondary
     }
 
     Row(
         modifier = Modifier
-            .defaultMinSize(minHeight = 38.dp)
+            .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
             .clip(chipShape)
             .background(bgColor)
             .border(1.dp, borderColor, chipShape)
             .clickable(role = Role.Checkbox, onClick = onClick)
-            .padding(horizontal = 13.dp, vertical = 8.dp)
+            .padding(horizontal = 13.dp, vertical = 10.dp)
             .testTag("profile_stack_chip_${label.lowercase(Locale.US).replace("/", "_")}"),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -1316,7 +1318,7 @@ private fun ProfileStackChip(
                 modifier = Modifier
                     .size(5.dp)
                     .clip(CircleShape)
-                    .background(ProfileRedDotAccent)
+                    .background(colors.redDot)
             )
         }
         Text(
@@ -1520,7 +1522,7 @@ private fun ProfileGitHubAccountCard(
                     ),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .defaultMinSize(minHeight = 44.dp)
+                        .defaultMinSize(minHeight = 48.dp)
                         .testTag("profile_use_pat_button")
                 ) {
                     Text(
@@ -1549,7 +1551,7 @@ private fun ProfileGitHubAccountCard(
                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
                         modifier = Modifier
                             .weight(1f)
-                            .defaultMinSize(minHeight = 44.dp)
+                            .defaultMinSize(minHeight = 48.dp)
                             .testTag("profile_manage_pat_button")
                     ) {
                         Text(
@@ -1575,7 +1577,7 @@ private fun ProfileGitHubAccountCard(
                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
                         modifier = Modifier
                             .weight(1f)
-                            .defaultMinSize(minHeight = 44.dp)
+                            .defaultMinSize(minHeight = 48.dp)
                             .testTag("profile_switch_github_button")
                     ) {
                         Icon(
@@ -1726,7 +1728,7 @@ private fun ProfileSectionEyebrow(
                     fontWeight = FontWeight.SemiBold,
                     letterSpacing = 0.8.sp
                 ),
-                color = ProfileRedDotAccent
+                color = colors.accent
             )
             Text(
                 text = title,

@@ -47,6 +47,8 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -64,6 +66,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.sidvean.codevean.R
+import com.sidvean.codevean.core.data.workspace.PracticalStarterTemplate
 import com.sidvean.codevean.core.data.workspace.WorkspaceFileManager
 import com.sidvean.codevean.core.data.workspace.WorkspaceFileNode
 import com.sidvean.codevean.core.data.workspace.openInSystemFiles
@@ -75,6 +78,7 @@ import com.sidvean.codevean.core.designsystem.LocalFloatingDockBottomPadding
 import com.sidvean.codevean.core.designsystem.PrimaryPillButton
 import com.sidvean.codevean.core.designsystem.RobotoMonoFontFamily
 import com.sidvean.codevean.core.designsystem.SecondaryPillButton
+import com.sidvean.codevean.core.designsystem.chipShape
 
 /**
  * Screen 03 — Weave Files Explorer matching Figma Carbon + Red Dot spec.
@@ -95,6 +99,7 @@ fun WeaveFilesView(
     onDialogInputChanged: (String) -> Unit,
     onDismissDialog: () -> Unit,
     onSubmitDialog: () -> Unit,
+    onCreateFromTemplate: (PracticalStarterTemplate) -> Unit = {},
     onShowInFilesClick: ((String) -> Unit)? = null,
     modifier: Modifier = Modifier,
     isBackEnabled: Boolean = true
@@ -200,8 +205,7 @@ fun WeaveFilesView(
                             }
                         )
                         IconButton(
-                            onClick = { onToggleSearch(false) },
-                            modifier = Modifier.size(32.dp)
+                            onClick = { onToggleSearch(false) }
                         ) {
                             Icon(
                                 imageVector = Icons.Rounded.Close,
@@ -329,13 +333,63 @@ fun WeaveFilesView(
             FileInputDialog(
                 title = stringResource(R.string.weave_dialog_new_file_title),
                 fieldLabel = "RELATIVE PATH",
-                placeholder = "Notes.kt or ui/Card.kt",
+                placeholder = "Notes.kt or main.c",
                 value = dialog.input,
                 error = dialog.error,
                 confirmLabel = stringResource(R.string.weave_dialog_create),
                 onValueChange = onDialogInputChanged,
                 onDismiss = onDismissDialog,
-                onConfirm = onSubmitDialog
+                onConfirm = onSubmitDialog,
+                starterTemplatesContent = {
+                    Spacer(modifier = Modifier.height(14.dp))
+                    CodeveanSectionLabel(
+                        text = stringResource(R.string.weave_new_from_template).uppercase()
+                    )
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        PracticalStarterTemplate.entries.forEach { starter ->
+                            Box(
+                                modifier = Modifier
+                                    .defaultMinSize(minHeight = 48.dp)
+                                    .clip(colors.chipShape)
+                                    .background(colors.surfaceElevated)
+                                    .border(1.dp, colors.hairline, colors.chipShape)
+                                    .clickable(role = Role.Button) {
+                                        onCreateFromTemplate(starter)
+                                    }
+                                    .padding(horizontal = 12.dp, vertical = 8.dp)
+                                    .testTag("files_template_chip_${starter.id}"),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Column(horizontalAlignment = Alignment.Start) {
+                                    Text(
+                                        text = starter.label,
+                                        style = MaterialTheme.typography.labelMedium.copy(
+                                            fontWeight = FontWeight.SemiBold
+                                        ),
+                                        color = colors.textPrimary,
+                                        maxLines = 1
+                                    )
+                                    Text(
+                                        text = starter.primaryFileName,
+                                        style = MaterialTheme.typography.labelSmall.copy(
+                                            fontFamily = RobotoMonoFontFamily,
+                                            fontSize = 10.sp
+                                        ),
+                                        color = colors.textMuted,
+                                        maxLines = 1
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
             )
         }
 
@@ -498,8 +552,7 @@ private fun FileTreeRow(
 
         Box {
             IconButton(
-                onClick = { menuExpanded = true },
-                modifier = Modifier.size(40.dp)
+                onClick = { menuExpanded = true }
             ) {
                 Icon(
                     imageVector = Icons.Rounded.MoreVert,
@@ -592,7 +645,8 @@ private fun FileInputDialog(
     confirmLabel: String,
     onValueChange: (String) -> Unit,
     onDismiss: () -> Unit,
-    onConfirm: () -> Unit
+    onConfirm: () -> Unit,
+    starterTemplatesContent: (@Composable () -> Unit)? = null
 ) {
     val colors = LocalCodeveanColors.current
     AlertDialog(
@@ -621,6 +675,7 @@ private fun FileInputDialog(
                         color = colors.error
                     )
                 }
+                starterTemplatesContent?.invoke()
             }
         },
         dismissButton = {

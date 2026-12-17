@@ -78,6 +78,7 @@ fun PrimaryPillButton(
 ) {
     val colors = LocalCodeveanColors.current
     val buttonShape = colors.pillShape
+    val resolvedMinHeight = if (minHeight < 48.dp) 48.dp else minHeight
     Button(
         onClick = onClick,
         enabled = enabled,
@@ -96,7 +97,7 @@ fun PrimaryPillButton(
         ),
         contentPadding = PaddingValues(horizontal = 18.dp, vertical = 10.dp),
         modifier = modifier
-            .defaultMinSize(minHeight = minHeight)
+            .defaultMinSize(minWidth = 48.dp, minHeight = resolvedMinHeight)
             .let { if (testTag != null) it.testTag(testTag) else it }
     ) {
         if (leadingIcon != null) {
@@ -131,6 +132,7 @@ fun SecondaryPillButton(
 ) {
     val colors = LocalCodeveanColors.current
     val buttonShape = colors.pillShape
+    val resolvedMinHeight = if (minHeight < 48.dp) 48.dp else minHeight
     OutlinedButton(
         onClick = onClick,
         enabled = enabled,
@@ -144,7 +146,7 @@ fun SecondaryPillButton(
         ),
         contentPadding = PaddingValues(horizontal = 18.dp, vertical = 10.dp),
         modifier = modifier
-            .defaultMinSize(minHeight = minHeight)
+            .defaultMinSize(minWidth = 48.dp, minHeight = resolvedMinHeight)
             .let { if (testTag != null) it.testTag(testTag) else it }
     ) {
         if (leadingIcon != null) {

@@ -333,6 +333,38 @@ class WorkspaceFileManager(context: Context) {
     }
 
     /**
+     * Inserts Sem 1–8 starter file(s) from [StarterTemplateCatalog] into [projectPath]
+     * with automatic conflict-safe file/folder naming and atomic writes.
+     */
+    suspend fun createFilesFromStarterTemplate(
+        projectPath: String,
+        starter: PracticalStarterTemplate,
+        projectTitle: String
+    ): WorkspaceFileNode = withContext(Dispatchers.IO) {
+        val projectDir = resolveConfinedProjectDir(projectPath)
+        val (primaryRelPath, filesToWrite) = StarterTemplateCatalog.buildFilesForInsertion(
+            workspaceDir = projectDir,
+            starter = starter,
+            projectTitle = projectTitle.ifBlank { starter.label }
+        )
+        filesToWrite.forEach { (relPath, content) ->
+            val sanitized = sanitizeRelativePath(relPath)
+            val target = resolveConfinedEntry(projectPath, sanitized)
+            writeTextAtomically(target, content)
+        }
+        val primaryTarget = resolveConfinedEntry(projectPath, sanitizeRelativePath(primaryRelPath))
+        val normalizedRel = primaryTarget.relativeTo(projectDir).invariantSeparatorsPath
+        WorkspaceFileNode(
+            name = primaryTarget.name,
+            relativePath = normalizedRel,
+            isDirectory = false,
+            depth = normalizedRel.count { it == '/' },
+            sizeBytes = primaryTarget.length(),
+            lastModifiedMs = primaryTarget.lastModified()
+        )
+    }
+
+    /**
      * Creates a new directory inside [projectPath].
      */
     suspend fun createWorkspaceFolder(
@@ -570,10 +602,6 @@ class WorkspaceFileManager(context: Context) {
         }
 
         val ktName = escapeKotlinString(projectName)
-        val cName = escapeCString(projectName)
-        val pyName = escapePythonString(projectName)
-        val htmlName = escapeHtml(projectName)
-        val jsName = escapeJsTemplateString(projectName)
 
         return when (template) {
             LanguageTemplate.KOTLIN_ANDROID -> mapOf(
@@ -644,18 +672,11 @@ class WorkspaceFileManager(context: Context) {
             )
 
             LanguageTemplate.C -> mapOf(
-                "main.c" to """
-                    #include <stdio.h>
-
-                    int main(void) {
-                        printf("Hello from %s (Codevean C workspace)!\n", "$cName");
-                        return 0;
-                    }
-                """.trimIndent() + "\n",
+                "main.c" to StarterTemplateCatalog.buildCStarterSource(projectName),
                 "README.md" to """
                     # $projectName
 
-                    C workspace created with Codevean.
+                    C17 practical workspace created with Codevean.
 
                     ## Compile & Run
                     ```sh
@@ -665,19 +686,11 @@ class WorkspaceFileManager(context: Context) {
             )
 
             LanguageTemplate.PYTHON -> mapOf(
-                "main.py" to """
-                    def main() -> None:
-                        project = "$pyName"
-                        print(f"Hello from {project} (Codevean Python workspace)!")
-
-
-                    if __name__ == "__main__":
-                        main()
-                """.trimIndent() + "\n",
+                "main.py" to StarterTemplateCatalog.buildPythonDataSource(projectName),
                 "README.md" to """
                     # $projectName
 
-                    Python workspace created with Codevean.
+                    Python data workspace created with Codevean.
 
                     ## Run
                     ```sh
@@ -687,128 +700,28 @@ class WorkspaceFileManager(context: Context) {
             )
 
             LanguageTemplate.CPP -> mapOf(
-                "main.cpp" to """
-                    #include <iostream>
-
-                    int main() {
-                        std::cout << "Hello from $cName (Codevean C++ workspace)!" << std::endl;
-                        return 0;
-                    }
-                """.trimIndent() + "\n",
+                "main.cpp" to StarterTemplateCatalog.buildCppDsaSource(projectName),
                 "README.md" to """
                     # $projectName
 
-                    C++ workspace created with Codevean.
+                    C++ DSA workspace created with Codevean.
                 """.trimIndent() + "\n"
             )
 
             LanguageTemplate.JAVA -> mapOf(
-                "Main.java" to """
-                    public class Main {
-                        public static void main(String[] args) {
-                            System.out.println("Hello from $ktName (Codevean Java workspace)!");
-                        }
-                    }
-                """.trimIndent() + "\n",
+                "Main.java" to StarterTemplateCatalog.buildJavaOopSource(projectName),
                 "README.md" to """
                     # $projectName
 
-                    Java workspace created with Codevean.
+                    Java OOP workspace created with Codevean.
                 """.trimIndent() + "\n"
             )
 
             LanguageTemplate.SQL -> mapOf(
-                "lab.sql" to """
-                    CREATE TABLE students (
-                        id INTEGER PRIMARY KEY,
-                        name TEXT NOT NULL,
-                        department TEXT NOT NULL,
-                        score INTEGER NOT NULL
-                    );
-
-                    INSERT INTO students (name, department, score) VALUES
-                        ('Aarav', 'CS', 94),
-                        ('Diya', 'CS', 89),
-                        ('Kabir', 'ECE', 91),
-                        ('Meera', 'Math', 96);
-
-                    SELECT department, COUNT(*) AS students, ROUND(AVG(score), 1) AS avg_score
-                    FROM students
-                    GROUP BY department
-                    ORDER BY avg_score DESC;
-                """.trimIndent() + "\n"
+                "lab.sql" to StarterTemplateCatalog.buildSqliteLabSource()
             )
 
-            LanguageTemplate.WEB -> mapOf(
-                "index.html" to """
-                    <!DOCTYPE html>
-                    <html lang="en">
-                    <head>
-                        <meta charset="UTF-8" />
-                        <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-                        <title>$htmlName</title>
-                        <link rel="stylesheet" href="style.css" />
-                    </head>
-                    <body>
-                        <main class="shell">
-                            <h1>$htmlName</h1>
-                            <p id="status">Local web workspace ready.</p>
-                            <button id="ping-btn" type="button">Run check</button>
-                        </main>
-                        <script src="app.js"></script>
-                    </body>
-                    </html>
-                """.trimIndent() + "\n",
-                "style.css" to """
-                    :root {
-                        color-scheme: dark;
-                        --bg: #0A0A0A;
-                        --surface: #141414;
-                        --border: #1E1E1E;
-                        --text: #FFFFFF;
-                        --muted: #8E8E98;
-                    }
-
-                    body {
-                        margin: 0;
-                        min-height: 100vh;
-                        display: grid;
-                        place-items: center;
-                        background: var(--bg);
-                        color: var(--text);
-                        font-family: system-ui, -apple-system, sans-serif;
-                    }
-
-                    .shell {
-                        padding: 24px;
-                        border: 1px solid var(--border);
-                        border-radius: 12px;
-                        background: var(--surface);
-                    }
-
-                    button {
-                        margin-top: 12px;
-                        padding: 10px 18px;
-                        border: none;
-                        border-radius: 999px;
-                        background: #FFFFFF;
-                        color: #0A0A0A;
-                        font-weight: 600;
-                        cursor: pointer;
-                    }
-                """.trimIndent() + "\n",
-                "app.js" to """
-                    const statusEl = document.getElementById("status");
-                    const buttonEl = document.getElementById("ping-btn");
-
-                    let clicks = 0;
-                    buttonEl?.addEventListener("click", () => {
-                        clicks += 1;
-                        if (statusEl) {
-                            statusEl.textContent = `Check #${'$'}{clicks} passed in $jsName.`;
-                        }
-                    });
-                """.trimIndent() + "\n",
+            LanguageTemplate.WEB -> StarterTemplateCatalog.buildWebStarterFiles(projectName) + (
                 "README.md" to """
                     # $projectName
 
@@ -819,7 +732,7 @@ class WorkspaceFileManager(context: Context) {
                     - `style.css`
                     - `app.js`
                 """.trimIndent() + "\n"
-            )
+                )
         }
     }
 
@@ -840,32 +753,6 @@ class WorkspaceFileManager(context: Context) {
         private fun escapeKotlinString(raw: String): String =
             raw.replace("\\", "\\\\")
                 .replace("\"", "\\\"")
-                .replace("$", "\\$")
-                .replace("\n", "\\n")
-                .replace("\r", "")
-
-        private fun escapeCString(raw: String): String =
-            raw.replace("\\", "\\\\")
-                .replace("\"", "\\\"")
-                .replace("\n", "\\n")
-                .replace("\r", "")
-
-        private fun escapePythonString(raw: String): String =
-            raw.replace("\\", "\\\\")
-                .replace("\"", "\\\"")
-                .replace("\n", "\\n")
-                .replace("\r", "")
-
-        private fun escapeHtml(raw: String): String =
-            raw.replace("&", "&amp;")
-                .replace("<", "&lt;")
-                .replace(">", "&gt;")
-                .replace("\"", "&quot;")
-                .replace("'", "&#39;")
-
-        private fun escapeJsTemplateString(raw: String): String =
-            raw.replace("\\", "\\\\")
-                .replace("`", "\\`")
                 .replace("$", "\\$")
                 .replace("\n", "\\n")
                 .replace("\r", "")

@@ -106,9 +106,7 @@ internal fun CoreTopBar(
     ) {
         IconButton(
             onClick = onNavigateToProjects,
-            modifier = Modifier
-                .size(42.dp)
-                .testTag("core_back_to_projects_button")
+            modifier = Modifier.testTag("core_back_to_projects_button")
         ) {
             Icon(
                 imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowLeft,
@@ -120,9 +118,7 @@ internal fun CoreTopBar(
 
         IconButton(
             onClick = onOpenDrawer,
-            modifier = Modifier
-                .size(42.dp)
-                .testTag("core_open_drawer_button")
+            modifier = Modifier.testTag("core_open_drawer_button")
         ) {
             Icon(
                 imageVector = Icons.AutoMirrored.Rounded.Sort,
@@ -139,13 +135,11 @@ internal fun CoreTopBar(
             contentAlignment = Alignment.Center
         ) {
             Box(contentAlignment = Alignment.Center) {
-                Row(
+                Box(
+                    contentAlignment = Alignment.Center,
                     modifier = Modifier
-                        .height(36.dp)
-                        .widthIn(max = 260.dp)
+                        .defaultMinSize(minHeight = 48.dp)
                         .clip(colors.pillShape)
-                        .background(colors.surface)
-                        .border(1.dp, colors.hairline, colors.pillShape)
                         .clickable(role = Role.Button) {
                             if (isModelMenuExpanded) {
                                 onDismissModelMenu()
@@ -153,30 +147,39 @@ internal fun CoreTopBar(
                                 onOpenModelMenu()
                             }
                         }
-                        .padding(horizontal = 14.dp)
-                        .testTag("core_model_pill_button"),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        .testTag("core_model_pill_button")
                 ) {
-                    Text(
-                        text = modelPillLabel,
-                        style = MaterialTheme.typography.labelLarge.copy(
-                            fontSize = 13.5.sp,
-                            fontWeight = FontWeight.Medium
-                        ),
-                        color = colors.textPrimary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f, fill = false)
-                    )
-                    Icon(
-                        imageVector = Icons.Rounded.KeyboardArrowDown,
-                        contentDescription = null,
-                        tint = colors.textMuted,
+                    Row(
                         modifier = Modifier
-                            .size(16.dp)
-                            .rotate(chevronRotation)
-                    )
+                            .height(36.dp)
+                            .widthIn(max = 260.dp)
+                            .clip(colors.pillShape)
+                            .background(colors.surface)
+                            .border(1.dp, colors.hairline, colors.pillShape)
+                            .padding(horizontal = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        Text(
+                            text = modelPillLabel,
+                            style = MaterialTheme.typography.labelLarge.copy(
+                                fontSize = 13.5.sp,
+                                fontWeight = FontWeight.Medium
+                            ),
+                            color = colors.textPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false)
+                        )
+                        Icon(
+                            imageVector = Icons.Rounded.KeyboardArrowDown,
+                            contentDescription = null,
+                            tint = colors.textMuted,
+                            modifier = Modifier
+                                .size(16.dp)
+                                .rotate(chevronRotation)
+                        )
+                    }
                 }
 
                 CoreModelDropdownMenu(
@@ -200,9 +203,7 @@ internal fun CoreTopBar(
 
         IconButton(
             onClick = onNewChatClick,
-            modifier = Modifier
-                .size(42.dp)
-                .testTag("core_new_chat_button")
+            modifier = Modifier.testTag("core_new_chat_button")
         ) {
             Icon(
                 imageVector = Icons.Rounded.Add,
@@ -215,9 +216,7 @@ internal fun CoreTopBar(
         Box {
             IconButton(
                 onClick = { isOverflowExpanded = true },
-                modifier = Modifier
-                    .size(42.dp)
-                    .testTag("core_overflow_menu_button")
+                modifier = Modifier.testTag("core_overflow_menu_button")
             ) {
                 Box(contentAlignment = Alignment.Center) {
                     Icon(

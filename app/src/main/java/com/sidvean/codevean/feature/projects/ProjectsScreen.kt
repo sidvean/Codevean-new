@@ -881,9 +881,7 @@ private fun ProjectsTopBar(
                 }
                 IconButton(
                     onClick = { onToggleSearch(false) },
-                    modifier = Modifier
-                        .size(32.dp)
-                        .testTag("projects_search_close_button")
+                    modifier = Modifier.testTag("projects_search_close_button")
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.Close,
@@ -1068,9 +1066,7 @@ private fun ContinueCodingHeroCard(
                 Box {
                     IconButton(
                         onClick = { menuExpanded = true },
-                        modifier = Modifier
-                            .size(36.dp)
-                            .testTag("workspace_more_button_${project.id}")
+                        modifier = Modifier.testTag("workspace_more_button_${project.id}")
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.MoreVert,
@@ -1537,9 +1533,7 @@ private fun WorkspaceCard(
             Box {
                 IconButton(
                     onClick = { menuExpanded = true },
-                    modifier = Modifier
-                        .size(44.dp)
-                        .testTag("workspace_more_button_${project.id}")
+                    modifier = Modifier.testTag("workspace_more_button_${project.id}")
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.MoreVert,

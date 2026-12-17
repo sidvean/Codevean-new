@@ -1,5 +1,6 @@
 package com.sidvean.codevean.core.data.runtime
 
+import android.Manifest
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -26,13 +27,35 @@ data class ApkMetadata(
 /**
  * Just-in-time Android APK installer and sharer backed by [FileProvider].
  * NEVER requests [android.Manifest.permission.REQUEST_INSTALL_PACKAGES] on app launch;
- * checks [PackageManager.canRequestPackageInstalls] strictly when the user taps Install.
+ * checks manifest capability ([isDirectApkInstallSupported]) and [PackageManager.canRequestPackageInstalls]
+ * strictly when the user taps Install.
  */
 object ApkInstaller {
 
     private const val APK_MIME = "application/vnd.android.package-archive"
 
+    /**
+     * Returns `true` when [Manifest.permission.REQUEST_INSTALL_PACKAGES] is declared in this
+     * build's merged manifest (GitHub OTA distribution), or `false` in Play Store-stripped variants.
+     */
+    fun isDirectApkInstallSupported(context: Context): Boolean {
+        val pm = context.packageManager
+        val pkgInfo = runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                pm.getPackageInfo(
+                    context.packageName,
+                    PackageManager.PackageInfoFlags.of(PackageManager.GET_PERMISSIONS.toLong())
+                )
+            } else {
+                @Suppress("DEPRECATION")
+                pm.getPackageInfo(context.packageName, PackageManager.GET_PERMISSIONS)
+            }
+        }.getOrNull() ?: return false
+        return pkgInfo.requestedPermissions?.contains(Manifest.permission.REQUEST_INSTALL_PACKAGES) == true
+    }
+
     fun canRequestPackageInstalls(context: Context): Boolean {
+        if (!isDirectApkInstallSupported(context)) return false
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             context.packageManager.canRequestPackageInstalls()
         } else {
@@ -49,10 +72,18 @@ object ApkInstaller {
     /**
      * Launches Android's system package installer for [apkFile], or opens the app's
      * "Install unknown apps" system settings screen if permission is not yet granted.
+     * Returns a clean [ApkInstallResult.Error] when [REQUEST_INSTALL_PACKAGES] is omitted
+     * (e.g., Play Store distribution build).
      */
     fun installApk(context: Context, apkFile: File): ApkInstallResult {
         if (!isValidApkFile(apkFile)) {
             return ApkInstallResult.Error("No valid .apk file found on disk. Download the update first.")
+        }
+
+        if (!isDirectApkInstallSupported(context)) {
+            return ApkInstallResult.Error(
+                "Direct in-app APK installation is disabled in this distribution build. Update via your app store or share the APK."
+            )
         }
 
         if (!canRequestPackageInstalls(context)) {

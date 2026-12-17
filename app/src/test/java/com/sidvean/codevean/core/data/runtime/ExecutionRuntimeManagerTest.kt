@@ -84,8 +84,12 @@ class ExecutionRuntimeManagerTest {
         File(cDir, "src").mkdirs()
         File(cDir, "src/app.c").writeText("int main(){return 0;}")
         assertEquals(
-            ExecutionRuntime.C_RUNNER,
+            ExecutionRuntime.MARKDOWN_PREVIEW,
             ExecutionRuntimeManager.resolveRuntime("README.md", cDir, "WEB")
+        )
+        assertEquals(
+            ExecutionRuntime.C_RUNNER,
+            ExecutionRuntimeManager.resolveRuntime(null, cDir, "WEB")
         )
 
         val webDir = tempFolder.newFolder("web_scan")
@@ -131,8 +135,12 @@ class ExecutionRuntimeManagerTest {
         val pyDir = tempFolder.newFolder("py_scan")
         File(pyDir, "tool.py").writeText("print('ok')")
         assertEquals(
-            ExecutionRuntime.PYTHON_RUNNER,
+            ExecutionRuntime.MARKDOWN_PREVIEW,
             ExecutionRuntimeManager.resolveRuntime("README.md", pyDir, "KOTLIN_ANDROID")
+        )
+        assertEquals(
+            ExecutionRuntime.PYTHON_RUNNER,
+            ExecutionRuntimeManager.resolveRuntime(null, pyDir, "KOTLIN_ANDROID")
         )
 
         val gradleDir = tempFolder.newFolder("gradle_scan")
@@ -151,8 +159,12 @@ class ExecutionRuntimeManagerTest {
             ExecutionRuntimeManager.resolveRuntime(null, emptyDir, "WEB")
         )
         assertEquals(
-            ExecutionRuntime.C_RUNNER,
+            ExecutionRuntime.TEXT_PREVIEW,
             ExecutionRuntimeManager.resolveRuntime("notes.txt", emptyDir, "C")
+        )
+        assertEquals(
+            ExecutionRuntime.C_RUNNER,
+            ExecutionRuntimeManager.resolveRuntime(null, emptyDir, "C")
         )
         assertEquals(
             ExecutionRuntime.CPP_RUNNER,

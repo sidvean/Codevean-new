@@ -37,6 +37,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
@@ -46,6 +47,7 @@ import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.outlined.Android
 import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.Folder
+import androidx.compose.material.icons.outlined.PictureAsPdf
 import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.outlined.Terminal
 import androidx.compose.material.icons.rounded.CheckCircle
@@ -103,9 +105,13 @@ import com.sidvean.codevean.core.designsystem.RedDotIndicator
 import com.sidvean.codevean.core.designsystem.RobotoMonoFontFamily
 import com.sidvean.codevean.core.designsystem.SecondaryPillButton
 import com.sidvean.codevean.core.designsystem.SheetTwoTabSwitcher
+import com.sidvean.codevean.core.designsystem.chipShape
 import com.sidvean.codevean.core.designsystem.codeveanQuickSpring
+import com.sidvean.codevean.core.designsystem.innerCardShape
 import com.sidvean.codevean.core.designsystem.rememberCodeveanHaptics
+import com.sidvean.codevean.core.designsystem.sheetTopShape
 import com.sidvean.codevean.core.ui.ReportBugButton
+import com.sidvean.codevean.feature.core.CoreBlockList
 import com.sidvean.codevean.feature.projects.CodeveanSheetDragHandle
 import com.sidvean.codevean.feature.projects.WorkspaceProject
 import com.sidvean.codevean.feature.weave.RunBuildState
@@ -146,7 +152,8 @@ fun RunBuildSheet(
     activeFilePath: String? = null,
     terminalFontSizeSp: Int = CodeveanSettings.DEFAULT_TERMINAL_FONT_SIZE_SP,
     onTerminalFontSizeChange: (Int) -> Unit = {},
-    onOpenSignIn: (() -> Unit)? = null
+    onOpenSignIn: (() -> Unit)? = null,
+    onExportPdf: (() -> Unit)? = null
 ) {
     val colors = LocalCodeveanColors.current
     val haptics = rememberCodeveanHaptics()
@@ -230,7 +237,8 @@ fun RunBuildSheet(
                     onStdinChanged = onStdinChanged,
                     onInteractiveInputChanged = onInteractiveInputChanged,
                     onSubmitInteractiveInput = onSubmitInteractiveInput,
-                    onOpenSignIn = onOpenSignIn
+                    onOpenSignIn = onOpenSignIn,
+                    onExportPdf = onExportPdf
                 )
             }
         }
@@ -241,7 +249,7 @@ fun RunBuildSheet(
             containerColor = colors.surface,
             contentColor = colors.textPrimary,
             scrimColor = Color.Black.copy(alpha = if (colors.isLightSurface) 0.36f else 0.72f),
-            shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp),
+            shape = colors.sheetTopShape,
             dragHandle = { CodeveanSheetDragHandle() },
             modifier = Modifier.testTag("run_build_modal_sheet")
         ) {
@@ -266,7 +274,8 @@ fun RunBuildSheet(
                 onStdinChanged = onStdinChanged,
                 onInteractiveInputChanged = onInteractiveInputChanged,
                 onSubmitInteractiveInput = onSubmitInteractiveInput,
-                onOpenSignIn = onOpenSignIn
+                onOpenSignIn = onOpenSignIn,
+                onExportPdf = onExportPdf
             )
         }
     }
@@ -294,11 +303,14 @@ private fun RunBuildSheetContent(
     onStdinChanged: (String) -> Unit,
     onInteractiveInputChanged: (String) -> Unit,
     onSubmitInteractiveInput: () -> Unit,
-    onOpenSignIn: (() -> Unit)? = null
+    onOpenSignIn: (() -> Unit)? = null,
+    onExportPdf: (() -> Unit)? = null
 ) {
     val colors = LocalCodeveanColors.current
     val effectiveFontSize = terminalFontSizeSp.coerceIn(12, 24)
     val isWebRuntime = resolvedRuntime == ExecutionRuntime.WEB_PREVIEW
+    val isDocumentPreviewRuntime = resolvedRuntime == ExecutionRuntime.TEXT_PREVIEW ||
+        resolvedRuntime == ExecutionRuntime.MARKDOWN_PREVIEW
     val isNativeScriptRuntime = resolvedRuntime == ExecutionRuntime.C_RUNNER ||
         resolvedRuntime == ExecutionRuntime.CPP_RUNNER ||
         resolvedRuntime == ExecutionRuntime.PYTHON_RUNNER ||
@@ -307,6 +319,8 @@ private fun RunBuildSheetContent(
         resolvedRuntime == ExecutionRuntime.SQL_RUNNER
     val secondTabLabel = when (resolvedRuntime) {
         ExecutionRuntime.WEB_PREVIEW -> stringResource(R.string.weave_run_tab_preview)
+        ExecutionRuntime.TEXT_PREVIEW -> stringResource(R.string.run_sheet_tab_text_preview)
+        ExecutionRuntime.MARKDOWN_PREVIEW -> stringResource(R.string.run_sheet_tab_markdown_preview)
         ExecutionRuntime.ANDROID_APK -> stringResource(R.string.run_sheet_tab_apk_ready)
         ExecutionRuntime.C_RUNNER,
         ExecutionRuntime.CPP_RUNNER,
@@ -318,6 +332,8 @@ private fun RunBuildSheetContent(
     val subtitleTask = when (resolvedRuntime) {
         ExecutionRuntime.ANDROID_APK -> ":app:assembleDebug"
         ExecutionRuntime.WEB_PREVIEW -> "Live Web Preview"
+        ExecutionRuntime.TEXT_PREVIEW -> "Text Preview"
+        ExecutionRuntime.MARKDOWN_PREVIEW -> "Markdown Preview"
         ExecutionRuntime.C_RUNNER -> "C Runner"
         ExecutionRuntime.CPP_RUNNER -> "C++ Runner"
         ExecutionRuntime.PYTHON_RUNNER -> "Python Runner"
@@ -524,6 +540,8 @@ private fun RunBuildSheetContent(
                         Text(
                             text = when (resolvedRuntime) {
                                 ExecutionRuntime.WEB_PREVIEW -> stringResource(R.string.run_sheet_web_ready)
+                                ExecutionRuntime.TEXT_PREVIEW -> stringResource(R.string.run_sheet_text_preview_ready)
+                                ExecutionRuntime.MARKDOWN_PREVIEW -> stringResource(R.string.run_sheet_markdown_preview_ready)
                                 ExecutionRuntime.ANDROID_APK -> stringResource(R.string.run_sheet_apk_ready_status)
                                 ExecutionRuntime.C_RUNNER -> "C execution succeeded"
                                 ExecutionRuntime.CPP_RUNNER -> "C++ execution succeeded"
@@ -841,13 +859,38 @@ private fun RunBuildSheetContent(
                                 )
                             }
                         } else {
-                            SecondaryPillButton(
-                                text = stringResource(R.string.weave_run_rerun),
-                                onClick = onRerunCheck,
-                                leadingIcon = Icons.Rounded.Refresh,
-                                modifier = Modifier.fillMaxWidth(),
-                                testTag = "run_build_rerun_button"
-                            )
+                            if (onExportPdf != null && state.logs.isNotEmpty()) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    SecondaryPillButton(
+                                        text = stringResource(R.string.weave_run_rerun),
+                                        onClick = onRerunCheck,
+                                        leadingIcon = Icons.Rounded.Refresh,
+                                        minHeight = 48.dp,
+                                        modifier = Modifier.weight(1f),
+                                        testTag = "run_build_rerun_button"
+                                    )
+                                    PrimaryPillButton(
+                                        text = stringResource(R.string.run_sheet_export_pdf_cta),
+                                        onClick = onExportPdf,
+                                        leadingIcon = Icons.Outlined.PictureAsPdf,
+                                        minHeight = 48.dp,
+                                        modifier = Modifier.weight(1f),
+                                        testTag = "run_build_export_pdf_button"
+                                    )
+                                }
+                            } else {
+                                SecondaryPillButton(
+                                    text = stringResource(R.string.weave_run_rerun),
+                                    onClick = onRerunCheck,
+                                    leadingIcon = Icons.Rounded.Refresh,
+                                    minHeight = 48.dp,
+                                    modifier = Modifier.fillMaxWidth(),
+                                    testTag = "run_build_rerun_button"
+                                )
+                            }
                         }
                     }
                 }
@@ -1027,6 +1070,140 @@ private fun RunBuildSheetContent(
                                 testTag = "run_build_preview_refresh_button"
                             )
                         }
+                    } else if (isDocumentPreviewRuntime) {
+                        val docPath = state.previewDocumentPath ?: state.targetFilePath ?: activeFilePath ?: "document"
+                        val docText = state.previewDocumentContent ?: ""
+                        val lineCount = remember(docText) {
+                            if (docText.isEmpty()) 0 else docText.replace("\r\n", "\n").split('\n').size
+                        }
+                        val wordCount = remember(docText) {
+                            docText.trim().takeIf { it.isNotEmpty() }?.split(Regex("\\s+"))?.size ?: 0
+                        }
+                        val charCount = docText.length
+                        val isMarkdown = resolvedRuntime == ExecutionRuntime.MARKDOWN_PREVIEW
+
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(colors.innerCardShape)
+                                .background(colors.canvas)
+                                .border(1.dp, colors.hairline, colors.innerCardShape)
+                                .padding(14.dp)
+                                .testTag("run_sheet_document_preview_card")
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.Description,
+                                        contentDescription = null,
+                                        tint = colors.success,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Text(
+                                        text = docPath,
+                                        style = MaterialTheme.typography.titleSmall.copy(
+                                            fontFamily = RobotoMonoFontFamily
+                                        ),
+                                        color = colors.textPrimary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                Text(
+                                    text = "$lineCount L · $wordCount W · $charCount C",
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontFamily = RobotoMonoFontFamily
+                                    ),
+                                    color = colors.textSecondary,
+                                    modifier = Modifier
+                                        .clip(colors.chipShape)
+                                        .background(colors.surfaceElevated)
+                                        .border(1.dp, colors.hairline, colors.chipShape)
+                                        .padding(horizontal = 8.dp, vertical = 4.dp)
+                                        .testTag("run_sheet_document_stats_badge")
+                                )
+                            }
+
+                            Spacer(modifier = Modifier.height(10.dp))
+                            HairlineDivider()
+                            Spacer(modifier = Modifier.height(12.dp))
+
+                            if (docText.isBlank()) {
+                                Text(
+                                    text = if (isMarkdown) "(Empty Markdown document)" else "(Empty text file)",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = colors.textMuted
+                                )
+                            } else if (isMarkdown) {
+                                SelectionContainer {
+                                    CoreBlockList(
+                                        rawMarkdown = docText,
+                                        isStreaming = false,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .testTag("run_sheet_markdown_preview_body")
+                                    )
+                                }
+                            } else {
+                                SelectionContainer {
+                                    Text(
+                                        text = docText,
+                                        style = MaterialTheme.typography.bodySmall.copy(
+                                            fontFamily = RobotoMonoFontFamily,
+                                            fontSize = effectiveFontSize.sp,
+                                            lineHeight = (effectiveFontSize + 6).sp
+                                        ),
+                                        color = colors.textPrimary,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .testTag("run_sheet_text_preview_body")
+                                    )
+                                }
+                            }
+                        }
+
+                        Spacer(modifier = Modifier.height(14.dp))
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            SecondaryPillButton(
+                                text = stringResource(R.string.run_sheet_view_logs_cta),
+                                onClick = { onSelectTab(RunBuildTab.CONSOLE_OUTPUT) },
+                                leadingIcon = Icons.Outlined.Terminal,
+                                minHeight = 48.dp,
+                                modifier = Modifier.weight(1f),
+                                testTag = "run_sheet_view_logs_button"
+                            )
+                            if (onExportPdf != null) {
+                                PrimaryPillButton(
+                                    text = stringResource(R.string.run_sheet_export_pdf_cta),
+                                    onClick = onExportPdf,
+                                    leadingIcon = Icons.Outlined.PictureAsPdf,
+                                    minHeight = 48.dp,
+                                    modifier = Modifier.weight(1f),
+                                    testTag = "run_build_export_pdf_button"
+                                )
+                            } else {
+                                PrimaryPillButton(
+                                    text = stringResource(R.string.weave_run_rerun),
+                                    onClick = onRerunCheck,
+                                    leadingIcon = Icons.Rounded.Refresh,
+                                    minHeight = 48.dp,
+                                    modifier = Modifier.weight(1f),
+                                    testTag = "run_sheet_preview_rerun_button"
+                                )
+                            }
+                        }
                     } else if (isNativeScriptRuntime) {
                         val defaultTargetLabel = when (resolvedRuntime) {
                             ExecutionRuntime.C_RUNNER -> "main.c"
@@ -1141,6 +1318,17 @@ private fun RunBuildSheetContent(
                                 minHeight = 48.dp,
                                 modifier = Modifier.weight(1f),
                                 testTag = "run_sheet_native_rerun_button"
+                            )
+                        }
+                        if (onExportPdf != null) {
+                            Spacer(modifier = Modifier.height(10.dp))
+                            SecondaryPillButton(
+                                text = stringResource(R.string.run_sheet_export_pdf_cta),
+                                onClick = onExportPdf,
+                                leadingIcon = Icons.Outlined.PictureAsPdf,
+                                minHeight = 48.dp,
+                                modifier = Modifier.fillMaxWidth(),
+                                testTag = "run_build_export_pdf_button"
                             )
                         }
                     } else {

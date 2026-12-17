@@ -1601,6 +1601,7 @@ private fun CodeveanNavHost(
                                 onFilesDialogInputChanged = weaveViewModel::updateFilesDialogInput,
                                 onDismissFilesDialog = weaveViewModel::dismissFilesDialog,
                                 onSubmitFilesDialog = weaveViewModel::submitFilesDialog,
+                                onCreateFromTemplate = weaveViewModel::createFileFromStarterTemplate,
                                 onOpenTerminal = weaveViewModel::openTerminal,
                                 onDismissTerminal = weaveViewModel::dismissTerminal,
                                 onSelectTerminalTab = weaveViewModel::selectTerminalTab,
@@ -1709,6 +1710,41 @@ private fun CodeveanNavHost(
                                             mode = CreateStoryMode.CODE_CARD
                                         )
                                         isCreateStorySheetVisible = true
+                                    }
+                                },
+                                onExportPracticalPdf = { fileName, sourceCode, consoleOutput ->
+                                    val activeProjectName = weaveUiState.activeProject?.name ?: "Codevean"
+                                    val handle = projectsUiState.account.resolvedHandle
+                                    coroutineScope.launch {
+                                        com.sidvean.codevean.core.data.workspace.PracticalPdfExporter
+                                            .exportAndSharePracticalPdf(
+                                                context = context,
+                                                fileName = fileName,
+                                                projectName = activeProjectName,
+                                                sourceCode = sourceCode,
+                                                consoleOutput = consoleOutput,
+                                                authorHandle = handle
+                                            )
+                                            .onFailure { err ->
+                                                onShowSnackbar(
+                                                    err.message ?: context.getString(R.string.weave_export_pdf_failed)
+                                                )
+                                            }
+                                    }
+                                },
+                                onExportRawFile = { fileName, content ->
+                                    coroutineScope.launch {
+                                        com.sidvean.codevean.core.data.workspace.PracticalPdfExporter
+                                            .exportAndShareRawFile(
+                                                context = context,
+                                                fileName = fileName,
+                                                content = content
+                                            )
+                                            .onFailure { err ->
+                                                onShowSnackbar(
+                                                    err.message ?: context.getString(R.string.weave_export_file_failed)
+                                                )
+                                            }
                                     }
                                 },
                                 isTabActive = pagerState.currentPage == WorkspaceTab.CODE.ordinal,

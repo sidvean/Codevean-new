@@ -11,8 +11,11 @@ import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -83,9 +86,12 @@ import com.sidvean.codevean.core.designsystem.HairlineDivider
 import com.sidvean.codevean.core.designsystem.InterFontFamily
 import com.sidvean.codevean.core.designsystem.JetBrainsMonoFontFamily
 import com.sidvean.codevean.core.designsystem.LocalCodeveanColors
+import com.sidvean.codevean.core.designsystem.LocalReducedMotion
 import com.sidvean.codevean.core.designsystem.RobotoMonoFontFamily
 import com.sidvean.codevean.core.designsystem.chipShape
 import com.sidvean.codevean.core.designsystem.codeveanQuickSpring
+import com.sidvean.codevean.core.designsystem.innerCardShape
+import com.sidvean.codevean.core.designsystem.pillShape
 import com.sidvean.codevean.feature.core.AgentTraceStep
 import com.sidvean.codevean.feature.core.CorePlanStep
 import com.sidvean.codevean.feature.core.DIFF_REMOVED_ROW_BG
@@ -153,6 +159,7 @@ internal fun AgentTraceCard(
     onExplainPath: (String) -> Unit = {}
 ) {
     val colors = LocalCodeveanColors.current
+    val reducedMotion = LocalReducedMotion.current
     val shape = corePlushCardShape(colors)
     val hasThought = thoughtText.isNotBlank()
     var isExpanded by rememberSaveable(messageId) { mutableStateOf(false) }
@@ -199,12 +206,12 @@ internal fun AgentTraceCard(
 
     val chevronRotation by animateFloatAsState(
         targetValue = if (isExpanded) 180f else 0f,
-        animationSpec = tween(durationMillis = 200, easing = FastOutSlowInEasing),
+        animationSpec = if (reducedMotion) snap() else tween(durationMillis = 200, easing = FastOutSlowInEasing),
         label = "trace_chevron_rotation"
     )
     val activityChevronRotation by animateFloatAsState(
         targetValue = if (isActivityExpanded) 180f else 0f,
-        animationSpec = tween(durationMillis = 200, easing = FastOutSlowInEasing),
+        animationSpec = if (reducedMotion) snap() else tween(durationMillis = 200, easing = FastOutSlowInEasing),
         label = "trace_activity_chevron_rotation"
     )
 
@@ -244,7 +251,7 @@ internal fun AgentTraceCard(
             .clip(shape)
             .background(colors.surface)
             .border(1.dp, colors.hairline, shape)
-            .animateContentSize(animationSpec = codeveanQuickSpring())
+            .animateContentSize(animationSpec = if (reducedMotion) snap() else codeveanQuickSpring())
             .testTag("agent_trace_card_$messageId")
     ) {
         var needsTopDivider = false
@@ -296,7 +303,7 @@ internal fun AgentTraceCard(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                if (isThinking) {
+                if (isThinking && !reducedMotion) {
                     val pulseTransition = rememberInfiniteTransition(label = "thinking_dot_pulse")
                     val pulseAlpha by pulseTransition.animateFloat(
                         initialValue = 0.35f,
@@ -344,6 +351,25 @@ internal fun AgentTraceCard(
                                 .background(pulseColor)
                         )
                     }
+                } else if (isThinking) {
+                    Box(
+                        modifier = Modifier.size(16.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(11.dp)
+                                .alpha(0.22f)
+                                .clip(CircleShape)
+                                .background(colors.redDot)
+                        )
+                        Box(
+                            modifier = Modifier
+                                .size(7.dp)
+                                .clip(CircleShape)
+                                .background(colors.redDot)
+                        )
+                    }
                 } else {
                     Box(
                         modifier = Modifier.size(16.dp),
@@ -365,7 +391,11 @@ internal fun AgentTraceCard(
                     AnimatedContent(
                         targetState = isThinking,
                         transitionSpec = {
-                            fadeIn(tween(180)).togetherWith(fadeOut(tween(140)))
+                            if (reducedMotion) {
+                                EnterTransition.None togetherWith ExitTransition.None
+                            } else {
+                                fadeIn(tween(180)).togetherWith(fadeOut(tween(140)))
+                            }
                         },
                         label = "thinking_header_state"
                     ) { thinkingNow ->
@@ -388,14 +418,18 @@ internal fun AgentTraceCard(
 
                     AnimatedVisibility(
                         visible = isThinking && liveHeadline.isNotBlank(),
-                        enter = expandVertically(tween(180)) + fadeIn(tween(160)),
-                        exit = shrinkVertically(tween(160)) + fadeOut(tween(120))
+                        enter = if (reducedMotion) EnterTransition.None else expandVertically(tween(180)) + fadeIn(tween(160)),
+                        exit = if (reducedMotion) ExitTransition.None else shrinkVertically(tween(160)) + fadeOut(tween(120))
                     ) {
                         AnimatedContent(
                             targetState = liveHeadline,
                             transitionSpec = {
-                                (slideInVertically(tween(180)) { it / 2 } + fadeIn(tween(180)))
-                                    .togetherWith(slideOutVertically(tween(140)) { -it / 2 } + fadeOut(tween(120)))
+                                if (reducedMotion) {
+                                    EnterTransition.None togetherWith ExitTransition.None
+                                } else {
+                                    (slideInVertically(tween(180)) { it / 2 } + fadeIn(tween(180)))
+                                        .togetherWith(slideOutVertically(tween(140)) { -it / 2 } + fadeOut(tween(120)))
+                                }
                             },
                             label = "thinking_live_headline"
                         ) { headline ->
@@ -454,8 +488,8 @@ internal fun AgentTraceCard(
 
             AnimatedVisibility(
                 visible = isThinking && !isExpanded && livePreview.isNotBlank(),
-                enter = expandVertically(tween(200)) + fadeIn(tween(180)),
-                exit = shrinkVertically(tween(180)) + fadeOut(tween(140))
+                enter = if (reducedMotion) EnterTransition.None else expandVertically(tween(200)) + fadeIn(tween(180)),
+                exit = if (reducedMotion) ExitTransition.None else shrinkVertically(tween(180)) + fadeOut(tween(140))
             ) {
                 Row(
                     modifier = Modifier
@@ -488,8 +522,8 @@ internal fun AgentTraceCard(
 
             AnimatedVisibility(
                 visible = isExpanded,
-                enter = expandVertically(tween(220)) + fadeIn(tween(200)),
-                exit = shrinkVertically(tween(180)) + fadeOut(tween(150))
+                enter = if (reducedMotion) EnterTransition.None else expandVertically(tween(220)) + fadeIn(tween(200)),
+                exit = if (reducedMotion) ExitTransition.None else shrinkVertically(tween(180)) + fadeOut(tween(150))
             ) {
                 Row(
                     modifier = Modifier
@@ -552,7 +586,7 @@ internal fun AgentTraceCard(
             }
             val summaryStatusTint by animateColorAsState(
                 targetValue = if (allActivitySucceeded) colors.success else colors.error,
-                animationSpec = tween(durationMillis = 200),
+                animationSpec = if (reducedMotion) snap() else tween(durationMillis = 200),
                 label = "trace_activity_status_tint"
             )
 
@@ -564,7 +598,7 @@ internal fun AgentTraceCard(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .defaultMinSize(minHeight = 44.dp)
+                        .defaultMinSize(minHeight = 48.dp)
                         .clickable(role = Role.Button) {
                             isActivityExpanded = !isActivityExpanded
                         }
@@ -590,7 +624,11 @@ internal fun AgentTraceCard(
                     AnimatedContent(
                         targetState = summaryText,
                         transitionSpec = {
-                            fadeIn(tween(160)).togetherWith(fadeOut(tween(120)))
+                            if (reducedMotion) {
+                                EnterTransition.None togetherWith ExitTransition.None
+                            } else {
+                                fadeIn(tween(160)).togetherWith(fadeOut(tween(120)))
+                            }
                         },
                         modifier = Modifier.weight(1f),
                         label = "trace_activity_summary_text"
@@ -637,8 +675,8 @@ internal fun AgentTraceCard(
 
                 AnimatedVisibility(
                     visible = isActivityExpanded,
-                    enter = expandVertically(tween(220)) + fadeIn(tween(180)),
-                    exit = shrinkVertically(tween(180)) + fadeOut(tween(140))
+                    enter = if (reducedMotion) EnterTransition.None else expandVertically(tween(220)) + fadeIn(tween(180)),
+                    exit = if (reducedMotion) ExitTransition.None else shrinkVertically(tween(180)) + fadeOut(tween(140))
                 ) {
                     Column(
                         modifier = Modifier
@@ -813,6 +851,7 @@ private fun TraceEditedFileRow(
     onExplainPath: (String) -> Unit
 ) {
     val colors = LocalCodeveanColors.current
+    val reducedMotion = LocalReducedMotion.current
     val fileName = remember(step.path) { step.path.substringAfterLast('/') }
     val resolvedDiffLines = remember(step.unifiedLines, fallbackWriteApproval) {
         step.unifiedLines.ifEmpty { fallbackWriteApproval?.unifiedLines.orEmpty() }
@@ -823,19 +862,19 @@ private fun TraceEditedFileRow(
     }
     val chevronRotation by animateFloatAsState(
         targetValue = if (isExpanded) 180f else 0f,
-        animationSpec = tween(durationMillis = 180, easing = FastOutSlowInEasing),
+        animationSpec = if (reducedMotion) snap() else tween(durationMillis = 180, easing = FastOutSlowInEasing),
         label = "trace_edit_chevron_rotation"
     )
 
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .animateContentSize(animationSpec = codeveanQuickSpring())
+            .animateContentSize(animationSpec = if (reducedMotion) snap() else codeveanQuickSpring())
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .defaultMinSize(minHeight = 44.dp)
+                .defaultMinSize(minHeight = 48.dp)
                 .clickable(role = Role.Button) { isExpanded = !isExpanded }
                 .padding(horizontal = 14.dp, vertical = 9.dp)
                 .testTag("agent_trace_edit_row_${messageId}_$index"),
@@ -866,7 +905,7 @@ private fun TraceEditedFileRow(
                     modifier = Modifier.weight(1f, fill = false)
                 )
                 if (step.isCreated) {
-                    val badgeShape = RoundedCornerShape(999.dp)
+                    val badgeShape = colors.chipShape
                     Text(
                         text = "Created",
                         style = TextStyle(
@@ -927,8 +966,8 @@ private fun TraceEditedFileRow(
 
         AnimatedVisibility(
             visible = isExpanded,
-            enter = expandVertically(tween(220)) + fadeIn(tween(180)),
-            exit = shrinkVertically(tween(180)) + fadeOut(tween(140))
+            enter = if (reducedMotion) EnterTransition.None else expandVertically(tween(220)) + fadeIn(tween(180)),
+            exit = if (reducedMotion) ExitTransition.None else shrinkVertically(tween(180)) + fadeOut(tween(140))
         ) {
             Column(modifier = Modifier.fillMaxWidth()) {
                 HairlineDivider()
@@ -990,7 +1029,7 @@ private fun TraceEditedFileRow(
 @Composable
 private fun TraceDeletedFileRow(step: AgentTraceStep.FileOperation) {
     val colors = LocalCodeveanColors.current
-    val badgeShape = RoundedCornerShape(8.dp)
+    val badgeShape = colors.chipShape
     val fileName = remember(step.path) { step.path.substringAfterLast('/') }
     val mutedCrimson = colors.error.copy(alpha = 0.88f)
 
@@ -1046,7 +1085,7 @@ private fun TraceDeletedFileRow(step: AgentTraceStep.FileOperation) {
 private fun AgentTraceStepRow(step: AgentTraceStep) {
     val colors = LocalCodeveanColors.current
     if (step is AgentTraceStep.MemoryUpdated) {
-        val pillShape = RoundedCornerShape(999.dp)
+        val pillShape = colors.pillShape
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -1193,7 +1232,8 @@ internal fun CoreActivePlanCard(
     modifier: Modifier = Modifier
 ) {
     val colors = LocalCodeveanColors.current
-    val shape = if (colors.isPaperTheme) RoundedCornerShape(6.dp) else RoundedCornerShape(14.dp)
+    val reducedMotion = LocalReducedMotion.current
+    val shape = corePlushCardShape(colors)
     val completedCount = steps.count { it.status == PlanStepStatus.COMPLETED }
     val allCompleted = steps.isNotEmpty() && completedCount == steps.size
     val hasInProgress = steps.any { it.status == PlanStepStatus.IN_PROGRESS }
@@ -1212,13 +1252,13 @@ internal fun CoreActivePlanCard(
 
     val chevronRotation by animateFloatAsState(
         targetValue = if (isExpanded) 180f else 0f,
-        animationSpec = tween(durationMillis = 200, easing = FastOutSlowInEasing),
+        animationSpec = if (reducedMotion) snap() else tween(durationMillis = 200, easing = FastOutSlowInEasing),
         label = "core_plan_chevron"
     )
     val targetProgress = (completedCount.toFloat() / steps.size.coerceAtLeast(1).toFloat()).coerceIn(0f, 1f)
     val animatedProgress by animateFloatAsState(
         targetValue = targetProgress,
-        animationSpec = spring(dampingRatio = 0.85f, stiffness = 360f),
+        animationSpec = if (reducedMotion) snap() else spring(dampingRatio = 0.85f, stiffness = 360f),
         label = "core_plan_progress_bar"
     )
     val progressAccentColor by animateColorAsState(
@@ -1227,7 +1267,7 @@ internal fun CoreActivePlanCard(
             hasInProgress -> colors.redDot
             else -> colors.textMuted
         },
-        animationSpec = tween(durationMillis = 220),
+        animationSpec = if (reducedMotion) snap() else tween(durationMillis = 220),
         label = "core_plan_progress_color"
     )
     val completedCd = stringResource(R.string.core_plan_step_completed_cd)
@@ -1240,7 +1280,7 @@ internal fun CoreActivePlanCard(
             .clip(shape)
             .background(colors.surface)
             .border(1.dp, colors.hairline, shape)
-            .animateContentSize(animationSpec = codeveanQuickSpring())
+            .animateContentSize(animationSpec = if (reducedMotion) snap() else codeveanQuickSpring())
             .testTag("core_active_plan_card")
     ) {
         Row(
@@ -1261,8 +1301,12 @@ internal fun CoreActivePlanCard(
                     else -> 0
                 },
                 transitionSpec = {
-                    (fadeIn(tween(180)) + scaleIn(tween(180), initialScale = 0.85f))
-                        .togetherWith(fadeOut(tween(120)) + scaleOut(tween(120), targetScale = 0.85f))
+                    if (reducedMotion) {
+                        EnterTransition.None togetherWith ExitTransition.None
+                    } else {
+                        (fadeIn(tween(180)) + scaleIn(tween(180), initialScale = 0.85f))
+                            .togetherWith(fadeOut(tween(120)) + scaleOut(tween(120), targetScale = 0.85f))
+                    }
                 },
                 label = "core_plan_header_status"
             ) { stateCode ->
@@ -1334,8 +1378,12 @@ internal fun CoreActivePlanCard(
             AnimatedContent(
                 targetState = activeStep.label,
                 transitionSpec = {
-                    (slideInVertically(tween(180)) { it / 2 } + fadeIn(tween(180)))
-                        .togetherWith(slideOutVertically(tween(140)) { -it / 2 } + fadeOut(tween(120)))
+                    if (reducedMotion) {
+                        EnterTransition.None togetherWith ExitTransition.None
+                    } else {
+                        (slideInVertically(tween(180)) { it / 2 } + fadeIn(tween(180)))
+                            .togetherWith(slideOutVertically(tween(140)) { -it / 2 } + fadeOut(tween(120)))
+                    }
                 },
                 modifier = Modifier.weight(1f),
                 label = "core_plan_active_step_label"
@@ -1386,8 +1434,8 @@ internal fun CoreActivePlanCard(
 
         AnimatedVisibility(
             visible = isExpanded,
-            enter = expandVertically(tween(220)) + fadeIn(tween(180)),
-            exit = shrinkVertically(tween(180)) + fadeOut(tween(140))
+            enter = if (reducedMotion) EnterTransition.None else expandVertically(tween(220)) + fadeIn(tween(180)),
+            exit = if (reducedMotion) ExitTransition.None else shrinkVertically(tween(180)) + fadeOut(tween(140))
         ) {
             Column(modifier = Modifier.fillMaxWidth()) {
                 HairlineDivider()
@@ -1406,7 +1454,7 @@ internal fun CoreActivePlanCard(
                             } else {
                                 Color.Transparent
                             },
-                            animationSpec = tween(durationMillis = 200),
+                            animationSpec = if (reducedMotion) snap() else tween(durationMillis = 200),
                             label = "core_plan_step_bg_${step.id}"
                         )
                         val rowTextColor by animateColorAsState(
@@ -1415,13 +1463,13 @@ internal fun CoreActivePlanCard(
                                 PlanStepStatus.COMPLETED -> colors.textSecondary
                                 PlanStepStatus.PENDING -> colors.textMuted
                             },
-                            animationSpec = tween(durationMillis = 200),
+                            animationSpec = if (reducedMotion) snap() else tween(durationMillis = 200),
                             label = "core_plan_step_text_${step.id}"
                         )
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clip(RoundedCornerShape(8.dp))
+                                .clip(colors.innerCardShape)
                                 .background(rowBg)
                                 .padding(horizontal = 8.dp, vertical = 6.dp)
                                 .testTag("core_plan_step_${step.id}"),
@@ -1431,8 +1479,12 @@ internal fun CoreActivePlanCard(
                             AnimatedContent(
                                 targetState = step.status,
                                 transitionSpec = {
-                                    (fadeIn(tween(180)) + scaleIn(tween(180), initialScale = 0.8f))
-                                        .togetherWith(fadeOut(tween(120)) + scaleOut(tween(120), targetScale = 0.8f))
+                                    if (reducedMotion) {
+                                        EnterTransition.None togetherWith ExitTransition.None
+                                    } else {
+                                        (fadeIn(tween(180)) + scaleIn(tween(180), initialScale = 0.8f))
+                                            .togetherWith(fadeOut(tween(120)) + scaleOut(tween(120), targetScale = 0.8f))
+                                    }
                                 },
                                 label = "core_plan_step_icon_${step.id}"
                             ) { status ->

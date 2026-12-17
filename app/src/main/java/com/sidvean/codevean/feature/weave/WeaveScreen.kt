@@ -40,6 +40,8 @@ import androidx.compose.material.icons.outlined.AutoStories
 import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.FindReplace
 import androidx.compose.material.icons.outlined.Folder
+import androidx.compose.material.icons.outlined.PictureAsPdf
+import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Fullscreen
 import androidx.compose.material.icons.rounded.FullscreenExit
@@ -83,6 +85,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.sidvean.codevean.R
 import com.sidvean.codevean.core.data.preferences.CodeveanSettings
+import com.sidvean.codevean.core.data.workspace.PracticalStarterTemplate
 import com.sidvean.codevean.core.designsystem.CodeveanIcons
 import com.sidvean.codevean.core.designsystem.HairlineDivider
 import com.sidvean.codevean.core.designsystem.LocalCodeveanColors
@@ -128,6 +131,7 @@ fun WeaveScreen(
     onFilesDialogInputChanged: (String) -> Unit,
     onDismissFilesDialog: () -> Unit,
     onSubmitFilesDialog: () -> Unit,
+    onCreateFromTemplate: (PracticalStarterTemplate) -> Unit = {},
     onOpenTerminal: (WeaveTerminalTab) -> Unit,
     onDismissTerminal: () -> Unit,
     onSelectTerminalTab: (WeaveTerminalTab) -> Unit,
@@ -180,6 +184,8 @@ fun WeaveScreen(
     isDockHidden: Boolean = false,
     onToggleDockVisibility: () -> Unit = {},
     onShareToStory: (code: String, language: String, repoSlug: String?) -> Unit = { _, _, _ -> },
+    onExportPracticalPdf: (fileName: String, sourceCode: String, consoleOutput: String?) -> Unit = { _, _, _ -> },
+    onExportRawFile: (fileName: String, content: String) -> Unit = { _, _ -> },
     isTabActive: Boolean = true,
     onRunButtonBoundsChanged: (Rect) -> Unit = {},
     onOpenSignIn: (() -> Unit)? = null,
@@ -267,6 +273,7 @@ fun WeaveScreen(
                     onDialogInputChanged = onFilesDialogInputChanged,
                     onDismissDialog = onDismissFilesDialog,
                     onSubmitDialog = onSubmitFilesDialog,
+                    onCreateFromTemplate = onCreateFromTemplate,
                     isBackEnabled = false
                 )
             }
@@ -308,6 +315,8 @@ fun WeaveScreen(
                     onToggleDockVisibility = onToggleDockVisibility,
                     linkedRepoSlug = linkedRepoSlug,
                     onShareToStory = onShareToStory,
+                    onExportPracticalPdf = onExportPracticalPdf,
+                    onExportRawFile = onExportRawFile,
                     isTabActive = isTabActive,
                     onRunButtonBoundsChanged = onRunButtonBoundsChanged
                 )
@@ -411,7 +420,25 @@ fun WeaveScreen(
             activeFilePath = uiState.activeTab?.relativePath,
             terminalFontSizeSp = uiState.settings.terminalFontSizeSp,
             onTerminalFontSizeChange = onSetTerminalFontSize,
-            onOpenSignIn = onOpenSignIn
+            onOpenSignIn = onOpenSignIn,
+            onExportPdf = {
+                editorController.flushPendingContentEmit()
+                val targetTab = uiState.runBuild.targetFilePath?.let { targetPath ->
+                    uiState.openTabs.firstOrNull { it.relativePath == targetPath }
+                } ?: uiState.activeTab
+                val fileName = targetTab?.fileName
+                    ?: uiState.runBuild.targetFilePath?.substringAfterLast('/')
+                    ?: uiState.runBuild.previewDocumentPath?.substringAfterLast('/')
+                    ?: "${project.name}.txt"
+                val liveSource = targetTab?.let { tab ->
+                    editorController.getLiveTextForTab(tab.relativePath) ?: tab.content
+                } ?: uiState.runBuild.previewDocumentContent.orEmpty()
+                val consoleOutput = extractExportableConsoleOutput(
+                    runBuild = uiState.runBuild,
+                    targetRelativePath = targetTab?.relativePath ?: uiState.runBuild.targetFilePath
+                )
+                onExportPracticalPdf(fileName, liveSource, consoleOutput)
+            }
         )
     }
 
@@ -460,6 +487,8 @@ private fun WeaveEditorContent(
     onToggleDockVisibility: () -> Unit = {},
     linkedRepoSlug: String? = null,
     onShareToStory: (code: String, language: String, repoSlug: String?) -> Unit = { _, _, _ -> },
+    onExportPracticalPdf: (fileName: String, sourceCode: String, consoleOutput: String?) -> Unit = { _, _, _ -> },
+    onExportRawFile: (fileName: String, content: String) -> Unit = { _, _ -> },
     isTabActive: Boolean = true,
     onRunButtonBoundsChanged: (Rect) -> Unit = {}
 ) {
@@ -492,9 +521,7 @@ private fun WeaveEditorContent(
             ) {
                 IconButton(
                     onClick = onNavigateToProjects,
-                    modifier = Modifier
-                        .size(44.dp)
-                        .testTag("weave_back_to_projects_button")
+                    modifier = Modifier.testTag("weave_back_to_projects_button")
                 ) {
                     Icon(
                         imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowLeft,
@@ -506,9 +533,7 @@ private fun WeaveEditorContent(
 
                 IconButton(
                     onClick = onOpenFiles,
-                    modifier = Modifier
-                        .size(44.dp)
-                        .testTag("weave_files_button")
+                    modifier = Modifier.testTag("weave_files_button")
                 ) {
                     Icon(
                         imageVector = Icons.Outlined.Folder,
@@ -643,9 +668,7 @@ private fun WeaveEditorContent(
 
                 IconButton(
                     onClick = { onOpenTerminal(WeaveTerminalTab.LOCAL_SHELL) },
-                    modifier = Modifier
-                        .size(42.dp)
-                        .testTag("weave_panel_button")
+                    modifier = Modifier.testTag("weave_panel_button")
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.Terminal,
@@ -657,9 +680,7 @@ private fun WeaveEditorContent(
 
                 IconButton(
                     onClick = onToggleDockVisibility,
-                    modifier = Modifier
-                        .size(42.dp)
-                        .testTag("weave_fullscreen_button")
+                    modifier = Modifier.testTag("weave_fullscreen_button")
                 ) {
                     Icon(
                         imageVector = if (isDockHidden) Icons.Rounded.FullscreenExit else Icons.Rounded.Fullscreen,
@@ -906,9 +927,7 @@ private fun WeaveEditorContent(
                             }
                             IconButton(
                                 onClick = onOpenWorkspaceSearch,
-                                modifier = Modifier
-                                    .size(38.dp)
-                                    .testTag("weave_search_in_project_button")
+                                modifier = Modifier.testTag("weave_search_in_project_button")
                             ) {
                                 Icon(
                                     imageVector = Icons.Rounded.Search,
@@ -919,9 +938,7 @@ private fun WeaveEditorContent(
                             }
                             IconButton(
                                 onClick = { onToggleFindReplace(null) },
-                                modifier = Modifier
-                                    .size(38.dp)
-                                    .testTag("weave_find_replace_toggle")
+                                modifier = Modifier.testTag("weave_find_replace_toggle")
                             ) {
                                 Icon(
                                     imageVector = Icons.Outlined.FindReplace,
@@ -934,9 +951,7 @@ private fun WeaveEditorContent(
                             Box {
                                 IconButton(
                                     onClick = { overflowExpanded = true },
-                                    modifier = Modifier
-                                        .size(38.dp)
-                                        .testTag("weave_editor_overflow_button")
+                                    modifier = Modifier.testTag("weave_editor_overflow_button")
                                 ) {
                                     Icon(
                                         imageVector = Icons.Rounded.MoreVert,
@@ -982,6 +997,58 @@ private fun WeaveEditorContent(
                                             onShareToStory(snippet, lang, linkedRepoSlug)
                                         },
                                         modifier = Modifier.testTag("weave_overflow_share_to_story")
+                                    )
+                                    DropdownMenuItem(
+                                        leadingIcon = {
+                                            Icon(
+                                                imageVector = Icons.Outlined.PictureAsPdf,
+                                                contentDescription = null,
+                                                tint = colors.textPrimary,
+                                                modifier = Modifier.size(17.dp)
+                                            )
+                                        },
+                                        text = {
+                                            Text(
+                                                text = stringResource(R.string.weave_export_practical_pdf),
+                                                color = colors.textPrimary
+                                            )
+                                        },
+                                        onClick = {
+                                            overflowExpanded = false
+                                            editorController.flushPendingContentEmit()
+                                            val liveContent = editorController.getLiveTextForTab(activeTab.relativePath)
+                                                ?: activeTab.content
+                                            val consoleOutput = extractExportableConsoleOutput(
+                                                runBuild = uiState.runBuild,
+                                                targetRelativePath = activeTab.relativePath
+                                            )
+                                            onExportPracticalPdf(activeTab.fileName, liveContent, consoleOutput)
+                                        },
+                                        modifier = Modifier.testTag("weave_overflow_export_pdf")
+                                    )
+                                    DropdownMenuItem(
+                                        leadingIcon = {
+                                            Icon(
+                                                imageVector = Icons.Outlined.Share,
+                                                contentDescription = null,
+                                                tint = colors.textPrimary,
+                                                modifier = Modifier.size(17.dp)
+                                            )
+                                        },
+                                        text = {
+                                            Text(
+                                                text = stringResource(R.string.weave_export_raw_file),
+                                                color = colors.textPrimary
+                                            )
+                                        },
+                                        onClick = {
+                                            overflowExpanded = false
+                                            editorController.flushPendingContentEmit()
+                                            val liveContent = editorController.getLiveTextForTab(activeTab.relativePath)
+                                                ?: activeTab.content
+                                            onExportRawFile(activeTab.fileName, liveContent)
+                                        },
+                                        modifier = Modifier.testTag("weave_overflow_export_raw_file")
                                     )
                                 }
                             }
@@ -1893,3 +1960,29 @@ private fun WeaveEmptyWorkspaceView(
         }
     }
 }
+
+internal fun extractExportableConsoleOutput(
+    runBuild: RunBuildState,
+    targetRelativePath: String?
+): String? {
+    if (runBuild.logs.isEmpty()) return null
+    val belongsToFile = targetRelativePath == null ||
+        runBuild.targetFilePath == null ||
+        runBuild.targetFilePath == targetRelativePath ||
+        runBuild.executionScope == RunExecutionScope.WHOLE_PROJECT
+    if (!belongsToFile) return null
+    val outputLines = runBuild.logs
+        .map { it.text.trimEnd() }
+        .filter { text ->
+            text.isNotBlank() &&
+                !text.startsWith("$ codevean run ") &&
+                !text.startsWith("> Preparing ") &&
+                !text.startsWith("> Scanning workspace ") &&
+                !text.startsWith("> Running static check") &&
+                !text.startsWith("> Found ") &&
+                !text.startsWith("✓ Static syntax check passed") &&
+                !text.startsWith("✓ Loaded document for offline preview")
+        }
+    return outputLines.takeIf { it.isNotEmpty() }?.joinToString("\n")
+}
+

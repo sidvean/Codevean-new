@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -225,7 +226,7 @@ fun AiBrainKeysScreen(
                             val hasSavedKey = provider in uiState.configuredAiProviders
                             Row(
                                 modifier = Modifier
-                                    .defaultMinSize(minHeight = 40.dp)
+                                    .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
                                     .clip(CircleShape)
                                     .background(if (isSelected) colors.primaryButtonBg else colors.surface)
                                     .border(
@@ -234,7 +235,7 @@ fun AiBrainKeysScreen(
                                         shape = CircleShape
                                     )
                                     .clickable(role = Role.Tab) { onSelectProvider(provider) }
-                                    .padding(horizontal = 14.dp, vertical = 8.dp)
+                                    .padding(horizontal = 14.dp, vertical = 10.dp)
                                     .testTag("ai_brain_provider_${provider.name.lowercase()}"),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -268,9 +269,13 @@ fun AiBrainKeysScreen(
                                 .clip(colors.cardShape)
                                 .background(colors.surface)
                                 .border(0.5.dp, colors.hairline, colors.cardShape)
-                                .clickable(role = Role.Switch) {
-                                    onToggleProviderInCore(activeProvider, !isShownInCore)
-                                }
+                                .toggleable(
+                                    value = isShownInCore,
+                                    role = Role.Switch,
+                                    onValueChange = { checked ->
+                                        onToggleProviderInCore(activeProvider, checked)
+                                    }
+                                )
                                 .padding(horizontal = 16.dp, vertical = 12.dp)
                                 .testTag("ai_brain_show_in_core_row"),
                             verticalAlignment = Alignment.CenterVertically,
@@ -286,9 +291,7 @@ fun AiBrainKeysScreen(
                             )
                             CarbonWhiteSwitch(
                                 checked = isShownInCore,
-                                onCheckedChange = { checked ->
-                                    onToggleProviderInCore(activeProvider, checked)
-                                },
+                                onCheckedChange = null,
                                 modifier = Modifier.testTag("ai_brain_show_in_core_toggle")
                             )
                         }
@@ -389,7 +392,7 @@ fun AiBrainKeysScreen(
                             Row(
                                 modifier = Modifier
                                     .weight(1f)
-                                    .defaultMinSize(minHeight = 40.dp)
+                                    .defaultMinSize(minHeight = 48.dp)
                                     .clip(CircleShape)
                                     .background(
                                         when {
@@ -407,7 +410,7 @@ fun AiBrainKeysScreen(
                                         shape = CircleShape
                                     )
                                     .clickable(role = Role.RadioButton) { onSelectEffortLevel(level) }
-                                    .padding(horizontal = 10.dp, vertical = 8.dp)
+                                    .padding(horizontal = 10.dp, vertical = 10.dp)
                                     .testTag("ai_brain_effort_${level.name.lowercase()}"),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.Center
@@ -431,13 +434,15 @@ fun AiBrainKeysScreen(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .defaultMinSize(minHeight = 52.dp)
+                            .defaultMinSize(minHeight = 56.dp)
                             .clip(colors.cardShape)
                             .background(colors.surface)
                             .border(0.5.dp, colors.hairline, colors.cardShape)
-                            .clickable(role = Role.Switch) {
-                                onToggleShowThinking(!uiState.settings.showThinking)
-                            }
+                            .toggleable(
+                                value = uiState.settings.showThinking,
+                                role = Role.Switch,
+                                onValueChange = onToggleShowThinking
+                            )
                             .padding(horizontal = 16.dp, vertical = 10.dp)
                             .testTag("ai_brain_show_thinking_row"),
                         verticalAlignment = Alignment.CenterVertically,
@@ -452,7 +457,7 @@ fun AiBrainKeysScreen(
                         Spacer(modifier = Modifier.width(12.dp))
                         CarbonWhiteSwitch(
                             checked = uiState.settings.showThinking,
-                            onCheckedChange = onToggleShowThinking,
+                            onCheckedChange = null,
                             modifier = Modifier.testTag("ai_brain_show_thinking_toggle")
                         )
                     }
@@ -806,7 +811,7 @@ fun AiBrainKeysScreen(
                                     Box(
                                         modifier = Modifier
                                             .fillMaxWidth()
-                                            .defaultMinSize(minHeight = 44.dp)
+                                            .defaultMinSize(minHeight = 48.dp)
                                             .clip(colors.innerCardShape)
                                             .clickable(role = Role.Button, onClick = onSignInWithCopilot)
                                             .padding(horizontal = 8.dp, vertical = 10.dp)
@@ -850,7 +855,7 @@ fun AiBrainKeysScreen(
                                     Box(
                                         modifier = Modifier
                                             .fillMaxWidth()
-                                            .defaultMinSize(minHeight = 44.dp)
+                                            .defaultMinSize(minHeight = 48.dp)
                                             .clip(colors.innerCardShape)
                                             .clickable(role = Role.Button, onClick = onSignInWithCopilot)
                                             .padding(horizontal = 8.dp, vertical = 10.dp)

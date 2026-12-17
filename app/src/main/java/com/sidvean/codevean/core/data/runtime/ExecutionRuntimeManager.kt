@@ -67,6 +67,8 @@ enum class ExecutionRuntime(
     JS_RUNNER("Node.js Runner", "Runtime Info"),
     SQL_RUNNER("SQL Runner", "Runtime Info"),
     WEB_PREVIEW("Live Web Preview", "Live Preview"),
+    TEXT_PREVIEW("Text Preview", "Text Preview"),
+    MARKDOWN_PREVIEW("Markdown Preview", "Markdown Preview"),
     ANDROID_APK("Android APK Build", "APK Ready")
 }
 
@@ -1419,6 +1421,8 @@ class ExecutionRuntimeManager(
                     ExecutionRuntime.JAVA_RUNNER
                 }
                 "html", "htm" -> return ExecutionRuntime.WEB_PREVIEW
+                "txt" -> return ExecutionRuntime.TEXT_PREVIEW
+                "md", "markdown" -> return ExecutionRuntime.MARKDOWN_PREVIEW
                 "kt", "kts" -> return ExecutionRuntime.ANDROID_APK
             }
 
@@ -1431,6 +1435,8 @@ class ExecutionRuntimeManager(
                 var hasSqlFile = false
                 var hasJavaFile = false
                 var hasJsFile = false
+                var hasMarkdownFile = false
+                var hasTextFile = false
                 var scanned = 0
 
                 workspaceDir.walkTopDown()
@@ -1451,6 +1457,8 @@ class ExecutionRuntimeManager(
                             name.endsWith(".sql") -> hasSqlFile = true
                             name.endsWith(".java") -> hasJavaFile = true
                             name.endsWith(".js") || name.endsWith(".mjs") -> hasJsFile = true
+                            name.endsWith(".md") || name.endsWith(".markdown") -> hasMarkdownFile = true
+                            name.endsWith(".txt") -> hasTextFile = true
                         }
                     }
 
@@ -1463,6 +1471,8 @@ class ExecutionRuntimeManager(
                     hasSqlFile -> return ExecutionRuntime.SQL_RUNNER
                     hasJavaFile -> return ExecutionRuntime.JAVA_RUNNER
                     hasJsFile -> return ExecutionRuntime.JS_RUNNER
+                    hasMarkdownFile -> return ExecutionRuntime.MARKDOWN_PREVIEW
+                    hasTextFile -> return ExecutionRuntime.TEXT_PREVIEW
                 }
             }
 
@@ -1489,6 +1499,8 @@ class ExecutionRuntimeManager(
                 "js", "mjs" -> ExecutionRuntime.JS_RUNNER
                 "java" -> ExecutionRuntime.JAVA_RUNNER
                 "html", "htm" -> ExecutionRuntime.WEB_PREVIEW
+                "txt" -> ExecutionRuntime.TEXT_PREVIEW
+                "md", "markdown" -> ExecutionRuntime.MARKDOWN_PREVIEW
                 "kt", "kts" -> ExecutionRuntime.ANDROID_APK
                 else -> resolveRuntimeFromTemplate(projectTemplate)
             }
