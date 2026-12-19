@@ -32,7 +32,6 @@ import com.sidvean.codevean.core.di.WorkspaceFileChangeEvent
 import com.sidvean.codevean.feature.projects.LocalProjectsRepository
 import com.sidvean.codevean.feature.tools.AdminDiagnosticsHelper
 import com.sidvean.codevean.feature.tools.AdminEndpointPingStatus
-import com.sidvean.codevean.feature.tools.AdminRunnerTelemetryState
 import com.sidvean.codevean.feature.tools.AdminToolsModalSheet
 import com.sidvean.codevean.feature.tools.ToolsUiState
 import com.sidvean.codevean.feature.tools.ToolsViewModel
@@ -435,11 +434,6 @@ class Phase3SecurityHardeningTest {
                 ping.runnerStatus is AdminEndpointPingStatus.Reachable
         }
 
-        assertEquals(
-            "Runner telemetry must remain Idle (never hit /admin/status)",
-            AdminRunnerTelemetryState.Idle,
-            toolsVm.uiState.value.adminAzurePing.runnerTelemetry
-        )
         assertTrue(
             "Only /health endpoints should be requested, got $observedUrls",
             observedUrls.any { it == AdminDiagnosticsHelper.resolveCopilotBridgeHealthUrl() } &&

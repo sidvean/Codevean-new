@@ -797,18 +797,30 @@ private fun isCreatedOrRenamedFileOperation(op: AgentTraceStep.FileOperation): B
         label.equals("Workspace replace", ignoreCase = true)
 }
 
-private fun buildActivitySummaryLabel(steps: List<AgentTraceStep>): String {
-    var readCount = 0
+internal fun buildActivitySummaryLabel(steps: List<AgentTraceStep>): String {
+    val inspectedPaths = linkedSetOf<String>()
     var listCount = 0
     var searchCount = 0
     var cmdCount = 0
     var otherCount = 0
 
+    fun normalizePathKey(raw: String): String =
+        raw.trim().replace('\\', '/').removePrefix("./").trimStart('/').lowercase()
+
     steps.forEach { step ->
         when (step) {
-            is AgentTraceStep.ReadFile -> readCount++
+            is AgentTraceStep.ReadFile -> {
+                val key = normalizePathKey(step.path)
+                if (key.isNotEmpty()) inspectedPaths += key
+            }
             is AgentTraceStep.ListFiles -> listCount++
-            is AgentTraceStep.SearchedFiles -> searchCount++
+            is AgentTraceStep.SearchedFiles -> {
+                searchCount++
+                step.matchedPaths.forEach { matchPath ->
+                    val key = normalizePathKey(matchPath)
+                    if (key.isNotEmpty()) inspectedPaths += key
+                }
+            }
             is AgentTraceStep.ExecutedCommand -> cmdCount++
             is AgentTraceStep.FileOperation -> otherCount++
             else -> Unit
@@ -816,14 +828,16 @@ private fun buildActivitySummaryLabel(steps: List<AgentTraceStep>): String {
     }
 
     val parts = mutableListOf<String>()
-    val inspectTotal = readCount + listCount + searchCount
-    if (inspectTotal > 0) {
-        if (readCount > 0 || listCount > 0) {
-            val fileUnit = if (inspectTotal == 1) "file" else "files"
-            parts += "Inspected $inspectTotal $fileUnit"
-        } else {
-            val searchUnit = if (searchCount == 1) "search" else "searches"
-            parts += "Ran $searchCount $searchUnit"
+    when {
+        inspectedPaths.isNotEmpty() -> {
+            val fileUnit = if (inspectedPaths.size == 1) "file" else "files"
+            parts += "Inspected ${inspectedPaths.size} $fileUnit"
+        }
+        searchCount > 0 -> {
+            parts += "Searched workspace ($searchCount)"
+        }
+        listCount > 0 -> {
+            parts += "Explored project tree"
         }
     }
     if (cmdCount > 0) {
@@ -1237,7 +1251,9 @@ internal fun CoreActivePlanCard(
     val completedCount = steps.count { it.status == PlanStepStatus.COMPLETED }
     val allCompleted = steps.isNotEmpty() && completedCount == steps.size
     val hasInProgress = steps.any { it.status == PlanStepStatus.IN_PROGRESS }
+    val hasFailed = steps.any { it.status == PlanStepStatus.FAILED }
     val activeStep = steps.firstOrNull { it.status == PlanStepStatus.IN_PROGRESS }
+        ?: steps.firstOrNull { it.status == PlanStepStatus.FAILED }
         ?: steps.firstOrNull { it.status == PlanStepStatus.PENDING }
         ?: steps.last()
 
@@ -1264,7 +1280,8 @@ internal fun CoreActivePlanCard(
     val progressAccentColor by animateColorAsState(
         targetValue = when {
             allCompleted -> colors.success
-            hasInProgress -> colors.redDot
+            hasFailed -> colors.error
+            hasInProgress && isStreaming -> colors.redDot
             else -> colors.textMuted
         },
         animationSpec = if (reducedMotion) snap() else tween(durationMillis = 220),
@@ -1273,6 +1290,8 @@ internal fun CoreActivePlanCard(
     val completedCd = stringResource(R.string.core_plan_step_completed_cd)
     val inProgressCd = stringResource(R.string.core_plan_step_in_progress_cd)
     val pendingCd = stringResource(R.string.core_plan_step_pending_cd)
+    val pausedCd = stringResource(R.string.core_plan_step_paused_cd)
+    val failedCd = stringResource(R.string.core_plan_step_failed_cd)
 
     Column(
         modifier = modifier
@@ -1296,6 +1315,7 @@ internal fun CoreActivePlanCard(
             AnimatedContent(
                 targetState = when {
                     allCompleted -> 2
+                    hasFailed -> 4
                     hasInProgress && isStreaming -> 1
                     hasInProgress -> 3
                     else -> 0
@@ -1323,6 +1343,14 @@ internal fun CoreActivePlanCard(
                                 modifier = Modifier.size(16.dp)
                             )
                         }
+                        4 -> {
+                            Icon(
+                                imageVector = Icons.Outlined.Close,
+                                contentDescription = failedCd,
+                                tint = colors.error,
+                                modifier = Modifier.size(15.dp)
+                            )
+                        }
                         1 -> {
                             CircularProgressIndicator(
                                 modifier = Modifier.size(14.dp),
@@ -1334,9 +1362,8 @@ internal fun CoreActivePlanCard(
                         3 -> {
                             Box(
                                 modifier = Modifier
-                                    .size(8.dp)
-                                    .clip(CircleShape)
-                                    .background(colors.redDot)
+                                    .size(10.dp)
+                                    .border(1.5.dp, colors.textMuted, CircleShape)
                                     .semantics { contentDescription = inProgressCd }
                             )
                         }
@@ -1461,6 +1488,8 @@ internal fun CoreActivePlanCard(
                             targetValue = when (step.status) {
                                 PlanStepStatus.IN_PROGRESS -> colors.textPrimary
                                 PlanStepStatus.COMPLETED -> colors.textSecondary
+                                PlanStepStatus.PAUSED -> colors.textSecondary
+                                PlanStepStatus.FAILED -> colors.error
                                 PlanStepStatus.PENDING -> colors.textMuted
                             },
                             animationSpec = if (reducedMotion) snap() else tween(durationMillis = 200),
@@ -1512,12 +1541,28 @@ internal fun CoreActivePlanCard(
                                             } else {
                                                 Box(
                                                     modifier = Modifier
-                                                        .size(8.dp)
-                                                        .clip(CircleShape)
-                                                        .background(colors.redDot)
+                                                        .size(10.dp)
+                                                        .border(1.5.dp, colors.textMuted, CircleShape)
                                                         .semantics { contentDescription = inProgressCd }
                                                 )
                                             }
+                                        }
+                                        PlanStepStatus.FAILED -> {
+                                            Icon(
+                                                imageVector = Icons.Outlined.Close,
+                                                contentDescription = failedCd,
+                                                tint = colors.error,
+                                                modifier = Modifier.size(14.dp)
+                                            )
+                                        }
+                                        PlanStepStatus.PAUSED -> {
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(10.dp)
+                                                    .clip(CircleShape)
+                                                    .background(colors.textMuted.copy(alpha = 0.55f))
+                                                    .semantics { contentDescription = pausedCd }
+                                            )
                                         }
                                         PlanStepStatus.PENDING -> {
                                             Box(

@@ -46,6 +46,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import com.sidvean.codevean.core.designsystem.LocalReducedMotion
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -249,16 +250,22 @@ fun QrScannerOverlay(
             )
 
             // Dark scrim + rounded Red Dot scanning frame
-            val scanTransition = rememberInfiniteTransition(label = "qr_scan_line")
-            val scanFraction by scanTransition.animateFloat(
-                initialValue = 0.08f,
-                targetValue = 0.92f,
-                animationSpec = infiniteRepeatable(
-                    animation = tween(durationMillis = 2200, easing = LinearEasing),
-                    repeatMode = RepeatMode.Reverse
-                ),
-                label = "qr_scan_y"
-            )
+            val reducedMotion = LocalReducedMotion.current
+            val scanFraction = if (reducedMotion) {
+                0.5f
+            } else {
+                val scanTransition = rememberInfiniteTransition(label = "qr_scan_line")
+                val fraction by scanTransition.animateFloat(
+                    initialValue = 0.08f,
+                    targetValue = 0.92f,
+                    animationSpec = infiniteRepeatable(
+                        animation = tween(durationMillis = 2200, easing = LinearEasing),
+                        repeatMode = RepeatMode.Reverse
+                    ),
+                    label = "qr_scan_y"
+                )
+                fraction
+            }
             Canvas(modifier = Modifier.fillMaxSize()) {
                 val frameSide = (size.minDimension * 0.68f).coerceIn(220.dp.toPx(), 300.dp.toPx())
                 val left = (size.width - frameSide) / 2f

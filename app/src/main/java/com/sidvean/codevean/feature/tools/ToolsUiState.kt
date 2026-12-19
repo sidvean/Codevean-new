@@ -5,6 +5,7 @@ import com.sidvean.codevean.core.data.memory.UserMemoryProfile
 import com.sidvean.codevean.core.data.preferences.CodeveanSettings
 import com.sidvean.codevean.core.data.remote.AiProvider
 import com.sidvean.codevean.core.data.remote.CopilotUsageReport
+import com.sidvean.codevean.core.data.remote.GitHubPagesInfo
 import com.sidvean.codevean.core.data.remote.GitHubRepoDto
 import com.sidvean.codevean.core.data.remote.GitHubWorkflowRunDto
 import com.sidvean.codevean.core.data.remote.WorkflowFailureLogReport
@@ -80,6 +81,16 @@ data class GitModifiedFileItem(
     val isSelected: Boolean = true
 )
 
+data class GitHubPagesUiState(
+    val isWebProject: Boolean = false,
+    val detectedPagesPath: String = "/",
+    val isLoading: Boolean = false,
+    val isPublishing: Boolean = false,
+    val info: GitHubPagesInfo? = null,
+    val errorMessage: String? = null,
+    val statusMessage: String? = null
+)
+
 data class GitHubWorkspaceUiState(
     val repoSlug: String = "local / workspace",
     val isLinkedToGitHub: Boolean = false,
@@ -147,7 +158,8 @@ data class GitHubWorkspaceUiState(
     val liveWorkflowStatus: WorkflowLiveStatus? = null,
     val failureReportsByRunId: Map<Long, WorkflowFailureLogReport> = emptyMap(),
     val activeFailureLogSheetReport: WorkflowFailureLogReport? = null,
-    val isLoadingFailureLogsRunId: Long? = null
+    val isLoadingFailureLogsRunId: Long? = null,
+    val pages: GitHubPagesUiState = GitHubPagesUiState()
 ) {
     val linkedRepo: String?
         get() = repoSlug.takeIf { isLinkedToGitHub }

@@ -234,60 +234,91 @@ fun CoreModelDropdownMenu(
 
         HairlineDivider()
 
-        // Compact 3-chip Permission Mode row (Ask, Auto, Read-only)
-        Row(
+        // 2x2 Permission Mode grid (Ask, Auto / Read-only, Learn)
+        val permissionRows = listOf(
+            listOf(
+                Triple(CorePermissionMode.DEFAULT, R.string.core_dropdown_perm_ask, "permission_mode_default"),
+                Triple(CorePermissionMode.AUTO_EDIT, R.string.core_dropdown_perm_auto, "permission_mode_auto_edit")
+            ),
+            listOf(
+                Triple(CorePermissionMode.PLAN_READ_ONLY, R.string.core_dropdown_perm_read_only, "permission_mode_read_only"),
+                Triple(CorePermissionMode.LEARN, R.string.core_dropdown_perm_learn, "permission_mode_learn")
+            )
+        )
+        Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 10.dp, vertical = 8.dp)
                 .testTag("core_dropdown_permission_row"),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            verticalAlignment = Alignment.CenterVertically
+            verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            val permissionItems = listOf(
-                Triple(CorePermissionMode.DEFAULT, R.string.core_dropdown_perm_ask, "permission_mode_default"),
-                Triple(CorePermissionMode.AUTO_EDIT, R.string.core_dropdown_perm_auto, "permission_mode_auto_edit"),
-                Triple(CorePermissionMode.PLAN_READ_ONLY, R.string.core_dropdown_perm_read_only, "permission_mode_read_only")
-            )
-            permissionItems.forEach { (mode, labelRes, tag) ->
-                val isSelected = permissionMode == mode
+            permissionRows.forEach { rowItems ->
                 Row(
-                    modifier = Modifier
-                        .weight(1f)
-                        .defaultMinSize(minHeight = 36.dp)
-                        .clip(colors.chipShape)
-                        .background(if (isSelected) colors.canvas else colors.surface)
-                        .border(
-                            width = 1.dp,
-                            color = when {
-                                isSelected && mode == CorePermissionMode.AUTO_EDIT -> colors.redDot
-                                isSelected -> colors.textPrimary
-                                else -> colors.hairline
-                            },
-                            shape = colors.chipShape
-                        )
-                        .clickable(role = Role.RadioButton) {
-                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            onSelectPermissionMode(mode)
-                        }
-                        .padding(horizontal = 6.dp, vertical = 6.dp)
-                        .testTag(tag),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.Center
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    if (isSelected) {
-                        RedDotIndicator(size = 5.dp)
-                        Spacer(modifier = Modifier.width(4.dp))
+                    rowItems.forEach { (mode, labelRes, tag) ->
+                        val isSelected = permissionMode == mode
+                        val accentColor = when {
+                            isSelected && mode == CorePermissionMode.AUTO_EDIT -> colors.redDot
+                            isSelected && mode == CorePermissionMode.LEARN -> colors.codeBlue
+                            isSelected -> colors.textPrimary
+                            else -> colors.hairline
+                        }
+                        Row(
+                            modifier = Modifier
+                                .weight(1f)
+                                .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                                .clip(colors.chipShape)
+                                .background(
+                                    if (isSelected && mode == CorePermissionMode.LEARN) {
+                                        colors.codeBlue.copy(alpha = 0.12f)
+                                    } else if (isSelected) {
+                                        colors.canvas
+                                    } else {
+                                        colors.surface
+                                    }
+                                )
+                                .border(
+                                    width = 1.dp,
+                                    color = accentColor,
+                                    shape = colors.chipShape
+                                )
+                                .clickable(role = Role.RadioButton) {
+                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    onSelectPermissionMode(mode)
+                                }
+                                .padding(horizontal = 10.dp, vertical = 8.dp)
+                                .testTag(tag),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.Center
+                        ) {
+                            if (isSelected) {
+                                if (mode == CorePermissionMode.LEARN) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(5.dp)
+                                            .clip(colors.pillShape)
+                                            .background(colors.codeBlue)
+                                    )
+                                } else {
+                                    RedDotIndicator(size = 5.dp)
+                                }
+                                Spacer(modifier = Modifier.width(6.dp))
+                            }
+                            Text(
+                                text = stringResource(labelRes),
+                                style = MaterialTheme.typography.labelMedium.copy(
+                                    fontSize = 12.sp,
+                                    fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium
+                                ),
+                                color = if (isSelected) colors.textPrimary else colors.textMuted,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
                     }
-                    Text(
-                        text = stringResource(labelRes),
-                        style = MaterialTheme.typography.labelMedium.copy(
-                            fontSize = 11.5.sp,
-                            fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium
-                        ),
-                        color = if (isSelected) colors.textPrimary else colors.textMuted,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
                 }
             }
         }

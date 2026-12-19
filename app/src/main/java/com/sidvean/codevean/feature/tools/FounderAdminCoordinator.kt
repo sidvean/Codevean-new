@@ -345,8 +345,9 @@ internal class FounderAdminCoordinator(
      * Strictly checks [ProfileIdentityPolicy.isFounderAccount] before dispatching any request.
      */
     fun refreshAdminLiveLogins(limit: Int = 50) {
-        val signedIn = authRepository.authState.value.gitHubUsername
-        val isFounder = com.sidvean.codevean.feature.profile.ProfileIdentityPolicy.isFounderAccount(signedIn)
+        val auth = authRepository.authState.value
+        val isFounder = auth.isGitHubConnected &&
+            com.sidvean.codevean.feature.profile.ProfileIdentityPolicy.isFounderAccount(auth.gitHubUsername)
         if (!isFounder) {
             uiState.update {
                 it.copy(
@@ -500,8 +501,10 @@ internal class FounderAdminCoordinator(
     }
 
     fun dismissAdminReport(reportId: String) {
-        val signedIn = authRepository.authState.value.gitHubUsername
-        if (!com.sidvean.codevean.feature.profile.ProfileIdentityPolicy.isFounderAccount(signedIn)) return
+        val auth = authRepository.authState.value
+        val isFounder = auth.isGitHubConnected &&
+            com.sidvean.codevean.feature.profile.ProfileIdentityPolicy.isFounderAccount(auth.gitHubUsername)
+        if (!isFounder) return
         val client = socialApiClient ?: return
         val cleanId = reportId.trim()
         if (cleanId.isEmpty() || cleanId in uiState.value.adminReports.busyReportIds) return
@@ -671,8 +674,9 @@ internal class FounderAdminCoordinator(
      * Strictly checks [ProfileIdentityPolicy.isFounderAccount] and validates optional `https://` CTA URL.
      */
     fun publishFounderAnnouncement(onPublished: () -> Unit = {}) {
-        val signedIn = authRepository.authState.value.gitHubUsername
-        val isFounder = com.sidvean.codevean.feature.profile.ProfileIdentityPolicy.isFounderAccount(signedIn)
+        val auth = authRepository.authState.value
+        val isFounder = auth.isGitHubConnected &&
+            com.sidvean.codevean.feature.profile.ProfileIdentityPolicy.isFounderAccount(auth.gitHubUsername)
         if (!isFounder) {
             uiState.update {
                 it.copy(
@@ -812,8 +816,9 @@ internal class FounderAdminCoordinator(
      * Founder-only clear of the currently active announcement (`DELETE /admin/announcements/latest`).
      */
     fun clearFounderAnnouncement(onCleared: () -> Unit = {}) {
-        val signedIn = authRepository.authState.value.gitHubUsername
-        val isFounder = com.sidvean.codevean.feature.profile.ProfileIdentityPolicy.isFounderAccount(signedIn)
+        val auth = authRepository.authState.value
+        val isFounder = auth.isGitHubConnected &&
+            com.sidvean.codevean.feature.profile.ProfileIdentityPolicy.isFounderAccount(auth.gitHubUsername)
         if (!isFounder) {
             uiState.update {
                 it.copy(

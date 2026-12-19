@@ -92,13 +92,6 @@ internal class AgentCheckpointAndMemoryTools(
                 put("error", "checkpoint_id is required.")
             }
         }
-        if (permissionMode == CorePermissionMode.PLAN_READ_ONLY) {
-            return buildJsonObject {
-                put("status", "blocked")
-                put("checkpointId", checkpointId)
-                put("reason", "Plan / Read-Only mode prohibits restoring checkpoints.")
-            }
-        }
         val manager = workspaceCheckpointManager
         if (manager == null || projectId.isNullOrBlank()) {
             return buildJsonObject {
@@ -137,11 +130,7 @@ internal class AgentCheckpointAndMemoryTools(
             status = WriteGateStatus.PENDING
         )
 
-        val approved = if (permissionMode == CorePermissionMode.AUTO_EDIT) {
-            true
-        } else {
-            callbacks.awaitWriteApproval(writeApproval) is WriteGateDecision.Accept
-        }
+        val approved = callbacks.awaitWriteApproval(writeApproval) is WriteGateDecision.Accept
         if (!approved) {
             callbacks.onTraceStepAdded(
                 AgentTraceStep.FileOperation(
@@ -175,11 +164,7 @@ internal class AgentCheckpointAndMemoryTools(
                     )
                 )
                 val msg = "Restored ${restoredPaths.size} file(s) from '${checkpoint.label}'."
-                if (permissionMode == CorePermissionMode.AUTO_EDIT) {
-                    callbacks.onWriteAutoApplied(writeApproval.copy(status = WriteGateStatus.ACCEPTED), msg)
-                } else {
-                    callbacks.onWriteResolved(gateId, WriteGateStatus.ACCEPTED, checkpoint.label, msg)
-                }
+                callbacks.onWriteResolved(gateId, WriteGateStatus.ACCEPTED, checkpoint.label, msg)
                 buildJsonObject {
                     put("status", "restored")
                     put("checkpointId", checkpointId)
@@ -196,14 +181,7 @@ internal class AgentCheckpointAndMemoryTools(
                         success = false
                     )
                 )
-                if (permissionMode == CorePermissionMode.AUTO_EDIT) {
-                    callbacks.onWriteAutoApplied(
-                        writeApproval.copy(status = WriteGateStatus.CONFLICT, conflictMessage = errMsg, isExpandedInline = true),
-                        errMsg
-                    )
-                } else {
-                    callbacks.onWriteResolved(gateId, WriteGateStatus.CONFLICT, null, errMsg)
-                }
+                callbacks.onWriteResolved(gateId, WriteGateStatus.CONFLICT, null, errMsg)
                 buildJsonObject {
                     put("status", "error")
                     put("error", errMsg)

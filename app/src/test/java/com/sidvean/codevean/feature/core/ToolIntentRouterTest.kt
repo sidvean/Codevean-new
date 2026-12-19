@@ -159,26 +159,33 @@ class ToolIntentRouterTest {
     fun `declaredTools filters tool schema by intent and excludes run_command on native intents`() {
         val engine = createAgentEngine()
 
-        assertEquals(
-            setOf("rename_project"),
-            engine.declaredTools(includeRunCommand = true, intent = ToolIntent.RENAME_PROJECT)
-                .map { it.name }.toSet()
-        )
-        assertEquals(
-            setOf("create_directory", "list_files"),
-            engine.declaredTools(includeRunCommand = true, intent = ToolIntent.CREATE_DIRECTORY)
-                .map { it.name }.toSet()
-        )
-        assertEquals(
-            setOf("search_files", "list_files", "read_file"),
-            engine.declaredTools(includeRunCommand = true, intent = ToolIntent.SEARCH_CODE)
-                .map { it.name }.toSet()
-        )
-        assertEquals(
-            setOf("list_checkpoints", "restore_checkpoint"),
-            engine.declaredTools(includeRunCommand = true, intent = ToolIntent.CHECKPOINT_OP)
-                .map { it.name }.toSet()
-        )
+        val renameTools = engine.declaredTools(includeRunCommand = true, intent = ToolIntent.RENAME_PROJECT)
+            .map { it.name }.toSet()
+        assertTrue("rename_project" in renameTools)
+        assertTrue("read_file" in renameTools)
+        assertTrue("list_files" in renameTools)
+        assertFalse("run_command" in renameTools)
+
+        val mkdirTools = engine.declaredTools(includeRunCommand = true, intent = ToolIntent.CREATE_DIRECTORY)
+            .map { it.name }.toSet()
+        assertTrue("create_directory" in mkdirTools)
+        assertTrue("list_files" in mkdirTools)
+        assertTrue("read_file" in mkdirTools)
+        assertFalse("run_command" in mkdirTools)
+
+        val searchTools = engine.declaredTools(includeRunCommand = true, intent = ToolIntent.SEARCH_CODE)
+            .map { it.name }.toSet()
+        assertTrue("search_files" in searchTools)
+        assertTrue("list_files" in searchTools)
+        assertTrue("read_file" in searchTools)
+        assertFalse("run_command" in searchTools)
+
+        val checkpointTools = engine.declaredTools(includeRunCommand = true, intent = ToolIntent.CHECKPOINT_OP)
+            .map { it.name }.toSet()
+        assertTrue("list_checkpoints" in checkpointTools)
+        assertTrue("restore_checkpoint" in checkpointTools)
+        assertTrue("read_file" in checkpointTools)
+        assertFalse("run_command" in checkpointTools)
 
         val diagTools = engine.declaredTools(includeRunCommand = true, intent = ToolIntent.DIAGNOSTICS_FIX)
             .map { it.name }.toSet()

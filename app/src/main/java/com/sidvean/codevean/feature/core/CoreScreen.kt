@@ -51,6 +51,7 @@ import com.sidvean.codevean.feature.core.components.CoreInlineErrorBar
 import com.sidvean.codevean.feature.core.components.CoreLoadingState
 import com.sidvean.codevean.feature.core.components.CoreTopBar
 import com.sidvean.codevean.feature.core.components.EditingMessageBanner
+import com.sidvean.codevean.feature.core.components.MilestoneSpecEditorSheet
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 
@@ -104,6 +105,17 @@ fun CoreScreen(
     onDeleteCheckpoint: (String) -> Unit = {},
     onRegenerateMessage: (String) -> Unit = {},
     onContinueTurn: () -> Unit = {},
+    onToggleAutoContinue: () -> Unit = {},
+    onSwitchModelAndResume: () -> Unit = {},
+    onMakePrompt: () -> Unit = {},
+    onEditMilestonePlan: (String) -> Unit = {},
+    onDismissMilestoneEditor: () -> Unit = {},
+    onSaveMilestoneEdits: (String, List<MilestoneItem>) -> Unit = { _, _ -> },
+    onDismissMilestoneSpec: (String) -> Unit = {},
+    onStartMilestoneBuild: (String) -> Unit = {},
+    onRunNextMilestone: (String) -> Unit = {},
+    onRetryMilestone: (String) -> Unit = {},
+    onSwitchModelForMilestone: (String) -> Unit = {},
     onEditUserMessage: (String) -> Unit = {},
     onCancelEditingMessage: () -> Unit = {},
     onNavigateToProjects: () -> Unit = {},
@@ -241,6 +253,12 @@ fun CoreScreen(
                             messages = uiState.activeMessages,
                             isStreaming = uiState.isStreaming,
                             showThinking = uiState.showThinking,
+                            permissionMode = uiState.permissionMode,
+                            activePlanSteps = uiState.activePlanSteps,
+                            showAutoContinueToggle = !uiState.isCodeveanCloudActive,
+                            autoContinueEnabled = uiState.autoContinueEnabled,
+                            autoContinueSegmentsUsed = uiState.autoContinueSegmentsUsed,
+                            onToggleAutoContinue = onToggleAutoContinue,
                             bottomContentPadding = dynamicBottomClearance,
                             onSetDockHidden = onSetDockHidden,
                             onQuickPromptClick = onQuickPromptClick,
@@ -255,7 +273,12 @@ fun CoreScreen(
                             onOpenFileInWeave = onOpenFileInWeave,
                             onDenyExecuteGate = onDenyExecuteGate,
                             onAllowSessionExecuteGate = onAllowSessionExecuteGate,
-                            onRunOnceExecuteGate = onRunOnceExecuteGate
+                            onRunOnceExecuteGate = onRunOnceExecuteGate,
+                            onEditMilestonePlan = onEditMilestonePlan,
+                            onStartMilestoneBuild = onStartMilestoneBuild,
+                            onRunNextMilestone = onRunNextMilestone,
+                            onRetryMilestone = onRetryMilestone,
+                            onSwitchModelForMilestone = onSwitchModelForMilestone
                         )
                     }
                 }
@@ -295,9 +318,10 @@ fun CoreScreen(
                         CoreInlineErrorBar(
                             error = inlineError,
                             isReconnectingGitHub = uiState.isReconnectingGitHub,
-                            onRetry = onRetryAfterError,
+                            onRetry = if (inlineError.isQuotaOrCapacityPause) onContinueTurn else onRetryAfterError,
                             onCheckKey = onOpenAiSettings,
                             onReconnectGitHub = onReconnectGitHub,
+                            onSwitchModelAndResume = onSwitchModelAndResume,
                             onDismiss = onDismissInlineError,
                             modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)
                         )
@@ -343,6 +367,9 @@ fun CoreScreen(
                         cloudQuota = uiState.cloudQuota,
                         isRefreshingQuota = uiState.isRefreshingCopilotUsage,
                         onRefreshQuota = onRefreshQuota,
+                        permissionMode = uiState.permissionMode,
+                        isGeneratingMilestoneSpec = uiState.isGeneratingMilestoneSpec,
+                        onMakePrompt = onMakePrompt,
                         modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
                     )
                 }
@@ -374,6 +401,19 @@ fun CoreScreen(
             onRestoreCheckpoint = onRestoreCheckpoint,
             onDeleteCheckpoint = onDeleteCheckpoint,
             onDismiss = onDismissCheckpointsSheet
+        )
+    }
+
+    val editingSpec = remember(uiState.editingMilestoneSpecId, uiState.activeMessages) {
+        val targetId = uiState.editingMilestoneSpecId ?: return@remember null
+        uiState.activeMessages.firstNotNullOfOrNull { it.milestoneSpec?.takeIf { s -> s.id == targetId } }
+    }
+    if (editingSpec != null) {
+        MilestoneSpecEditorSheet(
+            spec = editingSpec,
+            onSave = { updated -> onSaveMilestoneEdits(editingSpec.id, updated) },
+            onDismissPlan = { onDismissMilestoneSpec(editingSpec.id) },
+            onClose = onDismissMilestoneEditor
         )
     }
 }
@@ -431,7 +471,10 @@ fun CoreComposerBar(
     copilotUsage: CopilotUsageReport? = null,
     cloudQuota: CodeveanCloudQuota? = null,
     isRefreshingQuota: Boolean = false,
-    onRefreshQuota: () -> Unit = {}
+    onRefreshQuota: () -> Unit = {},
+    permissionMode: CorePermissionMode = CorePermissionMode.DEFAULT,
+    isGeneratingMilestoneSpec: Boolean = false,
+    onMakePrompt: () -> Unit = {}
 ) {
     com.sidvean.codevean.feature.core.components.CoreComposerBar(
         inputFlow = inputFlow,
@@ -452,7 +495,10 @@ fun CoreComposerBar(
         copilotUsage = copilotUsage,
         cloudQuota = cloudQuota,
         isRefreshingQuota = isRefreshingQuota,
-        onRefreshQuota = onRefreshQuota
+        onRefreshQuota = onRefreshQuota,
+        permissionMode = permissionMode,
+        isGeneratingMilestoneSpec = isGeneratingMilestoneSpec,
+        onMakePrompt = onMakePrompt
     )
 }
 

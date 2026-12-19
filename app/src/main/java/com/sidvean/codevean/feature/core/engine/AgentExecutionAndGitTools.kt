@@ -331,11 +331,12 @@ internal class AgentExecutionAndGitTools(
                 scrubSensitiveTokens(logSections.joinToString("\n\n"))
             }
 
-            val truncatedLogs = CoreContextBudget.truncate(
+            val truncatedLogs = CoreContextBudget.truncateHeadTail(
                 rawText = combinedLogs,
-                maxLines = MAX_BUILD_LOG_LINES,
                 maxChars = MAX_BUILD_LOG_CHARS,
-                unitLabel = "log lines"
+                headChars = HEAVY_HEAD_CHARS,
+                tailChars = HEAVY_TAIL_CHARS,
+                unitLabel = "chars"
             )
 
             inspectedPaths += "ci:run#${targetRun.runNumber}"
@@ -409,12 +410,6 @@ internal class AgentExecutionAndGitTools(
             return buildJsonObject {
                 put("status", "error")
                 put("error", "Commit message is required.")
-            }
-        }
-        if (permissionMode == CorePermissionMode.PLAN_READ_ONLY) {
-            return buildJsonObject {
-                put("status", "blocked")
-                put("reason", "Plan / Read-Only mode prohibits committing and pushing changes to GitHub.")
             }
         }
         val client = gitHubApiClient
@@ -796,13 +791,6 @@ internal class AgentExecutionAndGitTools(
                 }
 
                 "create" -> {
-                    if (permissionMode == CorePermissionMode.PLAN_READ_ONLY) {
-                        return@suspendRunCatching buildJsonObject {
-                            put("status", "blocked")
-                            put("action", "create")
-                            put("reason", "Plan / Read-Only mode prohibits creating project issues.")
-                        }
-                    }
                     val title = args["title"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
                     if (title.isEmpty()) {
                         return@suspendRunCatching buildJsonObject {
@@ -890,13 +878,6 @@ internal class AgentExecutionAndGitTools(
                 }
 
                 "update_status" -> {
-                    if (permissionMode == CorePermissionMode.PLAN_READ_ONLY) {
-                        return@suspendRunCatching buildJsonObject {
-                            put("status", "blocked")
-                            put("action", "update_status")
-                            put("reason", "Plan / Read-Only mode prohibits updating project issues.")
-                        }
-                    }
                     val targetIssue = resolveIssueByArg(args, currentIssues)
                         ?: return@suspendRunCatching buildJsonObject {
                             put("status", "error")
@@ -980,13 +961,6 @@ internal class AgentExecutionAndGitTools(
                 }
 
                 "delete" -> {
-                    if (permissionMode == CorePermissionMode.PLAN_READ_ONLY) {
-                        return@suspendRunCatching buildJsonObject {
-                            put("status", "blocked")
-                            put("action", "delete")
-                            put("reason", "Plan / Read-Only mode prohibits deleting project issues.")
-                        }
-                    }
                     val targetIssue = resolveIssueByArg(args, currentIssues)
                         ?: return@suspendRunCatching buildJsonObject {
                             put("status", "error")
@@ -1091,13 +1065,6 @@ internal class AgentExecutionAndGitTools(
         sessionAllowedCommands: MutableSet<String>,
         callbacks: AgentGateCallbacks
     ): JsonObject {
-        if (permissionMode == CorePermissionMode.PLAN_READ_ONLY) {
-            return buildJsonObject {
-                put("status", "blocked")
-                put("reason", "Plan / Read-Only mode prohibits starting the local web preview server.")
-            }
-        }
-
         val rawEntry = args["entry_html"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
         val normalizedEntry = rawEntry?.replace('\\', '/')?.trimStart('/')
         if (normalizedEntry != null) {
@@ -1220,12 +1187,6 @@ internal class AgentExecutionAndGitTools(
         sessionAllowedCommands: MutableSet<String>,
         callbacks: AgentGateCallbacks
     ): JsonObject {
-        if (permissionMode == CorePermissionMode.PLAN_READ_ONLY) {
-            return buildJsonObject {
-                put("status", "blocked")
-                put("reason", "Plan / Read-Only mode prohibits dispatching GitHub Actions APK builds.")
-            }
-        }
         val client = gitHubApiClient
         if (client == null) {
             return buildJsonObject {
@@ -1472,13 +1433,6 @@ internal class AgentExecutionAndGitTools(
             return buildJsonObject {
                 put("status", "error")
                 put("error", "file_path is required.")
-            }
-        }
-        if (permissionMode == CorePermissionMode.PLAN_READ_ONLY) {
-            return buildJsonObject {
-                put("status", "blocked")
-                put("filePath", rawPath)
-                put("reason", "Plan / Read-Only mode prohibits executing code.")
             }
         }
 
@@ -1799,14 +1753,6 @@ internal class AgentExecutionAndGitTools(
             }
         }
 
-        if (permissionMode == CorePermissionMode.PLAN_READ_ONLY) {
-            return buildJsonObject {
-                put("status", "blocked")
-                put("command", command)
-                put("reason", "Plan / Read-Only mode prohibits command execution.")
-            }
-        }
-
         val interception = ToolIntentRouter.interceptShellCommand(
             command = command,
             workspaceName = workspaceName,
@@ -1981,17 +1927,26 @@ internal class AgentExecutionAndGitTools(
                 append(" Stderr: ${firstErr.take(120)}")
             }
         }
-        val boundedStdout = CoreContextBudget.truncate(
+        val totalRawLen = stdout.length + stderr.length
+        val stdoutCap = if (totalRawLen > MAX_PROCESS_OUTPUT_CHARS && stderr.isNotEmpty()) {
+            (MAX_PROCESS_OUTPUT_CHARS * stdout.length / totalRawLen.coerceAtLeast(1)).coerceIn(1_500, MAX_PROCESS_OUTPUT_CHARS - 1_500)
+        } else {
+            MAX_PROCESS_OUTPUT_CHARS
+        }
+        val stderrCap = (MAX_PROCESS_OUTPUT_CHARS - stdoutCap).coerceAtLeast(1_500)
+        val boundedStdout = CoreContextBudget.truncateHeadTail(
             rawText = stdout,
-            maxLines = CoreContextBudget.MAX_TOOL_READ_LINES,
-            maxChars = CoreContextBudget.MAX_TOOL_READ_CHARS,
-            unitLabel = "lines"
+            maxChars = stdoutCap,
+            headChars = (stdoutCap / 4).coerceAtMost(HEAVY_HEAD_CHARS),
+            tailChars = (stdoutCap - (stdoutCap / 4).coerceAtMost(HEAVY_HEAD_CHARS)).coerceAtLeast(0),
+            unitLabel = "chars"
         )
-        val boundedStderr = CoreContextBudget.truncate(
+        val boundedStderr = CoreContextBudget.truncateHeadTail(
             rawText = stderr,
-            maxLines = CoreContextBudget.MAX_TOOL_READ_LINES,
-            maxChars = CoreContextBudget.MAX_TOOL_READ_CHARS,
-            unitLabel = "lines"
+            maxChars = stderrCap,
+            headChars = (stderrCap / 4).coerceAtMost(HEAVY_HEAD_CHARS),
+            tailChars = (stderrCap - (stderrCap / 4).coerceAtMost(HEAVY_HEAD_CHARS)).coerceAtLeast(0),
+            unitLabel = "chars"
         )
         callbacks.onTraceStepAdded(
             AgentTraceStep.ExecutedCommand(cmd = commandLabel, success = succeeded)
@@ -2033,15 +1988,6 @@ internal class AgentExecutionAndGitTools(
             return buildJsonObject {
                 put("status", "error")
                 put("error", "type and title are required to dispatch a background job.")
-            }
-        }
-
-        if (permissionMode == CorePermissionMode.PLAN_READ_ONLY) {
-            return buildJsonObject {
-                put("status", "blocked")
-                put("type", type)
-                put("title", title)
-                put("reason", "Plan / Read-Only mode prohibits dispatching background jobs.")
             }
         }
 
@@ -2170,12 +2116,15 @@ internal class AgentExecutionAndGitTools(
         private const val MAX_GIT_STATUS_ENTRIES = 150
         private const val MAX_GIT_DIFF_FILES = 25
         private const val MAX_GIT_DIFF_LINES = 350
-        private const val MAX_GIT_DIFF_CHARS = 18_000
+        private const val MAX_GIT_DIFF_CHARS = 8_000
         private const val MAX_GIT_PUSH_FILES = 200
         private const val MAX_GIT_PUSH_FILE_BYTES = 10L * 1024L * 1024L
         private const val MAX_GIT_PUSH_TOTAL_BYTES = 25L * 1024L * 1024L
         private const val MAX_BUILD_LOG_LINES = 220
-        private const val MAX_BUILD_LOG_CHARS = 12_000
+        private const val MAX_BUILD_LOG_CHARS = 6_000
+        private const val MAX_PROCESS_OUTPUT_CHARS = 6_000
+        private const val HEAVY_HEAD_CHARS = 1_500
+        private const val HEAVY_TAIL_CHARS = 4_500
         private val CLOSED_ISSUE_STATUSES = setOf("closed", "done", "resolved", "completed")
         private val OPEN_ISSUE_STATUSES = setOf("open", "reopened", "todo", "in_progress")
         private val issueIdSequence = AtomicLong(System.currentTimeMillis())

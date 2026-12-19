@@ -492,7 +492,11 @@ class WorkspaceFileManager(context: Context) {
 
     private fun resolveConfinedProjectDir(projectPath: String): File {
         val canonicalRoot = workspacesRoot.canonicalFile
+        val quickOpenRoot = File(appFilesDir, ExternalFileIntentHandler.QUICK_OPEN_DIR_NAME).canonicalFile
         val projectDir = File(projectPath).canonicalFile
+        if (projectDir == quickOpenRoot) {
+            return projectDir
+        }
         ensureConfined(canonicalRoot, projectDir)
         return projectDir
     }

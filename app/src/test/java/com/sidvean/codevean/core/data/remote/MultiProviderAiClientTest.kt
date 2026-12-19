@@ -767,9 +767,9 @@ class MultiProviderAiClientTest {
 
     @Test
     fun defaultStreamTimeoutsAndStreamingSocketReadTimeoutAreConfiguredForLongTurns() {
-        assertEquals(150_000L, MultiProviderAiClient.DEFAULT_CHUNK_IDLE_TIMEOUT_MS)
-        assertEquals(300_000L, MultiProviderAiClient.DEFAULT_TURN_TOTAL_TIMEOUT_MS)
-        assertTrue(GeminiApiClient.defaultOkHttpClient().readTimeoutMillis >= 160_000)
+        assertEquals(45_000L, MultiProviderAiClient.DEFAULT_CHUNK_IDLE_TIMEOUT_MS)
+        assertEquals(90_000L, MultiProviderAiClient.DEFAULT_TURN_TOTAL_TIMEOUT_MS)
+        assertTrue(GeminiApiClient.defaultOkHttpClient().readTimeoutMillis >= 70_000)
 
         val shortBaseClient = OkHttpClient.Builder()
             .readTimeout(30, java.util.concurrent.TimeUnit.SECONDS)
@@ -779,8 +779,8 @@ class MultiProviderAiClientTest {
             okHttpClient = shortBaseClient
         )
         assertTrue(
-            "Expected streamingHttpClient readTimeout >= 160s, was ${aiClient.streamingHttpClient.readTimeoutMillis}",
-            aiClient.streamingHttpClient.readTimeoutMillis >= 160_000
+            "Expected streamingHttpClient readTimeout >= 70s, was ${aiClient.streamingHttpClient.readTimeoutMillis}",
+            aiClient.streamingHttpClient.readTimeoutMillis >= 70_000
         )
     }
 

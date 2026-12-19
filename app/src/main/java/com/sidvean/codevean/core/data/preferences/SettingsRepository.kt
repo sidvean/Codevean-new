@@ -43,7 +43,11 @@ enum class ThemeSurfaceMode {
 enum class CorePermissionMode {
     DEFAULT,
     AUTO_EDIT,
-    PLAN_READ_ONLY
+    PLAN_READ_ONLY,
+    LEARN;
+
+    val isReadOnlyLocked: Boolean
+        get() = this == PLAN_READ_ONLY || this == LEARN
 }
 
 data class CodeveanSettings(

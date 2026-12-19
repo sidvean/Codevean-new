@@ -36,6 +36,53 @@ internal object CoreContextPromptBuilder {
         "Your GitHub session expired — tap below to reconnect."
     const val STOPPED_BY_USER_MARKER = "> [!ALERT] Stopped by user before completion."
     const val STREAM_INTERRUPTED_MARKER = "> [!ALERT] Connection interrupted. Partial response preserved."
+    private const val MAX_CONTINUATION_CONTEXT_CHARS = 1_100
+
+    fun buildContinuationContextBlock(state: TurnContinuationState): String {
+        val inspected = state.inspectedPaths
+            .filter { !it.contains(':') }
+            .take(20)
+        val modified = state.modifiedPaths.take(15)
+        val plan = state.activePlanSteps.take(8)
+        val summaries = state.recentToolSummaries.takeLast(5)
+        val nextMilestone = state.nextMilestoneLabel?.trim()?.takeIf { it.isNotEmpty() }
+            ?: plan.firstOrNull {
+                it.status == PlanStepStatus.IN_PROGRESS || it.status == PlanStepStatus.PENDING
+            }?.label
+        if (nextMilestone == null && inspected.isEmpty() && modified.isEmpty() &&
+            plan.isEmpty() && summaries.isEmpty()
+        ) {
+            return ""
+        }
+        val raw = buildString {
+            appendLine("<continuation_context>")
+            if (nextMilestone != null) {
+                appendLine("Resume immediately at unfinished milestone: $nextMilestone")
+            }
+            if (inspected.isNotEmpty()) {
+                appendLine("Already inspected (safe to edit without re-reading): ${inspected.joinToString(", ")}")
+            }
+            if (modified.isNotEmpty()) {
+                appendLine("Created / modified so far: ${modified.joinToString(", ")}")
+            }
+            if (plan.isNotEmpty()) {
+                appendLine("Active plan:")
+                plan.forEach { step ->
+                    appendLine("- [${step.status.name.lowercase()}] ${step.label}")
+                }
+            }
+            if (summaries.isNotEmpty()) {
+                appendLine("Recent tool outcomes:")
+                summaries.forEach { s -> appendLine("- ${s.take(120)}") }
+            }
+            append("</continuation_context>")
+        }
+        return if (raw.length <= MAX_CONTINUATION_CONTEXT_CHARS) {
+            raw
+        } else {
+            raw.take(MAX_CONTINUATION_CONTEXT_CHARS - 26) + "\n</continuation_context>"
+        }
+    }
 
     val TIME_SHORT_FORMATTER: DateTimeFormatter = DateTimeFormatter.ofPattern("h:mm a")
     private val WEEKDAY_FORMATTER: DateTimeFormatter = DateTimeFormatter.ofPattern("EEEE")

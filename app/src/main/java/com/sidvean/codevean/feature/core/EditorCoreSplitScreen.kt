@@ -27,6 +27,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Splitscreen
 import androidx.compose.material3.Icon
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -136,6 +137,7 @@ fun EditorCoreSplitScreen(
             )
             Box(
                 modifier = Modifier
+                    .minimumInteractiveComponentSize()
                     .size(40.dp)
                     .clip(CircleShape)
                     .background(colors.surface)
@@ -317,7 +319,7 @@ fun EditorCoreSplitScreen(
                     val latestAssistant = coreUiState.activeMessages
                         .lastOrNull { it.role == CoreMessageRole.ASSISTANT }
                     val pendingWriteGates = coreUiState.activeMessages
-                        .mapNotNull { it.writeApproval }
+                        .flatMap { it.allWriteApprovals }
                         .filter { it.status == WriteGateStatus.PENDING }
                     val pendingExecuteGates = coreUiState.activeMessages
                         .mapNotNull { it.executeApproval }
@@ -464,6 +466,7 @@ fun EditorCoreSplitScreen(
                         cloudQuota = coreUiState.cloudQuota,
                         isRefreshingQuota = coreUiState.isRefreshingCopilotUsage,
                         onRefreshQuota = onRefreshQuota,
+                        permissionMode = coreUiState.permissionMode,
                         modifier = Modifier.padding(vertical = 8.dp)
                     )
                 }

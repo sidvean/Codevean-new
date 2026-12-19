@@ -30,7 +30,7 @@ enum class EditorLanguage(val displayName: String) {
                 "sql" -> SQL
                 "html", "htm" -> HTML
                 "css" -> CSS
-                "js", "mjs", "cjs", "ts" -> JAVASCRIPT
+                "js", "mjs", "cjs", "jsx", "ts", "tsx" -> JAVASCRIPT
                 "md" -> MARKDOWN
                 else -> PLAIN
             }
@@ -360,8 +360,12 @@ data class WeaveUiState(
     val ghostSuggestion: GhostTextSuggestion? = null,
     val isFetchingGhostSuggestion: Boolean = false,
     val pendingOpenCloudShell: Boolean = false,
+    val quickOpenFile: QuickOpenFileState? = null,
     val statusMessage: String? = null
 ) {
+    val isQuickOpenMode: Boolean
+        get() = quickOpenFile != null && activeProject?.id == QUICK_OPEN_WORKSPACE_ID
+
     val activeTab: OpenEditorTab?
         get() = openTabs.firstOrNull { it.relativePath == activeTabPath } ?: openTabs.firstOrNull()
 
@@ -400,4 +404,15 @@ data class WeaveUiState(
 fun defaultShellWelcome(): List<TerminalLine> = listOf(
     TerminalLine(text = "Codevean local workspace shell (type 'help' for commands)"),
     TerminalLine(text = "$ ls", isCommand = true)
+)
+
+const val QUICK_OPEN_WORKSPACE_ID = "__quick_open__"
+
+data class QuickOpenFileState(
+    val fileName: String,
+    val extension: String,
+    val absolutePath: String,
+    val language: EditorLanguage,
+    val isRunnable: Boolean,
+    val byteSize: Long
 )

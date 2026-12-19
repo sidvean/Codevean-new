@@ -147,6 +147,7 @@ class SecretVault internal constructor(
                 // Only remove stored ciphertext on deterministic decryption failure,
                 // never on transient Keystore errors or coroutine cancellation.
                 prefs.edit().remove(key).apply()
+                _vaultChanges.tryEmit("VAULT_RESET_NOTICE")
             }
             null
         }

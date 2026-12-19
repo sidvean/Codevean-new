@@ -12,6 +12,8 @@ import com.sidvean.codevean.core.data.memory.UserMemoryStore
 import com.sidvean.codevean.core.data.preferences.SettingsRepository
 import com.sidvean.codevean.core.data.remote.GitHubApiClient
 import com.sidvean.codevean.core.data.remote.GitHubApiException
+import com.sidvean.codevean.core.data.remote.GitHubCommitResult
+import com.sidvean.codevean.core.data.remote.GitHubPagesInfo
 import com.sidvean.codevean.core.data.remote.GitHubRepoDto
 import com.sidvean.codevean.core.data.remote.GitHubWorkflowRunDto
 import com.sidvean.codevean.core.data.security.SecretVault
@@ -31,6 +33,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
@@ -40,6 +43,11 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.Locale
 import java.util.UUID
+
+data class WebProjectPagesTarget(
+    val isWebProject: Boolean,
+    val detectedPagesPath: String = "/"
+)
 
 /**
  * Coordinates Screen 11 GitHub repository linking, OAuth/PAT management, branch checkout & creation,
@@ -75,6 +83,7 @@ internal class GitHubSyncCoordinator(
     private var createBranchJob: Job? = null
     private var createPrJob: Job? = null
     private var linkRepoJob: Job? = null
+    private var publishPagesJob: Job? = null
 
     fun cancelWorkspaceJobs() {
         gitHubRefreshJob?.cancel()
@@ -95,6 +104,8 @@ internal class GitHubSyncCoordinator(
         createPrJob = null
         linkRepoJob?.cancel()
         linkRepoJob = null
+        publishPagesJob?.cancel()
+        publishPagesJob = null
     }
 
     fun toggleModifiedFileSelected(relativePath: String) {
@@ -440,6 +451,10 @@ internal class GitHubSyncCoordinator(
             )
             userMemoryStore?.seedFromGitHub(name = user.name, login = user.login)
             val repos = gitHubApiClient.listUserRepos().getOrDefault(emptyList())
+            val activeWorkspacePath = uiState.value.activeProject?.workspacePath
+            val webTarget = withContext(Dispatchers.IO) {
+                detectWebProjectPagesTarget(activeWorkspacePath)
+            }
             val slugParts = parseActiveOwnerRepo()
             if (slugParts == null) {
                 uiState.update { state ->
@@ -450,7 +465,14 @@ internal class GitHubSyncCoordinator(
                             isLoading = false,
                             isSyncing = false,
                             isAuthExpired = false,
-                            syncStatusLabel = "@${user.login} connected · link a repository to sync"
+                            syncStatusLabel = "@${user.login} connected · link a repository to sync",
+                            pages = state.github.pages.copy(
+                                isWebProject = webTarget.isWebProject,
+                                detectedPagesPath = webTarget.detectedPagesPath,
+                                isLoading = false,
+                                info = null,
+                                errorMessage = null
+                            )
                         )
                     )
                 }
@@ -459,12 +481,52 @@ internal class GitHubSyncCoordinator(
 
             val (owner, repo) = slugParts
             val branchesResult = gitHubApiClient.listBranches(owner, repo)
+            val branchErr = branchesResult.exceptionOrNull()
+            if (branchErr is GitHubApiException.NotFound || (branchErr is GitHubApiException.HttpFailure && branchErr.httpCode == 404)) {
+                uiState.update { state ->
+                    state.copy(
+                        github = state.github.copy(
+                            isLoading = false,
+                            isSyncing = false,
+                            isLinkedToGitHub = true,
+                            repoSlug = "$owner/$repo",
+                            syncStatusLabel = "Repository not found or private (404) — check repo name or PAT",
+                            availableBranches = listOf(state.github.currentBranch.ifBlank { "main" }),
+                            workflowRuns = emptyList(),
+                            pages = state.github.pages.copy(
+                                isWebProject = webTarget.isWebProject,
+                                detectedPagesPath = webTarget.detectedPagesPath,
+                                isLoading = false
+                            )
+                        )
+                    )
+                }
+                return@launch
+            }
             val runsResult = gitHubApiClient.listWorkflowRuns(owner, repo, perPage = 6)
 
             val fetchedBranches = branchesResult.getOrNull()
             val rawError = branchesResult.exceptionOrNull() ?: runsResult.exceptionOrNull()
             val isRemoteEmpty = (fetchedBranches != null && fetchedBranches.isEmpty()) ||
                 rawError is GitHubApiException.EmptyRepository
+
+            val pagesResult = if (webTarget.isWebProject) {
+                uiState.update { state ->
+                    if (state.activeProject?.id != expectedProjectId) return@update state
+                    state.copy(
+                        github = state.github.copy(
+                            pages = state.github.pages.copy(
+                                isWebProject = true,
+                                detectedPagesPath = webTarget.detectedPagesPath,
+                                isLoading = true
+                            )
+                        )
+                    )
+                }
+                gitHubApiClient.getGitHubPagesStatus(owner, repo)
+            } else {
+                null
+            }
 
             val branchNames = fetchedBranches?.map { it.name }
                 ?.takeIf { it.isNotEmpty() }
@@ -515,6 +577,42 @@ internal class GitHubSyncCoordinator(
                         )
                     else -> null
                 }
+                val fetchedPagesInfo = pagesResult?.getOrNull()
+                val normalizedPagesInfo = fetchedPagesInfo?.let { info ->
+                    if (info.isEnabled) {
+                        info.copy(
+                            htmlUrl = info.htmlUrl?.takeIf { it.isNotBlank() }
+                                ?: defaultPagesUrl(owner, repo),
+                            branch = info.branch?.takeIf { it.isNotBlank() } ?: resolvedBranch,
+                            path = info.path?.takeIf { it.isNotBlank() } ?: webTarget.detectedPagesPath
+                        )
+                    } else {
+                        info
+                    }
+                }
+                val pagesError = pagesResult?.exceptionOrNull()?.let { err ->
+                    (err as? GitHubApiException)?.userMessage ?: err.message ?: "Unable to check GitHub Pages status."
+                }
+                val nextPagesState = if (webTarget.isWebProject) {
+                    state.github.pages.copy(
+                        isWebProject = true,
+                        detectedPagesPath = webTarget.detectedPagesPath,
+                        isLoading = false,
+                        info = if (pagesResult?.isSuccess == true) normalizedPagesInfo else state.github.pages.info,
+                        errorMessage = if (pagesResult?.isSuccess == true) null else pagesError,
+                        statusMessage = when {
+                            state.github.pages.isPublishing -> state.github.pages.statusMessage
+                            normalizedPagesInfo?.isEnabled == true &&
+                                normalizedPagesInfo.status.equals("built", ignoreCase = true) ->
+                                "Live on GitHub Pages"
+                            normalizedPagesInfo?.isEnabled == true ->
+                                "Building live site…"
+                            else -> null
+                        }
+                    )
+                } else {
+                    GitHubPagesUiState()
+                }
                 state.copy(
                     github = state.github.copy(
                         gitHubUserLogin = user.login,
@@ -537,7 +635,8 @@ internal class GitHubSyncCoordinator(
                         isSyncing = false,
                         errorBanner = errorMsg,
                         isConflictBanner = false,
-                        isAuthExpired = isAuthExpired
+                        isAuthExpired = isAuthExpired,
+                        pages = nextPagesState
                     )
                 )
             }
@@ -1086,85 +1185,14 @@ internal class GitHubSyncCoordinator(
                 )
             }
 
-            val deletedPaths = selectedChanges
-                .filter { it.statusBadge == WorkingTreeChangeKind.DELETED.badge }
-                .map { it.relativePath.replace('\\', '/').trimStart('/') }
-                .toSet()
-
-            val payloadMap = withContext(Dispatchers.IO) {
-                buildMap<String, ByteArray> {
-                    selectedChanges
-                        .filter { it.statusBadge != WorkingTreeChangeKind.DELETED.badge }
-                        .forEach { item ->
-                            val bytes = suspendRunCatching {
-                                val file = workspaceFileManager.resolveConfinedFile(
-                                    projectPath = project.workspacePath,
-                                    relativePath = item.relativePath
-                                )
-                                if (file.isFile) {
-                                    file.readBytes()
-                                } else {
-                                    workspaceFileManager.readFileText(project.workspacePath, item.relativePath)
-                                        .toByteArray(Charsets.UTF_8)
-                                }
-                            }.getOrNull()
-                            if (bytes != null) {
-                                put(item.relativePath.replace('\\', '/').trimStart('/'), bytes)
-                            }
-                        }
-                }
-            }
-
-            if (payloadMap.isEmpty() && deletedPaths.isEmpty()) {
-                uiState.update {
-                    if (it.activeProject?.id != project.id) return@update it
-                    it.copy(
-                        github = it.github.copy(
-                            isPushing = false,
-                            errorBanner = "Could not read local workspace files from disk."
-                        )
-                    )
-                }
-                return@launch
-            }
-
-            val savedSettings = suspendRunCatching { settingsRepository.settingsFlow.first() }.getOrNull()
-            val currentAuth = authRepository.authState.value
-            val signedIn = currentAuth.mode as? AuthMode.SignedIn
-            val resolvedAuthorName = savedSettings?.gitAuthorName?.takeIf { it.isNotBlank() }
-                ?: signedIn?.displayName
-                ?: currentAuth.gitHubUsername
-            val resolvedAuthorEmail = savedSettings?.gitAuthorEmail?.takeIf { it.isNotBlank() }
-                ?: signedIn?.email
-
-            gitHubApiClient.commitAndPushFiles(
+            pushWorkspaceChangesInternal(
+                project = project,
                 owner = owner,
                 repo = repo,
                 branch = branch,
                 message = msg,
-                changedFiles = payloadMap,
-                deletedFiles = deletedPaths,
-                authorName = resolvedAuthorName,
-                authorEmail = resolvedAuthorEmail
+                selectedChanges = selectedChanges
             ).onSuccess { result ->
-                withContext(Dispatchers.IO) {
-                    val committedTextFiles = linkedMapOf<String, String>()
-                    payloadMap.keys.forEach { relPath ->
-                        val load = workspaceFileManager.readEditorFileSafe(project.workspacePath, relPath)
-                        if (load is EditorFileLoadResult.Success &&
-                            load.text.length <= GitSyncBaselineStore.MAX_BASELINE_TEXT_CHARS
-                        ) {
-                            committedTextFiles[relPath] = load.text
-                        }
-                    }
-                    GitSyncBaselineStore.applyCommittedDelta(
-                        context = appContext,
-                        projectId = project.id,
-                        committedTextFiles = committedTextFiles,
-                        deletedPaths = deletedPaths,
-                        headSha = result.commitSha
-                    )
-                }
                 val shortSha = result.commitSha.take(7)
                 uiState.update { current ->
                     if (current.activeProject?.id != project.id) return@update current
@@ -1211,6 +1239,398 @@ internal class GitHubSyncCoordinator(
                         }
                     )
                 }
+            }
+        }
+    }
+
+    private suspend fun pushWorkspaceChangesInternal(
+        project: WorkspaceProject,
+        owner: String,
+        repo: String,
+        branch: String,
+        message: String,
+        selectedChanges: List<GitModifiedFileItem>
+    ): Result<GitHubCommitResult> {
+        val deletedPaths = selectedChanges
+            .filter { it.statusBadge == WorkingTreeChangeKind.DELETED.badge }
+            .map { it.relativePath.replace('\\', '/').trimStart('/') }
+            .toSet()
+
+        val payloadMap = withContext(Dispatchers.IO) {
+            buildMap<String, ByteArray> {
+                selectedChanges
+                    .filter { it.statusBadge != WorkingTreeChangeKind.DELETED.badge }
+                    .forEach { item ->
+                        val bytes = suspendRunCatching {
+                            val file = workspaceFileManager.resolveConfinedFile(
+                                projectPath = project.workspacePath,
+                                relativePath = item.relativePath
+                            )
+                            if (file.isFile) {
+                                file.readBytes()
+                            } else {
+                                workspaceFileManager.readFileText(project.workspacePath, item.relativePath)
+                                    .toByteArray(Charsets.UTF_8)
+                            }
+                        }.getOrNull()
+                        if (bytes != null) {
+                            put(item.relativePath.replace('\\', '/').trimStart('/'), bytes)
+                        }
+                    }
+            }
+        }
+
+        if (payloadMap.isEmpty() && deletedPaths.isEmpty()) {
+            return Result.failure(IllegalStateException("Could not read local workspace files from disk."))
+        }
+
+        val savedSettings = suspendRunCatching { settingsRepository.settingsFlow.first() }.getOrNull()
+        val currentAuth = authRepository.authState.value
+        val signedIn = currentAuth.mode as? AuthMode.SignedIn
+        val resolvedAuthorName = savedSettings?.gitAuthorName?.takeIf { it.isNotBlank() }
+            ?: signedIn?.displayName
+            ?: currentAuth.gitHubUsername
+        val resolvedAuthorEmail = savedSettings?.gitAuthorEmail?.takeIf { it.isNotBlank() }
+            ?: signedIn?.email
+
+        val pushResult = gitHubApiClient.commitAndPushFiles(
+            owner = owner,
+            repo = repo,
+            branch = branch,
+            message = message,
+            changedFiles = payloadMap,
+            deletedFiles = deletedPaths,
+            authorName = resolvedAuthorName,
+            authorEmail = resolvedAuthorEmail
+        )
+        pushResult.onSuccess { result ->
+            withContext(Dispatchers.IO) {
+                val committedTextFiles = linkedMapOf<String, String>()
+                payloadMap.keys.forEach { relPath ->
+                    val load = workspaceFileManager.readEditorFileSafe(project.workspacePath, relPath)
+                    if (load is EditorFileLoadResult.Success &&
+                        load.text.length <= GitSyncBaselineStore.MAX_BASELINE_TEXT_CHARS
+                    ) {
+                        committedTextFiles[relPath] = load.text
+                    }
+                }
+                GitSyncBaselineStore.applyCommittedDelta(
+                    context = appContext,
+                    projectId = project.id,
+                    committedTextFiles = committedTextFiles,
+                    deletedPaths = deletedPaths,
+                    headSha = result.commitSha
+                )
+            }
+        }
+        return pushResult
+    }
+
+    fun publishWebAppToGitHubPages() {
+        val state = uiState.value
+        if (state.github.pages.isPublishing) return
+        val project = state.activeProject ?: return
+
+        if (!secretVault.hasGitHubToken()) {
+            val prompt = "Connect your GitHub account or add a PAT first before publishing to GitHub Pages."
+            uiState.update { cur ->
+                cur.copy(
+                    github = cur.github.copy(
+                        pages = cur.github.pages.copy(
+                            isPublishing = false,
+                            errorMessage = prompt
+                        )
+                    ),
+                    statusMessage = prompt
+                )
+            }
+            return
+        }
+
+        val slugParts = parseActiveOwnerRepo()
+        if (slugParts == null) {
+            val prompt = "Link or create a GitHub repository above first before publishing live."
+            uiState.update { cur ->
+                cur.copy(
+                    github = cur.github.copy(
+                        pages = cur.github.pages.copy(
+                            isPublishing = false,
+                            errorMessage = prompt
+                        )
+                    ),
+                    statusMessage = prompt
+                )
+            }
+            return
+        }
+
+        val (owner, repo) = slugParts
+        val targetBranch = state.github.currentBranch.ifBlank { "main" }
+
+        publishPagesJob?.cancel()
+        publishPagesJob = scope.launch {
+            val webTarget = withContext(Dispatchers.IO) {
+                detectWebProjectPagesTarget(project.workspacePath)
+            }
+            if (!webTarget.isWebProject) {
+                val msg = "Add an index.html file at your project root or docs/index.html to publish with GitHub Pages."
+                uiState.update { cur ->
+                    if (cur.activeProject?.id != project.id) return@update cur
+                    cur.copy(
+                        github = cur.github.copy(
+                            pages = cur.github.pages.copy(
+                                isWebProject = false,
+                                detectedPagesPath = "/",
+                                isPublishing = false,
+                                errorMessage = msg,
+                                statusMessage = null
+                            )
+                        ),
+                        statusMessage = msg
+                    )
+                }
+                return@launch
+            }
+
+            uiState.update { cur ->
+                if (cur.activeProject?.id != project.id) return@update cur
+                cur.copy(
+                    github = cur.github.copy(
+                        pages = cur.github.pages.copy(
+                            isWebProject = true,
+                            detectedPagesPath = webTarget.detectedPagesPath,
+                            isPublishing = true,
+                            errorMessage = null,
+                            statusMessage = "Preparing website…"
+                        )
+                    )
+                )
+            }
+
+            // Recompute working tree changes on Dispatchers.IO so recent edits are guaranteed to be pushed first.
+            val changesToPush = withContext(Dispatchers.IO) {
+                val allFiles = suspendRunCatching {
+                    workspaceFileManager.listWorkspaceTree(project.workspacePath)
+                        .filterNot { it.isDirectory }
+                        .map { it.relativePath }
+                        .filterNot {
+                            val norm = it.replace('\\', '/').trimStart('/')
+                            norm.startsWith(".git/") || norm == ".git"
+                        }
+                }.getOrDefault(emptyList())
+                val baselineMap = GitSyncBaselineStore.loadBaselineMap(appContext, project.id)
+                val currentFilesMap = linkedMapOf<String, String>()
+                allFiles.forEach { relPath ->
+                    val normalizedKey = relPath.replace('\\', '/').trimStart('/')
+                    val load = workspaceFileManager.readEditorFileSafe(project.workspacePath, relPath)
+                    if (load is EditorFileLoadResult.Success &&
+                        load.text.length <= GitSyncBaselineStore.MAX_BASELINE_TEXT_CHARS
+                    ) {
+                        currentFilesMap[normalizedKey] = load.text
+                    }
+                }
+                GitSyncBaselineStore.computeWorkingTreeChanges(
+                    baselineFiles = baselineMap,
+                    currentFiles = currentFilesMap
+                ).map { change ->
+                    GitModifiedFileItem(
+                        relativePath = change.relativePath,
+                        fileName = change.relativePath.substringAfterLast('/'),
+                        statusBadge = change.kind.badge,
+                        isSelected = true
+                    )
+                }
+            }.ifEmpty {
+                uiState.value.github.modifiedFiles
+            }
+
+            if (changesToPush.isNotEmpty()) {
+                val pushCommitMsg = uiState.value.github.commitMessage
+                    .trim()
+                    .ifBlank { "Publish web app to GitHub Pages from Codevean" }
+                uiState.update { cur ->
+                    if (cur.activeProject?.id != project.id) return@update cur
+                    cur.copy(
+                        github = cur.github.copy(
+                            isPushing = true,
+                            errorBanner = null,
+                            isConflictBanner = false,
+                            pages = cur.github.pages.copy(
+                                statusMessage = "Pushing local edits to GitHub…"
+                            )
+                        )
+                    )
+                }
+                val pushResult = pushWorkspaceChangesInternal(
+                    project = project,
+                    owner = owner,
+                    repo = repo,
+                    branch = targetBranch,
+                    message = pushCommitMsg,
+                    selectedChanges = changesToPush
+                )
+                val pushError = pushResult.exceptionOrNull()
+                if (pushError != null) {
+                    val apiErr = pushError as? GitHubApiException
+                    val isExpired = (apiErr as? GitHubApiException.Unauthorized)?.httpCode == 401
+                    if (isExpired) {
+                        authRepository.reportGitHubAuthExpired()
+                    }
+                    val errMsg = "Push failed before publishing: " +
+                        (apiErr?.userMessage ?: pushError.message ?: "Unable to push changes.")
+                    uiState.update { cur ->
+                        if (cur.activeProject?.id != project.id) return@update cur
+                        cur.copy(
+                            github = cur.github.copy(
+                                isPushing = false,
+                                errorBanner = apiErr?.userMessage ?: pushError.message,
+                                isConflictBanner = apiErr?.isConflict == true,
+                                isAuthExpired = isExpired,
+                                pages = cur.github.pages.copy(
+                                    isPublishing = false,
+                                    errorMessage = errMsg,
+                                    statusMessage = null
+                                )
+                            ),
+                            statusMessage = errMsg
+                        )
+                    }
+                    return@launch
+                }
+
+                val shortSha = pushResult.getOrNull()?.commitSha?.take(7).orEmpty()
+                uiState.update { cur ->
+                    if (cur.activeProject?.id != project.id) return@update cur
+                    cur.copy(
+                        github = cur.github.copy(
+                            isPushing = false,
+                            syncStatusLabel = if (shortSha.isNotEmpty()) {
+                                "Pushed $shortSha to $owner/$repo ($targetBranch)"
+                            } else {
+                                cur.github.syncStatusLabel
+                            }
+                        )
+                    )
+                }
+                if (uiState.value.activeProject?.id == project.id) {
+                    onLoadWorkspaceFiles(project, false)
+                }
+            }
+
+            uiState.update { cur ->
+                if (cur.activeProject?.id != project.id) return@update cur
+                cur.copy(
+                    github = cur.github.copy(
+                        pages = cur.github.pages.copy(
+                            statusMessage = "Enabling GitHub Pages…"
+                        )
+                    )
+                )
+            }
+
+            val enableResult = gitHubApiClient.enableGitHubPages(
+                owner = owner,
+                repo = repo,
+                branch = targetBranch,
+                path = webTarget.detectedPagesPath
+            )
+            val initialInfo = enableResult.getOrElse { err ->
+                val apiErr = err as? GitHubApiException
+                val isExpired = (apiErr as? GitHubApiException.Unauthorized)?.httpCode == 401
+                if (isExpired) {
+                    authRepository.reportGitHubAuthExpired()
+                }
+                val errMsg = apiErr?.userMessage ?: err.message ?: "Failed to publish GitHub Pages site."
+                uiState.update { cur ->
+                    if (cur.activeProject?.id != project.id) return@update cur
+                    cur.copy(
+                        github = cur.github.copy(
+                            isAuthExpired = isExpired || cur.github.isAuthExpired,
+                            pages = cur.github.pages.copy(
+                                isPublishing = false,
+                                errorMessage = errMsg,
+                                statusMessage = null
+                            )
+                        ),
+                        statusMessage = errMsg
+                    )
+                }
+                return@launch
+            }
+
+            var currentInfo = initialInfo.copy(
+                isEnabled = true,
+                htmlUrl = initialInfo.htmlUrl?.takeIf { it.isNotBlank() } ?: defaultPagesUrl(owner, repo),
+                branch = initialInfo.branch?.takeIf { it.isNotBlank() } ?: targetBranch,
+                path = initialInfo.path?.takeIf { it.isNotBlank() } ?: webTarget.detectedPagesPath
+            )
+            val alreadyBuilt = currentInfo.status.equals("built", ignoreCase = true)
+            uiState.update { cur ->
+                if (cur.activeProject?.id != project.id) return@update cur
+                cur.copy(
+                    github = cur.github.copy(
+                        pages = cur.github.pages.copy(
+                            isPublishing = !alreadyBuilt,
+                            info = currentInfo,
+                            errorMessage = null,
+                            statusMessage = if (alreadyBuilt) "Live on GitHub Pages" else "Building live site…"
+                        )
+                    ),
+                    statusMessage = if (alreadyBuilt) "Live on GitHub Pages" else "Building live site…"
+                )
+            }
+            if (alreadyBuilt) return@launch
+
+            for (attempt in 1..4) {
+                delay(PAGES_STATUS_POLL_INTERVAL_MS)
+                if (uiState.value.activeProject?.id != project.id) return@launch
+                val pollRes = gitHubApiClient.getGitHubPagesStatus(owner, repo)
+                val polled = pollRes.getOrNull()
+                if (polled != null) {
+                    currentInfo = polled.copy(
+                        isEnabled = polled.isEnabled || currentInfo.isEnabled,
+                        htmlUrl = polled.htmlUrl?.takeIf { it.isNotBlank() }
+                            ?: currentInfo.htmlUrl
+                            ?: defaultPagesUrl(owner, repo),
+                        status = polled.status?.takeIf { it.isNotBlank() } ?: currentInfo.status,
+                        branch = polled.branch?.takeIf { it.isNotBlank() } ?: currentInfo.branch,
+                        path = polled.path?.takeIf { it.isNotBlank() } ?: currentInfo.path
+                    )
+                    val isBuiltNow = currentInfo.status.equals("built", ignoreCase = true)
+                    uiState.update { cur ->
+                        if (cur.activeProject?.id != project.id) return@update cur
+                        cur.copy(
+                            github = cur.github.copy(
+                                pages = cur.github.pages.copy(
+                                    isPublishing = !isBuiltNow && attempt < 4,
+                                    info = currentInfo,
+                                    errorMessage = null,
+                                    statusMessage = if (isBuiltNow) "Live on GitHub Pages" else "Building live site…"
+                                )
+                            ),
+                            statusMessage = if (isBuiltNow) "Live on GitHub Pages" else cur.statusMessage
+                        )
+                    }
+                    if (isBuiltNow) return@launch
+                }
+            }
+
+            uiState.update { cur ->
+                if (cur.activeProject?.id != project.id) return@update cur
+                val finalBuilt = currentInfo.status.equals("built", ignoreCase = true)
+                cur.copy(
+                    github = cur.github.copy(
+                        pages = cur.github.pages.copy(
+                            isPublishing = false,
+                            info = currentInfo,
+                            statusMessage = if (finalBuilt) {
+                                "Live on GitHub Pages"
+                            } else {
+                                "Building live site… (refresh shortly)"
+                            }
+                        )
+                    )
+                )
             }
         }
     }
@@ -1887,5 +2307,34 @@ internal class GitHubSyncCoordinator(
             explanation = "Real working tree diff against sync baseline on ${uiState.value.github.currentBranch}.",
             status = WriteGateStatus.ACCEPTED
         )
+    }
+
+    companion object {
+        private const val PAGES_STATUS_POLL_INTERVAL_MS = 5_000L
+
+        fun detectWebProjectPagesTarget(workspacePath: String?): WebProjectPagesTarget {
+            val clean = workspacePath?.trim().orEmpty()
+            if (clean.isEmpty()) return WebProjectPagesTarget(isWebProject = false, detectedPagesPath = "/")
+            val rootDir = File(clean)
+            if (!rootDir.isDirectory) return WebProjectPagesTarget(isWebProject = false, detectedPagesPath = "/")
+            return when {
+                File(rootDir, "index.html").isFile ->
+                    WebProjectPagesTarget(isWebProject = true, detectedPagesPath = "/")
+                File(rootDir, "docs/index.html").isFile ->
+                    WebProjectPagesTarget(isWebProject = true, detectedPagesPath = "/docs")
+                else ->
+                    WebProjectPagesTarget(isWebProject = false, detectedPagesPath = "/")
+            }
+        }
+
+        fun defaultPagesUrl(owner: String, repo: String): String {
+            val cleanOwner = owner.trim().lowercase(Locale.US)
+            val cleanRepo = repo.trim()
+            return if (cleanRepo.equals("$cleanOwner.github.io", ignoreCase = true)) {
+                "https://$cleanOwner.github.io/"
+            } else {
+                "https://$cleanOwner.github.io/$cleanRepo/"
+            }
+        }
     }
 }

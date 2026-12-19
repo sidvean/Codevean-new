@@ -12,13 +12,14 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         ProjectEntity::class,
         ChatSessionEntity::class,
         ChatMessageEntity::class,
+        MessageDiffEntity::class,
         IssueEntity::class,
         TerminalCommandEntity::class,
         WorkspaceCheckpointEntity::class,
         SocialProfileCacheEntity::class,
         SocialStoryCacheEntity::class
     ],
-    version = 8,
+    version = 9,
     exportSchema = true
 )
 abstract class CodeveanDatabase : RoomDatabase() {
@@ -26,6 +27,7 @@ abstract class CodeveanDatabase : RoomDatabase() {
     abstract fun projectDao(): ProjectDao
     abstract fun chatSessionDao(): ChatSessionDao
     abstract fun chatMessageDao(): ChatMessageDao
+    abstract fun messageDiffDao(): MessageDiffDao
     abstract fun issueDao(): IssueDao
     abstract fun terminalCommandDao(): TerminalCommandDao
     abstract fun workspaceCheckpointDao(): WorkspaceCheckpointDao
@@ -296,6 +298,29 @@ abstract class CodeveanDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_8_9: Migration = object : Migration(8, 9) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `message_diffs` (
+                        `diff_id` TEXT NOT NULL,
+                        `message_id` TEXT NOT NULL,
+                        `file_path` TEXT NOT NULL,
+                        `tool_call_id` TEXT,
+                        `added_lines` INTEGER NOT NULL,
+                        `removed_lines` INTEGER NOT NULL,
+                        `status` TEXT NOT NULL,
+                        `diff_content` TEXT,
+                        `diff_file_path` TEXT,
+                        PRIMARY KEY(`diff_id`),
+                        FOREIGN KEY(`message_id`) REFERENCES `chat_messages`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_message_diffs_message_id` ON `message_diffs` (`message_id`)")
+            }
+        }
+
         fun create(context: Context): CodeveanDatabase =
             Room.databaseBuilder(
                 context.applicationContext,
@@ -309,7 +334,8 @@ abstract class CodeveanDatabase : RoomDatabase() {
                     MIGRATION_4_5,
                     MIGRATION_5_6,
                     MIGRATION_6_7,
-                    MIGRATION_7_8
+                    MIGRATION_7_8,
+                    MIGRATION_8_9
                 )
                 .build()
     }

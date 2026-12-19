@@ -13,6 +13,7 @@ import com.sidvean.codevean.feature.core.DiffLineKind
 import com.sidvean.codevean.feature.core.PatchApplyResult
 import com.sidvean.codevean.feature.core.PlanStepStatus
 import com.sidvean.codevean.feature.core.UnifiedDiffEngine
+import com.sidvean.codevean.feature.core.UnifiedDiffResult
 import com.sidvean.codevean.feature.core.WriteApprovalData
 import com.sidvean.codevean.feature.core.WriteGateDecision
 import com.sidvean.codevean.feature.core.WriteGateStatus
@@ -20,8 +21,15 @@ import com.sidvean.codevean.feature.projects.ProjectsRepository
 import com.sidvean.codevean.feature.weave.CodeDiagnosticsEngine
 import com.sidvean.codevean.feature.weave.DiagnosticSeverity
 import com.sidvean.codevean.feature.weave.EditorLanguage
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -36,6 +44,7 @@ import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import java.io.File
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Handles file reading, search, symbols, diagnostics, edits, directory/project mutations,
@@ -45,6 +54,20 @@ internal class AgentWorkspaceTools(
     private val workspaceFileManager: WorkspaceFileManager,
     private val projectsRepository: ProjectsRepository? = null
 ) {
+    private data class CachedWorkspaceTree(
+        val files: List<String>,
+        val expiresAtMs: Long
+    )
+
+    private val workspaceTreeCache = ConcurrentHashMap<String, CachedWorkspaceTree>()
+
+    fun invalidateWorkspaceTreeCache(workspacePath: String?) {
+        if (workspacePath.isNullOrBlank()) {
+            workspaceTreeCache.clear()
+        } else {
+            workspaceTreeCache.remove(workspacePath)
+        }
+    }
 
     suspend fun handleListFiles(
         args: JsonObject,
@@ -226,84 +249,97 @@ internal class AgentWorkspaceTools(
             ?: AgentEngineDefaults.DEFAULT_BATCH_READ_CHARS_PER_FILE)
             .coerceIn(AgentEngineDefaults.MIN_BATCH_READ_CHARS_PER_FILE, CoreContextBudget.MAX_TOOL_READ_CHARS)
 
+        val semaphore = Semaphore(MAX_CONCURRENT_BATCH_READS)
+        val perFileResults = coroutineScope {
+            cappedPaths.map { relativePath ->
+                async(Dispatchers.IO) {
+                    semaphore.withPermit {
+                        currentCoroutineContext().ensureActive()
+                        val targetFile = suspendRunCatching {
+                            workspaceFileManager.resolveConfinedFile(workspacePath, relativePath)
+                        }.getOrElse { err ->
+                            return@withPermit false to buildJsonObject {
+                                put("relativePath", relativePath)
+                                put("status", "error")
+                                put("error", err.message ?: "Invalid path outside workspace boundary.")
+                            }
+                        }
+
+                        when (val load = workspaceFileManager.readEditorFileSafe(workspacePath, relativePath)) {
+                            is EditorFileLoadResult.Success -> {
+                                val sha256 = UnifiedDiffEngine.sha256Hex(targetFile)
+                                val allLines = if (load.text.isEmpty()) {
+                                    emptyList()
+                                } else {
+                                    UnifiedDiffEngine.normalizeToLf(load.text).split("\n")
+                                }
+                                val totalFileLines = allLines.size
+                                val bounded = CoreContextBudget.truncate(
+                                    rawText = load.text,
+                                    maxLines = CoreContextBudget.MAX_TOOL_READ_LINES,
+                                    maxChars = maxCharsPerFile,
+                                    unitLabel = "lines"
+                                )
+                                true to buildJsonObject {
+                                    put("relativePath", relativePath)
+                                    put("status", "ok")
+                                    put("sha256", sha256)
+                                    put("truncated", bounded.wasTruncated)
+                                    put("totalLines", totalFileLines)
+                                    put("includedLines", bounded.includedLines)
+                                    bounded.notice?.let { put("truncationNotice", it) }
+                                    put("content", bounded.content)
+                                }
+                            }
+                            is EditorFileLoadResult.TooLarge -> {
+                                val kb = (load.sizeBytes / 1024L).coerceAtLeast(1L)
+                                val limitKb = (load.limitBytes / 1024L).coerceAtLeast(1L)
+                                false to buildJsonObject {
+                                    put("relativePath", relativePath)
+                                    put("status", "error")
+                                    put("error", "File '$relativePath' is too large to read ($kb KB exceeds ${limitKb} KB safety cap).")
+                                }
+                            }
+                            is EditorFileLoadResult.BinaryOrInvalidUtf8 -> {
+                                false to buildJsonObject {
+                                    put("relativePath", relativePath)
+                                    put("status", "error")
+                                    put("error", "File '$relativePath' appears to be binary or non-UTF-8 (${load.reason}).")
+                                }
+                            }
+                            is EditorFileLoadResult.Error -> {
+                                false to buildJsonObject {
+                                    put("relativePath", relativePath)
+                                    put("status", "error")
+                                    put("error", load.message)
+                                }
+                            }
+                        }
+                    }
+                }
+            }.awaitAll()
+        }
+
         val results = mutableListOf<JsonObject>()
         var succeededCount = 0
         var failedCount = 0
-
-        for (relativePath in cappedPaths) {
-            currentCoroutineContext().ensureActive()
-            val targetFile = suspendRunCatching {
-                workspaceFileManager.resolveConfinedFile(workspacePath, relativePath)
-            }.getOrElse { err ->
-                failedCount++
-                results += buildJsonObject {
-                    put("relativePath", relativePath)
-                    put("status", "error")
-                    put("error", err.message ?: "Invalid path outside workspace boundary.")
-                }
-                continue
-            }
-
-            when (val load = workspaceFileManager.readEditorFileSafe(workspacePath, relativePath)) {
-                is EditorFileLoadResult.Success -> {
-                    succeededCount++
-                    inspectedPaths += relativePath
-                    val sha256 = UnifiedDiffEngine.sha256Hex(targetFile)
-                    val allLines = if (load.text.isEmpty()) {
-                        emptyList()
-                    } else {
-                        load.text.replace("\r\n", "\n").split("\n")
-                    }
-                    val totalFileLines = allLines.size
-                    val bounded = CoreContextBudget.truncate(
-                        rawText = load.text,
-                        maxLines = CoreContextBudget.MAX_TOOL_READ_LINES,
-                        maxChars = maxCharsPerFile,
-                        unitLabel = "lines"
-                    )
+        perFileResults.forEach { (ok, jsonObj) ->
+            results += jsonObj
+            if (ok) {
+                succeededCount++
+                val relPath = jsonObj["relativePath"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                val includedLines = jsonObj["includedLines"]?.jsonPrimitive?.intOrNull ?: 0
+                if (relPath.isNotEmpty()) {
+                    inspectedPaths += relPath
                     callbacks.onTraceStepAdded(
                         AgentTraceStep.ReadFile(
-                            path = relativePath,
-                            lineCount = bounded.includedLines
+                            path = relPath,
+                            lineCount = includedLines
                         )
                     )
-                    results += buildJsonObject {
-                        put("relativePath", relativePath)
-                        put("status", "ok")
-                        put("sha256", sha256)
-                        put("truncated", bounded.wasTruncated)
-                        put("totalLines", totalFileLines)
-                        put("includedLines", bounded.includedLines)
-                        bounded.notice?.let { put("truncationNotice", it) }
-                        put("content", bounded.content)
-                    }
                 }
-                is EditorFileLoadResult.TooLarge -> {
-                    failedCount++
-                    val kb = (load.sizeBytes / 1024L).coerceAtLeast(1L)
-                    val limitKb = (load.limitBytes / 1024L).coerceAtLeast(1L)
-                    results += buildJsonObject {
-                        put("relativePath", relativePath)
-                        put("status", "error")
-                        put("error", "File '$relativePath' is too large to read ($kb KB exceeds ${limitKb} KB safety cap).")
-                    }
-                }
-                is EditorFileLoadResult.BinaryOrInvalidUtf8 -> {
-                    failedCount++
-                    results += buildJsonObject {
-                        put("relativePath", relativePath)
-                        put("status", "error")
-                        put("error", "File '$relativePath' appears to be binary or non-UTF-8 (${load.reason}).")
-                    }
-                }
-                is EditorFileLoadResult.Error -> {
-                    failedCount++
-                    results += buildJsonObject {
-                        put("relativePath", relativePath)
-                        put("status", "error")
-                        put("error", load.message)
-                    }
-                }
+            } else {
+                failedCount++
             }
         }
 
@@ -351,14 +387,6 @@ internal class AgentWorkspaceTools(
                 put("status", "error")
                 put("relativePath", relativePath)
                 put("error", "oldString must be non-empty. Use propose_edit to create a new file or overwrite an entire file.")
-            }
-        }
-
-        if (permissionMode == CorePermissionMode.PLAN_READ_ONLY) {
-            return buildJsonObject {
-                put("status", "blocked")
-                put("relativePath", relativePath)
-                put("reason", "Plan / Read-Only mode is active. Explain the edit in markdown instead of modifying files.")
             }
         }
 
@@ -420,10 +448,14 @@ internal class AgentWorkspaceTools(
             }
         }
 
-        val matchOffsets = findVerbatimMatchOffsets(existingContent, oldString)
+        val usesCrlf = existingContent.contains("\r\n")
+        val normalizedExisting = UnifiedDiffEngine.normalizeToLf(existingContent)
+        val normalizedOld = UnifiedDiffEngine.normalizeToLf(oldString)
+        val normalizedNew = UnifiedDiffEngine.normalizeToLf(newString)
+        val matchOffsets = findVerbatimMatchOffsets(normalizedExisting, normalizedOld)
         if (matchOffsets.isEmpty()) {
-            val hints = findNearbyLineHints(existingContent, oldString)
-            val totalLines = if (existingContent.isEmpty()) 0 else existingContent.replace("\r\n", "\n").split("\n").size
+            val hints = findNearbyLineHints(normalizedExisting, normalizedOld)
+            val totalLines = if (normalizedExisting.isEmpty()) 0 else normalizedExisting.split("\n").size
             return buildJsonObject {
                 put("status", "error")
                 put("relativePath", relativePath)
@@ -448,7 +480,7 @@ internal class AgentWorkspaceTools(
 
         if (matchOffsets.size > 1 && !replaceAll) {
             val matchLines = matchOffsets.take(8).map { offset ->
-                1 + existingContent.substring(0, offset).count { it == '\n' }
+                1 + normalizedExisting.substring(0, offset).count { it == '\n' }
             }
             return buildJsonObject {
                 put("status", "error")
@@ -465,7 +497,7 @@ internal class AgentWorkspaceTools(
             }
         }
 
-        if (oldString == newString) {
+        if (normalizedOld == normalizedNew) {
             return buildJsonObject {
                 put("status", "no_op")
                 put("relativePath", relativePath)
@@ -473,16 +505,17 @@ internal class AgentWorkspaceTools(
             }
         }
 
-        val updatedContent = if (replaceAll) {
-            existingContent.replace(oldString, newString)
+        val updatedLf = if (replaceAll) {
+            normalizedExisting.replace(normalizedOld, normalizedNew)
         } else {
             val matchStart = matchOffsets.first()
-            buildString(existingContent.length - oldString.length + newString.length) {
-                append(existingContent, 0, matchStart)
-                append(newString)
-                append(existingContent, matchStart + oldString.length, existingContent.length)
+            buildString(normalizedExisting.length - normalizedOld.length + normalizedNew.length) {
+                append(normalizedExisting, 0, matchStart)
+                append(normalizedNew)
+                append(normalizedExisting, matchStart + normalizedOld.length, normalizedExisting.length)
             }
         }
+        val updatedContent = UnifiedDiffEngine.applyLineEnding(updatedLf, useCrlf = usesCrlf)
 
         val exactDiskHash = UnifiedDiffEngine.sha256Hex(targetFile)
         return executeWriteApprovalFlow(
@@ -513,14 +546,6 @@ internal class AgentWorkspaceTools(
             return buildJsonObject {
                 put("status", "error")
                 put("error", "relativePath and proposedContent are required.")
-            }
-        }
-
-        if (permissionMode == CorePermissionMode.PLAN_READ_ONLY) {
-            return buildJsonObject {
-                put("status", "blocked")
-                put("relativePath", relativePath)
-                put("reason", "Plan / Read-Only mode is active. Explain the edit in markdown instead of modifying files.")
             }
         }
 
@@ -595,6 +620,430 @@ internal class AgentWorkspaceTools(
             inspectedPaths += normalizeInspectedPath(relativePath)
         }
         return result
+    }
+
+    private data class PreparedBatchWrite(
+        val relativePath: String,
+        val targetFile: File,
+        val originalFileExisted: Boolean,
+        val existingContent: String,
+        val proposedContent: String,
+        val exactDiskHash: String,
+        val diffResult: UnifiedDiffResult
+    )
+
+    suspend fun handleWriteFiles(
+        args: JsonObject,
+        workspacePath: String,
+        permissionMode: CorePermissionMode,
+        inspectedPaths: MutableSet<String>,
+        callbacks: AgentGateCallbacks
+    ): JsonObject {
+        val summary = args["summary"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+        val filesArray = runCatching { args["files"]?.jsonArray }.getOrNull()
+        if (filesArray == null || filesArray.isEmpty()) {
+            return buildJsonObject {
+                put("status", "error")
+                put("error", "files array is required and must contain 1 to ${AgentEngineDefaults.MAX_BATCH_WRITE_FILES} entries.")
+            }
+        }
+        if (filesArray.size > AgentEngineDefaults.MAX_BATCH_WRITE_FILES) {
+            return buildJsonObject {
+                put("status", "error")
+                put("code", "batch_limit_exceeded")
+                put(
+                    "error",
+                    "write_files supports at most ${AgentEngineDefaults.MAX_BATCH_WRITE_FILES} files per call (received ${filesArray.size}). Split into smaller batches."
+                )
+            }
+        }
+
+        // Phase 1: Validate every entry, confinement, total byte cap, duplicates, and read-before-edit BEFORE any write.
+        val prepared = mutableListOf<PreparedBatchWrite>()
+        val seenNormalizedPaths = mutableSetOf<String>()
+        val uninspectedExisting = mutableListOf<String>()
+        var totalPayloadBytes = 0L
+
+        for ((index, element) in filesArray.withIndex()) {
+            val entryObj = runCatching { element.jsonObject }.getOrNull()
+                ?: return buildJsonObject {
+                    put("status", "error")
+                    put("error", "files[$index] must be an object with relativePath and content.")
+                }
+            val rawPath = entryObj["relativePath"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+            val content = entryObj["content"]?.jsonPrimitive?.contentOrNull
+            if (rawPath.isEmpty() || content == null) {
+                return buildJsonObject {
+                    put("status", "error")
+                    put("error", "files[$index] requires non-empty relativePath and content.")
+                }
+            }
+            val normalizedPath = normalizeInspectedPath(rawPath)
+            if (normalizedPath.isEmpty()) {
+                return buildJsonObject {
+                    put("status", "error")
+                    put("error", "Invalid relativePath at files[$index]: '$rawPath'.")
+                }
+            }
+            if (!seenNormalizedPaths.add(normalizedPath)) {
+                return buildJsonObject {
+                    put("status", "error")
+                    put("error", "Duplicate path '$normalizedPath' in write_files batch.")
+                }
+            }
+            val entryBytes = content.toByteArray(Charsets.UTF_8).size.toLong()
+            totalPayloadBytes += entryBytes
+            if (totalPayloadBytes > AgentEngineDefaults.MAX_BATCH_WRITE_TOTAL_BYTES) {
+                return buildJsonObject {
+                    put("status", "error")
+                    put("code", "payload_limit_exceeded")
+                    put(
+                        "error",
+                        "write_files combined payload exceeds ${AgentEngineDefaults.MAX_BATCH_WRITE_TOTAL_BYTES / 1024} KB limit. Split into smaller batches."
+                    )
+                }
+            }
+
+            val targetFile = suspendRunCatching {
+                workspaceFileManager.resolveConfinedFile(workspacePath, normalizedPath)
+            }.getOrElse { err ->
+                return buildJsonObject {
+                    put("status", "error")
+                    put("code", "invalid_path")
+                    put("relativePath", normalizedPath)
+                    put("error", err.message ?: "Invalid path outside workspace boundary: '$normalizedPath'.")
+                }
+            }
+            if (targetFile.exists() && !targetFile.isFile) {
+                return buildJsonObject {
+                    put("status", "error")
+                    put("relativePath", normalizedPath)
+                    put("error", "'$normalizedPath' is a directory, not an editable file.")
+                }
+            }
+
+            val existed = targetFile.exists() && targetFile.isFile
+            if (existed && !hasInspectedPath(inspectedPaths, normalizedPath)) {
+                uninspectedExisting += normalizedPath
+                continue
+            }
+
+            val existingContent = if (existed) {
+                when (val load = workspaceFileManager.readEditorFileSafe(workspacePath, normalizedPath)) {
+                    is EditorFileLoadResult.Success -> load.text
+                    is EditorFileLoadResult.TooLarge -> {
+                        val kb = (load.sizeBytes / 1024L).coerceAtLeast(1L)
+                        return buildJsonObject {
+                            put("status", "error")
+                            put("relativePath", normalizedPath)
+                            put("error", "Cannot patch '$normalizedPath' ($kb KB exceeds 1 MB safe edit limit).")
+                        }
+                    }
+                    is EditorFileLoadResult.BinaryOrInvalidUtf8 -> {
+                        return buildJsonObject {
+                            put("status", "error")
+                            put("relativePath", normalizedPath)
+                            put("error", "Cannot patch binary or non-UTF-8 file '$normalizedPath'.")
+                        }
+                    }
+                    is EditorFileLoadResult.Error -> {
+                        return buildJsonObject {
+                            put("status", "error")
+                            put("relativePath", normalizedPath)
+                            put("error", load.message)
+                        }
+                    }
+                }
+            } else {
+                ""
+            }
+            val exactDiskHash = UnifiedDiffEngine.sha256Hex(targetFile)
+            val diffResult = UnifiedDiffEngine.generateDiff(existingContent, content)
+            prepared += PreparedBatchWrite(
+                relativePath = normalizedPath,
+                targetFile = targetFile,
+                originalFileExisted = existed,
+                existingContent = existingContent,
+                proposedContent = content,
+                exactDiskHash = exactDiskHash,
+                diffResult = diffResult
+            )
+        }
+
+        if (uninspectedExisting.isNotEmpty()) {
+            return buildJsonObject {
+                put("status", "error")
+                put("code", "read_before_edit_required")
+                put(
+                    "uninspectedFiles",
+                    buildJsonArray {
+                        uninspectedExisting.forEach { add(JsonPrimitive(it)) }
+                    }
+                )
+                put(
+                    "error",
+                    "Read existing file(s) with read_file or read_files before overwriting via write_files: ${uninspectedExisting.joinToString(", ")}"
+                )
+            }
+        }
+
+        val skippedPaths = mutableListOf<String>()
+        val actionable = prepared.filter { item ->
+            if (item.originalFileExisted && !item.diffResult.hasChanges) {
+                skippedPaths += item.relativePath
+                false
+            } else {
+                true
+            }
+        }
+        if (actionable.isEmpty()) {
+            return buildJsonObject {
+                put("status", "applied")
+                put("created", buildJsonArray {})
+                put("updated", buildJsonArray {})
+                put(
+                    "skipped",
+                    buildJsonArray { skippedPaths.forEach { add(JsonPrimitive(it)) } }
+                )
+            }
+        }
+
+        // Build 1 unified multi-file approval card for ASK_BEFORE_EDIT and durable history.
+        val gateId = "write_batch_${System.nanoTime()}"
+        val totalAdded = actionable.sumOf { it.diffResult.addedCount }
+        val totalRemoved = actionable.sumOf { it.diffResult.removedCount }
+        val combinedUnifiedLines = buildList<DiffLine> {
+            actionable.forEach { item ->
+                val tag = if (item.originalFileExisted) "modify" else "create"
+                add(DiffLine(DiffLineKind.CONTEXT, "=== ${item.relativePath} ($tag) ==="))
+                val capLines = item.diffResult.unifiedLines.take(80)
+                addAll(capLines)
+                if (item.diffResult.unifiedLines.size > capLines.size) {
+                    add(
+                        DiffLine(
+                            DiffLineKind.CONTEXT,
+                            "... (${item.diffResult.unifiedLines.size - capLines.size} more lines)"
+                        )
+                    )
+                }
+            }
+        }
+        val primaryItem = actionable.first()
+        val displayLabel = if (actionable.size == 1) {
+            primaryItem.relativePath.substringAfterLast('/')
+        } else {
+            "${actionable.size} files"
+        }
+        val batchSummary = summary.ifBlank {
+            "Batch write ($displayLabel): +$totalAdded -$totalRemoved"
+        }
+        val batchApproval = WriteApprovalData(
+            id = gateId,
+            filePath = primaryItem.relativePath,
+            fileName = displayLabel,
+            shortSummary = batchSummary,
+            hunkLabel = "${actionable.size} file(s) · +$totalAdded -$totalRemoved",
+            beforeLines = primaryItem.existingContent.lines(),
+            proposedLines = primaryItem.proposedContent.lines(),
+            unifiedLines = combinedUnifiedLines,
+            originalContent = actionable.joinToString("\n\n") { "=== ${it.relativePath} ===\n${it.existingContent}" },
+            proposedContent = actionable.joinToString("\n\n") { "=== ${it.relativePath} ===\n${it.proposedContent}" },
+            originalHash = primaryItem.exactDiskHash,
+            originalFileExisted = actionable.all { it.originalFileExisted },
+            explanation = batchSummary,
+            status = WriteGateStatus.PENDING,
+            isExpandedInline = false
+        )
+
+        if (permissionMode != CorePermissionMode.AUTO_EDIT) {
+            val decision = callbacks.awaitWriteApproval(batchApproval)
+            if (decision is WriteGateDecision.Reject) {
+                actionable.forEach { item ->
+                    callbacks.onTraceStepAdded(
+                        AgentTraceStep.ProposedEdit(
+                            path = item.relativePath,
+                            added = item.diffResult.addedCount,
+                            removed = item.diffResult.removedCount,
+                            applied = false
+                        )
+                    )
+                }
+                callbacks.onWriteResolved(
+                    writeGateId = gateId,
+                    status = WriteGateStatus.REJECTED,
+                    updatedProposedContent = null,
+                    message = "Rejected batch write ($displayLabel). No files modified."
+                )
+                return buildJsonObject {
+                    put("status", "rejected")
+                    put("created", buildJsonArray {})
+                    put("updated", buildJsonArray {})
+                    put(
+                        "skipped",
+                        buildJsonArray {
+                            (skippedPaths + actionable.map { it.relativePath }).forEach { add(JsonPrimitive(it)) }
+                        }
+                    )
+                }
+            }
+        }
+
+        // Verify SHA-256 & existence for EVERY file atomically right before applying any write.
+        for (item in actionable) {
+            UnifiedDiffEngine.verifyFileStateForPatch(
+                file = item.targetFile,
+                expectedOriginalHash = item.exactDiskHash,
+                expectedExisted = item.originalFileExisted
+            )?.let { preCheckError ->
+                val errMsg = when (preCheckError) {
+                    is PatchApplyResult.Conflict -> preCheckError.message
+                    is PatchApplyResult.Failure -> preCheckError.message
+                    is PatchApplyResult.Applied -> ""
+                }
+                if (permissionMode == CorePermissionMode.AUTO_EDIT) {
+                    callbacks.onWriteAutoApplied(
+                        writeApproval = batchApproval.copy(
+                            status = WriteGateStatus.CONFLICT,
+                            conflictMessage = errMsg,
+                            isExpandedInline = true
+                        ),
+                        resultMessage = errMsg
+                    )
+                } else {
+                    callbacks.onWriteResolved(
+                        writeGateId = gateId,
+                        status = WriteGateStatus.CONFLICT,
+                        updatedProposedContent = null,
+                        message = errMsg
+                    )
+                }
+                return buildJsonObject {
+                    put("status", if (preCheckError is PatchApplyResult.Conflict) "conflict" else "error")
+                    put("relativePath", item.relativePath)
+                    put("error", errMsg)
+                }
+            }
+        }
+
+        callbacks.onBeforeWorkspaceWrite(
+            relativePaths = actionable.map { it.relativePath },
+            label = "Core batch write: $displayLabel"
+        )
+
+        val createdPaths = mutableListOf<String>()
+        val updatedPaths = mutableListOf<String>()
+        val failedMessages = mutableListOf<String>()
+
+        for (item in actionable) {
+            when (
+                val applyResult = UnifiedDiffEngine.applyPatchSafely(
+                    file = item.targetFile,
+                    expectedOriginalHash = item.exactDiskHash,
+                    proposedContent = item.proposedContent,
+                    expectedExisted = item.originalFileExisted
+                )
+            ) {
+                is PatchApplyResult.Applied -> {
+                    val diskCheck = verifyEditedFileOnDisk(
+                        relativePath = item.relativePath,
+                        targetFile = item.targetFile,
+                        expectedContent = item.proposedContent
+                    )
+                    if (!diskCheck.diskVerified) {
+                        val errMsg = diskCheck.failureMessage
+                            ?: "Post-write verification failed for '${item.relativePath}'."
+                        failedMessages += errMsg
+                        skippedPaths += item.relativePath
+                        callbacks.onTraceStepAdded(
+                            AgentTraceStep.ProposedEdit(
+                                path = item.relativePath,
+                                added = item.diffResult.addedCount,
+                                removed = item.diffResult.removedCount,
+                                applied = false
+                            )
+                        )
+                    } else {
+                        callbacks.onWorkspaceFilePatched(item.relativePath)
+                        inspectedPaths += item.relativePath
+                        if (item.originalFileExisted) {
+                            updatedPaths += item.relativePath
+                        } else {
+                            createdPaths += item.relativePath
+                        }
+                        callbacks.onTraceStepAdded(
+                            AgentTraceStep.ProposedEdit(
+                                path = item.relativePath,
+                                added = item.diffResult.addedCount,
+                                removed = item.diffResult.removedCount,
+                                applied = true
+                            )
+                        )
+                    }
+                }
+                is PatchApplyResult.Conflict -> {
+                    failedMessages += applyResult.message
+                    skippedPaths += item.relativePath
+                    callbacks.onTraceStepAdded(
+                        AgentTraceStep.ProposedEdit(
+                            path = item.relativePath,
+                            added = item.diffResult.addedCount,
+                            removed = item.diffResult.removedCount,
+                            applied = false
+                        )
+                    )
+                }
+                is PatchApplyResult.Failure -> {
+                    failedMessages += applyResult.message
+                    skippedPaths += item.relativePath
+                    callbacks.onTraceStepAdded(
+                        AgentTraceStep.ProposedEdit(
+                            path = item.relativePath,
+                            added = item.diffResult.addedCount,
+                            removed = item.diffResult.removedCount,
+                            applied = false
+                        )
+                    )
+                }
+            }
+        }
+
+        val finalStatus = if (failedMessages.isEmpty() || createdPaths.isNotEmpty() || updatedPaths.isNotEmpty()) {
+            WriteGateStatus.ACCEPTED
+        } else {
+            WriteGateStatus.CONFLICT
+        }
+        val resultMsg = if (failedMessages.isEmpty()) {
+            "Wrote ${createdPaths.size + updatedPaths.size} file(s) (${createdPaths.size} created, ${updatedPaths.size} updated)."
+        } else {
+            "Wrote ${createdPaths.size + updatedPaths.size} file(s) with ${failedMessages.size} issue(s): ${failedMessages.first()}"
+        }
+        if (permissionMode == CorePermissionMode.AUTO_EDIT) {
+            callbacks.onWriteAutoApplied(
+                writeApproval = batchApproval.copy(
+                    status = finalStatus,
+                    conflictMessage = failedMessages.firstOrNull(),
+                    isExpandedInline = failedMessages.isNotEmpty()
+                ),
+                resultMessage = resultMsg
+            )
+        } else {
+            callbacks.onWriteResolved(
+                writeGateId = gateId,
+                status = finalStatus,
+                updatedProposedContent = null,
+                message = resultMsg
+            )
+        }
+
+        return buildJsonObject {
+            put("status", if (failedMessages.isEmpty()) "applied" else "partial")
+            put("created", buildJsonArray { createdPaths.forEach { add(JsonPrimitive(it)) } })
+            put("updated", buildJsonArray { updatedPaths.forEach { add(JsonPrimitive(it)) } })
+            put("skipped", buildJsonArray { skippedPaths.forEach { add(JsonPrimitive(it)) } })
+            if (failedMessages.isNotEmpty()) {
+                put("error", failedMessages.joinToString("; "))
+            }
+        }
     }
 
     private suspend fun executeWriteApprovalFlow(
@@ -1004,36 +1453,45 @@ internal class AgentWorkspaceTools(
                 query = query,
                 caseSensitive = caseSensitive,
                 isRegex = isRegex,
-                maxMatches = 80
+                maxMatches = 60
             )
-            result.matches.map { it.relativePath }.distinct().forEach { inspectedPaths += it }
+            val uniqueMatchedPaths = result.matches.map { it.relativePath }.distinct()
+            uniqueMatchedPaths.forEach { inspectedPaths += "search:$it" }
             callbacks.onReadActivity(inspectedPaths.toList())
             callbacks.onTraceStepAdded(
                 AgentTraceStep.SearchedFiles(
                     query = query,
-                    matchCount = result.matches.size
+                    matchCount = result.matches.size,
+                    matchedPaths = uniqueMatchedPaths
                 )
             )
+            val boundedMatches = mutableListOf<JsonObject>()
+            var runningChars = 220
+            var truncatedByChars = false
+            for (m in result.matches) {
+                val entry = buildJsonObject {
+                    put("relativePath", m.relativePath)
+                    put("lineNumber", m.lineNumber)
+                    put("columnStart", m.columnStart)
+                    put("linePreview", m.linePreview.take(200))
+                }
+                val entryLen = entry.toString().length + 2
+                if (runningChars + entryLen > 6_000 && boundedMatches.isNotEmpty()) {
+                    truncatedByChars = true
+                    break
+                }
+                boundedMatches += entry
+                runningChars += entryLen
+            }
             buildJsonObject {
                 put("status", "ok")
                 put("query", query)
                 put("matchCount", result.matches.size)
+                put("includedMatches", boundedMatches.size)
                 put("scannedFiles", result.scannedFiles)
-                put("truncated", result.truncated)
+                put("truncated", result.truncated || truncatedByChars)
                 result.errorMessage?.let { put("regexError", it) }
-                put(
-                    "matches",
-                    JsonArray(
-                        result.matches.map { m ->
-                            buildJsonObject {
-                                put("relativePath", m.relativePath)
-                                put("lineNumber", m.lineNumber)
-                                put("columnStart", m.columnStart)
-                                put("linePreview", m.linePreview)
-                            }
-                        }
-                    )
-                )
+                put("matches", JsonArray(boundedMatches))
             }
         }.getOrElse { err ->
             buildJsonObject {
@@ -1055,13 +1513,6 @@ internal class AgentWorkspaceTools(
             return buildJsonObject {
                 put("status", "error")
                 put("error", "relativePath is required.")
-            }
-        }
-        if (permissionMode == CorePermissionMode.PLAN_READ_ONLY) {
-            return buildJsonObject {
-                put("status", "blocked")
-                put("relativePath", relativePath)
-                put("reason", "Plan / Read-Only mode prohibits deleting files.")
             }
         }
         val targetFile = suspendRunCatching {
@@ -1102,11 +1553,7 @@ internal class AgentWorkspaceTools(
             status = WriteGateStatus.PENDING
         )
 
-        val approved = if (permissionMode == CorePermissionMode.AUTO_EDIT) {
-            true
-        } else {
-            callbacks.awaitWriteApproval(writeApproval) is WriteGateDecision.Accept
-        }
+        val approved = callbacks.awaitWriteApproval(writeApproval) is WriteGateDecision.Accept
 
         if (!approved) {
             callbacks.onTraceStepAdded(
@@ -1144,14 +1591,7 @@ internal class AgentWorkspaceTools(
             callbacks.onTraceStepAdded(
                 AgentTraceStep.FileOperation(actionLabel = "Deleted", path = relativePath, success = false)
             )
-            if (permissionMode == CorePermissionMode.AUTO_EDIT) {
-                callbacks.onWriteAutoApplied(
-                    writeApproval.copy(status = WriteGateStatus.CONFLICT, conflictMessage = errMsg, isExpandedInline = true),
-                    errMsg
-                )
-            } else {
-                callbacks.onWriteResolved(gateId, WriteGateStatus.CONFLICT, null, errMsg)
-            }
+            callbacks.onWriteResolved(gateId, WriteGateStatus.CONFLICT, null, errMsg)
             return buildJsonObject {
                 put("status", "conflict")
                 put("error", errMsg)
@@ -1164,11 +1604,8 @@ internal class AgentWorkspaceTools(
             AgentTraceStep.FileOperation(actionLabel = "Deleted", path = relativePath, success = deleted)
         )
         if (deleted) {
-            if (permissionMode == CorePermissionMode.AUTO_EDIT) {
-                callbacks.onWriteAutoApplied(writeApproval.copy(status = WriteGateStatus.ACCEPTED), "Deleted $fileName.")
-            } else {
-                callbacks.onWriteResolved(gateId, WriteGateStatus.ACCEPTED, "", "Deleted $fileName.")
-            }
+            invalidateWorkspaceTreeCache(workspacePath)
+            callbacks.onWriteResolved(gateId, WriteGateStatus.ACCEPTED, "", "Deleted $fileName.")
             callbacks.onWorkspaceFilePatched(relativePath)
             return buildJsonObject {
                 put("status", "deleted")
@@ -1176,14 +1613,7 @@ internal class AgentWorkspaceTools(
             }
         } else {
             val errMsg = "Failed to delete '$relativePath'."
-            if (permissionMode == CorePermissionMode.AUTO_EDIT) {
-                callbacks.onWriteAutoApplied(
-                    writeApproval.copy(status = WriteGateStatus.CONFLICT, conflictMessage = errMsg, isExpandedInline = true),
-                    errMsg
-                )
-            } else {
-                callbacks.onWriteResolved(gateId, WriteGateStatus.CONFLICT, null, errMsg)
-            }
+            callbacks.onWriteResolved(gateId, WriteGateStatus.CONFLICT, null, errMsg)
             return buildJsonObject {
                 put("status", "error")
                 put("error", errMsg)
@@ -1213,12 +1643,6 @@ internal class AgentWorkspaceTools(
                 put("oldRelativePath", oldPath)
                 put("newRelativePath", newPath)
                 put("message", "Source and destination paths are identical.")
-            }
-        }
-        if (permissionMode == CorePermissionMode.PLAN_READ_ONLY) {
-            return buildJsonObject {
-                put("status", "blocked")
-                put("reason", "Plan / Read-Only mode prohibits renaming files.")
             }
         }
         val sourceFile = suspendRunCatching {
@@ -1304,6 +1728,7 @@ internal class AgentWorkspaceTools(
             if (hasInspectedPath(inspectedPaths, oldPath)) {
                 inspectedPaths += normalizeInspectedPath(newPath)
             }
+            invalidateWorkspaceTreeCache(workspacePath)
             callbacks.onWorkspaceFilePatched(newPath)
             buildJsonObject {
                 put("status", "renamed")
@@ -1350,12 +1775,6 @@ internal class AgentWorkspaceTools(
             return buildJsonObject {
                 put("status", "error")
                 put("error", "Project name must be 60 characters or fewer.")
-            }
-        }
-        if (permissionMode == CorePermissionMode.PLAN_READ_ONLY) {
-            return buildJsonObject {
-                put("status", "blocked")
-                put("reason", "Plan / Read-Only mode prohibits renaming projects.")
             }
         }
         val repo = projectsRepository
@@ -1482,13 +1901,6 @@ internal class AgentWorkspaceTools(
                 put("error", "path is required.")
             }
         }
-        if (permissionMode == CorePermissionMode.PLAN_READ_ONLY) {
-            return buildJsonObject {
-                put("status", "blocked")
-                put("path", rawPath)
-                put("reason", "Plan / Read-Only mode prohibits creating directories.")
-            }
-        }
         val targetDir = suspendRunCatching {
             workspaceFileManager.resolveConfinedFile(workspacePath, rawPath)
         }.getOrElse { err ->
@@ -1550,7 +1962,12 @@ internal class AgentWorkspaceTools(
         }
 
         return suspendRunCatching {
+            callbacks.onBeforeWorkspaceWrite(
+                relativePaths = listOf(normalizedPath),
+                label = "Core mkdir: $normalizedPath"
+            )
             val created = workspaceFileManager.createWorkspaceFolder(workspacePath, normalizedPath)
+            invalidateWorkspaceTreeCache(workspacePath)
             callbacks.onTraceStepAdded(
                 AgentTraceStep.FileOperation(actionLabel = "Created folder", path = created.relativePath, success = true)
             )
@@ -1641,27 +2058,33 @@ internal class AgentWorkspaceTools(
             val cappedDiagnostics = diagnostics.take(MAX_DIAGNOSTICS_RETURNED)
             val errorCount = diagnostics.count { it.severity == DiagnosticSeverity.ERROR }
             val warningCount = diagnostics.count { it.severity == DiagnosticSeverity.WARNING }
+            val diagJsonEntries = mutableListOf<JsonObject>()
+            var runningChars = 240 + scanned.sumOf { it.length + 4 }
+            var truncatedByChars = false
+            for (diag in cappedDiagnostics) {
+                val entry = buildJsonObject {
+                    put("filePath", diag.filePath)
+                    put("line", diag.line)
+                    put("column", diag.column)
+                    put("severity", diag.severity.name)
+                    put("message", diag.message.take(220))
+                }
+                val entryLen = entry.toString().length + 2
+                if (runningChars + entryLen > MAX_DIAGNOSTICS_CHARS && diagJsonEntries.isNotEmpty()) {
+                    truncatedByChars = true
+                    break
+                }
+                diagJsonEntries += entry
+                runningChars += entryLen
+            }
             buildJsonObject {
                 put("status", "ok")
                 put("scannedFiles", JsonArray(scanned.map { JsonPrimitive(it) }))
                 put("totalDiagnostics", diagnostics.size)
                 put("errorCount", errorCount)
                 put("warningCount", warningCount)
-                put("truncated", diagnostics.size > cappedDiagnostics.size)
-                put(
-                    "diagnostics",
-                    JsonArray(
-                        cappedDiagnostics.map { diag ->
-                            buildJsonObject {
-                                put("filePath", diag.filePath)
-                                put("line", diag.line)
-                                put("column", diag.column)
-                                put("severity", diag.severity.name)
-                                put("message", diag.message)
-                            }
-                        }
-                    )
-                )
+                put("truncated", diagnostics.size > diagJsonEntries.size || truncatedByChars)
+                put("diagnostics", JsonArray(diagJsonEntries))
             }
         }.getOrElse { err ->
             buildJsonObject {
@@ -1673,12 +2096,13 @@ internal class AgentWorkspaceTools(
 
     fun handleUpdatePlan(
         args: JsonObject,
-        callbacks: AgentGateCallbacks
+        callbacks: AgentGateCallbacks,
+        existingSteps: List<CorePlanStep> = emptyList()
     ): JsonObject {
         val rawSteps = runCatching { args["steps"]?.jsonArray }.getOrNull()
             ?: return buildJsonObject {
                 put("status", "error")
-                put("error", "steps must be an array of {id, label, status} objects.")
+                put("error", "steps must be an array of {id, label?, status} objects.")
             }
 
         if (rawSteps.isEmpty()) {
@@ -1691,25 +2115,65 @@ internal class AgentWorkspaceTools(
             }
         }
 
-        val parsedSteps = rawSteps.take(AgentEngineDefaults.MAX_PLAN_STEPS).mapIndexedNotNull { index, el ->
-            val obj = runCatching { el.jsonObject }.getOrNull() ?: return@mapIndexedNotNull null
-            val label = obj["label"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
-            if (label.isEmpty()) return@mapIndexedNotNull null
-            val id = obj["id"]?.jsonPrimitive?.contentOrNull?.trim()
-                ?.takeIf { it.isNotEmpty() }
-                ?: "step_${index + 1}"
-            val statusRaw = obj["status"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
-            CorePlanStep(
-                id = id,
-                label = label,
-                status = parsePlanStepStatus(statusRaw)
-            )
+        // Reducer: preserve existing labels when an update passes partial [{id, status}] patches.
+        val existingById = existingSteps.associateBy { it.id }
+        val isPartialPatch = rawSteps.all { el ->
+            val obj = runCatching { el.jsonObject }.getOrNull() ?: return@all false
+            val id = obj["id"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+            id.isNotEmpty() && id in existingById
+        }
+
+        val parsedSteps = if (isPartialPatch && existingSteps.isNotEmpty()) {
+            val patchById = linkedMapOf<String, PlanStepStatus>()
+            val labelOverrideById = linkedMapOf<String, String>()
+            rawSteps.forEach { el ->
+                val obj = runCatching { el.jsonObject }.getOrNull() ?: return@forEach
+                val id = obj["id"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                if (id.isEmpty()) return@forEach
+                val statusRaw = obj["status"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                if (statusRaw.isNotEmpty()) {
+                    patchById[id] = parsePlanStepStatus(statusRaw)
+                }
+                val labelOverride = obj["label"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                if (labelOverride.isNotEmpty()) {
+                    labelOverrideById[id] = labelOverride
+                }
+            }
+            existingSteps.map { step ->
+                step.copy(
+                    label = labelOverrideById[step.id] ?: step.label,
+                    status = patchById[step.id] ?: step.status
+                )
+            }
+        } else {
+            val merged = LinkedHashMap<String, CorePlanStep>()
+            rawSteps.take(AgentEngineDefaults.MAX_PLAN_STEPS).forEachIndexed { index, el ->
+                val obj = runCatching { el.jsonObject }.getOrNull() ?: return@forEachIndexed
+                val id = obj["id"]?.jsonPrimitive?.contentOrNull?.trim()
+                    ?.takeIf { it.isNotEmpty() }
+                    ?: "step_${index + 1}"
+                val suppliedLabel = obj["label"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                val resolvedLabel = suppliedLabel.ifEmpty { existingById[id]?.label.orEmpty() }
+                if (resolvedLabel.isEmpty()) return@forEachIndexed
+                val statusRaw = obj["status"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                val resolvedStatus = if (statusRaw.isEmpty()) {
+                    existingById[id]?.status ?: PlanStepStatus.PENDING
+                } else {
+                    parsePlanStepStatus(statusRaw)
+                }
+                merged[id] = CorePlanStep(
+                    id = id,
+                    label = resolvedLabel,
+                    status = resolvedStatus
+                )
+            }
+            merged.values.toList()
         }
 
         if (parsedSteps.isEmpty()) {
             return buildJsonObject {
                 put("status", "error")
-                put("error", "steps must contain at least one entry with a non-empty label.")
+                put("error", "steps must contain at least one entry with a non-empty label (or an existing step id).")
             }
         }
 
@@ -1811,12 +2275,14 @@ internal class AgentWorkspaceTools(
             warningCount = warningCount,
             errorLines = errorLines.take(20)
         )
-    }.getOrElse {
+    }.getOrElse { err ->
         AutoVerifyDiagnosticsReport(
             scannedFiles = emptyList(),
-            errorCount = 0,
+            errorCount = -1,
             warningCount = 0,
-            errorLines = emptyList()
+            errorLines = listOf(
+                "Auto-verify diagnostics failed: ${err.message ?: err::class.simpleName ?: "unknown error"}"
+            )
         )
     }
 
@@ -1997,13 +2463,6 @@ internal class AgentWorkspaceTools(
                 put("error", "replacement is required.")
             }
         }
-        if (permissionMode == CorePermissionMode.PLAN_READ_ONLY) {
-            return buildJsonObject {
-                put("status", "blocked")
-                put("query", query)
-                put("reason", "Plan / Read-Only mode prohibits workspace replacements.")
-            }
-        }
 
         // Validate confinement, regex syntax, and build preview before asking for Write approval
         val preview = WorkspaceSearchEngine.search(
@@ -2096,11 +2555,18 @@ internal class AgentWorkspaceTools(
             status = WriteGateStatus.PENDING
         )
 
-        val approved = if (permissionMode == CorePermissionMode.AUTO_EDIT) {
-            true
-        } else {
-            callbacks.awaitWriteApproval(writeApproval) is WriteGateDecision.Accept
+        // Snapshot SHA-256 hashes before asking for confirmation so external edits are caught.
+        val expectedHashesByPath = linkedMapOf<String, String>()
+        for (relPath in affectedFiles) {
+            val file = suspendRunCatching {
+                workspaceFileManager.resolveConfinedFile(workspacePath, relPath)
+            }.getOrNull() ?: continue
+            if (file.exists() && file.isFile) {
+                expectedHashesByPath[relPath] = UnifiedDiffEngine.sha256Hex(file)
+            }
         }
+
+        val approved = callbacks.awaitWriteApproval(writeApproval) is WriteGateDecision.Accept
         if (!approved) {
             callbacks.onTraceStepAdded(
                 AgentTraceStep.FileOperation(
@@ -2122,6 +2588,36 @@ internal class AgentWorkspaceTools(
         }
 
         return suspendRunCatching {
+            // Verify SHA-256 hashes of previewed files before mutating disk.
+            for ((relPath, expectedHash) in expectedHashesByPath) {
+                val targetFile = workspaceFileManager.resolveConfinedFile(workspacePath, relPath)
+                val conflict = UnifiedDiffEngine.verifyFileStateForPatch(
+                    file = targetFile,
+                    expectedOriginalHash = expectedHash,
+                    expectedExisted = true
+                )
+                if (conflict != null) {
+                    val errMsg = when (conflict) {
+                        is PatchApplyResult.Conflict -> conflict.message
+                        is PatchApplyResult.Failure -> conflict.message
+                        is PatchApplyResult.Applied -> ""
+                    }
+                    callbacks.onTraceStepAdded(
+                        AgentTraceStep.FileOperation(
+                            actionLabel = "Workspace replace",
+                            path = "$scopeLabel (conflict)",
+                            success = false
+                        )
+                    )
+                    callbacks.onWriteResolved(gateId, WriteGateStatus.CONFLICT, null, errMsg)
+                    return@suspendRunCatching buildJsonObject {
+                        put("status", "conflict")
+                        put("relativePath", relPath)
+                        put("error", errMsg)
+                    }
+                }
+            }
+
             val allMatchingFiles = WorkspaceSearchEngine.findMatchingFiles(
                 workspacePath = workspacePath,
                 query = query,
@@ -2154,18 +2650,7 @@ internal class AgentWorkspaceTools(
                         success = false
                     )
                 )
-                if (permissionMode == CorePermissionMode.AUTO_EDIT) {
-                    callbacks.onWriteAutoApplied(
-                        writeApproval.copy(
-                            status = WriteGateStatus.CONFLICT,
-                            conflictMessage = result.error,
-                            isExpandedInline = true
-                        ),
-                        result.error
-                    )
-                } else {
-                    callbacks.onWriteResolved(gateId, WriteGateStatus.CONFLICT, null, result.error)
-                }
+                callbacks.onWriteResolved(gateId, WriteGateStatus.CONFLICT, null, result.error)
                 val cappedModified = result.filesModified.take(100)
                 return@suspendRunCatching buildJsonObject {
                     put("status", "error")
@@ -2189,14 +2674,7 @@ internal class AgentWorkspaceTools(
                     success = true
                 )
             )
-            if (permissionMode == CorePermissionMode.AUTO_EDIT) {
-                callbacks.onWriteAutoApplied(
-                    writeApproval.copy(status = WriteGateStatus.ACCEPTED),
-                    doneMsg
-                )
-            } else {
-                callbacks.onWriteResolved(gateId, WriteGateStatus.ACCEPTED, null, doneMsg)
-            }
+            callbacks.onWriteResolved(gateId, WriteGateStatus.ACCEPTED, null, doneMsg)
 
             val cappedModified = result.filesModified.take(100)
             buildJsonObject {
@@ -2230,14 +2708,47 @@ internal class AgentWorkspaceTools(
         }
     }
 
-    suspend fun collectTopWorkspaceFiles(workspacePath: String?): List<String> {
-        if (workspacePath.isNullOrBlank()) return emptyList()
-        return suspendRunCatching {
-            workspaceFileManager.listWorkspaceTree(workspacePath)
-                .filterNot { it.isDirectory || isIgnoredWorkspacePath(it.relativePath) }
-                .take(AgentPromptBuilder.MAX_PROMPT_WORKSPACE_FILES)
-                .map { it.relativePath }
+    suspend fun collectTopWorkspaceFiles(
+        workspacePath: String?,
+        maxDepth: Int = MAX_WORKSPACE_TREE_DEPTH,
+        maxEntries: Int = MAX_WORKSPACE_TREE_ENTRIES,
+        nowMs: Long = System.currentTimeMillis()
+    ): List<String> = withContext(Dispatchers.IO) {
+        if (workspacePath.isNullOrBlank()) return@withContext emptyList()
+        val cached = workspaceTreeCache[workspacePath]
+        if (cached != null && nowMs < cached.expiresAtMs) {
+            return@withContext cached.files
+        }
+        val collected = suspendRunCatching {
+            val root = File(workspacePath).canonicalFile
+            if (!root.exists() || !root.isDirectory) return@suspendRunCatching emptyList()
+            val results = ArrayList<String>(minOf(maxEntries, 32))
+            val queue = ArrayDeque<Pair<File, Int>>()
+            queue.addLast(root to 0)
+            while (queue.isNotEmpty() && results.size < maxEntries) {
+                currentCoroutineContext().ensureActive()
+                val (dir, depth) = queue.removeFirst()
+                val children = dir.listFiles()?.sortedBy { it.name.lowercase(Locale.ROOT) } ?: continue
+                for (child in children) {
+                    if (results.size >= maxEntries) break
+                    val rel = child.relativeTo(root).path.replace('\\', '/')
+                    if (isIgnoredWorkspacePath(rel)) continue
+                    if (child.isDirectory) {
+                        if (depth + 1 < maxDepth) {
+                            queue.addLast(child to (depth + 1))
+                        }
+                    } else if (child.isFile) {
+                        results.add(rel)
+                    }
+                }
+            }
+            results
         }.getOrDefault(emptyList())
+        workspaceTreeCache[workspacePath] = CachedWorkspaceTree(
+            files = collected,
+            expiresAtMs = nowMs + WORKSPACE_TREE_CACHE_TTL_MS
+        )
+        collected
     }
 
     fun isIgnoredWorkspacePath(relativePath: String): Boolean {
@@ -2251,9 +2762,14 @@ internal class AgentWorkspaceTools(
     }
 
     companion object {
+        private const val MAX_CONCURRENT_BATCH_READS = 4
+        private const val MAX_WORKSPACE_TREE_DEPTH = 4
+        private const val MAX_WORKSPACE_TREE_ENTRIES = 80
+        private const val WORKSPACE_TREE_CACHE_TTL_MS = 30_000L
         private const val MAX_LIST_ENTRIES = 120
         private const val MAX_DIAGNOSTIC_SCAN_FILES = 15
-        private const val MAX_DIAGNOSTICS_RETURNED = 80
+        private const val MAX_DIAGNOSTICS_RETURNED = 30
+        private const val MAX_DIAGNOSTICS_CHARS = 4_000
         private const val MAX_SYMBOLS_RETURNED = 200
         private const val MAX_REPLACE_PREVIEW_MATCHES = 200
         private val INTENTIONALLY_EMPTY_MARKER_NAMES = setOf("__init__.py", ".gitkeep", ".nomedia")
@@ -2261,6 +2777,7 @@ internal class AgentWorkspaceTools(
         fun parsePlanStepStatus(raw: String): PlanStepStatus = when (raw.trim().lowercase(Locale.US)) {
             "completed", "done" -> PlanStepStatus.COMPLETED
             "in_progress", "in-progress", "active", "running" -> PlanStepStatus.IN_PROGRESS
+            "failed", "error", "aborted", "cancelled" -> PlanStepStatus.FAILED
             else -> PlanStepStatus.PENDING
         }
 
@@ -2285,6 +2802,16 @@ internal class AgentWorkspaceTools(
                                 intentionallyEmptyPaths?.remove(path)
                             }
                         }
+                }
+                AgentEngineDefaults.TOOL_WRITE_FILES -> {
+                    listOf("created", "updated").forEach { key ->
+                        runCatching { toolOutput[key]?.jsonArray }.getOrNull()
+                            ?.mapNotNull { it.jsonPrimitive.contentOrNull?.trim()?.takeIf { p -> p.isNotEmpty() } }
+                            ?.forEach { path ->
+                                editedPaths += path
+                                intentionallyEmptyPaths?.remove(path)
+                            }
+                    }
                 }
                 AgentEngineDefaults.TOOL_REPLACE_IN_WORKSPACE -> {
                     runCatching { toolOutput["filesModified"]?.jsonArray }.getOrNull()

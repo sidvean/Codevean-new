@@ -502,7 +502,7 @@ class ToolsViewModel(
                 .map { it.relativePath }
                 .toSet()
 
-            val (files, modifiedFiles) = withContext(Dispatchers.IO) {
+            val (files, modifiedFiles, webTarget) = withContext(Dispatchers.IO) {
                 val allFiles = suspendRunCatching {
                     workspaceFileManager.listWorkspaceTree(project.workspacePath)
                         .filterNot { it.isDirectory }
@@ -557,7 +557,8 @@ class ToolsViewModel(
                         isSelected = change.relativePath !in previouslyDeselected
                     )
                 }
-                allFiles to computedModified
+                val detectedTarget = GitHubSyncCoordinator.detectWebProjectPagesTarget(project.workspacePath)
+                Triple(allFiles, computedModified, detectedTarget)
             }
 
             val remoteSlug = project.remoteSlug?.trim()?.takeIf { it.contains('/') }
@@ -567,6 +568,14 @@ class ToolsViewModel(
             _uiState.update { state ->
                 if (state.activeProject?.id != project.id) return@update state
                 val keepGitHubIssues = remoteSlug != null && secretVault.hasGitHubToken()
+                val nextPagesState = if (webTarget.isWebProject) {
+                    state.github.pages.copy(
+                        isWebProject = true,
+                        detectedPagesPath = webTarget.detectedPagesPath
+                    )
+                } else {
+                    GitHubPagesUiState()
+                }
                 state.copy(
                     workspaceFiles = files,
                     isShowingGitHubIssues = if (triggerRemoteRefresh && !keepGitHubIssues) false else state.isShowingGitHubIssues,
@@ -600,7 +609,8 @@ class ToolsViewModel(
                         downloadedApkPath = if (triggerRemoteRefresh) null else state.github.downloadedApkPath,
                         downloadedApkMeta = if (triggerRemoteRefresh) null else state.github.downloadedApkMeta,
                         errorBanner = if (triggerRemoteRefresh) null else state.github.errorBanner,
-                        isConflictBanner = if (triggerRemoteRefresh) false else state.github.isConflictBanner
+                        isConflictBanner = if (triggerRemoteRefresh) false else state.github.isConflictBanner,
+                        pages = nextPagesState
                     )
                 )
             }
@@ -1343,6 +1353,8 @@ class ToolsViewModel(
     fun onCommitMessageChanged(message: String) = gitHubSyncCoordinator.onCommitMessageChanged(message)
 
     fun onCommitAndPush() = gitHubSyncCoordinator.onCommitAndPush()
+
+    fun publishWebAppToGitHubPages() = gitHubSyncCoordinator.publishWebAppToGitHubPages()
 
     fun openCreateRepoSheet() = gitHubSyncCoordinator.openCreateRepoSheet()
 

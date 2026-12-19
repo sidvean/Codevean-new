@@ -132,9 +132,13 @@ class Batch4HardeningTest {
             beforeContent = "a\r\nb\r\n",
             proposedContent = "a\nb\n"
         )
-        assertTrue(
-            "CRLF vs LF line-ending change should be detected instead of silently collapsed",
+        assertFalse(
+            "Phase 13B normalizes CRLF -> LF before diffing so line-ending-only differences do not produce spurious diffs",
             crlfDiff.hasChanges
+        )
+        assertEquals(
+            "a\r\nb\r\n",
+            UnifiedDiffEngine.applyLineEnding("a\nb\n", useCrlf = true)
         )
     }
 

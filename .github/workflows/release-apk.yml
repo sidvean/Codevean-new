@@ -304,6 +304,13 @@ jobs:
       - name: Run unit tests
         run: ./gradlew :app:testDebugUnitTest --stacktrace
 
+      - name: Run Android Lint
+        run: ./gradlew :app:lintDebug --stacktrace
+        env:
+          DEFAULT_CLOUD_RUNNER_URL: ${{ vars.DEFAULT_CLOUD_RUNNER_URL }}
+          DEFAULT_SOCIAL_API_URL: ${{ vars.DEFAULT_SOCIAL_API_URL }}
+          DEFAULT_COPILOT_BRIDGE_URL: ${{ vars.DEFAULT_COPILOT_BRIDGE_URL }}
+
       - name: Restore cached Offline C & Python runtimes (arm64-v8a + armeabi-v7a)
         id: cache-offline-runtimes
         uses: actions/cache@v4

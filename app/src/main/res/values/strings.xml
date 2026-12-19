@@ -45,7 +45,7 @@
     <string name="account_continue_with_github">Continue with GitHub</string>
     <string name="account_connecting">Connecting…</string>
     <string name="account_github_connected_badge">Connected</string>
-    <string name="account_github_connected_oauth_badge">CONNECTED · OAuth</string>
+    <string name="account_github_connected_oauth_badge">CONNECTED</string>
     <string name="account_github_connected_pat_badge">CONNECTED · Token</string>
     <string name="account_github_expired_badge">EXPIRED</string>
     <string name="account_github_offline_badge">OFFLINE</string>
@@ -203,6 +203,8 @@
     <string name="core_error_reconnect_github">Reconnect GitHub</string>
     <string name="core_error_reconnecting_github">Reconnecting…</string>
     <string name="core_composer_placeholder">Ask Core…</string>
+    <string name="core_composer_placeholder_learn">Ask Core to teach or guide you…</string>
+    <string name="core_composer_placeholder_plan">Ask Core to inspect or plan…</string>
     <string name="core_attach_context_cd">Attach workspace context</string>
     <string name="core_send_message_cd">Send message</string>
     <string name="core_stop_streaming_cd">Stop streaming</string>
@@ -237,13 +239,31 @@
 
     <!-- Core Rich Blocks -->
     <string name="core_copy_code_cd">Copy code</string>
+    <string name="core_code_wrap">Wrap</string>
+    <string name="core_code_wrap_cd">Toggle code soft wrap</string>
+    <string name="core_math_label">FORMULA</string>
+    <string name="core_math_copy_latex">Copy LaTeX</string>
+    <string name="core_math_copy_cd">Copy LaTeX expression</string>
+    <string name="core_math_copied">Copied</string>
     <string name="core_mermaid_label">MERMAID DIAGRAM</string>
     <string name="core_mermaid_show_source">Source</string>
     <string name="core_mermaid_show_diagram">Diagram</string>
     <string name="core_mermaid_offline_fallback">OFFLINE FLOW PREVIEW</string>
+    <string name="core_mermaid_offline_detail">Diagram renderer unavailable offline · parsed flow shown below</string>
     <string name="core_quiz_label">CHECKPOINT QUIZ</string>
     <string name="core_quiz_correct">CORRECT</string>
     <string name="core_quiz_try_again">TRY AGAIN</string>
+    <string name="core_quiz_reset_cta">Try Again</string>
+    <string name="core_hint_default_title">Step-by-step hints</string>
+    <string name="core_hint_reveal_first">Hint 1 of %1$d · Tap to reveal</string>
+    <string name="core_hint_reveal_next">Reveal hint %1$d of %2$d</string>
+    <string name="core_hint_hide">Hide hints</string>
+    <string name="core_hint_progress">%1$d / %2$d</string>
+    <string name="core_trace_default_title">Dry-run trace</string>
+    <string name="core_trace_step_counter">Step %1$d / %2$d</string>
+    <string name="core_trace_stdout_label">STDOUT</string>
+    <string name="core_trace_prev">Prev</string>
+    <string name="core_trace_next">Next</string>
 
     <!-- Core Split View -->
     <string name="core_split_title">Editor + Core</string>
@@ -461,11 +481,23 @@
     <string name="core_checkpoints_restore">Restore</string>
     <string name="core_checkpoints_delete_cd">Delete checkpoint</string>
     <string name="core_continue_turn_cta">Continue</string>
+    <string name="core_milestone_paused_progress">Milestone paused · %1$d / %2$d steps done</string>
+    <string name="core_milestone_paused_generic">Milestone paused · Ready to continue</string>
+    <string name="core_pause_timeout_progress">Time budget paused · %1$d / %2$d steps done</string>
+    <string name="core_pause_timeout_generic">Time budget paused · Ready to continue</string>
+    <string name="core_pause_context_compacted">Context compacted · Ready to resume</string>
+    <string name="core_pause_rate_limited">Rate limit reached · Edits saved</string>
+    <string name="core_pause_bridge_busy">Bridge busy · Edits saved</string>
+    <string name="core_auto_continue_toggle">Auto-continue (up to 2)</string>
+    <string name="core_auto_continue_active">Auto-continue on (%1$d/2)</string>
+    <string name="core_retry_and_resume_cta">Retry &amp; Resume</string>
+    <string name="core_switch_model_and_resume_cta">Switch Model &amp; Resume</string>
     <string name="core_plan_progress_format">%1$d / %2$d steps</string>
     <string name="core_plan_toggle_cd">Toggle task checklist</string>
     <string name="core_plan_step_completed_cd">Completed</string>
     <string name="core_plan_step_in_progress_cd">In progress</string>
     <string name="core_plan_step_pending_cd">Pending</string>
+    <string name="core_plan_step_failed_cd">Failed</string>
     <string name="weave_search_project_cd">Search in project</string>
     <string name="weave_fix_with_core">Fix with Core</string>
     <string name="workspace_action_duplicate">Duplicate</string>
@@ -489,7 +521,7 @@
     <string name="settings_cloud_runner_test_cta">Test Health</string>
     <string name="settings_cloud_runner_testing_cta">Testing…</string>
     <string name="run_sheet_sign_in_cta">Sign in</string>
-    <string name="run_sheet_stdin_title">Program Input (stdin)</string>
+    <string name="run_sheet_stdin_title">Program Input</string>
     <string name="run_sheet_stdin_placeholder">Optional stdin (one value per line for scanf / input())</string>
     <string name="run_sheet_stdin_run_cta">Run with input</string>
     <string name="run_sheet_stdin_rerun_cta">Re-run</string>
@@ -655,6 +687,13 @@
     <string name="core_dropdown_perm_ask">Ask</string>
     <string name="core_dropdown_perm_auto">Auto</string>
     <string name="core_dropdown_perm_read_only">Read-only</string>
+    <string name="core_dropdown_perm_learn">Learn</string>
+    <string name="core_tutor_chip_next_hint">Next hint</string>
+    <string name="core_tutor_chip_trace">Dry-run trace</string>
+    <string name="core_tutor_chip_viva">Viva question</string>
+    <string name="core_tutor_chip_check_fix">Check my fix</string>
+    <string name="core_tutor_chip_reveal_fix">Reveal fix</string>
+    <string name="weave_selection_explain">Explain</string>
     <string name="core_dropdown_ai_settings">AI Settings</string>
     <string name="core_dropdown_connect_copilot">Connect GitHub Copilot</string>
     <string name="settings_section_runner_termux">RUNNER &amp; TERMUX</string>
@@ -693,12 +732,7 @@
     <string name="settings_admin_nightly_ci_title">Receive Nightly CI Builds</string>
     <string name="settings_admin_nightly_ci_pill_on">Releases + CI</string>
     <string name="settings_admin_nightly_ci_pill_off">Releases only</string>
-    <string name="settings_admin_runner_telemetry_title">Azure Runner Live Telemetry</string>
-    <string name="settings_admin_runner_telemetry_idle">Tap Ping to query /admin/status</string>
-    <string name="settings_admin_runner_telemetry_loading">Querying /admin/status…</string>
-    <string name="settings_admin_runner_telemetry_uptime">Uptime</string>
-    <string name="settings_admin_runner_telemetry_runs">Runs</string>
-    <string name="settings_admin_runner_telemetry_memory">Memory</string>
+
     <string name="settings_admin_copy_diagnostics_title">Copy Diagnostics</string>
     <string name="settings_admin_copy_cta">Copy</string>
     <string name="settings_admin_copied_cta">Copied</string>
@@ -946,7 +980,7 @@
     <string name="legal_terms_acceptable_use_title">Acceptable Use</string>
     <string name="legal_terms_acceptable_use_body">No abuse, automated attacks, or unauthorized resource misuse on Codevean Cloud execution; no harassment, spam, or illegal content in Developer Profiles or Stories. Codevean may remove reported content or restrict abusive accounts.</string>
     <string name="legal_terms_third_party_title">Third-Party Services</string>
-    <string name="legal_terms_third_party_body">GitHub authentication, GitHub Copilot, and any user-supplied API keys (BYOK) are governed by their respective provider terms.</string>
+    <string name="legal_terms_third_party_body">GitHub authentication, GitHub Copilot, and any user-supplied API keys (custom API keys) are governed by their respective provider terms.</string>
     <string name="legal_terms_as_is_title">As-Is Software</string>
     <string name="legal_terms_as_is_body">Codevean is provided \u201Cas is\u201D without warranty of uninterrupted availability.</string>
     <string name="legal_terms_contact_title">Contact</string>
@@ -955,7 +989,7 @@
     <string name="legal_contact_website_label">codevean.sidvean.me</string>
 
     <string name="legal_privacy_local_title">Local-First by Default</string>
-    <string name="legal_privacy_local_body">Source files, local workspaces, AI chat history, and BYOK API keys stay on your device (API keys encrypted via Android Keystore).</string>
+    <string name="legal_privacy_local_body">Source files, local workspaces, AI chat history, and custom API keys stay on your device (API keys encrypted via Android Keystore).</string>
     <string name="legal_privacy_social_title">Optional Social &amp; Cloud Features</string>
     <string name="legal_privacy_social_body">When you sign in with GitHub, Codevean stores your public GitHub profile details (ID, handle, name, avatar), follow/block/report records, and 24-hour expiring stories. Cloud code execution payloads are processed ephemerally and not permanently stored.</string>
     <string name="legal_privacy_controls_title">Controls &amp; Deletion</string>
@@ -1021,4 +1055,54 @@
     <string name="weave_new_from_template">New from template</string>
     <string name="weave_export_pdf_failed">Unable to export Practical PDF.</string>
     <string name="weave_export_file_failed">Unable to export file.</string>
+
+    <!-- Phase 11: One-Tap Web App Publishing via GitHub Pages -->
+    <string name="github_pages_card_title">Publish Web App</string>
+    <string name="github_pages_eyebrow">GITHUB PAGES</string>
+    <string name="github_pages_connect_first_subtitle">Connect your GitHub account above first to publish your web app live.</string>
+    <string name="github_pages_link_repo_first_subtitle">Link or create a GitHub repository above first to publish your web app live.</string>
+    <string name="github_pages_publish_live_cta">Publish Live</string>
+    <string name="github_pages_publishing_cta">Publishing…</string>
+    <string name="github_pages_updating_cta">Updating…</string>
+    <string name="github_pages_status_live">Live</string>
+    <string name="github_pages_status_building">Building…</string>
+    <string name="github_pages_action_open">Open</string>
+    <string name="github_pages_action_copy">Copy</string>
+    <string name="github_pages_action_copied">Copied</string>
+    <string name="github_pages_action_share">Share</string>
+    <string name="github_pages_action_republish">Update / Republish</string>
+    <string name="github_pages_action_retry">Retry</string>
+    <string name="github_pages_open_failed">No browser found to open site URL.</string>
+    <string name="github_pages_copied_toast">Copied live site link</string>
+    <!-- Phase 14: Quick-Open External File Intent Handler -->
+    <string name="quick_open_badge_label">Quick Open</string>
+    <string name="quick_open_run">Run</string>
+    <string name="quick_open_ask_core">Ask Core</string>
+    <string name="quick_open_import">Import</string>
+    <string name="quick_open_close_cd">Close Quick Open</string>
+    <string name="quick_open_import_sheet_title">Import to project</string>
+    <string name="quick_open_import_sheet_subtitle">Save %1$s into an existing workspace or start a new project.</string>
+    <string name="quick_open_import_new_project">Create new project</string>
+    <string name="quick_open_import_new_project_subtitle">Starts a new %1$s project containing this file</string>
+    <string name="quick_open_import_existing_section">EXISTING WORKSPACES</string>
+    <string name="quick_open_auth_pending_snackbar">Sign in with GitHub to open your file in Codevean.</string>
+    <!-- Phase 15: Make Prompt Auto-Milestone Spec & Build -->
+    <string name="core_make_prompt_cta">Make Prompt</string>
+    <string name="core_make_prompt_generating">Planning…</string>
+    <string name="core_milestone_spec_badge">BUILD SPEC</string>
+    <string name="core_milestone_edit_plan">Edit Plan</string>
+    <string name="core_milestone_start_build">Start Build</string>
+    <string name="core_milestone_run_next">Run Next Milestone</string>
+    <string name="core_milestone_resume_build">Resume Build</string>
+    <string name="core_milestone_retry">Retry Milestone</string>
+    <string name="core_milestone_switch_model">Switch Model &amp; Resume</string>
+    <string name="core_milestone_running_label">Running milestone %1$d / %2$d…</string>
+    <string name="core_milestone_completed_label">All %1$d milestones completed</string>
+    <string name="core_milestone_editor_title">Edit Build Plan</string>
+    <string name="core_milestone_editor_dismiss_plan">Dismiss Plan</string>
+    <string name="core_milestone_editor_save">Save Plan</string>
+    <string name="core_milestone_editor_title_label">Milestone title</string>
+    <string name="core_milestone_editor_prompt_label">Execution prompt</string>
+    <string name="core_milestone_editor_remove_cd">Remove milestone</string>
+    <string name="core_plan_step_paused_cd">Paused</string>
 </resources>

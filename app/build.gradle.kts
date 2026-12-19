@@ -118,6 +118,24 @@ android {
     }
   }
 
+  lint {
+    abortOnError = true
+    warningsAsErrors = false
+    checkReleaseBuilds = false
+    disable += setOf(
+        "GradleDependency",
+        "NewerVersionAvailable",
+        "AndroidGradlePluginVersion",
+        "OldTargetApi",
+        "DefaultLocale",
+        "ExifInterface",
+        "InlinedApi",
+        "NewApi",
+        "SdCardPath",
+        "RedundantLabel"
+    )
+  }
+
   buildTypes {
     release {
       isCrunchPngs = false

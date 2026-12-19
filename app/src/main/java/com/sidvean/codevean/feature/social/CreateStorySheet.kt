@@ -392,7 +392,9 @@ fun CreateStorySheet(
                                         val sourceUri = selectedSourceUri ?: return@ComposerTopBar
                                         coroutineScope.launch {
                                             isProcessingPhoto = true
-                                            val result = StoryPhotoProcessor.preparePhotoStoryFile(context, sourceUri)
+                                            val result = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                                                StoryPhotoProcessor.preparePhotoStoryFile(context, sourceUri)
+                                            }
                                             isProcessingPhoto = false
                                             result.onSuccess { fresh ->
                                                 preparedPhoto = fresh

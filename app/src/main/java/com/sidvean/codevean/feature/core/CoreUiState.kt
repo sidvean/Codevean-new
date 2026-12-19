@@ -128,7 +128,9 @@ data class ExecuteApprovalData(
 enum class PlanStepStatus {
     PENDING,
     IN_PROGRESS,
-    COMPLETED
+    COMPLETED,
+    PAUSED,
+    FAILED
 }
 
 @Immutable
@@ -157,7 +159,11 @@ sealed interface AgentTraceStep {
     @Immutable
     data class ExecutedCommand(val cmd: String, val success: Boolean) : AgentTraceStep
     @Immutable
-    data class SearchedFiles(val query: String, val matchCount: Int) : AgentTraceStep
+    data class SearchedFiles(
+        val query: String,
+        val matchCount: Int,
+        val matchedPaths: List<String> = emptyList()
+    ) : AgentTraceStep
     @Immutable
     data class FileOperation(
         val actionLabel: String,
@@ -187,13 +193,34 @@ data class CoreMessage(
     val traceSteps: List<AgentTraceStep> = emptyList(),
     val readStatus: ReadStatusCardData? = null,
     val writeApproval: WriteApprovalData? = null,
+    val writeApprovals: List<WriteApprovalData> = emptyList(),
     val executeApproval: ExecuteApprovalData? = null,
     val isStreaming: Boolean = false,
-    val reachedMaxToolTurns: Boolean = false
+    val reachedMaxToolTurns: Boolean = false,
+    val isTutorResponse: Boolean = false,
+    val pauseReason: TurnPauseReason? = null,
+    val pauseSummary: String? = null,
+    val milestoneSpec: MilestoneSpec? = null
 ) {
+    /**
+     * All write approvals attached to this message in display order, deduplicated by ID.
+     * Supports durable multi-write turns without creating ghost empty-text messages.
+     */
+    val allWriteApprovals: List<WriteApprovalData>
+        get() = buildList {
+            writeApprovals.forEach { if (none { e -> e.id == it.id }) add(it) }
+            writeApproval?.let { primary -> if (none { e -> e.id == primary.id }) add(primary) }
+        }
+
     val hasReachedMaxToolTurns: Boolean
         get() = reachedMaxToolTurns ||
+            pauseReason == TurnPauseReason.TURN_BUDGET_REACHED ||
+            pauseReason == TurnPauseReason.OUTER_TIMEOUT_REACHED ||
+            pauseReason == TurnPauseReason.CONTEXT_COMPACTED ||
             text.contains(AgentEngine.MAX_TOOL_TURNS_WARNING_MARKER)
+
+    val isRecoverablePause: Boolean
+        get() = pauseReason != null || hasReachedMaxToolTurns
 }
 
 @Immutable
@@ -265,7 +292,8 @@ data class CoreInlineError(
     val title: String,
     val message: String,
     val isKeyIssue: Boolean = false,
-    val requiresGitHubReconnect: Boolean = false
+    val requiresGitHubReconnect: Boolean = false,
+    val isQuotaOrCapacityPause: Boolean = false
 )
 
 @Immutable
@@ -343,7 +371,15 @@ data class CoreUiState(
     val isCheckpointsSheetVisible: Boolean = false,
     val activePlanSteps: List<CorePlanStep> = emptyList(),
     val copilotUsage: CopilotUsageReport? = null,
-    val isRefreshingCopilotUsage: Boolean = false
+    val isRefreshingCopilotUsage: Boolean = false,
+    val pendingPauseReason: TurnPauseReason? = null,
+    val pendingContinuationState: TurnContinuationState? = null,
+    val autoContinueEnabled: Boolean = false,
+    val autoContinueSegmentsUsed: Int = 0,
+    val pendingResumeAfterModelSwitch: Boolean = false,
+    val isGeneratingMilestoneSpec: Boolean = false,
+    val editingMilestoneSpecId: String? = null,
+    val activeMilestoneRunSpecId: String? = null
 ) {
     val activeThread: CoreThread?
         get() = threads.firstOrNull { it.id == activeThreadId }
@@ -389,7 +425,7 @@ data class CoreUiState(
         }
 
     val latestWriteApproval: WriteApprovalData?
-        get() = activeMessages.asReversed().firstNotNullOfOrNull { it.writeApproval }
+        get() = activeMessages.asReversed().firstNotNullOfOrNull { it.allWriteApprovals.lastOrNull() }
 
     val activeReviewWriteApproval: WriteApprovalData?
         get() {
@@ -397,7 +433,7 @@ data class CoreUiState(
             if (targetId != null) {
                 customReviewWriteApproval?.takeIf { it.id == targetId }?.let { return it }
                 return activeMessages.firstNotNullOfOrNull { msg ->
-                    msg.writeApproval?.takeIf { it.id == targetId }
+                    msg.allWriteApprovals.firstOrNull { it.id == targetId }
                 }
             }
             customReviewWriteApproval?.let { return it }
@@ -409,6 +445,7 @@ data class CoreUiState(
             CorePermissionMode.DEFAULT -> selectedModel.displayName
             CorePermissionMode.AUTO_EDIT -> "${selectedModel.displayName} · Auto-Edit"
             CorePermissionMode.PLAN_READ_ONLY -> "${selectedModel.displayName} · Read-Only"
+            CorePermissionMode.LEARN -> "${selectedModel.displayName} · Learn"
         }
 }
 
@@ -423,12 +460,34 @@ enum class ExecuteGateDecision {
     ALLOW_FOR_SESSION
 }
 
+enum class TurnPauseReason {
+    TURN_BUDGET_REACHED,
+    OUTER_TIMEOUT_REACHED,
+    RATE_LIMITED,
+    BRIDGE_BUSY,
+    CONTEXT_COMPACTED
+}
+
+data class TurnContinuationState(
+    val inspectedPaths: Set<String> = emptySet(),
+    val modifiedPaths: Set<String> = emptySet(),
+    val activePlanSteps: List<CorePlanStep> = emptyList(),
+    val recentToolSummaries: List<String> = emptyList(),
+    val nextMilestoneLabel: String? = null
+)
+
 data class AgentRunResult(
     val finalText: String,
     val totalTokens: Int,
     val cumulativeTokens: Int = totalTokens,
     val apiRequestCount: Int = 1,
-    val reachedMaxToolTurns: Boolean = false
+    val reachedMaxToolTurns: Boolean = false,
+    val isTutorResponse: Boolean = false,
+    val continuationState: TurnContinuationState? = null,
+    val pauseReason: TurnPauseReason? = null,
+    val trippedCircuitBreaker: Boolean = false,
+    val verifiedAfterLastEdit: Boolean = true,
+    val madeWorkspaceEdits: Boolean = false
 )
 
 /**
@@ -436,6 +495,10 @@ data class AgentRunResult(
  * and human-in-the-loop permission gates.
  */
 interface AgentGateCallbacks {
+    /** When true, AgentEngine emits incremental delta chunks via [onTextDeltaChunk] / [onThoughtDeltaChunk]. */
+    val usesIncrementalDeltas: Boolean get() = false
+    fun onThoughtDeltaChunk(delta: String) {}
+    fun onTextDeltaChunk(delta: String) {}
     fun onThoughtDelta(accumulatedThought: String) {}
     fun onThinkingStateChanged(isThinking: Boolean, durationMs: Long) {}
     fun onTraceStepAdded(step: AgentTraceStep) {}

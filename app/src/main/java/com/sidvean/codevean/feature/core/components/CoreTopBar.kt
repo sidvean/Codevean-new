@@ -149,17 +149,31 @@ internal fun CoreTopBar(
                         }
                         .testTag("core_model_pill_button")
                 ) {
+                    val isLearnMode = permissionMode == CorePermissionMode.LEARN
                     Row(
                         modifier = Modifier
                             .height(36.dp)
                             .widthIn(max = 260.dp)
                             .clip(colors.pillShape)
                             .background(colors.surface)
-                            .border(1.dp, colors.hairline, colors.pillShape)
+                            .border(
+                                width = 1.dp,
+                                color = if (isLearnMode) colors.codeBlue.copy(alpha = 0.55f) else colors.hairline,
+                                shape = colors.pillShape
+                            )
                             .padding(horizontal = 14.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(5.dp)
                     ) {
+                        if (isLearnMode) {
+                            Box(
+                                modifier = Modifier
+                                    .size(6.dp)
+                                    .clip(colors.pillShape)
+                                    .background(colors.codeBlue)
+                                    .testTag("core_model_pill_learn_dot")
+                            )
+                        }
                         Text(
                             text = modelPillLabel,
                             style = MaterialTheme.typography.labelLarge.copy(

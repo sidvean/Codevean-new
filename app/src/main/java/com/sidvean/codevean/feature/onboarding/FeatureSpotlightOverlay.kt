@@ -42,6 +42,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
+import com.sidvean.codevean.core.designsystem.LocalReducedMotion
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -238,7 +239,8 @@ fun FeatureSpotlightOverlay(
         label = "spotlight_cutout_rect"
     )
 
-    val haloPulse = if (reduceMotion) {
+    val systemReducedMotion = LocalReducedMotion.current
+    val haloPulse = if (reduceMotion || systemReducedMotion) {
         0.5f
     } else {
         val infiniteTransition = rememberInfiniteTransition(label = "spotlight_halo_pulse")

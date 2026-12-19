@@ -1,6 +1,7 @@
 package com.sidvean.codevean.feature.profile
 
 import com.sidvean.codevean.core.data.auth.GitHubConnectionHealth
+import com.sidvean.codevean.core.data.runtime.ExecutionRuntimeManager
 import com.sidvean.codevean.feature.projects.AccountConnectionsState
 import com.sidvean.codevean.feature.tools.AdminDiagnosticsHelper
 import com.sidvean.codevean.feature.tools.AdminEndpointPingStatus
@@ -156,14 +157,11 @@ class ProfileAndAdminToolsTest {
     }
 
     @Test
-    fun fetchRunnerAdminStatus_enforcesFounderAndDefaultHost_parsesTelemetry_andRedactsTokens() =
+    fun pingServiceHealthHttp_succeedsOnValidHealthEndpoint() =
         kotlinx.coroutines.runBlocking {
-            val secretToken = "gho_SuperSecretFounderToken987654"
             val server = java.net.ServerSocket(0)
             val baseUrl = "http://127.0.0.1:${server.localPort}"
-            var receivedAuthHeader: String? = null
             var requestCount = 0
-            var failWithTokenLeak = false
 
             val serverThread = kotlin.concurrent.thread(isDaemon = true) {
                 try {
@@ -172,47 +170,14 @@ class ProfileAndAdminToolsTest {
                         socket.use { s ->
                             requestCount++
                             val reader = java.io.BufferedReader(java.io.InputStreamReader(s.getInputStream()))
-                            val requestLine = reader.readLine().orEmpty()
-                            while (true) {
-                                val header = reader.readLine()
-                                if (header.isNullOrEmpty()) break
-                                if (header.startsWith("Authorization:", ignoreCase = true)) {
-                                    receivedAuthHeader = header.substringAfter(":").trim()
-                                }
-                            }
+                            reader.readLine() // request line
                             val out = s.getOutputStream()
-                            if (requestLine.startsWith("GET /admin/status")) {
-                                if (failWithTokenLeak) {
-                                    val errBody = """{"error":"Unauthorized token $secretToken"}"""
-                                        .toByteArray(java.nio.charset.StandardCharsets.UTF_8)
-                                    out.write(
-                                        "HTTP/1.1 403 Forbidden\r\nContent-Type: application/json\r\nContent-Length: ${errBody.size}\r\nConnection: close\r\n\r\n"
-                                            .toByteArray(java.nio.charset.StandardCharsets.UTF_8)
-                                    )
-                                    out.write(errBody)
-                                } else {
-                                    val body = """
-                                        {
-                                          "status": "healthy",
-                                          "uptimeSeconds": 7500,
-                                          "activeRuns": 2,
-                                          "maxConcurrentRuns": 8,
-                                          "memoryMb": 142.4,
-                                          "unknownFutureField": {"nested": true}
-                                        }
-                                    """.trimIndent().toByteArray(java.nio.charset.StandardCharsets.UTF_8)
-                                    out.write(
-                                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: ${body.size}\r\nConnection: close\r\n\r\n"
-                                            .toByteArray(java.nio.charset.StandardCharsets.UTF_8)
-                                    )
-                                    out.write(body)
-                                }
-                            } else {
-                                out.write(
-                                    "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
-                                        .toByteArray(java.nio.charset.StandardCharsets.UTF_8)
-                                )
-                            }
+                            val body = """{"status":"ok"}""".toByteArray(java.nio.charset.StandardCharsets.UTF_8)
+                            out.write(
+                                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: ${body.size}\r\nConnection: close\r\n\r\n"
+                                    .toByteArray(java.nio.charset.StandardCharsets.UTF_8)
+                            )
+                            out.write(body)
                             out.flush()
                         }
                     }
@@ -222,57 +187,13 @@ class ProfileAndAdminToolsTest {
             }
 
             try {
-                // 1. Non-founder is blocked without hitting network
-                val nonFounder = com.sidvean.codevean.core.data.runtime.ExecutionRuntimeManager
-                    .fetchRunnerAdminStatusHttp(
-                        okHttpClient = okhttp3.OkHttpClient(),
-                        runnerBaseUrl = baseUrl,
-                        githubToken = secretToken,
-                        isFounderAccount = false,
-                        defaultRunnerUrl = baseUrl
-                    )
-                assertTrue(nonFounder is com.sidvean.codevean.feature.tools.AdminRunnerTelemetryState.Unavailable)
-                assertEquals(0, requestCount)
-
-                // 2. Third-party custom runner host NEVER receives GitHub token
-                val thirdParty = com.sidvean.codevean.core.data.runtime.ExecutionRuntimeManager
-                    .fetchRunnerAdminStatusHttp(
-                        okHttpClient = okhttp3.OkHttpClient(),
-                        runnerBaseUrl = "https://third-party-runner.example.com",
-                        githubToken = secretToken,
-                        isFounderAccount = true,
-                        defaultRunnerUrl = baseUrl
-                    )
-                assertTrue(thirdParty is com.sidvean.codevean.feature.tools.AdminRunnerTelemetryState.Unavailable)
-                assertEquals(0, requestCount)
-
-                // 3. Founder + matching default host fetches and parses telemetry cleanly
-                val loaded = com.sidvean.codevean.core.data.runtime.ExecutionRuntimeManager
-                    .fetchRunnerAdminStatusHttp(
-                        okHttpClient = okhttp3.OkHttpClient(),
-                        runnerBaseUrl = baseUrl,
-                        githubToken = secretToken,
-                        isFounderAccount = true,
-                        defaultRunnerUrl = baseUrl
-                    ) as com.sidvean.codevean.feature.tools.AdminRunnerTelemetryState.Loaded
-                assertEquals("Bearer $secretToken", receivedAuthHeader)
-                assertEquals("Healthy", loaded.snapshot.status)
-                assertEquals("2h 5m", loaded.snapshot.uptimeLabel)
-                assertEquals("2/8", loaded.snapshot.runsLabel)
-                assertEquals("142 MB", loaded.snapshot.memoryLabel)
-
-                // 4. Error responses strictly redact GitHub token
-                failWithTokenLeak = true
-                val failed = com.sidvean.codevean.core.data.runtime.ExecutionRuntimeManager
-                    .fetchRunnerAdminStatusHttp(
-                        okHttpClient = okhttp3.OkHttpClient(),
-                        runnerBaseUrl = baseUrl,
-                        githubToken = secretToken,
-                        isFounderAccount = true,
-                        defaultRunnerUrl = baseUrl
-                    ) as com.sidvean.codevean.feature.tools.AdminRunnerTelemetryState.Failed
-                assertFalse(failed.reason.contains(secretToken))
-                assertTrue(failed.reason.contains("[REDACTED]"))
+                val status = ExecutionRuntimeManager.pingServiceHealthHttp(
+                    okHttpClient = okhttp3.OkHttpClient(),
+                    healthUrl = "$baseUrl/health"
+                )
+                assertTrue(status is AdminEndpointPingStatus.Reachable)
+                assertEquals(200, (status as AdminEndpointPingStatus.Reachable).httpCode)
+                assertEquals(1, requestCount)
             } finally {
                 runCatching { server.close() }
                 serverThread.join(1000)

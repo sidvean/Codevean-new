@@ -25,7 +25,8 @@ internal class CoreGateCoordinator(
     private val projectsRepository: ProjectsRepository,
     private val workspaceFileManager: WorkspaceFileManager,
     private val workspaceCheckpointManager: WorkspaceCheckpointManager,
-    private val workspaceFileChanges: MutableSharedFlow<WorkspaceFileChangeEvent>
+    private val workspaceFileChanges: MutableSharedFlow<WorkspaceFileChangeEvent>,
+    private val onDiffStatusUpdated: ((diffId: String, status: WriteGateStatus) -> Unit)? = null
 ) {
     val sessionAllowedCommands: MutableSet<String> = ConcurrentHashMap.newKeySet()
     private val pendingWriteDeferreds = ConcurrentHashMap<String, CompletableDeferred<WriteGateDecision>>()
@@ -528,26 +529,17 @@ internal class CoreGateCoordinator(
         writeApproval: WriteApprovalData
     ) {
         uiState.update { state ->
-            val updated = mutableListOf<CoreMessage>()
-            for (msg in state.activeMessages) {
+            val updated = state.activeMessages.map { msg ->
                 if (msg.id == messageId) {
-                    val existing = msg.writeApproval
-                    if (existing != null && existing.id != writeApproval.id) {
-                        updated += CoreMessage(
-                            id = "${msg.id}_write_${existing.id}",
-                            role = CoreMessageRole.ASSISTANT,
-                            text = "",
-                            timestampLabel = msg.timestampLabel,
-                            writeApproval = existing,
-                            isStreaming = false
-                        )
-                    }
-                    updated += msg.copy(
+                    val existingList = msg.allWriteApprovals.filterNot { it.id == writeApproval.id }
+                    val combined = existingList + writeApproval
+                    msg.copy(
                         writeApproval = writeApproval,
+                        writeApprovals = combined,
                         traceSteps = enrichTraceStepsWithWriteApproval(msg.traceSteps, writeApproval)
                     )
                 } else {
-                    updated += msg
+                    msg
                 }
             }
             state.copy(activeMessages = updated)
@@ -557,7 +549,7 @@ internal class CoreGateCoordinator(
     fun findWriteApproval(writeGateId: String): WriteApprovalData? =
         uiState.value.customReviewWriteApproval?.takeIf { it.id == writeGateId }
             ?: uiState.value.activeMessages.firstNotNullOfOrNull { msg ->
-                msg.writeApproval?.takeIf { it.id == writeGateId }
+                msg.allWriteApprovals.firstOrNull { it.id == writeGateId }
             }
 
     fun cancelAndClearPendingGateDeferreds() {
@@ -638,25 +630,51 @@ internal class CoreGateCoordinator(
         writeGateId: String,
         transform: (WriteApprovalData) -> WriteApprovalData
     ) {
+        var newPersistedStatus: WriteGateStatus? = null
         uiState.update { state ->
             val updatedCustom = state.customReviewWriteApproval?.let { custom ->
-                if (custom.id == writeGateId) transform(custom) else custom
+                if (custom.id == writeGateId) {
+                    transform(custom).also { if (it.status != custom.status) newPersistedStatus = it.status }
+                } else {
+                    custom
+                }
             }
             state.copy(
                 customReviewWriteApproval = updatedCustom,
                 activeMessages = state.activeMessages.map { msg ->
-                    val gate = msg.writeApproval
-                    if (gate != null && gate.id == writeGateId) {
-                        val nextGate = transform(gate)
+                    val list = msg.allWriteApprovals
+                    if (list.any { it.id == writeGateId }) {
+                        var changedGate: WriteApprovalData? = null
+                        val nextList = list.map { gate ->
+                            if (gate.id == writeGateId) {
+                                transform(gate).also { next ->
+                                    changedGate = next
+                                    if (next.status != gate.status) {
+                                        newPersistedStatus = next.status
+                                    }
+                                }
+                            } else {
+                                gate
+                            }
+                        }
+                        val nextPrimary = changedGate?.let { updated ->
+                            if (msg.writeApproval?.id == updated.id) updated else msg.writeApproval
+                        } ?: msg.writeApproval
                         msg.copy(
-                            writeApproval = nextGate,
-                            traceSteps = enrichTraceStepsWithWriteApproval(msg.traceSteps, nextGate)
+                            writeApproval = nextPrimary,
+                            writeApprovals = nextList,
+                            traceSteps = changedGate?.let {
+                                enrichTraceStepsWithWriteApproval(msg.traceSteps, it)
+                            } ?: msg.traceSteps
                         )
                     } else {
                         msg
                     }
                 }
             )
+        }
+        newPersistedStatus?.let { status ->
+            onDiffStatusUpdated?.invoke(writeGateId, status)
         }
     }
 

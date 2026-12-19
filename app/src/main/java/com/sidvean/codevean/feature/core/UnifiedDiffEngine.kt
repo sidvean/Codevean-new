@@ -81,6 +81,7 @@ object UnifiedDiffEngine {
     /**
      * Generates real unified diff hunks and aligned before/proposed lines from [beforeContent]
      * and [proposedContent] with [contextLines] surrounding each changed span.
+     * Normalizes CRLF -> LF before diffing so line-ending differences never pollute diffs.
      */
     fun generateDiff(
         beforeContent: String,
@@ -88,8 +89,10 @@ object UnifiedDiffEngine {
         contextLines: Int = 3
     ): UnifiedDiffResult {
         val originalHash = sha256Hex(beforeContent)
-        val oldLines = splitLinesPreservingEmpty(beforeContent)
-        val newLines = splitLinesPreservingEmpty(proposedContent)
+        val normalizedBefore = normalizeToLf(beforeContent)
+        val normalizedProposed = normalizeToLf(proposedContent)
+        val oldLines = splitLinesPreservingEmpty(normalizedBefore)
+        val newLines = splitLinesPreservingEmpty(normalizedProposed)
 
         val rawOps = computeLineEditScript(oldLines, newLines)
         val addedCount = rawOps.count { it.kind == DiffLineKind.ADDED }
@@ -212,7 +215,17 @@ object UnifiedDiffEngine {
                 return@withContext PatchApplyResult.Failure("Unable to create parent directory for ${file.name}.")
             }
 
-            val newBytes = proposedContent.toByteArray(Charsets.UTF_8)
+            val usesCrlf = if (file.exists() && file.isFile) {
+                detectUsesCrlf(file)
+            } else {
+                false
+            }
+            val contentToWrite = if (usesCrlf) {
+                applyLineEnding(proposedContent, useCrlf = true)
+            } else {
+                proposedContent
+            }
+            val newBytes = contentToWrite.toByteArray(Charsets.UTF_8)
             val tempFile = File.createTempFile(".codevean_patch_", ".tmp", parent)
             try {
                 FileOutputStream(tempFile).use { fos ->
@@ -238,6 +251,34 @@ object UnifiedDiffEngine {
         } catch (e: Exception) {
             PatchApplyResult.Failure(e.message ?: "Failed to apply patch to ${file.name}")
         }
+    }
+
+    fun normalizeToLf(content: String): String =
+        content.replace("\r\n", "\n").replace("\r", "\n")
+
+    fun detectUsesCrlf(file: File): Boolean {
+        if (!file.exists() || !file.isFile) return false
+        return runCatching {
+            file.inputStream().buffered().use { input ->
+                var prev = -1
+                val buf = ByteArray(4096)
+                while (true) {
+                    val read = input.read(buf)
+                    if (read <= 0) break
+                    for (i in 0 until read) {
+                        val b = buf[i].toInt()
+                        if (b == '\n'.code && prev == '\r'.code) return@use true
+                        prev = b
+                    }
+                }
+                false
+            }
+        }.getOrDefault(false)
+    }
+
+    fun applyLineEnding(content: String, useCrlf: Boolean): String {
+        val lf = normalizeToLf(content)
+        return if (useCrlf) lf.replace("\n", "\r\n") else lf
     }
 
     private fun splitLinesPreservingEmpty(content: String): List<String> {

@@ -221,7 +221,8 @@ class Phase2DataIntegrityAndNavigationTest {
                 CodeveanDatabase.MIGRATION_4_5,
                 CodeveanDatabase.MIGRATION_5_6,
                 CodeveanDatabase.MIGRATION_6_7,
-                CodeveanDatabase.MIGRATION_7_8
+                CodeveanDatabase.MIGRATION_7_8,
+                CodeveanDatabase.MIGRATION_8_9
             )
             .allowMainThreadQueries()
             .build()

@@ -2,6 +2,8 @@ package com.sidvean.codevean
 
 import android.content.Intent
 import android.graphics.Color
+import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
@@ -16,6 +18,7 @@ import com.sidvean.codevean.core.data.preferences.ThemeSurfaceMode
 import com.sidvean.codevean.core.data.remote.AiProvider
 import com.sidvean.codevean.core.data.runtime.AppUpdateNotificationHelper
 import com.sidvean.codevean.core.data.runtime.BugReportHelper
+import com.sidvean.codevean.core.data.workspace.ExternalFileIntentHandler
 import com.sidvean.codevean.core.designsystem.CodeveanTheme
 import com.sidvean.codevean.core.navigation.CodeveanAppShell
 import com.sidvean.codevean.core.notifications.CodeveanMessagingService
@@ -40,6 +43,8 @@ class MainActivity : ComponentActivity() {
     private val pendingPublicProfileHandle = MutableStateFlow<String?>(null)
     private val pendingOpenUpdatePopup = MutableStateFlow(false)
     private val pendingCrashReport = MutableStateFlow<String?>(null)
+    private val pendingExternalFileUri = MutableStateFlow<Uri?>(null)
+    private val pendingExternalFileMimeType = MutableStateFlow<String?>(null)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -61,6 +66,7 @@ class MainActivity : ComponentActivity() {
         extractOpenUpdatePopup(intent)
         handleCopilotAuthDeepLink(intent)
         handlePublicProfileDeepLink(intent)
+        extractExternalFileIntent(intent)
         val appContainer = (application as CodeveanApplication).appContainer
         setContent {
             val settings by appContainer.settingsRepository.settingsFlow
@@ -87,6 +93,8 @@ class MainActivity : ComponentActivity() {
             val activePublicProfileHandle by pendingPublicProfileHandle.collectAsStateWithLifecycle()
             val activeOpenUpdatePopup by pendingOpenUpdatePopup.collectAsStateWithLifecycle()
             val activeCrashReport by pendingCrashReport.collectAsStateWithLifecycle()
+            val activeExternalFileUri by pendingExternalFileUri.collectAsStateWithLifecycle()
+            val activeExternalFileMimeType by pendingExternalFileMimeType.collectAsStateWithLifecycle()
             CodeveanTheme(
                 themeFamily = settings.themeFamily,
                 themeSurfaceMode = settings.themeSurfaceMode
@@ -103,6 +111,12 @@ class MainActivity : ComponentActivity() {
                     onConsumePendingPublicProfileHandle = { pendingPublicProfileHandle.value = null },
                     pendingOpenUpdatePopup = activeOpenUpdatePopup,
                     onConsumePendingOpenUpdatePopup = { pendingOpenUpdatePopup.value = false },
+                    pendingExternalFileUri = activeExternalFileUri,
+                    pendingExternalFileMimeType = activeExternalFileMimeType,
+                    onConsumePendingExternalFile = {
+                        pendingExternalFileUri.value = null
+                        pendingExternalFileMimeType.value = null
+                    },
                     pendingCrashReport = activeCrashReport,
                     onReportCrashReport = { report ->
                         BugReportHelper.openBugReport(
@@ -135,6 +149,7 @@ class MainActivity : ComponentActivity() {
         extractOpenUpdatePopup(intent)
         handleCopilotAuthDeepLink(intent)
         handlePublicProfileDeepLink(intent)
+        extractExternalFileIntent(intent)
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
@@ -145,6 +160,8 @@ class MainActivity : ComponentActivity() {
         pendingPublicProfileHandle.value?.let { outState.putString(STATE_PENDING_PUBLIC_PROFILE_HANDLE, it) }
         outState.putBoolean(STATE_PENDING_OPEN_UPDATE_POPUP, pendingOpenUpdatePopup.value)
         pendingCrashReport.value?.let { outState.putString(STATE_PENDING_CRASH_REPORT, it) }
+        pendingExternalFileUri.value?.let { outState.putParcelable(STATE_PENDING_EXTERNAL_FILE_URI, it) }
+        pendingExternalFileMimeType.value?.let { outState.putString(STATE_PENDING_EXTERNAL_FILE_MIME, it) }
     }
 
     private fun restorePendingState(savedInstanceState: Bundle?) {
@@ -167,6 +184,16 @@ class MainActivity : ComponentActivity() {
         savedInstanceState.getString(STATE_PENDING_CRASH_REPORT)
             ?.takeIf { it.isNotBlank() }
             ?.let { pendingCrashReport.value = it }
+        val restoredUri = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            savedInstanceState.getParcelable(STATE_PENDING_EXTERNAL_FILE_URI, Uri::class.java)
+        } else {
+            @Suppress("DEPRECATION")
+            savedInstanceState.getParcelable(STATE_PENDING_EXTERNAL_FILE_URI) as? Uri
+        }
+        if (restoredUri != null) {
+            pendingExternalFileUri.value = restoredUri
+            pendingExternalFileMimeType.value = savedInstanceState.getString(STATE_PENDING_EXTERNAL_FILE_MIME)
+        }
     }
 
     override fun onResume() {
@@ -283,6 +310,13 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private fun extractExternalFileIntent(intent: Intent?) {
+        val uri = ExternalFileIntentHandler.extractIncomingUri(intent) ?: return
+        pendingExternalFileMimeType.value = intent?.type
+        pendingExternalFileUri.value = uri
+        ExternalFileIntentHandler.clearIncomingUri(intent)
+    }
+
     companion object {
         internal const val STATE_PENDING_BACKGROUND_JOB_ID = "state_pending_background_job_id"
         internal const val STATE_PENDING_WORKFLOW_RUN_ID = "state_pending_workflow_run_id"
@@ -290,6 +324,8 @@ class MainActivity : ComponentActivity() {
         internal const val STATE_PENDING_PUBLIC_PROFILE_HANDLE = "state_pending_public_profile_handle"
         internal const val STATE_PENDING_OPEN_UPDATE_POPUP = "state_pending_open_update_popup"
         internal const val STATE_PENDING_CRASH_REPORT = "state_pending_crash_report"
+        internal const val STATE_PENDING_EXTERNAL_FILE_URI = "state_pending_external_file_uri"
+        internal const val STATE_PENDING_EXTERNAL_FILE_MIME = "state_pending_external_file_mime"
         internal const val COPILOT_AUTH_SCHEME = "codevean"
         internal const val COPILOT_AUTH_HOST = "copilot-auth"
         private const val MAX_COPILOT_TOKEN_LENGTH = 4096

@@ -14,6 +14,10 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.content.ContextCompat
+import androidx.compose.material3.minimumInteractiveComponentSize
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -518,6 +522,7 @@ private fun PendingAttachmentChip(
 
         Box(
             modifier = Modifier
+                .minimumInteractiveComponentSize()
                 .size(28.dp)
                 .clip(CircleShape)
                 .clickable(role = Role.Button, onClick = onRemove)
@@ -1111,7 +1116,9 @@ fun CoreAttachmentSheetHost(
         if (saved && capturedUri != null) {
             onAttachCameraPhoto(capturedUri)
         } else {
-            CoreAttachmentProcessor.cleanupTempCameraFile(context, capturedUri)
+            kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch {
+                CoreAttachmentProcessor.cleanupTempCameraFile(context, capturedUri)
+            }
         }
     }
 

@@ -24,16 +24,25 @@ import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.DisableSelection
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowLeft
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
+import androidx.compose.material.icons.automirrored.rounded.WrapText
 import androidx.compose.material.icons.outlined.ContentCopy
+import androidx.compose.material.icons.outlined.ErrorOutline
+import androidx.compose.material.icons.outlined.Info
+import androidx.compose.material.icons.outlined.Lightbulb
+import androidx.compose.material.icons.outlined.WarningAmber
+import androidx.compose.material.icons.rounded.Cancel
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -60,6 +69,7 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -82,29 +92,33 @@ import com.sidvean.codevean.R
 import com.sidvean.codevean.core.designsystem.CodeveanColors
 import com.sidvean.codevean.core.designsystem.HairlineDivider
 import com.sidvean.codevean.core.designsystem.InterFontFamily
+import com.sidvean.codevean.core.designsystem.JetBrainsMonoFontFamily
 import com.sidvean.codevean.core.designsystem.LocalCodeveanColors
 import com.sidvean.codevean.core.designsystem.NewsreaderFontFamily
 import com.sidvean.codevean.core.designsystem.RobotoMonoFontFamily
+import com.sidvean.codevean.core.designsystem.chipShape
+import com.sidvean.codevean.core.designsystem.innerCardShape
+import com.sidvean.codevean.core.designsystem.pillShape
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 
+private const val CODE_FONT_FEATURE_SETTINGS = "calt 0, liga 0"
+
 private fun bodyParagraphColor(colors: CodeveanColors): Color = colors.textPrimary
-private fun bulletDescriptionColor(colors: CodeveanColors): Color = colors.textSecondary
+private fun bulletDescriptionColor(colors: CodeveanColors): Color = colors.textPrimary
 private fun inlineCodeBgColor(colors: CodeveanColors): Color = colors.surfaceElevated
 private fun codeCardBodyBgColor(colors: CodeveanColors): Color = colors.surfaceSubtle
 private fun codeCommentColor(colors: CodeveanColors): Color = colors.textMuted
-private fun highlightTextColor(colors: CodeveanColors): Color =
-    if (colors.isLightSurface) Color(0xFF854D0E) else Color(0xFFFDE68A)
-private fun highlightBgColor(colors: CodeveanColors): Color =
-    if (colors.isLightSurface) Color(0xFFFEF3C7) else Color(0xFF292211)
+private fun highlightTextColor(colors: CodeveanColors): Color = colors.textPrimary
+private fun highlightBgColor(colors: CodeveanColors): Color = colors.warning.copy(alpha = 0.20f)
 private fun semanticTagColor(tagKey: String, colors: CodeveanColors): Color = when (tagKey) {
     "{blue:" -> colors.codeBlue
     "{green:" -> colors.success
     "{amber:" -> colors.warning
     "{red:" -> colors.error
-    "{purple:" -> if (colors.isLightSurface) Color(0xFF7E22CE) else Color(0xFFC084FC)
+    "{purple:" -> lerp(colors.codeBlue, colors.redDot, 0.45f)
     else -> colors.textPrimary
 }
 
@@ -147,6 +161,25 @@ data class QuizSpec(
     val explanation: String
 )
 
+data class HintSpec(
+    val title: String,
+    val hints: List<String>
+)
+
+data class TraceStep(
+    val line: Int,
+    val code: String,
+    val variables: Map<String, String>,
+    val output: String = "",
+    val note: String = ""
+)
+
+data class TraceSpec(
+    val title: String,
+    val language: String,
+    val steps: List<TraceStep>
+)
+
 sealed interface CoreBlock {
     data class MarkdownBlock(val markdown: String) : CoreBlock
     data class CalloutBlock(
@@ -165,6 +198,8 @@ sealed interface CoreBlock {
     ) : CoreBlock
     data class ChartBlock(val spec: ChartSpec) : CoreBlock
     data class QuizBlock(val spec: QuizSpec) : CoreBlock
+    data class HintBlock(val spec: HintSpec) : CoreBlock
+    data class TraceBlock(val spec: TraceSpec) : CoreBlock
 }
 
 /**
@@ -349,6 +384,28 @@ fun parseCoreBlocks(rawText: String): List<CoreBlock> {
                         }
                     }
                 }
+                "hint" -> {
+                    val parsed = if (closed) parseHintSpec(blockBody) else null
+                    if (parsed != null) {
+                        flushMarkdown()
+                        blocks += CoreBlock.HintBlock(parsed)
+                    } else if (closed) {
+                        for (i in fenceStart until index) {
+                            markdownBuffer.appendLine(lines[i])
+                        }
+                    }
+                }
+                "trace" -> {
+                    val parsed = if (closed) parseTraceSpec(blockBody) else null
+                    if (parsed != null) {
+                        flushMarkdown()
+                        blocks += CoreBlock.TraceBlock(parsed)
+                    } else if (closed) {
+                        for (i in fenceStart until index) {
+                            markdownBuffer.appendLine(lines[i])
+                        }
+                    }
+                }
                 else -> {
                     // Keep regular fenced code blocks inside MarkdownBlock for structured rendering
                     markdownBuffer.appendLine(lines[fenceStart])
@@ -511,6 +568,59 @@ private fun parseQuizSpec(rawJson: String): QuizSpec? = runCatching {
     val correctIndex = obj.optInt("correctIndex", 0).coerceIn(0, (options.size - 1).coerceAtLeast(0))
     val explanation = obj.optString("explanation", "").trim()
     if (question.isEmpty() || options.size < 2) null else QuizSpec(question, options, correctIndex, explanation)
+}.getOrNull()
+
+internal fun parseHintSpec(rawJson: String): HintSpec? = runCatching {
+    val obj = JSONObject(rawJson)
+    val title = obj.optString("title", "Step-by-step hints").trim().ifEmpty { "Step-by-step hints" }
+    val arr = obj.optJSONArray("hints") ?: return@runCatching null
+    val hints = buildList {
+        for (i in 0 until arr.length()) {
+            val hint = arr.optString(i, "").trim()
+            if (hint.isNotEmpty()) add(hint)
+        }
+    }
+    if (hints.isEmpty()) null else HintSpec(title = title, hints = hints)
+}.getOrNull()
+
+internal fun parseTraceSpec(rawJson: String): TraceSpec? = runCatching {
+    val obj = JSONObject(rawJson)
+    val title = obj.optString("title", "Dry-run trace").trim().ifEmpty { "Dry-run trace" }
+    val language = obj.optString("language", "c").trim().ifEmpty { "c" }
+    val arr = obj.optJSONArray("steps") ?: return@runCatching null
+    val steps = buildList {
+        for (i in 0 until arr.length()) {
+            val item = arr.optJSONObject(i) ?: continue
+            val lineNum = item.optInt("line", i + 1)
+            val code = item.optString("code", "").trimEnd()
+            val varsObj = item.optJSONObject("variables")
+            val variables = linkedMapOf<String, String>()
+            if (varsObj != null) {
+                val keys = varsObj.keys()
+                while (keys.hasNext()) {
+                    val k = keys.next()
+                    val v = varsObj.opt(k)?.toString()?.trim() ?: ""
+                    if (k.isNotBlank()) {
+                        variables[k] = v
+                    }
+                }
+            }
+            val output = item.optString("output", "").trimEnd()
+            val note = item.optString("note", "").trim()
+            if (code.isNotBlank() || variables.isNotEmpty() || note.isNotBlank() || output.isNotBlank()) {
+                add(
+                    TraceStep(
+                        line = lineNum,
+                        code = code,
+                        variables = variables,
+                        output = output,
+                        note = note
+                    )
+                )
+            }
+        }
+    }
+    if (steps.isEmpty()) null else TraceSpec(title = title, language = language, steps = steps)
 }.getOrNull()
 
 internal const val LARGE_MARKDOWN_OFFLOAD_THRESHOLD_CHARS = 8_192
@@ -681,22 +791,30 @@ fun CoreBlockList(
                         spec = block.spec,
                         modifier = Modifier.testTag("core_quiz_block_$index")
                     )
+                    is CoreBlock.HintBlock -> HintBlockCard(
+                        spec = block.spec,
+                        modifier = Modifier.testTag("core_hint_block_$index")
+                    )
+                    is CoreBlock.TraceBlock -> TraceBlockCard(
+                        spec = block.spec,
+                        modifier = Modifier.testTag("core_trace_block_$index")
+                    )
                 }
             }
         }
     }
 }
 
-private sealed interface MarkdownElement {
+internal sealed interface MarkdownElement {
     data class Heading(val level: Int, val text: String) : MarkdownElement
     data class Paragraph(val text: String) : MarkdownElement
-    data class BulletItem(val marker: String, val text: String) : MarkdownElement
+    data class BulletItem(val marker: String, val text: String, val indentLevel: Int = 0) : MarkdownElement
     data class CodeFence(val language: String, val code: String) : MarkdownElement
     data class Table(val headers: List<String>, val rows: List<List<String>>) : MarkdownElement
     data object HorizontalRule : MarkdownElement
 }
 
-private fun splitMarkdownElements(markdown: String): List<MarkdownElement> {
+internal fun splitMarkdownElements(markdown: String): List<MarkdownElement> {
     val lines = markdown.replace("\r\n", "\n").split("\n")
     val out = mutableListOf<MarkdownElement>()
     var i = 0
@@ -754,14 +872,21 @@ private fun splitMarkdownElements(markdown: String): List<MarkdownElement> {
             }
         }
 
-        // Bullet or numbered list item
+        // Bullet or numbered list item (preserve 1 level of nested indentation for 2+ leading spaces)
+        val leadingSpaces = raw.takeWhile { it == ' ' || it == '\t' }.sumOf { if (it == '\t') 2 else 1 }
+        val indentLevel = if (leadingSpaces >= 2) 1 else 0
         val numberedMatch = NUMBERED_ITEM_REGEX.matchEntire(trimmed)
         if (trimmed.startsWith("- ") || trimmed.startsWith("* ") || trimmed.startsWith("• ")) {
-            out += MarkdownElement.BulletItem("•", trimmed.drop(2).trim())
+            val marker = if (indentLevel > 0) "◦" else "•"
+            out += MarkdownElement.BulletItem(marker, trimmed.drop(2).trim(), indentLevel = indentLevel)
             i++
             continue
         } else if (numberedMatch != null) {
-            out += MarkdownElement.BulletItem("${numberedMatch.groupValues[1]}.", numberedMatch.groupValues[2].trim())
+            out += MarkdownElement.BulletItem(
+                marker = "${numberedMatch.groupValues[1]}.",
+                text = numberedMatch.groupValues[2].trim(),
+                indentLevel = indentLevel
+            )
             i++
             continue
         }
@@ -813,19 +938,19 @@ private fun MarkdownBlockView(
                 is MarkdownElement.Heading -> {
                     when (element.level) {
                         1 -> {
-                            if (!isVeryFirst) Spacer(modifier = Modifier.height(22.dp))
+                            if (!isVeryFirst) Spacer(modifier = Modifier.height(24.dp))
                             Text(
                                 text = rememberInlineRichText(element.text, colors, defaultColor = colors.textPrimary, defaultBold = true),
                                 style = TextStyle(
-                                    fontFamily = InterFontFamily,
+                                    fontFamily = NewsreaderFontFamily,
                                     fontWeight = FontWeight.Bold,
-                                    fontSize = 21.sp,
-                                    lineHeight = 28.sp,
+                                    fontSize = 22.sp,
+                                    lineHeight = 29.sp,
                                     letterSpacing = (-0.3).sp
                                 ),
                                 color = colors.textPrimary
                             )
-                            Spacer(modifier = Modifier.height(8.dp))
+                            Spacer(modifier = Modifier.height(10.dp))
                         }
                         2 -> {
                             if (!isVeryFirst) {
@@ -836,10 +961,10 @@ private fun MarkdownBlockView(
                             Text(
                                 text = rememberInlineRichText(element.text, colors, defaultColor = colors.textPrimary, defaultBold = true),
                                 style = TextStyle(
-                                    fontFamily = InterFontFamily,
+                                    fontFamily = NewsreaderFontFamily,
                                     fontWeight = FontWeight.Bold,
-                                    fontSize = 18.5.sp,
-                                    lineHeight = 25.sp,
+                                    fontSize = 19.5.sp,
+                                    lineHeight = 26.sp,
                                     letterSpacing = (-0.2).sp
                                 ),
                                 color = colors.textPrimary
@@ -885,8 +1010,11 @@ private fun MarkdownBlockView(
                         Spacer(modifier = Modifier.height(if (prev is MarkdownElement.BulletItem) 7.dp else 11.dp))
                     }
                     val bulletColor = bulletDescriptionColor(colors)
+                    val isNested = element.indentLevel > 0
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = if (isNested) 16.dp else 0.dp),
                         verticalAlignment = Alignment.Top
                     ) {
                         Text(
@@ -897,8 +1025,10 @@ private fun MarkdownBlockView(
                                 fontSize = 16.sp,
                                 lineHeight = 25.sp
                             ),
-                            color = colors.textMuted,
-                            modifier = Modifier.width(24.dp)
+                            color = if (isNested) colors.textDim else colors.textMuted,
+                            modifier = Modifier
+                                .widthIn(min = 28.dp)
+                                .padding(end = 6.dp)
                         )
                         Text(
                             text = rememberInlineRichText(element.text, colors, defaultColor = bulletColor),
@@ -1077,7 +1207,7 @@ private fun AnnotatedString.Builder.appendInlineRichText(
                 text.startsWith("[ALERT]", i) -> {
                     withStyle(
                         SpanStyle(
-                            color = colors.redDot,
+                            color = colors.warning,
                             fontFamily = RobotoMonoFontFamily,
                             fontWeight = FontWeight.SemiBold,
                             fontSize = 12.sp
@@ -1162,6 +1292,7 @@ private fun AnnotatedString.Builder.appendInlineRichText(
                         color = colors.codeBlue,
                         background = inlineCodeBgColor(colors),
                         fontFamily = RobotoMonoFontFamily,
+                        fontFeatureSettings = CODE_FONT_FEATURE_SETTINGS,
                         fontSize = 14.sp,
                         fontWeight = FontWeight.Normal
                     )
@@ -1387,7 +1518,9 @@ fun SvgBlockCard(
     val clipboard = LocalClipboardManager.current
     var copied by remember(svgCode) { mutableStateOf(false) }
     var isRendered by rememberSaveable(svgCode) { mutableStateOf(false) }
-    val shape = RoundedCornerShape(12.dp)
+    val shape = colors.innerCardShape
+    val actionShape = colors.pillShape
+    val badgeShape = colors.chipShape
 
     LaunchedEffect(copied) {
         if (copied) {
@@ -1406,7 +1539,7 @@ fun SvgBlockCard(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 14.dp, vertical = 10.dp),
+                .padding(horizontal = 14.dp, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
@@ -1421,28 +1554,34 @@ fun SvgBlockCard(
             if (!isPending && svgCode.isNotBlank()) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     if (isRendered) {
-                        Text(
-                            text = "Hide",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = colors.textMuted,
+                        Box(
                             modifier = Modifier
-                                .clip(CircleShape)
+                                .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                                .clip(actionShape)
                                 .clickable(role = Role.Button) { isRendered = false }
-                                .padding(horizontal = 8.dp, vertical = 4.dp)
-                                .testTag("core_svg_hide_button")
-                        )
+                                .padding(horizontal = 8.dp, vertical = 6.dp)
+                                .testTag("core_svg_hide_button"),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = "Hide",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = colors.textMuted
+                            )
+                        }
                     }
                     Row(
                         modifier = Modifier
-                            .clip(CircleShape)
+                            .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                            .clip(actionShape)
                             .clickable(role = Role.Button) {
                                 clipboard.setText(AnnotatedString(svgCode))
                                 copied = true
                             }
-                            .padding(horizontal = 8.dp, vertical = 4.dp)
+                            .padding(horizontal = 8.dp, vertical = 6.dp)
                             .testTag("core_svg_copy_button"),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(5.dp)
@@ -1509,9 +1648,9 @@ fun SvgBlockCard(
                 Spacer(modifier = Modifier.width(12.dp))
                 Box(
                     modifier = Modifier
-                        .clip(CircleShape)
+                        .clip(badgeShape)
                         .background(colors.canvas)
-                        .border(1.dp, colors.hairline, CircleShape)
+                        .border(1.dp, colors.hairline, badgeShape)
                         .padding(horizontal = 12.dp, vertical = 8.dp)
                 ) {
                     Text(
@@ -1681,7 +1820,11 @@ fun MathBlockCard(
     modifier: Modifier = Modifier
 ) {
     val colors = LocalCodeveanColors.current
-    val shape = RoundedCornerShape(10.dp)
+    val clipboard = LocalClipboardManager.current
+    val haptics = LocalHapticFeedback.current
+    var copied by remember(expression) { mutableStateOf(false) }
+    val shape = colors.innerCardShape
+    val actionShape = colors.pillShape
     val formattedLines = remember(expression) {
         formatLatexToUnicodeMath(expression)
             .split("\n")
@@ -1689,33 +1832,94 @@ fun MathBlockCard(
             .filter { it.isNotEmpty() }
     }
 
-    Box(
+    LaunchedEffect(copied) {
+        if (copied) {
+            delay(1_800L)
+            copied = false
+        }
+    }
+
+    Column(
         modifier = modifier
             .fillMaxWidth()
             .clip(shape)
             .background(colors.surface)
             .border(1.dp, colors.hairline, shape)
-            .horizontalScroll(rememberScrollState())
-            .padding(horizontal = 16.dp, vertical = 14.dp),
-        contentAlignment = Alignment.Center
     ) {
-        Column(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-            formattedLines.forEach { mathLine ->
+        DisableSelection {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
                 Text(
-                    text = mathLine,
-                    style = TextStyle(
+                    text = stringResource(R.string.core_math_label),
+                    style = MaterialTheme.typography.labelSmall.copy(
                         fontFamily = RobotoMonoFontFamily,
-                        fontSize = 16.sp,
-                        lineHeight = 24.sp,
-                        fontWeight = FontWeight.Medium
+                        letterSpacing = 0.8.sp
                     ),
-                    color = colors.textPrimary,
-                    textAlign = TextAlign.Center
+                    color = colors.textMuted
                 )
+                Row(
+                    modifier = Modifier
+                        .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                        .clip(actionShape)
+                        .clickable(role = Role.Button) {
+                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            clipboard.setText(AnnotatedString(expression))
+                            copied = true
+                        }
+                        .padding(horizontal = 8.dp, vertical = 6.dp)
+                        .testTag("core_math_copy_button"),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                ) {
+                    Icon(
+                        imageVector = if (copied) Icons.Rounded.Check else Icons.Outlined.ContentCopy,
+                        contentDescription = stringResource(R.string.core_math_copy_cd),
+                        tint = if (copied) colors.success else colors.textMuted,
+                        modifier = Modifier.size(14.dp)
+                    )
+                    Text(
+                        text = if (copied) {
+                            stringResource(R.string.core_math_copied)
+                        } else {
+                            stringResource(R.string.core_math_copy_latex)
+                        },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (copied) colors.success else colors.textMuted
+                    )
+                }
+            }
+        }
+        HairlineDivider()
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp, vertical = 14.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                formattedLines.forEach { mathLine ->
+                    Text(
+                        text = mathLine,
+                        style = TextStyle(
+                            fontFamily = NewsreaderFontFamily,
+                            fontSize = 18.sp,
+                            lineHeight = 26.sp,
+                            fontWeight = FontWeight.Medium
+                        ),
+                        color = colors.textPrimary,
+                        textAlign = TextAlign.Center
+                    )
+                }
             }
         }
     }
@@ -1731,7 +1935,9 @@ private val SUPERSCRIPT_MAP = mapOf(
 private val SUBSCRIPT_MAP = mapOf(
     '0' to '₀', '1' to '₁', '2' to '₂', '3' to '₃', '4' to '₄',
     '5' to '₅', '6' to '₆', '7' to '₇', '8' to '₈', '9' to '₉',
-    '+' to '₊', '-' to '₋', '=' to '₌', '(' to '₍', ')' to '₎'
+    '+' to '₊', '-' to '₋', '=' to '₌', '(' to '₍', ')' to '₎',
+    'i' to 'ᵢ', 'j' to 'ⱼ', 'k' to 'ₖ', 'n' to 'ₙ', 'm' to 'ₘ', 'x' to 'ₓ',
+    'a' to 'ₐ', 'e' to 'ₑ', 'o' to 'ₒ', 'r' to 'ᵣ', 's' to 'ₛ', 't' to 'ₜ'
 )
 
 private val LATEX_BEGIN_REGEX = Regex("\\\\begin\\{[^}]*\\}")
@@ -1974,13 +2180,33 @@ private fun FencedCodeCard(
     val clipboard = LocalClipboardManager.current
     val haptics = LocalHapticFeedback.current
     var copied by remember(code) { mutableStateOf(false) }
-    val shape = RoundedCornerShape(12.dp)
+    var softWrap by rememberSaveable(code) { mutableStateOf(false) }
+    val shape = colors.innerCardShape
+    val actionShape = colors.pillShape
 
     LaunchedEffect(copied) {
         if (copied) {
             delay(1_800L)
             copied = false
         }
+    }
+
+    val highlightedCode = remember(language, code, colors) {
+        highlightCodeSnippet(code, colors, language)
+    }
+    val highlightedLines = remember(highlightedCode) {
+        splitAnnotatedStringLines(highlightedCode)
+    }
+    val showLineNumbers = highlightedLines.size >= 4
+    val codeTextStyle = TextStyle(
+        fontFamily = JetBrainsMonoFontFamily,
+        fontFeatureSettings = CODE_FONT_FEATURE_SETTINGS,
+        fontSize = 13.5.sp,
+        lineHeight = 20.sp
+    )
+    val gutterWidthDp = remember(highlightedLines.size) {
+        val digits = highlightedLines.size.toString().length.coerceAtLeast(2)
+        (digits * 9 + 10).dp
     }
 
     Column(
@@ -1995,7 +2221,7 @@ private fun FencedCodeCard(
                 modifier = Modifier
                     .fillMaxWidth()
                     .background(colors.surface)
-                    .padding(horizontal = 14.dp, vertical = 8.dp),
+                    .padding(horizontal = 14.dp, vertical = 2.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
@@ -2008,54 +2234,162 @@ private fun FencedCodeCard(
                     color = colors.textMuted
                 )
                 Row(
-                    modifier = Modifier
-                        .clip(CircleShape)
-                        .clickable(role = Role.Button) {
-                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            clipboard.setText(AnnotatedString(code))
-                            copied = true
-                        }
-                        .padding(horizontal = 8.dp, vertical = 4.dp)
-                        .testTag("core_code_copy_button"),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    horizontalArrangement = Arrangement.spacedBy(2.dp)
                 ) {
-                    Icon(
-                        imageVector = if (copied) Icons.Rounded.Check else Icons.Outlined.ContentCopy,
-                        contentDescription = stringResource(R.string.core_copy_code_cd),
-                        tint = if (copied) colors.success else colors.textMuted,
-                        modifier = Modifier.size(14.dp)
-                    )
-                    Text(
-                        text = if (copied) "Copied" else "Copy",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = if (copied) colors.success else colors.textMuted
-                    )
+                    Row(
+                        modifier = Modifier
+                            .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                            .clip(actionShape)
+                            .clickable(role = Role.Button) {
+                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                softWrap = !softWrap
+                            }
+                            .padding(horizontal = 8.dp, vertical = 6.dp)
+                            .testTag("core_code_wrap_button"),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.WrapText,
+                            contentDescription = stringResource(R.string.core_code_wrap_cd),
+                            tint = if (softWrap) colors.codeBlue else colors.textMuted,
+                            modifier = Modifier.size(14.dp)
+                        )
+                        Text(
+                            text = stringResource(R.string.core_code_wrap),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (softWrap) colors.codeBlue else colors.textMuted
+                        )
+                    }
+                    Row(
+                        modifier = Modifier
+                            .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                            .clip(actionShape)
+                            .clickable(role = Role.Button) {
+                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                clipboard.setText(AnnotatedString(code))
+                                copied = true
+                            }
+                            .padding(horizontal = 8.dp, vertical = 6.dp)
+                            .testTag("core_code_copy_button"),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        Icon(
+                            imageVector = if (copied) Icons.Rounded.Check else Icons.Outlined.ContentCopy,
+                            contentDescription = stringResource(R.string.core_copy_code_cd),
+                            tint = if (copied) colors.success else colors.textMuted,
+                            modifier = Modifier.size(14.dp)
+                        )
+                        Text(
+                            text = if (copied) "Copied" else "Copy",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (copied) colors.success else colors.textMuted
+                        )
+                    }
                 }
             }
         }
         HairlineDivider()
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clipToBounds()
-                .horizontalScroll(rememberScrollState())
-                .padding(horizontal = 14.dp, vertical = 12.dp)
-        ) {
-            val highlightedCode = remember(language, code, colors) {
-                highlightCodeSnippet(code, colors, language)
+        if (softWrap) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 12.dp)
+            ) {
+                highlightedLines.forEachIndexed { lineIdx, lineAnnotated ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.Top
+                    ) {
+                        if (showLineNumbers) {
+                            DisableSelection {
+                                Text(
+                                    text = (lineIdx + 1).toString(),
+                                    style = codeTextStyle.copy(color = colors.textMuted),
+                                    textAlign = TextAlign.End,
+                                    modifier = Modifier
+                                        .width(gutterWidthDp)
+                                        .padding(end = 10.dp)
+                                )
+                            }
+                        }
+                        Text(
+                            text = lineAnnotated,
+                            softWrap = true,
+                            style = codeTextStyle,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
             }
-            Text(
-                text = highlightedCode,
-                softWrap = false,
-                style = TextStyle(
-                    fontFamily = RobotoMonoFontFamily,
-                    fontSize = 13.5.sp,
-                    lineHeight = 20.sp
-                )
-            )
+        } else {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 12.dp)
+            ) {
+                if (showLineNumbers) {
+                    DisableSelection {
+                        Column(
+                            modifier = Modifier
+                                .padding(start = 12.dp, end = 8.dp)
+                                .width(gutterWidthDp)
+                        ) {
+                            highlightedLines.indices.forEach { lineIdx ->
+                                Text(
+                                    text = (lineIdx + 1).toString(),
+                                    style = codeTextStyle.copy(color = colors.textMuted),
+                                    textAlign = TextAlign.End,
+                                    softWrap = false,
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                            }
+                        }
+                    }
+                }
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clipToBounds()
+                        .horizontalScroll(rememberScrollState())
+                        .padding(
+                            start = if (showLineNumbers) 2.dp else 14.dp,
+                            end = 14.dp
+                        )
+                ) {
+                    Text(
+                        text = highlightedCode,
+                        softWrap = false,
+                        style = codeTextStyle
+                    )
+                }
+            }
         }
     }
+}
+
+private fun splitAnnotatedStringLines(annotated: AnnotatedString): List<AnnotatedString> {
+    val raw = annotated.text
+    if (raw.isEmpty()) return listOf(AnnotatedString(""))
+    val result = mutableListOf<AnnotatedString>()
+    var start = 0
+    while (start <= raw.length) {
+        val nl = raw.indexOf('\n', start)
+        if (nl == -1) {
+            result += annotated.subSequence(start, raw.length)
+            break
+        } else {
+            result += annotated.subSequence(start, nl)
+            start = nl + 1
+            if (start == raw.length) {
+                result += AnnotatedString("")
+                break
+            }
+        }
+    }
+    return result
 }
 
 private val CODE_KEYWORDS = setOf(
@@ -2203,7 +2537,7 @@ private fun CarbonMarkdownTable(
     rows: List<List<String>>
 ) {
     val colors = LocalCodeveanColors.current
-    val shape = RoundedCornerShape(12.dp)
+    val shape = colors.innerCardShape
     val useHorizontalScroll = headers.size >= 4
     val columnWidth = 128.dp
     val columnSpacing = 8.dp
@@ -2293,11 +2627,18 @@ fun CalloutBlockCard(
     modifier: Modifier = Modifier
 ) {
     val colors = LocalCodeveanColors.current
-    val shape = RoundedCornerShape(12.dp)
+    val shape = colors.innerCardShape
     val accentColor = when (block.tone) {
-        CalloutTone.ALERT, CalloutTone.ERROR -> colors.redDot
+        CalloutTone.ALERT -> colors.warning
+        CalloutTone.ERROR -> colors.redDot
         CalloutTone.PASS -> colors.success
         CalloutTone.INFO -> colors.codeBlue
+    }
+    val toneIcon = when (block.tone) {
+        CalloutTone.PASS -> Icons.Outlined.Lightbulb
+        CalloutTone.ALERT -> Icons.Outlined.WarningAmber
+        CalloutTone.ERROR -> Icons.Outlined.ErrorOutline
+        CalloutTone.INFO -> Icons.Outlined.Info
     }
 
     Row(
@@ -2306,6 +2647,7 @@ fun CalloutBlockCard(
             .height(IntrinsicSize.Min)
             .clip(shape)
             .background(colors.surface)
+            .background(accentColor.copy(alpha = 0.06f))
             .border(1.dp, colors.hairline, shape)
     ) {
         Box(
@@ -2321,27 +2663,54 @@ fun CalloutBlockCard(
             verticalArrangement = Arrangement.spacedBy(4.dp)
         ) {
             if (!block.title.isNullOrBlank()) {
-                Text(
-                    text = block.title,
-                    style = MaterialTheme.typography.labelSmall.copy(
-                        fontFamily = RobotoMonoFontFamily,
-                        fontWeight = FontWeight.SemiBold,
-                        letterSpacing = 0.6.sp
-                    ),
-                    color = accentColor
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Icon(
+                        imageVector = toneIcon,
+                        contentDescription = null,
+                        tint = accentColor,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Text(
+                        text = block.title,
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontFamily = RobotoMonoFontFamily,
+                            fontWeight = FontWeight.SemiBold,
+                            letterSpacing = 0.6.sp
+                        ),
+                        color = accentColor
+                    )
+                }
             }
             val calloutBodyColor = bodyParagraphColor(colors)
-            Text(
-                text = rememberInlineRichText(block.body, colors, defaultColor = calloutBodyColor),
-                style = TextStyle(
-                    fontFamily = InterFontFamily,
-                    fontWeight = FontWeight.Normal,
-                    fontSize = 14.5.sp,
-                    lineHeight = 22.sp
-                ),
-                color = calloutBodyColor
-            )
+            Row(
+                verticalAlignment = Alignment.Top,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                if (block.title.isNullOrBlank()) {
+                    Icon(
+                        imageVector = toneIcon,
+                        contentDescription = null,
+                        tint = accentColor,
+                        modifier = Modifier
+                            .padding(top = 3.dp)
+                            .size(16.dp)
+                    )
+                }
+                Text(
+                    text = rememberInlineRichText(block.body, colors, defaultColor = calloutBodyColor),
+                    style = TextStyle(
+                        fontFamily = InterFontFamily,
+                        fontWeight = FontWeight.Normal,
+                        fontSize = 14.5.sp,
+                        lineHeight = 22.sp
+                    ),
+                    color = calloutBodyColor,
+                    modifier = Modifier.weight(1f)
+                )
+            }
         }
     }
 }
@@ -2358,7 +2727,9 @@ fun MermaidBlockCard(
     modifier: Modifier = Modifier
 ) {
     val colors = LocalCodeveanColors.current
-    val shape = RoundedCornerShape(12.dp)
+    val shape = colors.innerCardShape
+    val actionShape = colors.pillShape
+    val badgeShape = colors.chipShape
     var showSource by rememberSaveable(code) { mutableStateOf(false) }
     var isRendered by rememberSaveable(code) { mutableStateOf(false) }
     var webViewFailed by remember(code) { mutableStateOf(false) }
@@ -2376,7 +2747,7 @@ fun MermaidBlockCard(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 14.dp, vertical = 10.dp),
+                .padding(horizontal = 14.dp, vertical = 2.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
@@ -2391,33 +2762,43 @@ fun MermaidBlockCard(
             if (!isPending) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    horizontalArrangement = Arrangement.spacedBy(2.dp)
                 ) {
                     if (isRendered && !showSource && !webViewFailed) {
-                        Text(
-                            text = "Hide",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = colors.textMuted,
+                        Box(
                             modifier = Modifier
-                                .clip(CircleShape)
+                                .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                                .clip(actionShape)
                                 .clickable(role = Role.Button) { isRendered = false }
-                                .padding(horizontal = 8.dp, vertical = 4.dp)
-                                .testTag("core_mermaid_hide_button")
+                                .padding(horizontal = 8.dp, vertical = 6.dp)
+                                .testTag("core_mermaid_hide_button"),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = "Hide",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = colors.textMuted
+                            )
+                        }
+                    }
+                    Box(
+                        modifier = Modifier
+                            .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                            .clip(actionShape)
+                            .clickable(role = Role.Button) { showSource = !showSource }
+                            .padding(horizontal = 8.dp, vertical = 6.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = if (showSource) {
+                                stringResource(R.string.core_mermaid_show_diagram)
+                            } else {
+                                stringResource(R.string.core_mermaid_show_source)
+                            },
+                            style = MaterialTheme.typography.labelMedium,
+                            color = colors.textMuted
                         )
                     }
-                    Text(
-                        text = if (showSource) {
-                            stringResource(R.string.core_mermaid_show_diagram)
-                        } else {
-                            stringResource(R.string.core_mermaid_show_source)
-                        },
-                        style = MaterialTheme.typography.labelMedium,
-                        color = colors.textMuted,
-                        modifier = Modifier
-                            .clip(CircleShape)
-                            .clickable(role = Role.Button) { showSource = !showSource }
-                            .padding(horizontal = 8.dp, vertical = 4.dp)
-                    )
                 }
             }
         }
@@ -2451,6 +2832,7 @@ fun MermaidBlockCard(
                         text = code,
                         style = TextStyle(
                             fontFamily = RobotoMonoFontFamily,
+                            fontFeatureSettings = CODE_FONT_FEATURE_SETTINGS,
                             fontSize = 12.sp,
                             lineHeight = 18.sp,
                             color = colors.textSecondary
@@ -2489,9 +2871,9 @@ fun MermaidBlockCard(
                 Spacer(modifier = Modifier.width(12.dp))
                 Box(
                     modifier = Modifier
-                        .clip(CircleShape)
+                        .clip(badgeShape)
                         .background(colors.canvas)
-                        .border(1.dp, colors.hairline, CircleShape)
+                        .border(1.dp, colors.hairline, badgeShape)
                         .padding(horizontal = 12.dp, vertical = 8.dp)
                 ) {
                     Text(
@@ -2518,7 +2900,7 @@ fun MermaidBlockCard(
             AndroidView(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(176.dp)
+                    .heightIn(min = 180.dp, max = 320.dp)
                     .background(colors.surface),
                 factory = { context ->
                     WebView(context).apply {
@@ -2650,7 +3032,7 @@ internal fun buildThemedMermaidHtml(
     val inkHex = colors.textPrimary.toCssHex()
     val mutedHex = colors.textMuted.toCssHex()
     val accentHex = colors.codeBlue.toCssHex()
-    val borderHex = if (isLight) "#D4D4D8" else "#2A2A2E"
+    val borderHex = lerp(colors.surface, colors.textMuted, 0.35f).toCssHex()
     return """
         <!DOCTYPE html>
         <html>
@@ -2676,6 +3058,10 @@ internal fun buildThemedMermaidHtml(
               background: $canvasHex; border: 1px solid $borderHex; border-radius: 8px;
               padding: 6px 10px; color: $inkHex;
             }
+            .edge-label {
+              color: $mutedHex; font-size: 11px; padding: 2px 6px;
+              border: 1px solid $borderHex; border-radius: 6px;
+            }
             .arrow { color: $accentHex; font-weight: 600; }
             .meta { color: $mutedHex; font-size: 11px; margin-bottom: 6px; }
           </style>
@@ -2684,6 +3070,12 @@ internal fun buildThemedMermaidHtml(
           <div id="diagram" class="mermaid">$escapedForHtml</div>
           <div id="fallback" class="fallback-wrap"></div>
           <script>
+            function cleanMermaidNode(raw) {
+              var s = raw.trim();
+              var m = s.match(/^[A-Za-z0-9_]+\s*(?:\[\[([^\]]+)\]\]|\(\(([^)]+)\)\)|\[([^\]]+)\]|\(([^)]+)\)|\{([^}]+)\})\s*$/);
+              if (m) return (m[1] || m[2] || m[3] || m[4] || m[5] || s).trim();
+              return s.replace(/[\[\](){}]/g, ' ').replace(/\s+/g, ' ').trim();
+            }
             function renderOfflineFallback() {
               var src = $escapedForJs;
               var diagramEl = document.getElementById('diagram');
@@ -2693,24 +3085,46 @@ internal fun buildThemedMermaidHtml(
               var lines = src.split('\n').map(function(l) { return l.trim(); }).filter(Boolean);
               var meta = document.createElement('div');
               meta.className = 'meta';
-              meta.textContent = (lines[0] || 'flowchart') + ' · offline preview';
+              meta.textContent = (lines[0] || 'flowchart') + ' · offline preview (mermaid.min.js unavailable)';
               fb.appendChild(meta);
+              var edgeRegex = /\s*(?:-->\|([^|]+)\||->\|([^|]+)\||--\s+([^->]+?)\s+-->|==>\|([^|]+)\||-\.->\|([^|]+)\||-->|->|==>|-\.->)\s*/;
               for (var i = 1; i < lines.length; i++) {
-                var parts = lines[i].split(/-->|->/);
-                if (parts.length >= 2) {
+                var line = lines[i];
+                if (!line || line.indexOf('%%') === 0 || line === 'end' || line.indexOf('subgraph ') === 0) continue;
+                var match = edgeRegex.exec(line);
+                if (match) {
                   var row = document.createElement('div');
                   row.className = 'edge-row';
-                  for (var p = 0; p < parts.length; p++) {
-                    var chip = document.createElement('span');
-                    chip.className = 'node';
-                    chip.textContent = parts[p].replace(/\[|\]|\(|\)/g, ' ').trim();
-                    row.appendChild(chip);
-                    if (p < parts.length - 1) {
-                      var arrow = document.createElement('span');
-                      arrow.className = 'arrow';
-                      arrow.textContent = '→';
-                      row.appendChild(arrow);
+                  var cursor = 0;
+                  var remaining = line;
+                  while (true) {
+                    var seg = edgeRegex.exec(remaining);
+                    if (!seg) break;
+                    var leftRaw = remaining.slice(0, seg.index);
+                    var label = (seg[1] || seg[2] || seg[3] || seg[4] || seg[5] || '').trim();
+                    if (leftRaw.trim()) {
+                      var chip = document.createElement('span');
+                      chip.className = 'node';
+                      chip.textContent = cleanMermaidNode(leftRaw);
+                      row.appendChild(chip);
                     }
+                    if (label) {
+                      var lbl = document.createElement('span');
+                      lbl.className = 'edge-label';
+                      lbl.textContent = label;
+                      row.appendChild(lbl);
+                    }
+                    var arrow = document.createElement('span');
+                    arrow.className = 'arrow';
+                    arrow.textContent = '→';
+                    row.appendChild(arrow);
+                    remaining = remaining.slice(seg.index + seg[0].length);
+                  }
+                  if (remaining.trim()) {
+                    var endChip = document.createElement('span');
+                    endChip.className = 'node';
+                    endChip.textContent = cleanMermaidNode(remaining);
+                    row.appendChild(endChip);
                   }
                   fb.appendChild(row);
                 }
@@ -2728,17 +3142,73 @@ internal fun buildThemedMermaidHtml(
 internal fun buildMermaidDarkHtml(mermaidCode: String): String =
     buildThemedMermaidHtml(mermaidCode, CodeveanColors())
 
+internal data class MermaidEdgeSegment(
+    val sourceNode: String,
+    val edgeLabel: String?,
+    val targetNode: String
+)
+
+private val MERMAID_EDGE_REGEX = Regex(
+    """\s*(?:-->\|([^|]+)\||->\|([^|]+)\||--\s+([^->\n]+?)\s+-->|==>\|([^|]+)\||-\.->\|([^|]+)\||-->|->|==>|-\.->)\s*"""
+)
+private val MERMAID_NODE_LABEL_REGEX = Regex(
+    """^[A-Za-z0-9_]+\s*(?:\[\[([^\]]+)\]\]|\(\(([^)]+)\)\)|\[([^\]]+)\]|\(([^)]+)\)|\{([^}]+)\})\s*$"""
+)
+
+internal fun cleanMermaidNodeLabel(raw: String): String {
+    val trimmed = raw.trim()
+    val match = MERMAID_NODE_LABEL_REGEX.matchEntire(trimmed)
+    if (match != null) {
+        val inner = (1..5).firstNotNullOfOrNull { idx -> match.groupValues[idx].takeIf { it.isNotBlank() } }
+        if (!inner.isNullOrBlank()) return inner.trim().trim('"', '\'')
+    }
+    return trimmed
+        .replace("[", " ")
+        .replace("]", " ")
+        .replace("(", " ")
+        .replace(")", " ")
+        .replace("{", " ")
+        .replace("}", " ")
+        .replace(Regex("\\s+"), " ")
+        .trim()
+}
+
+internal fun parseMermaidEdgeLines(code: String): List<List<MermaidEdgeSegment>> =
+    code.lines().mapNotNull { rawLine ->
+        val trimmed = rawLine.trim()
+        if (trimmed.isEmpty() || trimmed.startsWith("%%") ||
+            trimmed.equals("end", ignoreCase = true) ||
+            trimmed.startsWith("subgraph ", ignoreCase = true) ||
+            trimmed.startsWith("flowchart ", ignoreCase = true) ||
+            trimmed.startsWith("graph ", ignoreCase = true)
+        ) {
+            return@mapNotNull null
+        }
+        val matches = MERMAID_EDGE_REGEX.findAll(trimmed).toList()
+        if (matches.isEmpty()) return@mapNotNull null
+        val segments = mutableListOf<MermaidEdgeSegment>()
+        var cursor = 0
+        for (i in matches.indices) {
+            val m = matches[i]
+            val srcRaw = trimmed.substring(cursor, m.range.first)
+            val nextEnd = if (i + 1 < matches.size) matches[i + 1].range.first else trimmed.length
+            val tgtRaw = trimmed.substring(m.range.last + 1, nextEnd)
+            val label = (1..5).firstNotNullOfOrNull { idx -> m.groupValues[idx].takeIf { it.isNotBlank() } }?.trim()
+            val src = cleanMermaidNodeLabel(srcRaw)
+            val tgt = cleanMermaidNodeLabel(tgtRaw)
+            if (src.isNotEmpty() && tgt.isNotEmpty()) {
+                segments += MermaidEdgeSegment(sourceNode = src, edgeLabel = label, targetNode = tgt)
+            }
+            cursor = m.range.last + 1
+        }
+        segments.takeIf { it.isNotEmpty() }
+    }
+
 @Composable
 private fun MermaidOfflineFallbackDiagram(code: String) {
     val colors = LocalCodeveanColors.current
-    val edges = remember(code) {
-        code.lines().drop(1).mapNotNull { line ->
-            val parts = line.split("-->", "->").map {
-                it.replace("[", " ").replace("]", " ").replace("(", " ").replace(")", " ").trim()
-            }.filter { it.isNotEmpty() }
-            if (parts.size >= 2) parts else null
-        }
-    }
+    val chipShape = colors.chipShape
+    val edgeLines = remember(code) { parseMermaidEdgeLines(code) }
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -2747,47 +3217,92 @@ private fun MermaidOfflineFallbackDiagram(code: String) {
     ) {
         Text(
             text = stringResource(R.string.core_mermaid_offline_fallback),
-            style = MaterialTheme.typography.labelSmall,
+            style = MaterialTheme.typography.labelSmall.copy(fontFamily = RobotoMonoFontFamily),
             color = colors.textMuted
         )
-        if (edges.isEmpty()) {
+        Text(
+            text = stringResource(R.string.core_mermaid_offline_detail),
+            style = MaterialTheme.typography.bodySmall,
+            color = colors.textSecondary
+        )
+        if (edgeLines.isEmpty()) {
             Text(
                 text = code,
                 style = TextStyle(
                     fontFamily = RobotoMonoFontFamily,
+                    fontFeatureSettings = CODE_FONT_FEATURE_SETTINGS,
                     fontSize = 12.sp,
                     color = colors.textSecondary
                 )
             )
         } else {
-            edges.forEach { nodes ->
+            edgeLines.forEach { segments ->
                 Row(
                     modifier = Modifier.horizontalScroll(rememberScrollState()),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    nodes.forEachIndexed { idx, nodeLabel ->
+                    segments.forEachIndexed { idx, seg ->
+                        if (idx == 0) {
+                            Box(
+                                modifier = Modifier
+                                    .clip(chipShape)
+                                    .background(colors.canvas)
+                                    .border(1.dp, colors.hairline, chipShape)
+                                    .padding(horizontal = 12.dp, vertical = 6.dp)
+                            ) {
+                                Text(
+                                    text = seg.sourceNode,
+                                    style = TextStyle(
+                                        fontFamily = RobotoMonoFontFamily,
+                                        fontSize = 12.sp,
+                                        color = colors.textPrimary
+                                    )
+                                )
+                            }
+                        }
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            if (!seg.edgeLabel.isNullOrBlank()) {
+                                Box(
+                                    modifier = Modifier
+                                        .clip(chipShape)
+                                        .background(colors.surfaceElevated)
+                                        .border(1.dp, colors.hairline, chipShape)
+                                        .padding(horizontal = 8.dp, vertical = 3.dp)
+                                ) {
+                                    Text(
+                                        text = seg.edgeLabel,
+                                        style = TextStyle(
+                                            fontFamily = RobotoMonoFontFamily,
+                                            fontSize = 11.sp,
+                                            color = colors.textSecondary
+                                        )
+                                    )
+                                }
+                            }
+                            Text(
+                                text = "→",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = colors.codeBlue
+                            )
+                        }
                         Box(
                             modifier = Modifier
-                                .clip(RoundedCornerShape(8.dp))
+                                .clip(chipShape)
                                 .background(colors.canvas)
-                                .border(1.dp, colors.hairline, RoundedCornerShape(8.dp))
-                                .padding(horizontal = 10.dp, vertical = 6.dp)
+                                .border(1.dp, colors.hairline, chipShape)
+                                .padding(horizontal = 12.dp, vertical = 6.dp)
                         ) {
                             Text(
-                                text = nodeLabel,
+                                text = seg.targetNode,
                                 style = TextStyle(
                                     fontFamily = RobotoMonoFontFamily,
                                     fontSize = 12.sp,
                                     color = colors.textPrimary
                                 )
-                            )
-                        }
-                        if (idx < nodes.lastIndex) {
-                            Text(
-                                text = "→",
-                                style = MaterialTheme.typography.labelLarge,
-                                color = colors.codeBlue
                             )
                         }
                     }
@@ -2799,7 +3314,7 @@ private fun MermaidOfflineFallbackDiagram(code: String) {
 
 /**
  * Native Jetpack Compose Canvas chart card supporting bar and line graphs
- * with #FFFFFF primary geometry and #FF2A3C active highlights.
+ * with theme-aware geometry, Y-axis scale ticks, and redDot active highlights.
  */
 @Composable
 fun ChartBlockCard(
@@ -2807,8 +3322,9 @@ fun ChartBlockCard(
     modifier: Modifier = Modifier
 ) {
     val colors = LocalCodeveanColors.current
-    val shape = RoundedCornerShape(12.dp)
+    val shape = colors.innerCardShape
     val maxVal = remember(spec) { (spec.points.maxOfOrNull { it.value } ?: 1f).coerceAtLeast(1f) }
+    val midVal = maxVal / 2f
 
     Column(
         modifier = modifier
@@ -2836,108 +3352,151 @@ fun ChartBlockCard(
         }
         Spacer(modifier = Modifier.height(14.dp))
 
-        Canvas(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(132.dp)
-        ) {
-            val gridColor = colors.hairline
-            val topPad = 10.dp.toPx()
-            val bottomPad = 10.dp.toPx()
-            val usableHeight = (size.height - topPad - bottomPad).coerceAtLeast(1f)
-
-            for (step in 0..2) {
-                val y = topPad + usableHeight * (step / 2f)
-                drawLine(
-                    color = gridColor,
-                    start = Offset(0f, y),
-                    end = Offset(size.width, y),
-                    strokeWidth = 1.dp.toPx()
-                )
-            }
-
-            val count = spec.points.size
-            if (count == 0) return@Canvas
-
-            if (spec.kind == ChartKind.BAR) {
-                val slotWidth = size.width / count
-                val barWidth = (slotWidth * 0.46f).coerceAtMost(36.dp.toPx())
-                spec.points.forEachIndexed { idx, point ->
-                    val fraction = (point.value / maxVal).coerceIn(0.05f, 1f)
-                    val barHeight = usableHeight * fraction
-                    val left = idx * slotWidth + (slotWidth - barWidth) / 2f
-                    val top = topPad + (usableHeight - barHeight)
-                    drawRoundRect(
-                        color = if (point.highlight) colors.redDot else colors.textPrimary,
-                        topLeft = Offset(left, top),
-                        size = Size(barWidth, barHeight),
-                        cornerRadius = CornerRadius(4.dp.toPx(), 4.dp.toPx())
-                    )
-                }
-            } else {
-                // Align every line vertex with its X-axis label slot center and keep edge dots unclipped
-                val slotWidth = size.width / count
-                val coords = spec.points.mapIndexed { idx, point ->
-                    val x = idx * slotWidth + slotWidth / 2f
-                    val fraction = (point.value / maxVal).coerceIn(0f, 1f)
-                    val y = topPad + usableHeight * (1f - fraction)
-                    Offset(x, y)
-                }
-                if (coords.size > 1) {
-                    val path = Path().apply {
-                        moveTo(coords.first().x, coords.first().y)
-                        coords.drop(1).forEach { pt -> lineTo(pt.x, pt.y) }
-                    }
-                    drawPath(
-                        path = path,
-                        color = colors.textPrimary,
-                        style = Stroke(
-                            width = 2.dp.toPx(),
-                            cap = StrokeCap.Round,
-                            join = StrokeJoin.Round
-                        )
-                    )
-                }
-                coords.forEachIndexed { idx, pt ->
-                    val isHighlight = spec.points[idx].highlight
-                    drawCircle(
-                        color = if (isHighlight) colors.redDot else colors.textPrimary,
-                        radius = if (isHighlight) 5.dp.toPx() else 3.5.dp.toPx(),
-                        center = pt
-                    )
-                }
-            }
-        }
-
-        Spacer(modifier = Modifier.height(8.dp))
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween
+            verticalAlignment = Alignment.Top
         ) {
-            spec.points.forEach { pt ->
-                Column(
-                    modifier = Modifier.weight(1f),
-                    horizontalAlignment = Alignment.CenterHorizontally
+            Column(
+                modifier = Modifier
+                    .height(132.dp)
+                    .padding(vertical = 2.dp),
+                verticalArrangement = Arrangement.SpaceBetween,
+                horizontalAlignment = Alignment.End
+            ) {
+                Text(
+                    text = formatChartValue(maxVal, spec.unit),
+                    style = TextStyle(
+                        fontFamily = RobotoMonoFontFamily,
+                        fontSize = 12.sp,
+                        color = colors.textMuted
+                    ),
+                    maxLines = 1
+                )
+                Text(
+                    text = formatChartValue(midVal, spec.unit),
+                    style = TextStyle(
+                        fontFamily = RobotoMonoFontFamily,
+                        fontSize = 12.sp,
+                        color = colors.textMuted
+                    ),
+                    maxLines = 1
+                )
+                Text(
+                    text = formatChartValue(0f, spec.unit),
+                    style = TextStyle(
+                        fontFamily = RobotoMonoFontFamily,
+                        fontSize = 12.sp,
+                        color = colors.textMuted
+                    ),
+                    maxLines = 1
+                )
+            }
+            Spacer(modifier = Modifier.width(10.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Canvas(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(132.dp)
                 ) {
-                    Text(
-                        text = formatChartValue(pt.value, spec.unit),
-                        style = TextStyle(
-                            fontFamily = RobotoMonoFontFamily,
-                            fontSize = 10.5.sp,
-                            color = if (pt.highlight) colors.redDot else colors.textSecondary
-                        ),
-                        maxLines = 1
-                    )
-                    Text(
-                        text = pt.label,
-                        style = TextStyle(
-                            fontFamily = RobotoMonoFontFamily,
-                            fontSize = 10.5.sp,
-                            color = colors.textMuted
-                        ),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                    val gridColor = colors.hairline
+                    val topPad = 10.dp.toPx()
+                    val bottomPad = 10.dp.toPx()
+                    val usableHeight = (size.height - topPad - bottomPad).coerceAtLeast(1f)
+
+                    for (step in 0..2) {
+                        val y = topPad + usableHeight * (step / 2f)
+                        drawLine(
+                            color = gridColor,
+                            start = Offset(0f, y),
+                            end = Offset(size.width, y),
+                            strokeWidth = 1.dp.toPx()
+                        )
+                    }
+
+                    val count = spec.points.size
+                    if (count == 0) return@Canvas
+
+                    if (spec.kind == ChartKind.BAR) {
+                        val slotWidth = size.width / count
+                        val barWidth = (slotWidth * 0.46f).coerceAtMost(36.dp.toPx())
+                        spec.points.forEachIndexed { idx, point ->
+                            val fraction = (point.value / maxVal).coerceIn(0.05f, 1f)
+                            val barHeight = usableHeight * fraction
+                            val left = idx * slotWidth + (slotWidth - barWidth) / 2f
+                            val top = topPad + (usableHeight - barHeight)
+                            drawRoundRect(
+                                color = if (point.highlight) colors.redDot else colors.textPrimary,
+                                topLeft = Offset(left, top),
+                                size = Size(barWidth, barHeight),
+                                cornerRadius = CornerRadius(4.dp.toPx(), 4.dp.toPx())
+                            )
+                        }
+                    } else {
+                        // Align every line vertex with its X-axis label slot center and keep edge dots unclipped
+                        val slotWidth = size.width / count
+                        val coords = spec.points.mapIndexed { idx, point ->
+                            val x = idx * slotWidth + slotWidth / 2f
+                            val fraction = (point.value / maxVal).coerceIn(0f, 1f)
+                            val y = topPad + usableHeight * (1f - fraction)
+                            Offset(x, y)
+                        }
+                        if (coords.size > 1) {
+                            val path = Path().apply {
+                                moveTo(coords.first().x, coords.first().y)
+                                coords.drop(1).forEach { pt -> lineTo(pt.x, pt.y) }
+                            }
+                            drawPath(
+                                path = path,
+                                color = colors.textPrimary,
+                                style = Stroke(
+                                    width = 2.dp.toPx(),
+                                    cap = StrokeCap.Round,
+                                    join = StrokeJoin.Round
+                                )
+                            )
+                        }
+                        coords.forEachIndexed { idx, pt ->
+                            val isHighlight = spec.points[idx].highlight
+                            drawCircle(
+                                color = if (isHighlight) colors.redDot else colors.textPrimary,
+                                radius = if (isHighlight) 5.dp.toPx() else 3.5.dp.toPx(),
+                                center = pt
+                            )
+                        }
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(8.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    spec.points.forEach { pt ->
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            horizontalAlignment = Alignment.CenterHorizontally
+                        ) {
+                            Text(
+                                text = formatChartValue(pt.value, spec.unit),
+                                style = TextStyle(
+                                    fontFamily = RobotoMonoFontFamily,
+                                    fontSize = 12.sp,
+                                    color = if (pt.highlight) colors.redDot else colors.textSecondary
+                                ),
+                                maxLines = 1
+                            )
+                            Text(
+                                text = pt.label,
+                                style = TextStyle(
+                                    fontFamily = RobotoMonoFontFamily,
+                                    fontSize = 12.sp,
+                                    color = colors.textMuted
+                                ),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -2950,7 +3509,8 @@ private fun formatChartValue(value: Float, unit: String): String {
 }
 
 /**
- * Interactive tappable multiple-choice Quiz card with instant right/wrong feedback.
+ * Interactive tappable multiple-choice Quiz card that locks the first selection until "Try Again",
+ * shows color-blind-safe trailing icons, pill option badges, and readable bodyMedium explanations.
  */
 @Composable
 fun QuizBlockCard(
@@ -2958,7 +3518,9 @@ fun QuizBlockCard(
     modifier: Modifier = Modifier
 ) {
     val colors = LocalCodeveanColors.current
-    val shape = RoundedCornerShape(12.dp)
+    val haptics = LocalHapticFeedback.current
+    val shape = colors.innerCardShape
+    val badgeShape = colors.pillShape
     var selectedIndex by rememberSaveable(spec.question) { mutableIntStateOf(-1) }
     val answered = selectedIndex >= 0
     val isCorrect = selectedIndex == spec.correctIndex
@@ -3021,37 +3583,211 @@ fun QuizBlockCard(
                         isChosen && !isOptionCorrect -> colors.error.copy(alpha = 0.12f)
                         else -> colors.canvas
                     }
+                    val letterBadgeColor = when {
+                        isChosen && isOptionCorrect -> colors.success
+                        isChosen && !isOptionCorrect -> colors.error
+                        answered && isOptionCorrect -> colors.success
+                        else -> colors.textMuted
+                    }
 
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
                             .defaultMinSize(minHeight = 48.dp)
-                            .clip(RoundedCornerShape(8.dp))
+                            .clip(shape)
                             .background(bgColor)
-                            .border(1.dp, borderColor, RoundedCornerShape(8.dp))
-                            .clickable(role = Role.RadioButton) { selectedIndex = idx }
+                            .border(1.dp, borderColor, shape)
+                            .clickable(
+                                enabled = !answered,
+                                role = Role.RadioButton
+                            ) {
+                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                selectedIndex = idx
+                            }
                             .padding(horizontal = 12.dp, vertical = 10.dp)
                             .testTag("core_quiz_option_$idx"),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        Text(
-                            text = ('A' + idx).toString(),
-                            style = TextStyle(
-                                fontFamily = RobotoMonoFontFamily,
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = when {
-                                    isChosen && isOptionCorrect -> colors.success
-                                    isChosen && !isOptionCorrect -> colors.error
-                                    else -> colors.textMuted
-                                }
+                        Box(
+                            modifier = Modifier
+                                .size(24.dp)
+                                .clip(badgeShape)
+                                .background(colors.surfaceElevated)
+                                .border(1.dp, letterBadgeColor.copy(alpha = 0.45f), badgeShape),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = ('A' + idx).toString(),
+                                style = TextStyle(
+                                    fontFamily = RobotoMonoFontFamily,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = letterBadgeColor
+                                )
                             )
-                        )
+                        }
                         Text(
                             text = rememberInlineRichText(optionText, colors, defaultColor = colors.textPrimary),
                             style = MaterialTheme.typography.bodyMedium,
                             color = colors.textPrimary,
+                            modifier = Modifier.weight(1f)
+                        )
+                        if (answered && (isChosen || isOptionCorrect)) {
+                            Icon(
+                                imageVector = if (isOptionCorrect) Icons.Rounded.CheckCircle else Icons.Rounded.Cancel,
+                                contentDescription = null,
+                                tint = if (isOptionCorrect) colors.success else colors.error,
+                                modifier = Modifier
+                                    .size(18.dp)
+                                    .testTag("core_quiz_option_icon_$idx")
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        if (answered) {
+            if (spec.explanation.isNotBlank()) {
+                HairlineDivider()
+                Text(
+                    text = rememberInlineRichText(spec.explanation, colors, defaultColor = colors.textSecondary),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = colors.textSecondary,
+                    modifier = Modifier.testTag("core_quiz_explanation")
+                )
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.End
+            ) {
+                Box(
+                    modifier = Modifier
+                        .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                        .clip(badgeShape)
+                        .background(colors.canvas)
+                        .border(1.dp, colors.hairlineStrong, badgeShape)
+                        .clickable(role = Role.Button) {
+                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            selectedIndex = -1
+                        }
+                        .padding(horizontal = 14.dp, vertical = 10.dp)
+                        .testTag("core_quiz_try_again_button"),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = stringResource(R.string.core_quiz_reset_cta),
+                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                        color = colors.textPrimary
+                    )
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Progressive step-by-step Hint teaching card collapsed by default (`revealedCount = 0`).
+ */
+@Composable
+fun HintBlockCard(
+    spec: HintSpec,
+    modifier: Modifier = Modifier
+) {
+    val colors = LocalCodeveanColors.current
+    val haptics = LocalHapticFeedback.current
+    val shape = colors.innerCardShape
+    val chipShape = colors.chipShape
+    val pillShape = colors.pillShape
+    var revealedCount by rememberSaveable(spec.title, spec.hints) { mutableIntStateOf(0) }
+    val totalHints = spec.hints.size
+    val clampedRevealed = revealedCount.coerceIn(0, totalHints)
+
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(shape)
+            .background(colors.surface)
+            .border(1.dp, colors.hairline, shape)
+            .padding(14.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.weight(1f)
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.Lightbulb,
+                    contentDescription = null,
+                    tint = colors.warning,
+                    modifier = Modifier.size(16.dp)
+                )
+                Text(
+                    text = spec.title.ifBlank { stringResource(R.string.core_hint_default_title) },
+                    style = MaterialTheme.typography.titleSmall,
+                    color = colors.textPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            Spacer(modifier = Modifier.width(8.dp))
+            Box(
+                modifier = Modifier
+                    .clip(chipShape)
+                    .background(colors.canvas)
+                    .border(1.dp, colors.hairline, chipShape)
+                    .padding(horizontal = 8.dp, vertical = 3.dp)
+            ) {
+                Text(
+                    text = stringResource(R.string.core_hint_progress, clampedRevealed, totalHints),
+                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = RobotoMonoFontFamily),
+                    color = colors.textMuted
+                )
+            }
+        }
+
+        if (clampedRevealed > 0) {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                spec.hints.take(clampedRevealed).forEachIndexed { idx, hintText ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(shape)
+                            .background(colors.surfaceSubtle)
+                            .border(1.dp, colors.hairline, shape)
+                            .padding(horizontal = 12.dp, vertical = 10.dp)
+                            .testTag("core_hint_item_$idx"),
+                        verticalAlignment = Alignment.Top,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .clip(chipShape)
+                                .background(colors.surfaceElevated)
+                                .border(1.dp, colors.warning.copy(alpha = 0.45f), chipShape)
+                                .padding(horizontal = 7.dp, vertical = 2.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = (idx + 1).toString(),
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontFamily = RobotoMonoFontFamily,
+                                    fontWeight = FontWeight.SemiBold
+                                ),
+                                color = colors.warning
+                            )
+                        }
+                        Text(
+                            text = rememberInlineRichText(hintText, colors, defaultColor = bodyParagraphColor(colors)),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = bodyParagraphColor(colors),
                             modifier = Modifier.weight(1f)
                         )
                     }
@@ -3059,13 +3795,337 @@ fun QuizBlockCard(
             }
         }
 
-        if (answered && spec.explanation.isNotBlank()) {
-            HairlineDivider()
-            Text(
-                text = rememberInlineRichText(spec.explanation, colors, defaultColor = colors.textSecondary),
-                style = MaterialTheme.typography.bodySmall,
-                color = colors.textSecondary
-            )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            if (clampedRevealed < totalHints) {
+                val revealLabel = if (clampedRevealed == 0) {
+                    stringResource(R.string.core_hint_reveal_first, totalHints)
+                } else {
+                    stringResource(R.string.core_hint_reveal_next, clampedRevealed + 1, totalHints)
+                }
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                        .clip(pillShape)
+                        .background(colors.canvas)
+                        .border(1.dp, colors.hairlineStrong, pillShape)
+                        .clickable(role = Role.Button) {
+                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            revealedCount = (clampedRevealed + 1).coerceAtMost(totalHints)
+                        }
+                        .padding(horizontal = 14.dp, vertical = 10.dp)
+                        .testTag("core_hint_reveal_button"),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = revealLabel,
+                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                        color = colors.textPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+            if (clampedRevealed > 0) {
+                Box(
+                    modifier = Modifier
+                        .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                        .clip(pillShape)
+                        .background(colors.surfaceElevated)
+                        .border(1.dp, colors.hairline, pillShape)
+                        .clickable(role = Role.Button) {
+                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            revealedCount = 0
+                        }
+                        .padding(horizontal = 14.dp, vertical = 10.dp)
+                        .testTag("core_hint_hide_button"),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = stringResource(R.string.core_hint_hide),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = colors.textSecondary
+                    )
+                }
+            }
         }
     }
 }
+
+/**
+ * Interactive 100%-offline dry-run Trace stepper showing active code line, variable changes,
+ * stdout, and per-step notes with < Prev / Next > controls.
+ */
+@Composable
+fun TraceBlockCard(
+    spec: TraceSpec,
+    modifier: Modifier = Modifier
+) {
+    val colors = LocalCodeveanColors.current
+    val haptics = LocalHapticFeedback.current
+    val shape = colors.innerCardShape
+    val chipShape = colors.chipShape
+    val pillShape = colors.pillShape
+    var stepIndex by rememberSaveable(spec.title, spec.steps.size) { mutableIntStateOf(0) }
+    val safeIndex = stepIndex.coerceIn(0, spec.steps.lastIndex)
+    val currentStep = spec.steps[safeIndex]
+    val previousStep = if (safeIndex > 0) spec.steps[safeIndex - 1] else null
+
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(shape)
+            .background(colors.surface)
+            .border(1.dp, colors.hairline, shape)
+            .padding(14.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Text(
+                text = spec.title.ifBlank { stringResource(R.string.core_trace_default_title) },
+                style = MaterialTheme.typography.titleSmall,
+                color = colors.textPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
+            )
+            Spacer(modifier = Modifier.width(8.dp))
+            Box(
+                modifier = Modifier
+                    .clip(chipShape)
+                    .background(colors.canvas)
+                    .border(1.dp, colors.hairline, chipShape)
+                    .padding(horizontal = 10.dp, vertical = 4.dp)
+                    .testTag("core_trace_step_badge")
+            ) {
+                Text(
+                    text = stringResource(R.string.core_trace_step_counter, safeIndex + 1, spec.steps.size),
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontFamily = JetBrainsMonoFontFamily,
+                        fontFeatureSettings = CODE_FONT_FEATURE_SETTINGS,
+                        fontWeight = FontWeight.SemiBold
+                    ),
+                    color = colors.codeBlue
+                )
+            }
+        }
+
+        if (currentStep.code.isNotBlank() || currentStep.line > 0) {
+            val highlightedLine = remember(currentStep.code, spec.language, colors) {
+                highlightCodeSnippet(currentStep.code, colors, spec.language)
+            }
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(shape)
+                    .background(codeCardBodyBgColor(colors))
+                    .border(1.dp, colors.codeBlue.copy(alpha = 0.45f), shape)
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                if (currentStep.line > 0) {
+                    Text(
+                        text = "L${currentStep.line}",
+                        style = TextStyle(
+                            fontFamily = JetBrainsMonoFontFamily,
+                            fontFeatureSettings = CODE_FONT_FEATURE_SETTINGS,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = colors.codeBlue
+                        )
+                    )
+                }
+                Text(
+                    text = highlightedLine,
+                    softWrap = false,
+                    style = TextStyle(
+                        fontFamily = JetBrainsMonoFontFamily,
+                        fontFeatureSettings = CODE_FONT_FEATURE_SETTINGS,
+                        fontSize = 13.5.sp,
+                        lineHeight = 20.sp
+                    )
+                )
+            }
+        }
+
+        if (currentStep.variables.isNotEmpty()) {
+            val entries = currentStep.variables.entries.toList()
+            val rows = entries.chunked(2)
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                rows.forEach { pair ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        pair.forEach { (varName, varValue) ->
+                            val changed = previousStep != null && previousStep.variables[varName] != varValue
+                            val cellBg = if (changed) {
+                                colors.warning.copy(alpha = 0.12f)
+                            } else {
+                                colors.canvas
+                            }
+                            val cellBorder = if (changed) {
+                                colors.warning.copy(alpha = 0.55f)
+                            } else {
+                                colors.hairline
+                            }
+                            Column(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clip(shape)
+                                    .background(cellBg)
+                                    .border(1.dp, cellBorder, shape)
+                                    .padding(horizontal = 10.dp, vertical = 8.dp)
+                                    .testTag("core_trace_var_$varName"),
+                                verticalArrangement = Arrangement.spacedBy(2.dp)
+                            ) {
+                                Text(
+                                    text = varName,
+                                    style = TextStyle(
+                                        fontFamily = JetBrainsMonoFontFamily,
+                                        fontFeatureSettings = CODE_FONT_FEATURE_SETTINGS,
+                                        fontSize = 11.5.sp,
+                                        fontWeight = if (changed) FontWeight.SemiBold else FontWeight.Normal,
+                                        color = if (changed) colors.warning else colors.textMuted
+                                    ),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = varValue.ifEmpty { "\"\"" },
+                                    style = TextStyle(
+                                        fontFamily = JetBrainsMonoFontFamily,
+                                        fontFeatureSettings = CODE_FONT_FEATURE_SETTINGS,
+                                        fontSize = 13.5.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        color = colors.textPrimary
+                                    ),
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                        if (pair.size == 1) {
+                            Spacer(modifier = Modifier.weight(1f))
+                        }
+                    }
+                }
+            }
+        }
+
+        if (currentStep.output.isNotBlank()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(shape)
+                    .background(colors.surfaceSubtle)
+                    .border(1.dp, colors.hairline, shape)
+                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(
+                    text = stringResource(R.string.core_trace_stdout_label),
+                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFontFamily),
+                    color = colors.textMuted
+                )
+                Text(
+                    text = currentStep.output,
+                    style = TextStyle(
+                        fontFamily = JetBrainsMonoFontFamily,
+                        fontFeatureSettings = CODE_FONT_FEATURE_SETTINGS,
+                        fontSize = 13.sp,
+                        color = colors.success
+                    ),
+                    modifier = Modifier.weight(1f)
+                )
+            }
+        }
+
+        if (currentStep.note.isNotBlank()) {
+            Text(
+                text = rememberInlineRichText(currentStep.note, colors, defaultColor = colors.textSecondary),
+                style = MaterialTheme.typography.bodyMedium,
+                color = colors.textSecondary,
+                modifier = Modifier.testTag("core_trace_note")
+            )
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            val canPrev = safeIndex > 0
+            val canNext = safeIndex < spec.steps.lastIndex
+            Row(
+                modifier = Modifier
+                    .weight(1f)
+                    .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                    .clip(pillShape)
+                    .background(if (canPrev) colors.canvas else colors.surfaceSubtle)
+                    .border(1.dp, if (canPrev) colors.hairlineStrong else colors.hairline, pillShape)
+                    .clickable(enabled = canPrev, role = Role.Button) {
+                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        stepIndex = (safeIndex - 1).coerceAtLeast(0)
+                    }
+                    .padding(horizontal = 12.dp, vertical = 10.dp)
+                    .testTag("core_trace_prev_button"),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.Center
+            ) {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowLeft,
+                    contentDescription = null,
+                    tint = if (canPrev) colors.textPrimary else colors.textMuted,
+                    modifier = Modifier.size(16.dp)
+                )
+                Spacer(modifier = Modifier.width(4.dp))
+                Text(
+                    text = stringResource(R.string.core_trace_prev),
+                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                    color = if (canPrev) colors.textPrimary else colors.textMuted
+                )
+            }
+            Row(
+                modifier = Modifier
+                    .weight(1f)
+                    .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                    .clip(pillShape)
+                    .background(if (canNext) colors.canvas else colors.surfaceSubtle)
+                    .border(1.dp, if (canNext) colors.hairlineStrong else colors.hairline, pillShape)
+                    .clickable(enabled = canNext, role = Role.Button) {
+                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        stepIndex = (safeIndex + 1).coerceAtMost(spec.steps.lastIndex)
+                    }
+                    .padding(horizontal = 12.dp, vertical = 10.dp)
+                    .testTag("core_trace_next_button"),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.Center
+            ) {
+                Text(
+                    text = stringResource(R.string.core_trace_next),
+                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                    color = if (canNext) colors.textPrimary else colors.textMuted
+                )
+                Spacer(modifier = Modifier.width(4.dp))
+                Icon(
+                    imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                    contentDescription = null,
+                    tint = if (canNext) colors.textPrimary else colors.textMuted,
+                    modifier = Modifier.size(16.dp)
+                )
+            }
+        }
+    }
+}
+

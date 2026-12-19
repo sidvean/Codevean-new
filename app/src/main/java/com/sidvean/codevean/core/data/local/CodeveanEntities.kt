@@ -1,10 +1,12 @@
 package com.sidvean.codevean.core.data.local
 
 import androidx.room.ColumnInfo
+import androidx.room.Embedded
 import androidx.room.Entity
 import androidx.room.ForeignKey
 import androidx.room.Index
 import androidx.room.PrimaryKey
+import androidx.room.Relation
 
 @Entity(
     tableName = "projects",
@@ -199,4 +201,49 @@ data class WorkspaceCheckpointEntity(
     val snapshotPath: String,
     @ColumnInfo(name = "created_at")
     val createdAt: Long
+)
+
+@Entity(
+    tableName = "message_diffs",
+    foreignKeys = [
+        ForeignKey(
+            entity = ChatMessageEntity::class,
+            parentColumns = ["id"],
+            childColumns = ["message_id"],
+            onDelete = ForeignKey.CASCADE
+        )
+    ],
+    indices = [
+        Index(value = ["message_id"])
+    ]
+)
+data class MessageDiffEntity(
+    @PrimaryKey
+    @ColumnInfo(name = "diff_id")
+    val diffId: String,
+    @ColumnInfo(name = "message_id")
+    val messageId: String,
+    @ColumnInfo(name = "file_path")
+    val filePath: String,
+    @ColumnInfo(name = "tool_call_id")
+    val toolCallId: String? = null,
+    @ColumnInfo(name = "added_lines")
+    val addedLines: Int = 0,
+    @ColumnInfo(name = "removed_lines")
+    val removedLines: Int = 0,
+    val status: String,
+    @ColumnInfo(name = "diff_content")
+    val diffContent: String? = null,
+    @ColumnInfo(name = "diff_file_path")
+    val diffFilePath: String? = null
+)
+
+data class ChatMessageWithDiffs(
+    @Embedded
+    val message: ChatMessageEntity,
+    @Relation(
+        parentColumn = "id",
+        entityColumn = "message_id"
+    )
+    val diffs: List<MessageDiffEntity> = emptyList()
 )

@@ -30,6 +30,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
+import com.sidvean.codevean.core.designsystem.LocalReducedMotion
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.getValue
@@ -131,16 +132,22 @@ internal fun CoreHexBreathingHalo(
     palette: AnimatedOnboardingPalette,
     modifier: Modifier = Modifier
 ) {
-    val infinite = rememberInfiniteTransition(label = "onboarding_hex_halo")
-    val breath by infinite.animateFloat(
-        initialValue = 0f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 3_200, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "onboarding_halo_breath"
-    )
+    val reducedMotion = LocalReducedMotion.current
+    val breath = if (reducedMotion) {
+        0.5f
+    } else {
+        val infinite = rememberInfiniteTransition(label = "onboarding_hex_halo")
+        val breath by infinite.animateFloat(
+            initialValue = 0f,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 3_200, easing = FastOutSlowInEasing),
+                repeatMode = RepeatMode.Reverse
+            ),
+            label = "onboarding_halo_breath"
+        )
+        breath
+    }
 
     Box(
         modifier = modifier
@@ -336,16 +343,22 @@ internal fun GitHubSignalBridgeHero(
     isConnected: Boolean,
     modifier: Modifier = Modifier
 ) {
-    val infinite = rememberInfiniteTransition(label = "onboarding_github_signal")
-    val progress by infinite.animateFloat(
-        initialValue = 0f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 1_900, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart
-        ),
-        label = "onboarding_signal_progress"
-    )
+    val reducedMotion = LocalReducedMotion.current
+    val progress = if (reducedMotion) {
+        0f
+    } else {
+        val infinite = rememberInfiniteTransition(label = "onboarding_github_signal")
+        val progress by infinite.animateFloat(
+            initialValue = 0f,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 1_900, easing = LinearEasing),
+                repeatMode = RepeatMode.Restart
+            ),
+            label = "onboarding_signal_progress"
+        )
+        progress
+    }
     val pulseColor by animateColorAsState(
         targetValue = if (isConnected) palette.success else OnboardingRedDot,
         animationSpec = tween(durationMillis = 360, easing = FastOutSlowInEasing),

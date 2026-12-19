@@ -1008,7 +1008,11 @@ private fun RunBuildSheetContent(
                                 },
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .let { if (isFullscreen) it.weight(1f) else it.height(270.dp) }
+                                    .let {
+                                        val screenHeight = androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp
+                                        val dynamicHeight = (screenHeight * 0.58f).dp.coerceIn(320.dp, 540.dp)
+                                        if (isFullscreen) it.weight(1f) else it.height(dynamicHeight)
+                                    }
                                     .clip(RoundedCornerShape(8.dp))
                                     .testTag("run_sheet_webview")
                             )

@@ -111,6 +111,134 @@
                     android:host="u"
                     android:scheme="codevean" />
             </intent-filter>
+            <!-- Scoped "Open with Codevean" for code, markup, and text files -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+
+                <data android:scheme="content" />
+                <data android:scheme="file" />
+                <data android:mimeType="text/plain" />
+                <data android:mimeType="text/markdown" />
+                <data android:mimeType="text/html" />
+                <data android:mimeType="text/css" />
+                <data android:mimeType="text/javascript" />
+                <data android:mimeType="text/x-c" />
+                <data android:mimeType="text/x-c++src" />
+                <data android:mimeType="text/x-chdr" />
+                <data android:mimeType="text/x-java-source" />
+                <data android:mimeType="text/x-python" />
+                <data android:mimeType="text/x-kotlin" />
+                <data android:mimeType="text/x-sql" />
+                <data android:mimeType="text/x-shellscript" />
+                <data android:mimeType="text/csv" />
+                <data android:mimeType="text/xml" />
+                <data android:mimeType="application/json" />
+                <data android:mimeType="application/xml" />
+                <data android:mimeType="application/javascript" />
+                <data android:mimeType="application/x-javascript" />
+                <data android:mimeType="application/x-python-code" />
+                <data android:mimeType="application/x-sh" />
+                <data android:mimeType="application/sql" />
+            </intent-filter>
+            <!-- Fallback for WhatsApp/Downloads sending code files as application/octet-stream -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+
+                <category android:name="android.intent.category.DEFAULT" />
+
+                <data
+                    android:host="*"
+                    android:mimeType="application/octet-stream"
+                    android:scheme="content" />
+                <data
+                    android:host="*"
+                    android:mimeType="application/octet-stream"
+                    android:scheme="file" />
+                <data android:pathPattern=".*\.c" />
+                <data android:pathPattern=".*\.cpp" />
+                <data android:pathPattern=".*\.cc" />
+                <data android:pathPattern=".*\.h" />
+                <data android:pathPattern=".*\.hpp" />
+                <data android:pathPattern=".*\.py" />
+                <data android:pathPattern=".*\.java" />
+                <data android:pathPattern=".*\.kt" />
+                <data android:pathPattern=".*\.kts" />
+                <data android:pathPattern=".*\.js" />
+                <data android:pathPattern=".*\.jsx" />
+                <data android:pathPattern=".*\.ts" />
+                <data android:pathPattern=".*\.tsx" />
+                <data android:pathPattern=".*\.html" />
+                <data android:pathPattern=".*\.htm" />
+                <data android:pathPattern=".*\.css" />
+                <data android:pathPattern=".*\.json" />
+                <data android:pathPattern=".*\.xml" />
+                <data android:pathPattern=".*\.md" />
+                <data android:pathPattern=".*\.sql" />
+                <data android:pathPattern=".*\.sh" />
+                <data android:pathPattern=".*\.yaml" />
+                <data android:pathPattern=".*\.yml" />
+                <data android:pathPattern=".*\.toml" />
+                <data android:pathPattern=".*\.csv" />
+                <data android:pathPattern=".*\.txt" />
+                <data android:pathPattern=".*\..*\.c" />
+                <data android:pathPattern=".*\..*\.cpp" />
+                <data android:pathPattern=".*\..*\.cc" />
+                <data android:pathPattern=".*\..*\.h" />
+                <data android:pathPattern=".*\..*\.hpp" />
+                <data android:pathPattern=".*\..*\.py" />
+                <data android:pathPattern=".*\..*\.java" />
+                <data android:pathPattern=".*\..*\.kt" />
+                <data android:pathPattern=".*\..*\.kts" />
+                <data android:pathPattern=".*\..*\.js" />
+                <data android:pathPattern=".*\..*\.jsx" />
+                <data android:pathPattern=".*\..*\.ts" />
+                <data android:pathPattern=".*\..*\.tsx" />
+                <data android:pathPattern=".*\..*\.html" />
+                <data android:pathPattern=".*\..*\.htm" />
+                <data android:pathPattern=".*\..*\.css" />
+                <data android:pathPattern=".*\..*\.json" />
+                <data android:pathPattern=".*\..*\.xml" />
+                <data android:pathPattern=".*\..*\.md" />
+                <data android:pathPattern=".*\..*\.sql" />
+                <data android:pathPattern=".*\..*\.sh" />
+                <data android:pathPattern=".*\..*\.yaml" />
+                <data android:pathPattern=".*\..*\.yml" />
+                <data android:pathPattern=".*\..*\.toml" />
+                <data android:pathPattern=".*\..*\.csv" />
+                <data android:pathPattern=".*\..*\.txt" />
+            </intent-filter>
+            <!-- Scoped Share-to-Codevean (ACTION_SEND) for code, markup, and text files -->
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+
+                <category android:name="android.intent.category.DEFAULT" />
+
+                <data android:mimeType="text/plain" />
+                <data android:mimeType="text/markdown" />
+                <data android:mimeType="text/html" />
+                <data android:mimeType="text/css" />
+                <data android:mimeType="text/javascript" />
+                <data android:mimeType="text/x-c" />
+                <data android:mimeType="text/x-c++src" />
+                <data android:mimeType="text/x-chdr" />
+                <data android:mimeType="text/x-java-source" />
+                <data android:mimeType="text/x-python" />
+                <data android:mimeType="text/x-kotlin" />
+                <data android:mimeType="text/x-sql" />
+                <data android:mimeType="text/x-shellscript" />
+                <data android:mimeType="text/csv" />
+                <data android:mimeType="text/xml" />
+                <data android:mimeType="application/json" />
+                <data android:mimeType="application/xml" />
+                <data android:mimeType="application/javascript" />
+                <data android:mimeType="application/x-javascript" />
+                <data android:mimeType="application/x-python-code" />
+                <data android:mimeType="application/x-sh" />
+                <data android:mimeType="application/sql" />
+            </intent-filter>
         </activity>
         <service
             android:name="com.sidvean.codevean.core.notifications.CodeveanMessagingService"

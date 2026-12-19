@@ -41,6 +41,7 @@ import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.FindReplace
 import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.PictureAsPdf
+import androidx.compose.material.icons.outlined.School
 import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Fullscreen
@@ -59,6 +60,7 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -94,6 +96,8 @@ import com.sidvean.codevean.core.designsystem.PrimaryPillButton
 import com.sidvean.codevean.core.designsystem.RedDotIndicator
 import com.sidvean.codevean.core.designsystem.RobotoMonoFontFamily
 import com.sidvean.codevean.core.designsystem.codeveanQuickSpring
+import com.sidvean.codevean.core.designsystem.innerCardShape
+import com.sidvean.codevean.core.designsystem.pillShape
 import com.sidvean.codevean.feature.tools.RunBuildSheet
 
 /**
@@ -189,6 +193,9 @@ fun WeaveScreen(
     isTabActive: Boolean = true,
     onRunButtonBoundsChanged: (Rect) -> Unit = {},
     onOpenSignIn: (() -> Unit)? = null,
+    onQuickOpenAskCore: (fileName: String, content: String, language: EditorLanguage) -> Unit = { _, _, _ -> },
+    onQuickOpenImportClick: () -> Unit = {},
+    onQuickOpenClose: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val project = uiState.activeProject
@@ -318,7 +325,10 @@ fun WeaveScreen(
                     onExportPracticalPdf = onExportPracticalPdf,
                     onExportRawFile = onExportRawFile,
                     isTabActive = isTabActive,
-                    onRunButtonBoundsChanged = onRunButtonBoundsChanged
+                    onRunButtonBoundsChanged = onRunButtonBoundsChanged,
+                    onQuickOpenAskCore = onQuickOpenAskCore,
+                    onQuickOpenImportClick = onQuickOpenImportClick,
+                    onQuickOpenClose = onQuickOpenClose
                 )
             }
         }
@@ -490,7 +500,10 @@ private fun WeaveEditorContent(
     onExportPracticalPdf: (fileName: String, sourceCode: String, consoleOutput: String?) -> Unit = { _, _, _ -> },
     onExportRawFile: (fileName: String, content: String) -> Unit = { _, _ -> },
     isTabActive: Boolean = true,
-    onRunButtonBoundsChanged: (Rect) -> Unit = {}
+    onRunButtonBoundsChanged: (Rect) -> Unit = {},
+    onQuickOpenAskCore: (fileName: String, content: String, language: EditorLanguage) -> Unit = { _, _, _ -> },
+    onQuickOpenImportClick: () -> Unit = {},
+    onQuickOpenClose: () -> Unit = {}
 ) {
     val colors = LocalCodeveanColors.current
     val isImeVisible = WindowInsets.isImeVisible
@@ -695,6 +708,31 @@ private fun WeaveEditorContent(
 
             HairlineDivider()
 
+            val quickOpenFile = uiState.quickOpenFile
+            if (uiState.isQuickOpenMode && quickOpenFile != null) {
+                QuickOpenTopBar(
+                    quickOpenFile = quickOpenFile,
+                    onRunClick = { onRunClick(RunExecutionScope.THIS_FILE) },
+                    onAskCoreClick = {
+                        val liveContent = activeTab?.let { tab ->
+                            editorController.getLiveTextForTab(tab.relativePath) ?: tab.content
+                        }.orEmpty()
+                        onQuickOpenAskCore(quickOpenFile.fileName, liveContent, quickOpenFile.language)
+                    },
+                    onImportClick = {
+                        editorController.flushPendingContentEmit()
+                        activeTab?.let { tab ->
+                            editorController.getLiveTextForTab(tab.relativePath)?.let { live ->
+                                onEditorTextChanged(tab.relativePath, live)
+                            }
+                        }
+                        onQuickOpenImportClick()
+                    },
+                    onCloseClick = onQuickOpenClose
+                )
+                HairlineDivider()
+            }
+
             // Open file tabs strip (hidden when only 1 tab is open to avoid repeating filename)
             if (uiState.openTabs.size > 1) {
                 LazyRow(
@@ -735,6 +773,7 @@ private fun WeaveEditorContent(
                             Spacer(modifier = Modifier.width(2.dp))
                             Box(
                                 modifier = Modifier
+                                    .minimumInteractiveComponentSize()
                                     .size(30.dp)
                                     .clip(CircleShape)
                                     .clickable(role = Role.Button) { onCloseTab(tab.relativePath) }
@@ -1157,10 +1196,11 @@ private fun WeaveEditorContent(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(horizontal = 16.dp, vertical = 4.dp)
-                                .clip(RoundedCornerShape(10.dp))
+                                .clip(colors.innerCardShape)
                                 .background(colors.surface.copy(alpha = 0.94f))
-                                .border(1.dp, colors.hairline, RoundedCornerShape(10.dp))
-                                .padding(horizontal = 12.dp, vertical = 7.dp)
+                                .border(1.dp, colors.hairline, colors.innerCardShape)
+                                .horizontalScroll(rememberScrollState())
+                                .padding(horizontal = 12.dp, vertical = 4.dp)
                                 .testTag("weave_selection_core_strip"),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -1177,33 +1217,81 @@ private fun WeaveEditorContent(
                                 color = colors.textMuted
                             )
                             listOf(
-                                "Explain" to "Explain this selected code in ${activeTab.relativePath}:\n```\n${selectedEditorText.take(1200)}\n```",
                                 "Refactor" to "Refactor and improve this code in ${activeTab.relativePath}:\n```\n${selectedEditorText.take(1200)}\n```",
                                 "Fix" to "Find and fix any issues in this code from ${activeTab.relativePath}:\n```\n${selectedEditorText.take(1200)}\n```"
                             ).forEach { (actionLabel, prompt) ->
                                 Box(
                                     modifier = Modifier
-                                        .clip(CircleShape)
-                                        .background(colors.canvas)
-                                        .border(1.dp, colors.hairline, CircleShape)
+                                        .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
                                         .clickable(role = Role.Button) {
                                             onAskCoreWithSelection(prompt)
                                         }
-                                        .padding(horizontal = 10.dp, vertical = 4.dp)
-                                        .testTag("weave_selection_core_$actionLabel")
+                                        .testTag("weave_selection_core_$actionLabel"),
+                                    contentAlignment = Alignment.Center
                                 ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(colors.pillShape)
+                                            .background(colors.canvas)
+                                            .border(1.dp, colors.hairline, colors.pillShape)
+                                            .padding(horizontal = 10.dp, vertical = 5.dp)
+                                    ) {
+                                        Text(
+                                            text = actionLabel,
+                                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                                            color = colors.textPrimary
+                                        )
+                                    }
+                                }
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                                    .clickable(role = Role.Button) {
+                                        editorController.flushPendingContentEmit()
+                                        val liveContent = editorController.getLiveTextForTab(activeTab.relativePath)
+                                            ?: activeTab.content
+                                        val lineRangeLabel = computeSelectionLineRangeLabel(
+                                            fullContent = liveContent,
+                                            selection = selectedEditorText
+                                        )
+                                        val headerSuffix = if (lineRangeLabel != null) " ($lineRangeLabel)" else ""
+                                        val explainPrompt = buildString {
+                                            append("Explain these selected lines from ${activeTab.relativePath}$headerSuffix step by step without editing my file:\n")
+                                            append("```\n")
+                                            append(selectedEditorText.take(1600))
+                                            append("\n```")
+                                        }
+                                        onAskCoreWithSelection(explainPrompt)
+                                    }
+                                    .testTag("weave_selection_explain"),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .clip(colors.pillShape)
+                                        .background(colors.codeBlue.copy(alpha = 0.12f))
+                                        .border(1.dp, colors.codeBlue.copy(alpha = 0.5f), colors.pillShape)
+                                        .padding(horizontal = 10.dp, vertical = 5.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.School,
+                                        contentDescription = null,
+                                        tint = colors.codeBlue,
+                                        modifier = Modifier.size(13.dp)
+                                    )
                                     Text(
-                                        text = actionLabel,
-                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
-                                        color = colors.textPrimary
+                                        text = stringResource(R.string.weave_selection_explain),
+                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                        color = colors.codeBlue
                                     )
                                 }
                             }
                             Box(
                                 modifier = Modifier
-                                    .clip(CircleShape)
-                                    .background(colors.canvas)
-                                    .border(1.dp, colors.redDot.copy(alpha = 0.5f), CircleShape)
+                                    .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
                                     .clickable(role = Role.Button) {
                                         editorController.flushPendingContentEmit()
                                         val liveContent = editorController.getLiveTextForTab(activeTab.relativePath)
@@ -1219,14 +1307,22 @@ private fun WeaveEditorContent(
                                             )
                                         onShareToStory(snippet, lang, linkedRepoSlug)
                                     }
-                                    .padding(horizontal = 10.dp, vertical = 4.dp)
-                                    .testTag("weave_selection_share_story")
+                                    .testTag("weave_selection_share_story"),
+                                contentAlignment = Alignment.Center
                             ) {
-                                Text(
-                                    text = "Story",
-                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
-                                    color = colors.redDot
-                                )
+                                Box(
+                                    modifier = Modifier
+                                        .clip(colors.pillShape)
+                                        .background(colors.canvas)
+                                        .border(1.dp, colors.redDot.copy(alpha = 0.5f), colors.pillShape)
+                                        .padding(horizontal = 10.dp, vertical = 5.dp)
+                                ) {
+                                    Text(
+                                        text = "Story",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                                        color = colors.redDot
+                                    )
+                                }
                             }
                         }
                     }
@@ -1986,3 +2082,151 @@ internal fun extractExportableConsoleOutput(
     return outputLines.takeIf { it.isNotEmpty() }?.joinToString("\n")
 }
 
+internal fun computeSelectionLineRangeLabel(
+    fullContent: String,
+    selection: String
+): String? {
+    val normalizedSelection = selection.replace("\r\n", "\n").trimEnd('\n')
+    if (normalizedSelection.isBlank()) return null
+    val normalizedContent = fullContent.replace("\r\n", "\n")
+    val idx = normalizedContent.indexOf(normalizedSelection)
+    if (idx < 0) return null
+    val startLine = normalizedContent.substring(0, idx).count { it == '\n' } + 1
+    val endLine = startLine + normalizedSelection.count { it == '\n' }
+    return if (startLine == endLine) "line $startLine" else "lines $startLine-$endLine"
+}
+
+@Composable
+private fun QuickOpenTopBar(
+    quickOpenFile: QuickOpenFileState,
+    onRunClick: () -> Unit,
+    onAskCoreClick: () -> Unit,
+    onImportClick: () -> Unit,
+    onCloseClick: () -> Unit
+) {
+    val colors = LocalCodeveanColors.current
+    val scrollState = rememberScrollState()
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(colors.surfaceSubtle)
+            .horizontalScroll(scrollState)
+            .padding(start = 12.dp, end = 6.dp, top = 2.dp, bottom = 2.dp)
+            .testTag("quick_open_top_bar"),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        // Filename badge
+        Row(
+            modifier = Modifier
+                .clip(colors.pillShape)
+                .background(colors.canvas)
+                .border(1.dp, colors.hairlineStrong, colors.pillShape)
+                .padding(horizontal = 10.dp, vertical = 6.dp)
+                .testTag("quick_open_filename_badge"),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(7.dp)
+                    .clip(CircleShape)
+                    .background(colors.accent)
+            )
+            Text(
+                text = quickOpenFile.fileName,
+                style = MaterialTheme.typography.labelSmall.copy(
+                    fontFamily = RobotoMonoFontFamily,
+                    fontWeight = FontWeight.SemiBold
+                ),
+                color = colors.textPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+
+        if (quickOpenFile.isRunnable) {
+            QuickOpenActionChip(
+                label = stringResource(R.string.quick_open_run),
+                icon = Icons.Rounded.PlayArrow,
+                highlighted = true,
+                onClick = onRunClick,
+                testTag = "quick_open_run_button"
+            )
+        }
+
+        QuickOpenActionChip(
+            label = stringResource(R.string.quick_open_ask_core),
+            icon = Icons.Outlined.School,
+            highlighted = false,
+            onClick = onAskCoreClick,
+            testTag = "quick_open_ask_core_button"
+        )
+
+        QuickOpenActionChip(
+            label = stringResource(R.string.quick_open_import),
+            icon = Icons.Outlined.Folder,
+            highlighted = false,
+            onClick = onImportClick,
+            testTag = "quick_open_import_button"
+        )
+
+        IconButton(
+            onClick = onCloseClick,
+            modifier = Modifier.testTag("quick_open_close_button")
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.Close,
+                contentDescription = stringResource(R.string.quick_open_close_cd),
+                tint = colors.textSecondary,
+                modifier = Modifier.size(18.dp)
+            )
+        }
+    }
+}
+
+@Composable
+private fun QuickOpenActionChip(
+    label: String,
+    icon: ImageVector,
+    highlighted: Boolean,
+    onClick: () -> Unit,
+    testTag: String
+) {
+    val colors = LocalCodeveanColors.current
+    Box(
+        modifier = Modifier
+            .minimumInteractiveComponentSize()
+            .clip(colors.pillShape)
+            .background(if (highlighted) colors.accent else colors.canvas)
+            .border(
+                width = 1.dp,
+                color = if (highlighted) colors.accent else colors.hairlineStrong,
+                shape = colors.pillShape
+            )
+            .clickable(role = Role.Button, onClick = onClick)
+            .padding(horizontal = 10.dp, vertical = 6.dp)
+            .testTag(testTag),
+        contentAlignment = Alignment.Center
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = if (highlighted) colors.canvas else colors.textPrimary,
+                modifier = Modifier.size(15.dp)
+            )
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall.copy(
+                    fontWeight = FontWeight.SemiBold
+                ),
+                color = if (highlighted) colors.canvas else colors.textPrimary,
+                maxLines = 1
+            )
+        }
+    }
+}

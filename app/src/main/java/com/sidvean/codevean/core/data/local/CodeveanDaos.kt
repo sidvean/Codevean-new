@@ -103,6 +103,14 @@ interface ChatMessageDao {
     @Query("SELECT * FROM chat_messages WHERE session_id = :sessionId ORDER BY created_at ASC, rowid ASC")
     suspend fun getBySessionOnce(sessionId: String): List<ChatMessageEntity>
 
+    @androidx.room.Transaction
+    @Query("SELECT * FROM chat_messages WHERE session_id = :sessionId ORDER BY created_at ASC, rowid ASC")
+    fun observeWithDiffsBySession(sessionId: String): Flow<List<ChatMessageWithDiffs>>
+
+    @androidx.room.Transaction
+    @Query("SELECT * FROM chat_messages WHERE session_id = :sessionId ORDER BY created_at ASC, rowid ASC")
+    suspend fun getWithDiffsBySessionOnce(sessionId: String): List<ChatMessageWithDiffs>
+
     @Query("SELECT COALESCE(SUM(token_count), 0) FROM chat_messages WHERE session_id = :sessionId")
     suspend fun sumTokensBySession(sessionId: String): Int
 
@@ -125,6 +133,28 @@ interface ChatMessageDao {
 
     @Query("DELETE FROM chat_messages WHERE session_id = :sessionId")
     suspend fun clearSession(sessionId: String)
+}
+
+@Dao
+interface MessageDiffDao {
+
+    @Query("SELECT * FROM message_diffs WHERE message_id = :messageId ORDER BY rowid ASC")
+    suspend fun getByMessageId(messageId: String): List<MessageDiffEntity>
+
+    @Query("SELECT * FROM message_diffs WHERE diff_id = :diffId LIMIT 1")
+    suspend fun getById(diffId: String): MessageDiffEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insert(diff: MessageDiffEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertAll(diffs: List<MessageDiffEntity>)
+
+    @Query("UPDATE message_diffs SET status = :status WHERE diff_id = :diffId")
+    suspend fun updateStatus(diffId: String, status: String)
+
+    @Query("DELETE FROM message_diffs WHERE message_id = :messageId")
+    suspend fun deleteByMessageId(messageId: String)
 }
 
 @Dao

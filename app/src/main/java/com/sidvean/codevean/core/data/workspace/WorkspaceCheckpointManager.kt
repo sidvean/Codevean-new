@@ -29,7 +29,8 @@ data class WorkspaceCheckpointItem(
     val projectId: String,
     val label: String,
     val touchedFiles: List<String>,
-    val createdAt: Long
+    val createdAt: Long,
+    val skippedFilesWarning: String? = null
 )
 
 @Serializable
@@ -61,6 +62,8 @@ class WorkspaceCheckpointManager(
         encodeDefaults = true
     }
     private val projectLocks = ConcurrentHashMap<String, Mutex>()
+    private val activeTurnCheckpointIds = ConcurrentHashMap<String, String>()
+    private val pinnedCheckpointIds = ConcurrentHashMap<String, MutableSet<String>>()
 
     private fun mutexForProject(projectId: String): Mutex {
         val safeId = sanitizeProjectId(projectId)
@@ -124,28 +127,41 @@ class WorkspaceCheckpointManager(
 
             mutexForProject(projectId).withLock {
                 var totalCapturedBytes = 0L
-                val entries = cleanPaths.map { relPath ->
+                val entries = mutableListOf<CheckpointFileEntry>()
+                val skippedMessages = mutableListOf<String>()
+                for (relPath in cleanPaths) {
                     val target = workspaceFileManager.resolveConfinedFile(workspacePath, relPath)
                     if (target.exists() && target.isFile) {
+                        val fileLen = target.length()
+                        if (fileLen > MAX_CHECKPOINT_FILE_BYTES) {
+                            skippedMessages += "$relPath (${(fileLen / (1024 * 1024)).coerceAtLeast(1)} MB > 2 MB limit)"
+                            continue
+                        }
+                        if (totalCapturedBytes + fileLen > MAX_CHECKPOINT_TOTAL_BYTES) {
+                            skippedMessages += "$relPath (checkpoint exceeded 8 MB total cap)"
+                            continue
+                        }
                         val bytes = readBoundedBytes(target, MAX_CHECKPOINT_FILE_BYTES)
                         totalCapturedBytes += bytes.size
-                        require(totalCapturedBytes <= MAX_CHECKPOINT_TOTAL_BYTES) {
-                            "Checkpoint exceeds ${MAX_CHECKPOINT_TOTAL_BYTES / (1024 * 1024)} MB safety limit."
-                        }
-                        CheckpointFileEntry(
+                        entries += CheckpointFileEntry(
                             relativePath = relPath,
                             existedBefore = true,
                             previousContent = null,
                             previousBytesBase64 = Base64.encodeToString(bytes, Base64.NO_WRAP)
                         )
                     } else {
-                        CheckpointFileEntry(
+                        entries += CheckpointFileEntry(
                             relativePath = relPath,
                             existedBefore = false,
                             previousContent = null,
                             previousBytesBase64 = null
                         )
                     }
+                }
+                val skipWarning = if (skippedMessages.isNotEmpty()) {
+                    "Checkpoint skipped oversized file(s): ${skippedMessages.joinToString(", ")}"
+                } else {
+                    null
                 }
 
                 val checkpointId = "chk_${UUID.randomUUID().toString().replace("-", "").take(12)}"
@@ -161,12 +177,13 @@ class WorkspaceCheckpointManager(
                     StandardCharsets.UTF_8
                 )
 
+                val capturedPaths = entries.map { it.relativePath }
                 val now = System.currentTimeMillis()
                 val entity = WorkspaceCheckpointEntity(
                     id = checkpointId,
                     projectId = projectId,
                     label = label.trim().ifBlank { "Before AI edit" },
-                    touchedFilesJson = json.encodeToString(cleanPaths),
+                    touchedFilesJson = json.encodeToString(capturedPaths),
                     snapshotPath = snapshotFile.absolutePath,
                     createdAt = now
                 )
@@ -178,8 +195,171 @@ class WorkspaceCheckpointManager(
                     throw t
                 }
                 pruneOverflowCheckpoints(projectId)
-                entity.toDomain()
+                entity.toDomain().copy(skippedFilesWarning = skipWarning)
             }
+        }
+    }
+
+    /**
+     * Coalesces all file mutations within a single agent turn into one immutable pre-turn
+     * baseline checkpoint. Newly-touched files are appended once with their pre-mutation bytes;
+     * already-captured files keep their original pre-turn snapshot. The baseline checkpoint is
+     * pinned and exempt from [MAX_CHECKPOINTS_PER_PROJECT] FIFO eviction until [releaseTurnPin].
+     */
+    suspend fun captureOrExtendTurnBaseline(
+        projectId: String,
+        workspacePath: String,
+        turnId: String,
+        label: String,
+        relativePaths: List<String>
+    ): Result<WorkspaceCheckpointItem> = withContext(Dispatchers.IO) {
+        suspendRunCatching {
+            require(projectId.isNotBlank()) { "Project ID is required for a checkpoint." }
+            require(turnId.isNotBlank()) { "Turn ID is required for turn-scoped checkpoints." }
+            val cleanPaths = relativePaths
+                .map { it.trim().replace('\\', '/').trimStart('/') }
+                .filter { it.isNotEmpty() }
+                .distinct()
+            require(cleanPaths.isNotEmpty()) { "At least one path is required for a checkpoint." }
+
+            val turnKey = "${sanitizeProjectId(projectId)}::$turnId"
+            mutexForProject(projectId).withLock {
+                val existingId = activeTurnCheckpointIds[turnKey]
+                val existingEntity = existingId?.let { checkpointDao.getById(it) }
+                if (existingEntity == null) {
+                    var totalCapturedBytes = 0L
+                    val entries = mutableListOf<CheckpointFileEntry>()
+                    val skippedMessages = mutableListOf<String>()
+                    for (relPath in cleanPaths) {
+                        val target = workspaceFileManager.resolveConfinedFile(workspacePath, relPath)
+                        if (target.exists() && target.isFile) {
+                            val fileLen = target.length()
+                            if (fileLen > MAX_CHECKPOINT_FILE_BYTES) {
+                                skippedMessages += "$relPath (${(fileLen / (1024 * 1024)).coerceAtLeast(1)} MB > 2 MB limit)"
+                                continue
+                            }
+                            if (totalCapturedBytes + fileLen > MAX_CHECKPOINT_TOTAL_BYTES) {
+                                skippedMessages += "$relPath (checkpoint exceeded 8 MB total cap)"
+                                continue
+                            }
+                            val bytes = readBoundedBytes(target, MAX_CHECKPOINT_FILE_BYTES)
+                            totalCapturedBytes += bytes.size
+                            entries += CheckpointFileEntry(
+                                relativePath = relPath,
+                                existedBefore = true,
+                                previousContent = null,
+                                previousBytesBase64 = Base64.encodeToString(bytes, Base64.NO_WRAP)
+                            )
+                        } else {
+                            entries += CheckpointFileEntry(
+                                relativePath = relPath,
+                                existedBefore = false,
+                                previousContent = null,
+                                previousBytesBase64 = null
+                            )
+                        }
+                    }
+                    val skipWarning = if (skippedMessages.isNotEmpty()) {
+                        "Checkpoint skipped oversized file(s): ${skippedMessages.joinToString(", ")}"
+                    } else {
+                        null
+                    }
+                    val checkpointId = "chk_${UUID.randomUUID().toString().replace("-", "").take(12)}"
+                    val projectDir = resolveConfinedProjectSnapshotDir(projectId)
+                    val snapshotFile = File(projectDir, "$checkpointId.json").canonicalFile
+                    snapshotFile.writeText(
+                        json.encodeToString(CheckpointSnapshotPayload(entries = entries)),
+                        StandardCharsets.UTF_8
+                    )
+                    val capturedPaths = entries.map { it.relativePath }
+                    val entity = WorkspaceCheckpointEntity(
+                        id = checkpointId,
+                        projectId = projectId,
+                        label = label.trim().ifBlank { "Before AI turn" },
+                        touchedFilesJson = json.encodeToString(capturedPaths),
+                        snapshotPath = snapshotFile.absolutePath,
+                        createdAt = System.currentTimeMillis()
+                    )
+                    checkpointDao.insert(entity)
+                    activeTurnCheckpointIds[turnKey] = checkpointId
+                    pinnedCheckpointIds.computeIfAbsent(sanitizeProjectId(projectId)) {
+                        ConcurrentHashMap.newKeySet()
+                    }.add(checkpointId)
+                    pruneOverflowCheckpoints(projectId)
+                    return@withLock entity.toDomain().copy(skippedFilesWarning = skipWarning)
+                }
+
+                // Extend existing turn baseline ONLY for newly touched paths.
+                val snapshotFile = File(existingEntity.snapshotPath).canonicalFile
+                val existingPayload = runCatching {
+                    json.decodeFromString<CheckpointSnapshotPayload>(snapshotFile.readText(StandardCharsets.UTF_8))
+                }.getOrDefault(CheckpointSnapshotPayload(emptyList()))
+                val alreadyCaptured = existingPayload.entries.map { it.relativePath }.toSet()
+                val newPaths = cleanPaths.filterNot { it in alreadyCaptured }
+                if (newPaths.isEmpty()) {
+                    return@withLock existingEntity.toDomain()
+                }
+                var totalCapturedBytes = existingPayload.entries.sumOf { entry ->
+                    entry.previousBytesBase64?.let { (it.length * 3L) / 4L } ?: 0L
+                }
+                val updatedEntries = existingPayload.entries.toMutableList()
+                val skippedMessages = mutableListOf<String>()
+                for (relPath in newPaths) {
+                    val target = workspaceFileManager.resolveConfinedFile(workspacePath, relPath)
+                    if (target.exists() && target.isFile) {
+                        val fileLen = target.length()
+                        if (fileLen > MAX_CHECKPOINT_FILE_BYTES) {
+                            skippedMessages += "$relPath (${(fileLen / (1024 * 1024)).coerceAtLeast(1)} MB > 2 MB limit)"
+                            continue
+                        }
+                        if (totalCapturedBytes + fileLen > MAX_CHECKPOINT_TOTAL_BYTES) {
+                            skippedMessages += "$relPath (checkpoint exceeded 8 MB total cap)"
+                            continue
+                        }
+                        val bytes = readBoundedBytes(target, MAX_CHECKPOINT_FILE_BYTES)
+                        totalCapturedBytes += bytes.size
+                        updatedEntries += CheckpointFileEntry(
+                            relativePath = relPath,
+                            existedBefore = true,
+                            previousContent = null,
+                            previousBytesBase64 = Base64.encodeToString(bytes, Base64.NO_WRAP)
+                        )
+                    } else {
+                        updatedEntries += CheckpointFileEntry(
+                            relativePath = relPath,
+                            existedBefore = false,
+                            previousContent = null,
+                            previousBytesBase64 = null
+                        )
+                    }
+                }
+                val skipWarning = if (skippedMessages.isNotEmpty()) {
+                    "Checkpoint skipped oversized file(s): ${skippedMessages.joinToString(", ")}"
+                } else {
+                    null
+                }
+                snapshotFile.writeText(
+                    json.encodeToString(CheckpointSnapshotPayload(entries = updatedEntries)),
+                    StandardCharsets.UTF_8
+                )
+                val updatedPaths = updatedEntries.map { it.relativePath }
+                val updatedEntity = existingEntity.copy(
+                    touchedFilesJson = json.encodeToString(updatedPaths)
+                )
+                checkpointDao.insert(updatedEntity)
+                updatedEntity.toDomain().copy(skippedFilesWarning = skipWarning)
+            }
+        }
+    }
+
+    suspend fun releaseTurnPin(projectId: String, turnId: String) = withContext(Dispatchers.IO) {
+        if (projectId.isBlank() || turnId.isBlank()) return@withContext
+        val safeProjectId = sanitizeProjectId(projectId)
+        val turnKey = "$safeProjectId::$turnId"
+        mutexForProject(projectId).withLock {
+            val checkpointId = activeTurnCheckpointIds.remove(turnKey) ?: return@withLock
+            pinnedCheckpointIds[safeProjectId]?.remove(checkpointId)
+            pruneOverflowCheckpoints(projectId)
         }
     }
 
@@ -284,7 +464,12 @@ class WorkspaceCheckpointManager(
     private suspend fun pruneOverflowCheckpoints(projectId: String) {
         val all = checkpointDao.getByProjectOnce(projectId)
         if (all.size <= MAX_CHECKPOINTS_PER_PROJECT) return
-        all.drop(MAX_CHECKPOINTS_PER_PROJECT).forEach { stale ->
+        val pinned = pinnedCheckpointIds[sanitizeProjectId(projectId)].orEmpty()
+        val candidates = all.filterNot { it.id in pinned }
+        val excessCount = all.size - MAX_CHECKPOINTS_PER_PROJECT
+        if (excessCount <= 0) return
+        // Prune oldest unpinned checkpoints so an active turn's baseline is never evicted.
+        candidates.takeLast(excessCount).forEach { stale ->
             runCatching {
                 val file = File(stale.snapshotPath)
                 if (file.exists()) {

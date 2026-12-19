@@ -1,5 +1,11 @@
 package com.sidvean.codevean.feature.tools
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.widget.Toast
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -24,7 +30,6 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
@@ -42,12 +47,15 @@ import androidx.compose.material.icons.outlined.Link
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.DownloadDone
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Sync
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -61,6 +69,7 @@ import androidx.compose.material3.pulltorefresh.PullToRefreshDefaults
 import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
@@ -68,12 +77,14 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -94,6 +105,7 @@ import com.sidvean.codevean.core.designsystem.CodeveanStatusGlyph
 import com.sidvean.codevean.core.designsystem.HairlineDivider
 import com.sidvean.codevean.core.designsystem.LocalCodeveanColors
 import com.sidvean.codevean.core.designsystem.LocalFloatingDockBottomPadding
+import com.sidvean.codevean.core.designsystem.LocalReducedMotion
 import com.sidvean.codevean.core.designsystem.PrimaryPillButton
 import com.sidvean.codevean.core.designsystem.RedDotIndicator
 import com.sidvean.codevean.core.designsystem.RobotoMonoFontFamily
@@ -179,6 +191,7 @@ fun GitHubBuildsScreen(
     onRejectBackgroundJob: (String) -> Unit = {},
     onOpenAppSettings: () -> Unit = {},
     onEnableDeveloperMode: () -> Unit = {},
+    onPublishWebAppToPages: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val colors = LocalCodeveanColors.current
@@ -646,6 +659,16 @@ fun GitHubBuildsScreen(
                             }
                         }
                         Spacer(modifier = Modifier.height(12.dp))
+                    }
+
+                    if (github.pages.isWebProject) {
+                        item(key = "github_publish_web_app_card") {
+                            PublishWebAppPagesCard(
+                                github = github,
+                                onPublishLive = onPublishWebAppToPages
+                            )
+                            Spacer(modifier = Modifier.height(12.dp))
+                        }
                     }
 
                     // 2. Secondary Row: Get Latest (Download updates -> pull)
@@ -1367,6 +1390,16 @@ fun GitHubBuildsScreen(
                         }
                     }
                     Spacer(modifier = Modifier.height(22.dp))
+                }
+
+                if (github.pages.isWebProject) {
+                    item(key = "github_publish_web_app_card") {
+                        PublishWebAppPagesCard(
+                            github = github,
+                            onPublishLive = onPublishWebAppToPages
+                        )
+                        Spacer(modifier = Modifier.height(22.dp))
+                    }
                 }
 
                 // GITHUB ACTIONS section + 155dp latest build card
@@ -2751,4 +2784,399 @@ private fun formatBackgroundJobTimeLabel(
     }
     return "Updated $relative"
 }
+
+@Composable
+internal fun PublishWebAppPagesCard(
+    github: GitHubWorkspaceUiState,
+    onPublishLive: () -> Unit
+) {
+    val colors = LocalCodeveanColors.current
+    val reducedMotion = LocalReducedMotion.current
+    val context = LocalContext.current
+    val pages = github.pages
+    val targetBranch = github.currentBranch.ifBlank { "main" }
+    val activeBranch = pages.info?.branch?.takeIf { it.isNotBlank() } ?: targetBranch
+    val activePath = pages.info?.path?.takeIf { it.isNotBlank() } ?: pages.detectedPagesPath
+    val fallbackSiteUrl = remember(github.repoSlug, github.isLinkedToGitHub) {
+        if (!github.isLinkedToGitHub) {
+            null
+        } else {
+            val parts = github.repoSlug.split('/').filter { it.isNotBlank() }
+            if (parts.size == 2) {
+                GitHubSyncCoordinator.defaultPagesUrl(parts[0], parts[1])
+            } else {
+                null
+            }
+        }
+    }
+    val siteUrl = pages.info?.htmlUrl?.takeIf { it.isNotBlank() } ?: fallbackSiteUrl
+    var copiedRecently by remember { mutableStateOf(false) }
+
+    LaunchedEffect(copiedRecently) {
+        if (copiedRecently) {
+            delay(2_200L)
+            copiedRecently = false
+        }
+    }
+
+    val pagesInfo = pages.info
+    val isEnabled = pagesInfo?.isEnabled == true
+    val isLive = pagesInfo != null && isEnabled && pagesInfo.status.equals("built", ignoreCase = true)
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(colors.cardShape)
+            .background(colors.surface)
+            .border(1.dp, colors.hairlineStrong, colors.cardShape)
+            .padding(16.dp)
+            .testTag("github_publish_web_app_card")
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.weight(1f)
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Public,
+                    contentDescription = null,
+                    tint = if (isLive) colors.success else colors.textPrimary,
+                    modifier = Modifier.size(18.dp)
+                )
+                Column {
+                    Text(
+                        text = stringResource(R.string.github_pages_card_title),
+                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                        color = colors.textPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = stringResource(R.string.github_pages_eyebrow),
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontFamily = RobotoMonoFontFamily,
+                            fontSize = 10.sp,
+                            letterSpacing = 1.sp
+                        ),
+                        color = colors.textMuted
+                    )
+                }
+            }
+
+            if (isEnabled) {
+                Row(
+                    modifier = Modifier
+                        .clip(colors.pillShape)
+                        .background(colors.canvas)
+                        .border(
+                            1.dp,
+                            if (isLive) colors.success.copy(alpha = 0.45f) else colors.hairlineStrong,
+                            colors.pillShape
+                        )
+                        .padding(horizontal = 10.dp, vertical = 5.dp)
+                        .testTag("github_pages_status_badge"),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    if (!isLive && !reducedMotion) {
+                        CircularProgressIndicator(
+                            color = colors.textPrimary,
+                            strokeWidth = 1.75.dp,
+                            modifier = Modifier.size(10.dp)
+                        )
+                    } else {
+                        Box(
+                            modifier = Modifier
+                                .size(6.dp)
+                                .clip(CircleShape)
+                                .background(if (isLive) colors.success else colors.redDot)
+                        )
+                    }
+                    Text(
+                        text = if (isLive) {
+                            stringResource(R.string.github_pages_status_live)
+                        } else {
+                            stringResource(R.string.github_pages_status_building)
+                        },
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontFamily = RobotoMonoFontFamily,
+                            fontWeight = FontWeight.SemiBold
+                        ),
+                        color = if (isLive) colors.success else colors.textPrimary
+                    )
+                }
+            } else {
+                Text(
+                    text = "$activeBranch · $activePath",
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontFamily = RobotoMonoFontFamily
+                    ),
+                    color = colors.textMuted,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+
+        Spacer(modifier = Modifier.height(10.dp))
+
+        when {
+            !github.hasGitHubToken || !github.isLinkedToGitHub -> {
+                Text(
+                    text = if (!github.hasGitHubToken) {
+                        stringResource(R.string.github_pages_connect_first_subtitle)
+                    } else {
+                        stringResource(R.string.github_pages_link_repo_first_subtitle)
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.textSecondary,
+                    modifier = Modifier.testTag("github_pages_unlinked_subtitle")
+                )
+            }
+
+            isEnabled -> {
+                Text(
+                    text = pages.statusMessage?.takeIf { it.isNotBlank() }
+                        ?: "$activeBranch · $activePath",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.textSecondary
+                )
+                if (pages.statusMessage?.isNotBlank() == true) {
+                    Spacer(modifier = Modifier.height(2.dp))
+                    Text(
+                        text = "$activeBranch · $activePath",
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontFamily = RobotoMonoFontFamily
+                        ),
+                        color = colors.textMuted
+                    )
+                }
+                if (!siteUrl.isNullOrBlank()) {
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(colors.innerCardShape)
+                            .background(colors.canvas)
+                            .border(1.dp, colors.hairline, colors.innerCardShape)
+                            .padding(horizontal = 12.dp, vertical = 10.dp)
+                            .testTag("github_pages_live_url_box")
+                    ) {
+                        Text(
+                            text = siteUrl,
+                            style = MaterialTheme.typography.bodySmall.copy(
+                                fontFamily = RobotoMonoFontFamily
+                            ),
+                            color = colors.textPrimary,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    Spacer(modifier = Modifier.height(12.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        PublishPagesActionButton(
+                            text = stringResource(R.string.github_pages_action_open),
+                            icon = Icons.AutoMirrored.Rounded.OpenInNew,
+                            onClick = {
+                                val trimmed = siteUrl.trim()
+                                val isSafeHttpUrl = trimmed.startsWith("https://", ignoreCase = true) ||
+                                    trimmed.startsWith("http://", ignoreCase = true)
+                                if (isSafeHttpUrl) {
+                                    val openIntent = Intent(Intent.ACTION_VIEW, Uri.parse(trimmed)).apply {
+                                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                    }
+                                    runCatching { context.startActivity(openIntent) }.onFailure {
+                                        Toast.makeText(
+                                            context,
+                                            context.getString(R.string.github_pages_open_failed),
+                                            Toast.LENGTH_SHORT
+                                        ).show()
+                                    }
+                                }
+                            },
+                            modifier = Modifier.weight(1f),
+                            testTag = "github_pages_open_button"
+                        )
+                        PublishPagesActionButton(
+                            text = if (copiedRecently) {
+                                stringResource(R.string.github_pages_action_copied)
+                            } else {
+                                stringResource(R.string.github_pages_action_copy)
+                            },
+                            icon = if (copiedRecently) Icons.Rounded.Check else Icons.Rounded.ContentCopy,
+                            onClick = {
+                                val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                clipboard?.setPrimaryClip(ClipData.newPlainText("GitHub Pages URL", siteUrl))
+                                copiedRecently = true
+                                Toast.makeText(
+                                    context,
+                                    context.getString(R.string.github_pages_copied_toast),
+                                    Toast.LENGTH_SHORT
+                                ).show()
+                            },
+                            modifier = Modifier.weight(1f),
+                            testTag = "github_pages_copy_button"
+                        )
+                        PublishPagesActionButton(
+                            text = stringResource(R.string.github_pages_action_share),
+                            icon = Icons.Rounded.Share,
+                            onClick = {
+                                val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                                    type = "text/plain"
+                                    putExtra(Intent.EXTRA_TEXT, siteUrl)
+                                }
+                                val chooser = Intent.createChooser(sendIntent, siteUrl).apply {
+                                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                }
+                                runCatching { context.startActivity(chooser) }
+                            },
+                            modifier = Modifier.weight(1f),
+                            testTag = "github_pages_share_button"
+                        )
+                    }
+                    Spacer(modifier = Modifier.height(10.dp))
+                } else {
+                    Spacer(modifier = Modifier.height(12.dp))
+                }
+
+                SecondaryPillButton(
+                    text = if (pages.isPublishing) {
+                        pages.statusMessage?.takeIf { it.isNotBlank() }
+                            ?: stringResource(R.string.github_pages_updating_cta)
+                    } else {
+                        stringResource(R.string.github_pages_action_republish)
+                    },
+                    onClick = onPublishLive,
+                    leadingIcon = Icons.Rounded.Refresh,
+                    enabled = !pages.isPublishing,
+                    minHeight = 48.dp,
+                    modifier = Modifier.fillMaxWidth(),
+                    testTag = "github_pages_republish_button"
+                )
+            }
+
+            else -> {
+                Text(
+                    text = if (pages.isPublishing && !pages.statusMessage.isNullOrBlank()) {
+                        pages.statusMessage
+                    } else {
+                        "Publish from branch $activeBranch ($activePath)"
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.textSecondary
+                )
+                Spacer(modifier = Modifier.height(12.dp))
+                PrimaryPillButton(
+                    text = if (pages.isPublishing) {
+                        stringResource(R.string.github_pages_publishing_cta)
+                    } else {
+                        stringResource(R.string.github_pages_publish_live_cta)
+                    },
+                    onClick = onPublishLive,
+                    leadingIcon = if (pages.isPublishing) null else Icons.Outlined.CloudUpload,
+                    enabled = !pages.isPublishing,
+                    minHeight = 48.dp,
+                    modifier = Modifier.fillMaxWidth(),
+                    testTag = "github_pages_publish_live_button"
+                )
+                if (pages.isPublishing && !reducedMotion) {
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.Center
+                    ) {
+                        CircularProgressIndicator(
+                            color = colors.textPrimary,
+                            strokeWidth = 2.dp,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = pages.statusMessage ?: stringResource(R.string.github_pages_publishing_cta),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = colors.textMuted
+                        )
+                    }
+                }
+            }
+        }
+
+        if (!pages.errorMessage.isNullOrBlank()) {
+            Spacer(modifier = Modifier.height(12.dp))
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(colors.innerCardShape)
+                    .background(colors.canvas)
+                    .border(1.dp, colors.error.copy(alpha = 0.55f), colors.innerCardShape)
+                    .padding(12.dp)
+                    .testTag("github_pages_error_banner")
+            ) {
+                Text(
+                    text = pages.errorMessage,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.textPrimary
+                )
+                Spacer(modifier = Modifier.height(10.dp))
+                SecondaryPillButton(
+                    text = stringResource(R.string.github_pages_action_retry),
+                    onClick = onPublishLive,
+                    leadingIcon = Icons.Rounded.Refresh,
+                    enabled = !pages.isPublishing,
+                    minHeight = 48.dp,
+                    modifier = Modifier.fillMaxWidth(),
+                    testTag = "github_pages_retry_button"
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun PublishPagesActionButton(
+    text: String,
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    testTag: String
+) {
+    val colors = LocalCodeveanColors.current
+    Row(
+        modifier = modifier
+            .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+            .clip(colors.pillShape)
+            .background(colors.secondaryButtonBg)
+            .border(1.dp, colors.secondaryButtonBorder, colors.pillShape)
+            .clickable(role = Role.Button, onClick = onClick)
+            .padding(horizontal = 10.dp, vertical = 10.dp)
+            .testTag(testTag),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.Center
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = colors.secondaryButtonContent,
+            modifier = Modifier.size(16.dp)
+        )
+        Spacer(modifier = Modifier.width(6.dp))
+        Text(
+            text = text,
+            style = MaterialTheme.typography.labelMedium,
+            color = colors.secondaryButtonContent,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
+}
+
 

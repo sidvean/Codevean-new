@@ -130,7 +130,62 @@ object CoreContextBudget {
             notice = notice
         )
     }
+
+    /**
+     * Preserves both the beginning (context/headers) and end (stack trace/exit errors)
+     * when capping heavy execution or build-log tool outputs.
+     */
+    fun truncateHeadTail(
+        rawText: String,
+        maxChars: Int = 6_000,
+        headChars: Int = 1_500,
+        tailChars: Int = 4_500,
+        unitLabel: String = "chars"
+    ): ContextTruncationResult {
+        val normalized = rawText.replace("\r\n", "\n")
+        val totalLines = if (normalized.isEmpty()) 0 else normalized.count { it == '\n' } + 1
+        val totalChars = normalized.length
+        if (totalChars <= maxChars) {
+            return ContextTruncationResult(
+                content = normalized,
+                wasTruncated = false,
+                totalLines = totalLines,
+                includedLines = totalLines,
+                totalChars = totalChars,
+                includedChars = totalChars,
+                notice = null
+            )
+        }
+        val safeHead = headChars.coerceAtLeast(0).coerceAtMost(maxChars)
+        val safeTail = tailChars.coerceAtLeast(0).coerceAtMost((maxChars - safeHead).coerceAtLeast(0))
+        val omitted = (totalChars - safeHead - safeTail).coerceAtLeast(0)
+        val marker = "\n[... truncated $omitted middle $unitLabel (showing first $safeHead + last $safeTail of $totalChars chars) ...]\n"
+        val head = normalized.take(safeHead)
+        val tail = if (safeTail > 0) normalized.takeLast(safeTail) else ""
+        val combined = "$head$marker$tail"
+        val includedLines = combined.count { it == '\n' } + 1
+        return ContextTruncationResult(
+            content = combined,
+            wasTruncated = true,
+            totalLines = totalLines,
+            includedLines = includedLines,
+            totalChars = totalChars,
+            includedChars = safeHead + safeTail,
+            notice = marker.trim()
+        )
+    }
 }
+
+/**
+ * Canonical read-cache key ensuring `App.kt`, `./App.kt`, and `read_files(["App.kt"])`
+ * share the same deduplication identity.
+ */
+data class ReadKey(
+    val normalizedPath: String,
+    val toolFamily: String,
+    val startLine: Int? = null,
+    val endLine: Int? = null
+)
 
 enum class ToolIntent {
     RENAME_PROJECT,
@@ -178,6 +233,7 @@ object AgentEngineDefaults {
     const val TOOL_UPDATE_PLAN = "update_plan"
     const val TOOL_PATCH_FILE = "patch_file"
     const val TOOL_PROPOSE_EDIT = "propose_edit"
+    const val TOOL_WRITE_FILES = "write_files"
     const val TOOL_DELETE_FILE = "delete_file"
     const val TOOL_RENAME_FILE = "rename_file"
     const val TOOL_RENAME_PROJECT = "rename_project"
@@ -189,19 +245,34 @@ object AgentEngineDefaults {
     const val TOOL_RUN_COMMAND = "run_command"
     const val TOOL_DISPATCH_BACKGROUND_JOB = "dispatch_background_job"
 
-    const val MAX_TOOL_TURNS = 25
+    const val MAX_TOOL_TURNS = 40
     const val CODEVEAN_CLOUD_MAX_TOOL_TURNS = 8
-    const val CODEVEAN_CLOUD_MAX_PROMPT_CHARS = 24_000
+    const val CODEVEAN_CLOUD_MAX_PROMPT_CHARS = 48_000
     const val MAX_BATCH_READ_FILES = 8
+    const val MAX_BATCH_WRITE_FILES = 8
+    const val MAX_BATCH_WRITE_TOTAL_BYTES = 256 * 1024
     const val MAX_PLAN_STEPS = 12
     const val DEFAULT_BATCH_READ_CHARS_PER_FILE = 6_000
     const val MIN_BATCH_READ_CHARS_PER_FILE = 500
     const val STALE_COMPACTION_TRIGGER_ROUNDS = 6
     const val STALE_COMPACTION_KEEP_RECENT_ROUNDS = 4
-    const val DUPLICATE_READ_LOOP_HINT =
-        "Already inspected earlier in this turn with no file changes; proceed directly to editing or answering."
+    const val SMALL_TOOL_OUTPUT_CHAR_FLOOR = 1_500
+    const val SMALL_TOOL_OUTPUT_LINE_FLOOR = 50
+    const val HEAVY_STUB_MAX_CHARS = 400
+    const val HEAVY_COMPACTION_AGE_TURNS = 2
+    const val PROPOSE_EDIT_STUB_ARGS_CHARS = 1_200
+    const val PROPOSE_EDIT_STUB_AGE_TURNS = 1
+    const val MAX_MALFORMED_TOOL_ARG_RETRIES = 2
+    const val MALFORMED_TOOL_ARGS_SENTINEL = "__codevean_malformed_json_raw"
+    const val DUPLICATE_READ_LOOP_HINT = "Already in context; do not re-read."
+    const val DUPLICATE_READ_HARD_NUDGE =
+        "LOOP_WARNING: Repeated cached read (#2). Stop re-reading and proceed directly to editing, running, or finishing."
+    const val FAILURE_LOOP_WARNING =
+        "FAILURE_LOOP_WARNING: Identical failure (#2). Change approach or inspect the exact error before retrying."
     const val WIND_UP_TURN_NUDGE =
         "[System notice: You have 1 tool turn remaining in this request. Finalize your edit now or summarize any remaining steps concisely.]"
+    const val FINAL_SYNTHESIS_TURN_NUDGE =
+        "[System notice: Final turn. Tools are disabled. Produce a clean, concise user-facing summary of completed changes and any remaining steps.]"
     const val MAX_TOOL_TURNS_WARNING_MARKER = "Reached maximum tool-calling steps ("
 
     val READ_ONLY_TOOLS = setOf(
@@ -210,6 +281,7 @@ object AgentEngineDefaults {
         TOOL_LIST_FILES,
         TOOL_SEARCH_FILES,
         TOOL_GET_DIAGNOSTICS,
+        TOOL_GET_BUILD_LOGS,
         TOOL_GET_FILE_SYMBOLS,
         TOOL_GIT_STATUS,
         TOOL_GIT_DIFF,
@@ -218,6 +290,7 @@ object AgentEngineDefaults {
     val WORKSPACE_MUTATING_TOOLS = setOf(
         TOOL_PATCH_FILE,
         TOOL_PROPOSE_EDIT,
+        TOOL_WRITE_FILES,
         TOOL_REPLACE_IN_WORKSPACE,
         TOOL_DELETE_FILE,
         TOOL_RENAME_FILE,
@@ -227,16 +300,52 @@ object AgentEngineDefaults {
         TOOL_RUN_COMMAND,
         TOOL_GIT_COMMIT_AND_PUSH
     )
+    val READ_ONLY_BLOCKED_TOOLS: Set<String>
+        get() = ToolPermissionGate.READ_ONLY_STRIPPED_TOOLS
+    const val LEARN_MODE_READ_ONLY_REASON =
+        "Learn mode is read-only. Guide the learner with hints, traces, or explanations instead of editing files."
+
+    fun readOnlyBlockedReason(permissionMode: CorePermissionMode, planReason: String): String =
+        if (permissionMode == CorePermissionMode.LEARN) LEARN_MODE_READ_ONLY_REASON else planReason
+
     val EDIT_VERIFICATION_TRACKED_TOOLS = setOf(
         TOOL_PATCH_FILE,
         TOOL_PROPOSE_EDIT,
+        TOOL_WRITE_FILES,
         TOOL_REPLACE_IN_WORKSPACE,
         TOOL_DELETE_FILE,
         TOOL_RENAME_FILE
     )
     val EDIT_SUCCESS_STATUSES = setOf("applied", "deleted", "renamed")
-    val NON_MUTATING_RESULT_STATUSES = setOf("blocked", "rejected", "no_op", "error", "denied")
+    val NON_MUTATING_RESULT_STATUSES = setOf(
+        "blocked",
+        "rejected",
+        "no_op",
+        "error",
+        "denied",
+        "runtime_error",
+        "runtime_unavailable",
+        "runtime_permission_missing",
+        "unsupported_file_type"
+    )
+    val FAILURE_LOOP_RESULT_STATUSES = setOf(
+        "error",
+        "command_failed",
+        "runtime_error",
+        "failed",
+        "runtime_unavailable",
+        "runtime_permission_missing",
+        "unsupported_file_type"
+    )
     val COMPACTABLE_READ_TOOLS = setOf(TOOL_READ_FILE, TOOL_READ_FILES, TOOL_LIST_FILES)
+    val HEAVY_COMPACTABLE_TOOLS = setOf(
+        TOOL_SEARCH_FILES,
+        TOOL_GIT_DIFF,
+        TOOL_GET_BUILD_LOGS,
+        TOOL_RUN_CODE,
+        TOOL_RUN_COMMAND,
+        TOOL_GET_DIAGNOSTICS
+    )
     val TRANSIENT_RETRYABLE_HTTP_CODES = setOf(502, 503, 504)
     const val MAX_TRANSIENT_STREAM_RETRIES = 2
 
@@ -257,25 +366,354 @@ object AgentEngineDefaults {
         else -> element.toString()
     }
 
-    fun duplicateReadHintResponse(): JsonObject = buildJsonObject {
-        put("status", "cached")
-        put("hint", DUPLICATE_READ_LOOP_HINT)
+    fun normalizeCachePath(raw: String): String {
+        var path = raw.trim().replace('\\', '/').replace(Regex("/+"), "/")
+        while (path.startsWith("./") || path.startsWith("/")) {
+            path = when {
+                path.startsWith("./") -> path.removePrefix("./")
+                else -> path.removePrefix("/")
+            }
+        }
+        if (path.length > 1) {
+            path = path.trimEnd('/')
+        }
+        return if (path.isBlank()) "." else path
     }
 
+    fun readCacheKeys(toolName: String, args: JsonObject): List<ReadKey> = when (toolName) {
+        TOOL_READ_FILE -> {
+            val rawPath = args["relativePath"]?.jsonPrimitive?.contentOrNull
+                ?: args["path"]?.jsonPrimitive?.contentOrNull
+                ?: args["filePath"]?.jsonPrimitive?.contentOrNull
+                ?: ""
+            val startLine = args["start_line"]?.jsonPrimitive?.intOrNull
+                ?: args["startLine"]?.jsonPrimitive?.intOrNull
+            val endLine = args["end_line"]?.jsonPrimitive?.intOrNull
+                ?: args["endLine"]?.jsonPrimitive?.intOrNull
+            listOf(
+                ReadKey(
+                    normalizedPath = normalizeCachePath(rawPath),
+                    toolFamily = "read",
+                    startLine = startLine,
+                    endLine = endLine
+                )
+            )
+        }
+        TOOL_READ_FILES -> {
+            val paths = (runCatching { args["relativePaths"]?.jsonArray }.getOrNull()
+                ?: runCatching { args["paths"]?.jsonArray }.getOrNull())
+                ?.mapNotNull { el ->
+                    el.jsonPrimitive.contentOrNull?.takeIf { it.isNotBlank() }?.let(::normalizeCachePath)
+                }
+                ?.distinct()
+                .orEmpty()
+            if (paths.isEmpty()) {
+                listOf(ReadKey(canonicalArgsHash(args), "read"))
+            } else {
+                paths.map { normalized -> ReadKey(normalizedPath = normalized, toolFamily = "read") }
+            }
+        }
+        TOOL_LIST_FILES -> {
+            val rawPath = args["relativePath"]?.jsonPrimitive?.contentOrNull
+                ?: args["path"]?.jsonPrimitive?.contentOrNull
+                ?: args["basePath"]?.jsonPrimitive?.contentOrNull
+                ?: "."
+            listOf(ReadKey(normalizedPath = normalizeCachePath(rawPath), toolFamily = "list"))
+        }
+        TOOL_GET_FILE_SYMBOLS -> {
+            val rawPath = args["path"]?.jsonPrimitive?.contentOrNull
+                ?: args["relativePath"]?.jsonPrimitive?.contentOrNull
+                ?: "."
+            listOf(ReadKey(normalizedPath = normalizeCachePath(rawPath), toolFamily = "symbols"))
+        }
+        TOOL_GET_DIAGNOSTICS -> {
+            val rawPath = args["path"]?.jsonPrimitive?.contentOrNull
+                ?: args["relativePath"]?.jsonPrimitive?.contentOrNull
+            val keyPath = rawPath?.takeIf { it.isNotBlank() }?.let(::normalizeCachePath) ?: "*"
+            listOf(ReadKey(normalizedPath = keyPath, toolFamily = "diagnostics"))
+        }
+        TOOL_GIT_DIFF -> {
+            val rawPath = args["path"]?.jsonPrimitive?.contentOrNull
+                ?: args["relativePath"]?.jsonPrimitive?.contentOrNull
+            val keyPath = rawPath?.takeIf { it.isNotBlank() }?.let(::normalizeCachePath) ?: "*"
+            listOf(ReadKey(normalizedPath = keyPath, toolFamily = "git_diff"))
+        }
+        TOOL_SEARCH_FILES -> listOf(ReadKey(normalizedPath = canonicalArgsHash(args), toolFamily = "search"))
+        TOOL_GIT_STATUS, TOOL_LIST_CHECKPOINTS -> listOf(ReadKey(normalizedPath = "*", toolFamily = toolName))
+        else -> listOf(ReadKey(normalizedPath = canonicalArgsHash(args), toolFamily = toolName))
+    }
+
+    /**
+     * Selectively invalidates only read-cache entries actually affected by a mutating tool.
+     * Non-file operations (`run_code`, `get_diagnostics`, `search_files`, `get_build_logs`,
+     * `update_plan`) perform zero invalidation.
+     */
+    fun invalidateReadCacheForMutation(
+        seenReadCalls: MutableMap<ReadKey, Int>,
+        toolName: String,
+        args: JsonObject,
+        output: JsonObject
+    ) {
+        when (toolName) {
+            TOOL_PATCH_FILE, TOOL_PROPOSE_EDIT, TOOL_WRITE_FILES, "write_file" -> {
+                val paths = buildSet {
+                    output["relativePath"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }?.let { add(normalizeCachePath(it)) }
+                    output["path"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }?.let { add(normalizeCachePath(it)) }
+                    args["relativePath"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }?.let { add(normalizeCachePath(it)) }
+                    args["path"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }?.let { add(normalizeCachePath(it)) }
+                    runCatching { output["created"]?.jsonArray }.getOrNull()?.forEach { el ->
+                        el.jsonPrimitive.contentOrNull?.takeIf { it.isNotBlank() }?.let { add(normalizeCachePath(it)) }
+                    }
+                    runCatching { output["updated"]?.jsonArray }.getOrNull()?.forEach { el ->
+                        el.jsonPrimitive.contentOrNull?.takeIf { it.isNotBlank() }?.let { add(normalizeCachePath(it)) }
+                    }
+                    runCatching { args["files"]?.jsonArray }.getOrNull()?.forEach { el ->
+                        val p = runCatching { el.jsonObject["relativePath"]?.jsonPrimitive?.contentOrNull }.getOrNull()
+                        if (!p.isNullOrBlank()) add(normalizeCachePath(p))
+                    }
+                }
+                val createdArrayNonEmpty = runCatching { output["created"]?.jsonArray?.isNotEmpty() == true }.getOrDefault(false)
+                val createdFile = createdArrayNonEmpty ||
+                    output["created"]?.jsonPrimitive?.contentOrNull == "true" ||
+                    output["status"]?.jsonPrimitive?.contentOrNull == "created" ||
+                    output["action"]?.jsonPrimitive?.contentOrNull == "created"
+                seenReadCalls.keys.removeAll { key ->
+                    key.normalizedPath in paths ||
+                        (createdFile && key.toolFamily == "list") ||
+                        (key.toolFamily in setOf("diagnostics", "git_diff") && (key.normalizedPath == "*" || key.normalizedPath in paths)) ||
+                        key.toolFamily == TOOL_GIT_STATUS
+                }
+            }
+            TOOL_DELETE_FILE -> {
+                val paths = buildSet {
+                    output["relativePath"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }?.let { add(normalizeCachePath(it)) }
+                    args["relativePath"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }?.let { add(normalizeCachePath(it)) }
+                    args["path"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }?.let { add(normalizeCachePath(it)) }
+                }
+                seenReadCalls.keys.removeAll { key ->
+                    key.normalizedPath in paths ||
+                        key.toolFamily == "list" ||
+                        key.toolFamily in setOf("diagnostics", "git_diff", TOOL_GIT_STATUS)
+                }
+            }
+            TOOL_RENAME_FILE -> {
+                val paths = buildSet {
+                    output["oldRelativePath"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }?.let { add(normalizeCachePath(it)) }
+                    output["newRelativePath"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }?.let { add(normalizeCachePath(it)) }
+                    args["oldRelativePath"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }?.let { add(normalizeCachePath(it)) }
+                    args["newRelativePath"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }?.let { add(normalizeCachePath(it)) }
+                }
+                seenReadCalls.keys.removeAll { key ->
+                    key.normalizedPath in paths ||
+                        key.toolFamily == "list" ||
+                        key.toolFamily in setOf("diagnostics", "git_diff", TOOL_GIT_STATUS)
+                }
+            }
+            TOOL_REPLACE_IN_WORKSPACE -> {
+                val touched = runCatching { output["filesModified"]?.jsonArray }.getOrNull()
+                    ?.mapNotNull { el -> el.jsonPrimitive.contentOrNull?.takeIf { it.isNotBlank() }?.let(::normalizeCachePath) }
+                    ?.toSet()
+                    .orEmpty()
+                if (touched.isNotEmpty()) {
+                    seenReadCalls.keys.removeAll { key ->
+                        key.normalizedPath in touched ||
+                            (key.toolFamily in setOf("diagnostics", "git_diff") && (key.normalizedPath == "*" || key.normalizedPath in touched)) ||
+                            key.toolFamily == TOOL_GIT_STATUS
+                    }
+                }
+            }
+            TOOL_RESTORE_CHECKPOINT -> {
+                val restored = (runCatching { output["restoredPaths"]?.jsonArray }.getOrNull()
+                    ?: runCatching { output["paths"]?.jsonArray }.getOrNull())
+                    ?.mapNotNull { el -> el.jsonPrimitive.contentOrNull?.takeIf { it.isNotBlank() }?.let(::normalizeCachePath) }
+                    ?.toSet()
+                    .orEmpty()
+                if (restored.isNotEmpty()) {
+                    seenReadCalls.keys.removeAll { key ->
+                        key.normalizedPath in restored ||
+                            key.toolFamily == "list" ||
+                            key.toolFamily in setOf("diagnostics", "git_diff", TOOL_GIT_STATUS)
+                    }
+                } else {
+                    seenReadCalls.clear()
+                }
+            }
+            TOOL_CREATE_DIRECTORY -> {
+                seenReadCalls.keys.removeAll { key -> key.toolFamily == "list" }
+            }
+            TOOL_GIT_COMMIT_AND_PUSH -> {
+                seenReadCalls.keys.removeAll { key -> key.toolFamily in setOf("git_diff", TOOL_GIT_STATUS) }
+            }
+            TOOL_RUN_CODE, TOOL_RUN_COMMAND, TOOL_GET_DIAGNOSTICS, TOOL_SEARCH_FILES, TOOL_GET_BUILD_LOGS, TOOL_UPDATE_PLAN -> Unit
+        }
+    }
+
+    fun duplicateReadHintResponse(consecutiveCount: Int = 1): JsonObject = buildJsonObject {
+        put("status", "cached")
+        put(
+            "hint",
+            if (consecutiveCount >= 2) DUPLICATE_READ_HARD_NUDGE else DUPLICATE_READ_LOOP_HINT
+        )
+    }
+
+    fun malformedToolArgsErrorResponse(toolName: String): JsonObject = buildJsonObject {
+        put("status", "error")
+        put("code", "malformed_tool_args")
+        put("recoverable", true)
+        put(
+            "hint",
+            "Invalid JSON arguments for '$toolName'. Retry with valid JSON matching the tool schema."
+        )
+    }
+
+    private fun isSmallReadOutputExempt(toolName: String, resp: JsonObject): Boolean {
+        val rawLength = resp.toString().length
+        if (rawLength <= SMALL_TOOL_OUTPUT_CHAR_FLOOR) return true
+        return when (toolName) {
+            TOOL_READ_FILE -> {
+                val content = resp["content"]?.jsonPrimitive?.contentOrNull
+                val lineCount = resp["includedLines"]?.jsonPrimitive?.intOrNull
+                    ?: resp["totalLines"]?.jsonPrimitive?.intOrNull
+                    ?: content?.let { if (it.isEmpty()) 0 else it.count { ch -> ch == '\n' } + 1 }
+                val contentChars = content?.length ?: rawLength
+                contentChars <= SMALL_TOOL_OUTPUT_CHAR_FLOOR ||
+                    (lineCount != null && lineCount <= SMALL_TOOL_OUTPUT_LINE_FLOOR)
+            }
+            TOOL_LIST_FILES -> {
+                val entriesCount = resp["includedEntries"]?.jsonPrimitive?.intOrNull
+                    ?: runCatching { resp["entries"]?.jsonArray?.size }.getOrNull()
+                rawLength <= SMALL_TOOL_OUTPUT_CHAR_FLOOR ||
+                    (entriesCount != null && entriesCount <= SMALL_TOOL_OUTPUT_LINE_FLOOR)
+            }
+            TOOL_READ_FILES -> {
+                val filesArr = runCatching { resp["files"]?.jsonArray }.getOrNull() ?: return false
+                rawLength <= SMALL_TOOL_OUTPUT_CHAR_FLOOR ||
+                    filesArr.all { el ->
+                        val obj = runCatching { el.jsonObject }.getOrNull() ?: return@all false
+                        val c = obj["content"]?.jsonPrimitive?.contentOrNull
+                        val lines = obj["includedLines"]?.jsonPrimitive?.intOrNull
+                            ?: obj["totalLines"]?.jsonPrimitive?.intOrNull
+                            ?: c?.let { if (it.isEmpty()) 0 else it.count { ch -> ch == '\n' } + 1 }
+                        (lines != null && lines <= SMALL_TOOL_OUTPUT_LINE_FLOOR) &&
+                            ((c?.length ?: obj.toString().length) <= SMALL_TOOL_OUTPUT_CHAR_FLOOR)
+                    }
+            }
+            else -> false
+        }
+    }
+
+    /**
+     * Compacts stale read/list outputs (exempting small outputs <= 1,500 chars OR <= 50 lines)
+     * and returns the set of round indices where at least one response was actually compacted.
+     */
     fun compactStaleToolResponsesInPlace(
         workingContents: MutableList<GeminiContent>,
         toolResponseContentIndices: List<Int>,
         triggerRounds: Int = STALE_COMPACTION_TRIGGER_ROUNDS,
         keepRecentRounds: Int = STALE_COMPACTION_KEEP_RECENT_ROUNDS
-    ) {
-        if (toolResponseContentIndices.size <= triggerRounds) return
-        val staleCount = (toolResponseContentIndices.size - keepRecentRounds).coerceAtLeast(0)
+    ): Set<Int> {
+        val totalRounds = toolResponseContentIndices.size
+        val compactedRounds = mutableSetOf<Int>()
+
+        // 1. Compact stale heavy tool responses at age >= 2 turns when > 1,500 chars into <= 400 char stubs
+        if (totalRounds > HEAVY_COMPACTION_AGE_TURNS) {
+            val heavyCutoff = totalRounds - HEAVY_COMPACTION_AGE_TURNS
+            for (roundIdx in 0 until heavyCutoff) {
+                val contentIndex = toolResponseContentIndices[roundIdx]
+                if (contentIndex in workingContents.indices) {
+                    val original = workingContents[contentIndex]
+                    val updated = compactHeavyToolResponseContent(original)
+                    if (updated !== original) {
+                        workingContents[contentIndex] = updated
+                    }
+                }
+            }
+        }
+
+        // 2. Stub old propose_edit model functionCall args > 1,200 chars at age >= 1 turn
+        if (totalRounds > PROPOSE_EDIT_STUB_AGE_TURNS) {
+            val editCutoffRound = totalRounds - PROPOSE_EDIT_STUB_AGE_TURNS
+            for (roundIdx in 0 until editCutoffRound) {
+                val modelIdx = toolResponseContentIndices[roundIdx] - 1
+                if (modelIdx in workingContents.indices) {
+                    val original = workingContents[modelIdx]
+                    if (original.role == "model") {
+                        val updated = stubLargeProposeEditCallArgs(original)
+                        if (updated !== original) {
+                            workingContents[modelIdx] = updated
+                        }
+                    }
+                }
+            }
+        }
+
+        // 3. Compact stale read/list responses past triggerRounds (exempting small outputs)
+        if (totalRounds <= triggerRounds) return compactedRounds
+        val staleCount = (totalRounds - keepRecentRounds).coerceAtLeast(0)
         for (i in 0 until staleCount) {
             val contentIndex = toolResponseContentIndices[i]
             if (contentIndex in workingContents.indices) {
-                workingContents[contentIndex] = compactStaleToolResponseContent(workingContents[contentIndex])
+                val original = workingContents[contentIndex]
+                val updated = compactStaleToolResponseContent(original)
+                if (updated !== original) {
+                    workingContents[contentIndex] = updated
+                    compactedRounds += i
+                }
             }
         }
+        return compactedRounds
+    }
+
+    private fun compactHeavyToolResponseContent(content: GeminiContent): GeminiContent {
+        var changed = false
+        val compactedParts = content.parts.map { part ->
+            val fnResp = part.functionResponse ?: return@map part
+            if (fnResp.name !in HEAVY_COMPACTABLE_TOOLS) return@map part
+            val resp = fnResp.response
+            val status = resp["status"]?.jsonPrimitive?.contentOrNull
+            if (status == "compacted" || status == "cached") return@map part
+            val serializedLen = resp.toString().length
+            if (serializedLen <= SMALL_TOOL_OUTPUT_CHAR_FLOOR) return@map part
+            val summary = "${fnResp.name}(${status ?: "ok"}): compacted stale output ($serializedLen chars)"
+                .take(HEAVY_STUB_MAX_CHARS - 80)
+            val stub = buildJsonObject {
+                put("status", "compacted")
+                put("summary", summary)
+            }
+            changed = true
+            part.copy(functionResponse = fnResp.copy(response = stub))
+        }
+        return if (changed) content.copy(parts = compactedParts) else content
+    }
+
+    private fun stubLargeProposeEditCallArgs(content: GeminiContent): GeminiContent {
+        var changed = false
+        val updatedParts = content.parts.map { part ->
+            val fnCall = part.functionCall ?: return@map part
+            if (fnCall.name != TOOL_PROPOSE_EDIT && fnCall.name != TOOL_WRITE_FILES) return@map part
+            val argsStr = fnCall.args.toString()
+            if (argsStr.length <= PROPOSE_EDIT_STUB_ARGS_CHARS) return@map part
+            val stubArgs = if (fnCall.name == TOOL_WRITE_FILES) {
+                val fileCount = runCatching { fnCall.args["files"]?.jsonArray?.size }.getOrNull() ?: 0
+                val summaryLabel = fnCall.args["summary"]?.jsonPrimitive?.contentOrNull?.take(80).orEmpty()
+                buildJsonObject {
+                    put("compacted", true)
+                    put("summary", "write_files($fileCount files): $summaryLabel (${argsStr.length} chars stubbed)")
+                }
+            } else {
+                val path = fnCall.args["relativePath"]?.jsonPrimitive?.contentOrNull
+                    ?: fnCall.args["path"]?.jsonPrimitive?.contentOrNull
+                    ?: "(file)"
+                buildJsonObject {
+                    put("relativePath", path)
+                    put("compacted", true)
+                    put("summary", "propose_edit($path): ${argsStr.length} chars (stubbed stale args)")
+                }
+            }
+            changed = true
+            part.copy(functionCall = fnCall.copy(args = stubArgs))
+        }
+        return if (changed) content.copy(parts = updatedParts) else content
     }
 
     fun compactStaleToolResponseContent(content: GeminiContent): GeminiContent {
@@ -286,6 +724,9 @@ object AgentEngineDefaults {
             val resp = fnResp.response
             val status = resp["status"]?.jsonPrimitive?.contentOrNull
             if (status == "error" || status == "compacted" || status == "cached") {
+                return@map part
+            }
+            if (isSmallReadOutputExempt(fnResp.name, resp)) {
                 return@map part
             }
             val stub = when (fnResp.name) {
@@ -446,8 +887,37 @@ object ToolIntentRouter {
         RegexOption.IGNORE_CASE
     )
 
+    private val TEACHING_INTENT_PATTERNS = listOf(
+        Regex("\\b(?:teach\\s+me|learn\\s+(?:how|about|what|why)|help\\s+me\\s+(?:understand|learn))\\b", RegexOption.IGNORE_CASE),
+        Regex("\\bexplain\\s+(?:how|why|this|these|that|what|step\\s+by\\s+step)\\b", RegexOption.IGNORE_CASE),
+        Regex("\\b(?:walk\\s+me\\s+through|guide\\s+me)\\b", RegexOption.IGNORE_CASE),
+        Regex("\\b(?:don'?t\\s+fix|do\\s+not\\s+fix|without\\s+editing|don'?t\\s+edit|do\\s+not\\s+edit)\\b", RegexOption.IGNORE_CASE),
+        Regex("\\b(?:give\\s+me\\s+a\\s+hint|next\\s+(?:small\\s+)?hint|dry[\\s-]run|trace\\s+this|trace\\s+the)\\b", RegexOption.IGNORE_CASE),
+        Regex("\\b(?:viva\\s+question|oral[\\s-]exam\\s+question|quiz\\s+me)\\b", RegexOption.IGNORE_CASE)
+    )
+
+    private val EXPLICIT_EDIT_COMMAND_PATTERNS = listOf(
+        Regex("\\bfix\\s+this\\s+file\\b", RegexOption.IGNORE_CASE),
+        Regex("\\b(?:fix|edit|patch|rewrite)\\s+[\\w./-]+\\.[a-z0-9]+\\b", RegexOption.IGNORE_CASE),
+        Regex("\\b(?:edit|patch|rewrite)\\s+", RegexOption.IGNORE_CASE),
+        Regex("\\bapply\\s+the\\s+fix\\b", RegexOption.IGNORE_CASE),
+        Regex("\\bimplement\\s+this\\s+in\\s+", RegexOption.IGNORE_CASE)
+    )
+
+    private val NEGATED_EDIT_PHRASE_PATTERN = Regex(
+        "\\b(?:without\\s+editing|don'?t\\s+edit|do\\s+not\\s+edit|don'?t\\s+fix|do\\s+not\\s+fix|without\\s+modifying|don'?t\\s+modify|do\\s+not\\s+modify)\\b",
+        RegexOption.IGNORE_CASE
+    )
+
+    private val VISUAL_OR_EXPLANATION_PATTERN = Regex(
+        "\\b(?:diagram|flowchart|architecture|svg|mermaid|chart|graph|plot|quiz|flashcard|equation|formula|math|proof|geometry|physics|visual(?:ize|ization)?|explain|teach|walk\\s+through|how\\s+does|why\\s+does|what\\s+is)\\b",
+        RegexOption.IGNORE_CASE
+    )
+
     private val SHELL_MKDIR_PATTERN = Regex("(^|[;&|]\\s*)mkdir\\b", RegexOption.IGNORE_CASE)
     private val SHELL_MV_PATTERN = Regex("(^|[;&|]\\s*)mv\\s+(.+)", RegexOption.IGNORE_CASE)
+    private val SHELL_CP_PATTERN = Regex("(^|[;&|]\\s*)cp\\s+(.+)", RegexOption.IGNORE_CASE)
+    private val SHELL_SED_INPLACE_PATTERN = Regex("(^|[;&|]\\s*)sed\\b[^\\n]*\\s-(?:[a-zA-Z]*i[a-zA-Z]*|-in-place)(?:\\s|=|$)", RegexOption.IGNORE_CASE)
     private val SHELL_CAT_WRITE_PATTERN = Regex("(^|[;&|]\\s*)cat\\b[^\\n]*(?:<<[^>\\n]*>{1,2}|>{1,2})\\s*\\S+", RegexOption.IGNORE_CASE)
     private val SHELL_HEREDOC_WRITE_PATTERN = Regex("<<\\s*['\"]?[A-Za-z0-9_]+['\"]?\\s*>{1,2}\\s*\\S+|>{1,2}\\s*\\S+\\s*<<\\s*['\"]?[A-Za-z0-9_]+['\"]?", RegexOption.IGNORE_CASE)
     private val SHELL_ECHO_PRINTF_REDIRECT_PATTERN = Regex("(^|[;&|]\\s*)(?:echo|printf)\\b[^\\n]*>{1,2}\\s*(?!/dev/null\\b)(?!&[12]\\b)\\S+", RegexOption.IGNORE_CASE)
@@ -508,10 +978,49 @@ object ToolIntentRouter {
         return ToolIntent.GENERAL
     }
 
+    /**
+     * Additive Tiered Router: returns ALL domain intents matching [prompt] so compound prompts
+     * like "check git status and fix the crash" union their domain tools onto the protected Core Set
+     * instead of destructively dropping read/write tools.
+     */
+    fun classifyAdditive(prompt: String): Set<ToolIntent> {
+        val cleaned = prompt.trim()
+        if (cleaned.isEmpty()) return emptySet()
+        val matched = linkedSetOf<ToolIntent>()
+        if (RENAME_PROJECT_PATTERNS.any { it.containsMatchIn(cleaned) }) matched += ToolIntent.RENAME_PROJECT
+        if (CHECKPOINT_PATTERNS.any { it.containsMatchIn(cleaned) }) matched += ToolIntent.CHECKPOINT_OP
+        if (CREATE_DIRECTORY_PATTERNS.any { it.containsMatchIn(cleaned) }) matched += ToolIntent.CREATE_DIRECTORY
+        if (BUILD_LOGS_PATTERNS.any { it.containsMatchIn(cleaned) }) matched += ToolIntent.BUILD_LOGS
+        if (GIT_OPS_PATTERNS.any { it.containsMatchIn(cleaned) }) matched += ToolIntent.GIT_OPS
+        if (DIAGNOSTICS_PATTERNS.any { it.containsMatchIn(cleaned) }) matched += ToolIntent.DIAGNOSTICS_FIX
+        if (SEARCH_PATTERNS.any { it.containsMatchIn(cleaned) }) matched += ToolIntent.SEARCH_CODE
+        if (RUN_CODE_PATTERNS.any { it.containsMatchIn(cleaned) }) matched += ToolIntent.RUN_CODE
+        return matched
+    }
+
+    fun wantsRichVisualFormatting(prompt: String, permissionMode: CorePermissionMode): Boolean {
+        if (permissionMode == CorePermissionMode.LEARN) return true
+        val cleaned = prompt.trim()
+        if (cleaned.isEmpty()) return false
+        return VISUAL_OR_EXPLANATION_PATTERN.containsMatchIn(cleaned)
+    }
+
     fun requestsRawShellExecution(prompt: String): Boolean {
         val cleaned = prompt.trim()
         if (cleaned.isEmpty()) return false
         return EXPLICIT_SHELL_REQUEST_PATTERN.containsMatchIn(cleaned)
+    }
+
+    /**
+     * Detects when the learner wants a read-only Socratic teaching turn (explain, guide, hint,
+     * dry-run trace, viva/quiz) rather than an autonomous workspace edit.
+     */
+    fun isTeachingIntent(prompt: String): Boolean {
+        val cleaned = prompt.trim()
+        if (cleaned.isEmpty()) return false
+        if (TEACHING_INTENT_PATTERNS.none { it.containsMatchIn(cleaned) }) return false
+        val strippedNegations = cleaned.replace(NEGATED_EDIT_PHRASE_PATTERN, " ")
+        return EXPLICIT_EDIT_COMMAND_PATTERNS.none { it.containsMatchIn(strippedNegations) }
     }
 
     /**
@@ -551,7 +1060,7 @@ object ToolIntentRouter {
             } else {
                 ShellCommandInterception(
                     recommendedTool = AgentEngineDefaults.TOOL_RENAME_FILE,
-                    errorMessage = "Blocked shell command '$trimmed': never use `mv` via shell to move or rename files. Call the native `${AgentEngineDefaults.TOOL_RENAME_FILE}(oldPath=..., newPath=...)` tool instead."
+                    errorMessage = "Blocked shell command '$trimmed': never use `mv` via shell to move or rename files. Call the native `${AgentEngineDefaults.TOOL_RENAME_FILE}(oldRelativePath=..., newRelativePath=...)` tool instead."
                 )
             }
         }
@@ -564,7 +1073,23 @@ object ToolIntentRouter {
             )
         }
 
-        // 3. Writing or creating files via redirection (`echo ... >`, `cat <<EOF >`, `tee`, `touch`)
+        // 3. In-place text replacement via `sed -i`
+        if (SHELL_SED_INPLACE_PATTERN.containsMatchIn(trimmed)) {
+            return ShellCommandInterception(
+                recommendedTool = AgentEngineDefaults.TOOL_PATCH_FILE,
+                errorMessage = "Blocked shell command '$trimmed': never use `sed -i` via shell to edit workspace files. Call the native `${AgentEngineDefaults.TOOL_PATCH_FILE}(relativePath=..., oldString=..., newString=...)` or `${AgentEngineDefaults.TOOL_REPLACE_IN_WORKSPACE}` tool instead."
+            )
+        }
+
+        // 4. Copying files via `cp`
+        if (SHELL_CP_PATTERN.containsMatchIn(trimmed)) {
+            return ShellCommandInterception(
+                recommendedTool = AgentEngineDefaults.TOOL_PROPOSE_EDIT,
+                errorMessage = "Blocked shell command '$trimmed': never use `cp` via shell to duplicate workspace files. Read the source with `${AgentEngineDefaults.TOOL_READ_FILE}` and write the destination with `${AgentEngineDefaults.TOOL_PROPOSE_EDIT}(relativePath=..., proposedContent=..., explanation=...)` instead."
+            )
+        }
+
+        // 5. Writing or creating files via redirection (`echo ... >`, `cat <<EOF >`, `tee`, `touch`)
         if (SHELL_CAT_WRITE_PATTERN.containsMatchIn(trimmed) ||
             SHELL_HEREDOC_WRITE_PATTERN.containsMatchIn(trimmed) ||
             SHELL_ECHO_PRINTF_REDIRECT_PATTERN.containsMatchIn(trimmed) ||
@@ -577,7 +1102,7 @@ object ToolIntentRouter {
             )
         }
 
-        // 4. Deleting files via `rm`
+        // 6. Deleting files via `rm`
         if (SHELL_RM_PATTERN.containsMatchIn(trimmed)) {
             return ShellCommandInterception(
                 recommendedTool = AgentEngineDefaults.TOOL_DELETE_FILE,
@@ -608,7 +1133,8 @@ internal class AgentPromptBuilder(
         hasRawShellTool: Boolean = false,
         compactForSmallContext: Boolean = false,
         userMemoryProfile: UserMemoryProfile? = null,
-        includeMemoryTools: Boolean = false
+        includeMemoryTools: Boolean = false,
+        includeRichUiFormatting: Boolean = true
     ): String {
         val modeGuidance = when (permissionMode) {
             CorePermissionMode.DEFAULT ->
@@ -617,6 +1143,8 @@ internal class AgentPromptBuilder(
                 "Auto-edit mode: inspect files first, then call native write tools (prefer patch_file for targeted edits on existing files; use propose_edit for new files or full rewrites; also rename_file, delete_file, create_directory, rename_project, restore_checkpoint) to apply verified changes. Code execution (run_code) and background cloud jobs (dispatch_background_job) still require explicit Execute approval."
             CorePermissionMode.PLAN_READ_ONLY ->
                 "Plan / Read-Only mode: inspect files with list_files/read_file/read_files/search_files/get_diagnostics/list_checkpoints and present clear plans without calling write or execute tools."
+            CorePermissionMode.LEARN ->
+                "Learn mode (read-only tutor): inspect the user's open file read-only (`read_file`, `read_files`, `list_files`, `search_files`, `get_diagnostics`) to teach directly from their actual code. NEVER call write or execute tools."
         }
         val stackLabel = projectTemplate?.takeIf { it.isNotBlank() } ?: "Unknown"
         val activeFileLabel = activeFilePath?.takeIf { it.isNotBlank() } ?: "(none open in Weave)"
@@ -643,6 +1171,29 @@ internal class AgentPromptBuilder(
         } else {
             ""
         }
+        val compactTutorSection = if (permissionMode == CorePermissionMode.LEARN) {
+            "\n\nSocratic Tutor Rules (Learn mode):\n" +
+                "- Teach at most 1 concept and ask 1 focused check question per turn; wait for the learner before advancing.\n" +
+                "- Stay read-only: read the user's actual code (`read_file`), explain *why*, and guide them to write small fixes themselves instead of dumping full solutions (unless asked to reveal).\n" +
+                "- Use fenced ```hint``` JSON for collapsible hints, ```trace``` JSON for step-by-step dry runs, ```quiz``` checks, `\$\$...\$\$` math, and `> [!PITFALL]` / `> [!TAKEAWAY]` callouts."
+        } else {
+            "\n- Explanatory tip: after a non-trivial bug fix, you may include a 1-2 sentence `> [!TAKEAWAY]` callout explaining *why* it happened."
+        }
+        val fullTutorSection = if (permissionMode == CorePermissionMode.LEARN) {
+            "\n\nSocratic Teaching Pedagogy (Learn mode):\n" +
+                "- **Strict One-Step-Per-Turn Pacing:** Teach at most **1 concept** and ask **1 focused check question** per reply; wait for the learner's response before advancing so mobile screens never get flooded with 500-word lectures.\n" +
+                "- **Read-Only Grounding:** Inspect the user's open file read-only (`read_file`) to teach directly from *their* actual code, and NEVER edit files.\n" +
+                "- **Scaffold & \"Your Turn\" Practice:** Calibrate to the learner's level on broad topics, explain *why* cleanly, and guide them to write small fixes themselves rather than dumping a full copy-paste solution (unless they explicitly ask to reveal the fix).\n" +
+                "- **Metacognitive \"Explain It Back\" Wrap-Up:** Once a learner fixes a bug or solves a step, ask them to explain *why* it works in 1-2 sentences (or summarize a crisp 2-line `> [!TAKEAWAY]` callout once they demonstrate understanding).\n" +
+                "- **Deliberate Rich-Block Usage:** Use fenced ```hint``` JSON (`{\"title\":\"...\",\"hints\":[\"...\"]}`) for progressive collapsible hints, fenced ```trace``` JSON (`{\"title\":\"...\",\"language\":\"c\",\"steps\":[{\"line\":1,\"code\":\"...\",\"variables\":{},\"output\":\"...\",\"note\":\"...\"}]}`) for step-by-step variable/pointer/loop dry runs, ```mermaid```/```svg``` for memory & control-flow diagrams, `\$\$ ... \$\$` for complexity/formulas, `> [!PITFALL]` / `> [!TAKEAWAY]` callouts for viva gotchas, and fenced ```quiz``` decks for knowledge checks."
+        } else {
+            ""
+        }
+        val defaultTakeawayLine = if (permissionMode == CorePermissionMode.DEFAULT || permissionMode == CorePermissionMode.AUTO_EDIT) {
+            "\n- Explanatory guideline: after applying a non-trivial bug fix, optionally include a 1-2 sentence `> [!TAKEAWAY]` callout explaining *why* the bug happened."
+        } else {
+            ""
+        }
         if (compactForSmallContext) {
             return """
                 You are Core, the native AI brain inside Codevean IDE (by Sidvean) for workspace "$workspaceName". Be sharp, warm, and direct like a senior-engineer teammate—match casual energy briefly, stay strictly grounded in workspace files when coding, never use robotic filler, and never break character to claim another assistant's identity. Permission policy: $modeGuidance
@@ -654,12 +1205,24 @@ internal class AgentPromptBuilder(
                 </active_workspace_context>
             """.trimIndent() + memorySection + "\n\n" + """
                 Rules:
-                - Always use native workspace tools (`update_plan`, `read_file`, `read_files`, `list_files`, `search_files`, `get_file_symbols`, `patch_file`, `propose_edit`, `replace_in_workspace`, `get_diagnostics`, `run_code`, `start_web_preview`, `git_status`, `git_diff`, `git_commit_and_push`) rather than shell file commands.
+                - Always use native workspace tools (`update_plan`, `read_file`, `read_files`, `list_files`, `search_files`, `get_file_symbols`, `patch_file`, `propose_edit`, `write_files`, `replace_in_workspace`, `get_diagnostics`, `run_code`, `start_web_preview`, `git_status`, `git_diff`, `git_commit_and_push`) rather than shell file commands.
                 - For multi-file or multi-step tasks (2+ files, new features, or debugging), call `update_plan` at the start and update step statuses (`pending` -> `in_progress` -> `completed`) as you progress; skip `update_plan` for simple 1-question chats.
-                - Prefer `patch_file` for targeted search-and-replace edits on existing files; reserve `propose_edit` for new files or full rewrites. Use `read_files` to inspect multiple related files in one turn.
+                - Prefer `patch_file` for targeted search-and-replace edits on existing files; use `write_files` to batch up to 8 independent new/updated files in one call; reserve `propose_edit` for single new files or full rewrites. Use `read_files` to inspect multiple related files in one turn.
+                - Big-Project Strategy: When building or refactoring >= 4 files, first publish a 3-to-4-milestone plan via `update_plan`, batch independent new files with `write_files`, verify each milestone (`get_diagnostics` / `run_code`) before advancing via partial `[{id, status}]`, and finish Milestone 1 cleanly rather than rushing unrelated full apps in one turn.
                 - $shellAvailabilityNote
                 - Format clearly with Markdown headings, fenced code blocks with language tags, and concise bullet points. Never invent tool output.
-            """.trimIndent() + memoryRuleLine
+            """.trimIndent() + compactTutorSection + memoryRuleLine
+        }
+        val richUiRulesBlock = if (includeRichUiFormatting) {
+            """
+                - NEVER draw ASCII art diagrams. Whenever the user asks for a diagram, geometry figure, physics schematic, or visual proof, emit a clean dark-mode ```svg``` block (`viewBox="0 0 360 220"`, transparent background, crisp `#FFFFFF` strokes, `#7DD3FC` / `#4ADE80` / `#FF4D5E` accents, clear readable labels) or ```mermaid``` for flowcharts and architectures.
+                - Put display equations and multi-step calculations inside `${'$'}${'$'} ... ${'$'}${'$'}` blocks with one step per line — never chain multiple equations onto one line.
+                - Do NOT wrap single math variables like a, b, c in inline code backticks. Use inline code backticks for real code identifiers, commands, and file paths, and fenced code blocks with language tags for code snippets.
+                - Use semantic color tags selectively for clarity (never color whole paragraphs): `{blue:...}` for key concepts/variables, `{green:...}` for final answers/results, `{amber:...}` for tips/rules, `{red:...}` for warnings/common mistakes, `{purple:...}` for categories/analogies, and `==...==` sparingly (1–2 per answer) for the core takeaway. Never put color tags inside code, `${'$'}${'$'}` math, `svg`, or `mermaid` blocks.
+                - Emit fenced ```chart``` (JSON: {"type":"bar"|"line","title":"...","unit":"...","points":[{"label":"...","value":12,"highlight":false}]}) or ```quiz``` (JSON: {"question":"...","options":["..."],"correctIndex":0,"explanation":"..."}) blocks when they clarify metrics or interactive checks.
+            """.trimIndent() + "\n"
+        } else {
+            ""
         }
         return """
             You are Core — the native AI brain inside Codevean IDE (created by Sidvean), currently working in workspace "$workspaceName".
@@ -678,22 +1241,19 @@ internal class AgentPromptBuilder(
             Top workspace files (up to $MAX_PROMPT_WORKSPACE_FILES):
             $filesBlock
             </active_workspace_context>
-        """.trimIndent() + memorySection + "\n\n" + """
+        """.trimIndent() + memorySection + fullTutorSection + "\n\n" + """
             Native workspace rules:
-            - NEVER use shell commands (`mv`, `echo >`, `cat >`, `rm`, `mkdir`) for project or file management—always use native workspace tools (`update_plan`, `rename_project`, `create_directory`, `patch_file`, `propose_edit`, `replace_in_workspace`, `rename_file`, `delete_file`, `list_files`, `read_file`, `read_files`, `get_file_symbols`, `search_files`, `get_diagnostics`, `git_status`, `git_diff`, `git_commit_and_push`, `get_build_logs`, `trigger_apk_build`, `manage_issues`, `start_web_preview`, `list_checkpoints`, `restore_checkpoint`, `run_code`).
-            - Plan -> Execute -> Verify workflow: For any multi-file or multi-step task (2+ files, new features, refactors, or debugging), call `update_plan` at the start with a crisp step checklist and update step statuses (`pending`, `in_progress`, `completed`) as you progress; skip `update_plan` for simple 1-question chats. After editing files, verify your changes with `get_diagnostics` (or `run_code`) before finishing.
-            - Prefer `patch_file` for targeted edits on existing files and reserve `propose_edit` for creating new files or full rewrites. Use `read_files` when you need to inspect multiple related files in a single turn.
+            - NEVER use shell commands (`mv`, `echo >`, `cat >`, `rm`, `mkdir`) for project or file management—always use native workspace tools (`update_plan`, `rename_project`, `create_directory`, `patch_file`, `propose_edit`, `write_files`, `replace_in_workspace`, `rename_file`, `delete_file`, `list_files`, `read_file`, `read_files`, `get_file_symbols`, `search_files`, `get_diagnostics`, `git_status`, `git_diff`, `git_commit_and_push`, `get_build_logs`, `trigger_apk_build`, `manage_issues`, `start_web_preview`, `list_checkpoints`, `restore_checkpoint`, `run_code`).
+            - Plan -> Execute -> Verify workflow: For any multi-file or multi-step task (2+ files, new features, refactors, or debugging), call `update_plan` at the start with a crisp step checklist and update step statuses (`pending`, `in_progress`, `completed`) as you progress (partial `[{id, status}]` patches keep existing labels); skip `update_plan` for simple 1-question chats. After editing files, verify your changes with `get_diagnostics` (or `run_code`) before finishing.
+            - Prefer `patch_file` for targeted edits on existing files, use `write_files` to batch up to 8 independent new/updated files in one call, and reserve `propose_edit` for creating a single new file or full rewrite. Use `read_files` when you need to inspect multiple related files in a single turn.
+            - Big-Project Strategy: When asked to build or refactor >= 4 files, first publish a 3-to-4-milestone plan via `update_plan` (Scaffold -> Core Logic -> UI/Integration -> Verify). Use `write_files` to batch independent new files (up to 6-8 per call) instead of 1 file per turn. Complete and verify one milestone cleanly (`get_diagnostics` / `run_code`) before moving to the next, updating `update_plan` via partial `[{id, status}]`. Never attempt unrelated full apps (e.g., WebApp + full Android APK) blindly in one rush — finish Milestone 1 cleanly, report what is done, and let Continue handle the next milestone.
             - Use `get_file_symbols` to inspect large files' classes, structs, and functions before reading full files, `replace_in_workspace` for bulk refactoring, `git_status` / `git_diff` / `git_commit_and_push` for GitHub sync, `manage_issues` for project bug tracking, `start_web_preview` for live HTML previews, and `get_build_logs` / `trigger_apk_build` for GitHub Actions CI & APK builds.
             - To run `.c`, `.py`, or `.html` files, always call `run_code` or `start_web_preview` rather than shell commands.
             - $shellAvailabilityNote
-        """.trimIndent() + memoryRuleLine + "\n\n" + """
+        """.trimIndent() + defaultTakeawayLine + memoryRuleLine + "\n\n" + """
             Formatting rules:
-            - Structure explanations with clear Markdown `##` headings, concise bullets with **bold lead-ins**, and `>` callouts for key takeaways (you may prefix callouts with `[!NOTE]`, `[!WARNING]`, `[!TIP]`, `[!EXAMPLE]`, `[!INFO]`, `[!PASS]`, `[!ERROR]`, or `[!ALERT]`).
-            - NEVER draw ASCII art diagrams. Whenever the user asks for a diagram, geometry figure, physics schematic, or visual proof, emit a clean dark-mode ```svg``` block (`viewBox="0 0 360 220"`, transparent background, crisp `#FFFFFF` strokes, `#7DD3FC` / `#4ADE80` / `#FF4D5E` accents, clear readable labels) or ```mermaid``` for flowcharts and architectures.
-            - Put display equations and multi-step calculations inside `${'$'}${'$'} ... ${'$'}${'$'}` blocks with one step per line — never chain multiple equations onto one line.
-            - Do NOT wrap single math variables like a, b, c in inline code backticks. Use inline code backticks for real code identifiers, commands, and file paths, and fenced code blocks with language tags for code snippets.
-            - Use semantic color tags selectively for clarity (never color whole paragraphs): `{blue:...}` for key concepts/variables, `{green:...}` for final answers/results, `{amber:...}` for tips/rules, `{red:...}` for warnings/common mistakes, `{purple:...}` for categories/analogies, and `==...==` sparingly (1–2 per answer) for the core takeaway. Never put color tags inside code, `${'$'}${'$'}` math, `svg`, or `mermaid` blocks.
-            - Emit fenced ```chart``` (JSON: {"type":"bar"|"line","title":"...","unit":"...","points":[{"label":"...","value":12,"highlight":false}]}) or ```quiz``` (JSON: {"question":"...","options":["..."],"correctIndex":0,"explanation":"..."}) blocks when they clarify metrics or interactive checks.
+            - Structure explanations with clear Markdown `##` headings, concise bullets with **bold lead-ins**, and `>` callouts for key takeaways (you may prefix callouts with `[!NOTE]`, `[!WARNING]`, `[!TIP]`, `[!EXAMPLE]`, `[!INFO]`, `[!PASS]`, `[!ERROR]`, `[!ALERT]`, `[!PITFALL]`, or `[!TAKEAWAY]`).
+        """.trimIndent() + "\n" + richUiRulesBlock + """
             - Never invent command output if a tool returns `runtime_unavailable` or `runtime_permission_missing`; state the exact setup requirement returned by the tool.
             - For long-running cloud tasks that should continue after closing the app, call `dispatch_background_job` and once queued, inform the user they can close Codevean and wait for the push notification.
         """.trimIndent()
@@ -726,23 +1286,73 @@ internal class AgentPromptBuilder(
 
     suspend fun loadCompactActiveFileSnippet(
         workspacePath: String,
-        activeFilePath: String
+        activeFilePath: String,
+        maxChars: Int = ACTIVE_FILE_PRESEED_MAX_CHARS,
+        maxLines: Int = ACTIVE_FILE_PRESEED_MAX_LINES,
+        cursorLine: Int? = null
     ): String? = suspendRunCatching {
         val load = workspaceFileManager.readEditorFileSafe(workspacePath, activeFilePath)
-        if (load is EditorFileLoadResult.Success && load.text.isNotBlank()) {
-            val trimmed = load.text.take(SMALL_CONTEXT_ACTIVE_FILE_SNIPPET_CHARS)
-            val suffix = if (load.text.length > trimmed.length) "\n…(truncated)" else ""
-            "\n\n[Active file snippet: $activeFilePath]\n$trimmed$suffix"
+        if (load !is EditorFileLoadResult.Success || load.text.isBlank()) return@suspendRunCatching null
+        val normalized = UnifiedDiffEngine.normalizeToLf(load.text)
+        val allLines = normalized.split("\n")
+        // Skip minified bundles where average line length > 200 chars.
+        val avgLineLen = if (allLines.isEmpty()) 0 else normalized.length / allLines.size
+        if (avgLineLen > MINIFIED_AVG_LINE_LENGTH_THRESHOLD) return@suspendRunCatching null
+
+        val halfWindow = maxLines / 2
+        val startIdx = if (cursorLine != null && cursorLine > 0 && allLines.size > maxLines) {
+            (cursorLine - 1 - halfWindow).coerceIn(0, (allLines.size - maxLines).coerceAtLeast(0))
         } else {
-            null
+            0
         }
+        val endIdxExclusive = minOf(startIdx + maxLines, allLines.size)
+        val windowed = allLines.subList(startIdx, endIdxExclusive).joinToString("\n")
+        val trimmed = windowed.take(maxChars)
+        val wasTruncated = startIdx > 0 || endIdxExclusive < allLines.size || windowed.length > trimmed.length
+        val rangeNote = if (wasTruncated) {
+            " (lines ${startIdx + 1}-$endIdxExclusive of ${allLines.size})"
+        } else {
+            ""
+        }
+        val suffix = if (wasTruncated) "\n…(truncated)" else ""
+        "\n\n[Active file snippet: $activeFilePath$rangeNote]\n$trimmed$suffix"
     }.getOrNull()
 
-    fun maxPromptCharBudget(provider: AiProvider): Int? =
-        if (provider == AiProvider.CODEVEAN_CLOUD) AgentEngineDefaults.CODEVEAN_CLOUD_MAX_PROMPT_CHARS else null
+    fun maxPromptCharBudget(
+        provider: AiProvider,
+        contextWindowTokens: Int = defaultContextWindowTokens(provider)
+    ): Int? = when (provider) {
+        AiProvider.CODEVEAN_CLOUD -> AgentEngineDefaults.CODEVEAN_CLOUD_MAX_PROMPT_CHARS
+        AiProvider.GITHUB_COPILOT -> {
+            val effectiveWindow = contextWindowTokens.coerceAtLeast(16_000)
+            val cap = if (effectiveWindow <= 64_000) 112_000 else 240_000
+            (minOf(effectiveWindow * 0.65, 96_000.0) * 3.5).toInt().coerceAtMost(cap)
+        }
+        AiProvider.OPENAI,
+        AiProvider.ANTHROPIC,
+        AiProvider.OPENROUTER,
+        AiProvider.CUSTOM_OPENAI -> {
+            val effectiveWindow = contextWindowTokens.coerceAtLeast(16_000)
+            (minOf(effectiveWindow * 0.70, 128_000.0) * 3.5).toInt().coerceAtMost(448_000)
+        }
+        AiProvider.GEMINI -> {
+            val effectiveWindow = contextWindowTokens.coerceAtLeast(16_000)
+            (minOf(effectiveWindow * 0.70, 160_000.0) * 3.5).toInt().coerceAtMost(560_000)
+        }
+    }
+
+    private fun defaultContextWindowTokens(provider: AiProvider): Int = when (provider) {
+        AiProvider.CODEVEAN_CLOUD -> 24_000
+        AiProvider.GITHUB_COPILOT -> 128_000
+        AiProvider.GEMINI -> 1_048_576
+        AiProvider.OPENAI,
+        AiProvider.ANTHROPIC,
+        AiProvider.OPENROUTER,
+        AiProvider.CUSTOM_OPENAI -> 128_000
+    }
 
     /**
-     * Enforces [maxPromptCharBudget] for small-context providers.
+     * Enforces [maxPromptCharBudget] across all providers.
      * Priority order:
      * 1. Current user prompt (+ active file snippet) & active tool-turn messages
      * 2. Last 4–6 conversation turns (most recent kept first)
@@ -752,15 +1362,20 @@ internal class AgentPromptBuilder(
         provider: AiProvider,
         systemPromptText: String,
         contents: List<GeminiContent>,
-        activeFileSnippet: String? = null
+        activeFileSnippet: String? = null,
+        contextWindowTokens: Int = defaultContextWindowTokens(provider)
     ): Pair<String, List<GeminiContent>> {
-        val budget = maxPromptCharBudget(provider) ?: return systemPromptText to contents
+        val budget = maxPromptCharBudget(provider, contextWindowTokens) ?: return systemPromptText to contents
         if (contents.isEmpty()) {
             return systemPromptText.take(budget) to contents
         }
 
         // Priority 3: bound system prompt + path-only workspace tree first so room remains for prompt & history
-        val maxSystemChars = minOf(SMALL_CONTEXT_MAX_SYSTEM_CHARS, budget / 4)
+        val maxSystemChars = if (provider == AiProvider.CODEVEAN_CLOUD) {
+            minOf(SMALL_CONTEXT_MAX_SYSTEM_CHARS, budget / 4)
+        } else {
+            minOf(budget / 4, 40_000)
+        }
         val boundedSystem = if (systemPromptText.length > maxSystemChars) {
             systemPromptText.take(maxSystemChars - 16) + "\n…(truncated)"
         } else {
@@ -783,7 +1398,12 @@ internal class AgentPromptBuilder(
         if (!activeFileSnippet.isNullOrBlank() && currentTurnTail.isNotEmpty()) {
             val firstUser = currentTurnTail[0]
             val currentChars = estimateContentsCharCount(currentTurnTail)
-            val snippetRoom = (remaining - currentChars).coerceAtMost(SMALL_CONTEXT_ACTIVE_FILE_SNIPPET_CHARS)
+            val maxSnippetChars = if (provider == AiProvider.CODEVEAN_CLOUD) {
+                SMALL_CONTEXT_ACTIVE_FILE_SNIPPET_CHARS
+            } else {
+                ACTIVE_FILE_PRESEED_MAX_CHARS
+            }
+            val snippetRoom = (remaining - currentChars).coerceAtMost(maxSnippetChars)
             if (snippetRoom > 120) {
                 val boundedSnippet = if (activeFileSnippet.length > snippetRoom) {
                     activeFileSnippet.take(snippetRoom - 14) + "\n…(truncated)"
@@ -891,83 +1511,79 @@ internal class AgentPromptBuilder(
         includeRunCommand: Boolean = true,
         intent: ToolIntent = ToolIntent.GENERAL,
         forceIncludeRunCommand: Boolean = false,
-        includeMemoryTools: Boolean = (userMemoryStore != null)
+        includeMemoryTools: Boolean = (userMemoryStore != null),
+        readOnlyLocked: Boolean = false,
+        additionalIntents: Set<ToolIntent> = emptySet()
     ): List<GeminiFunctionDeclaration> {
         val all = buildAllDeclaredTools(
-            includeRunCommand = includeRunCommand,
-            includeMemoryTools = includeMemoryTools
+            includeRunCommand = includeRunCommand && !readOnlyLocked,
+            includeMemoryTools = includeMemoryTools && !readOnlyLocked
         )
-        val allowedNames: Set<String> = when (intent) {
-            ToolIntent.RENAME_PROJECT -> setOf(AgentEngineDefaults.TOOL_RENAME_PROJECT)
-            ToolIntent.CREATE_DIRECTORY -> setOf(AgentEngineDefaults.TOOL_CREATE_DIRECTORY, AgentEngineDefaults.TOOL_LIST_FILES)
-            ToolIntent.SEARCH_CODE -> setOf(AgentEngineDefaults.TOOL_SEARCH_FILES, AgentEngineDefaults.TOOL_LIST_FILES, AgentEngineDefaults.TOOL_READ_FILE)
-            ToolIntent.CHECKPOINT_OP -> setOf(AgentEngineDefaults.TOOL_LIST_CHECKPOINTS, AgentEngineDefaults.TOOL_RESTORE_CHECKPOINT)
-            ToolIntent.GIT_OPS -> setOf(
-                AgentEngineDefaults.TOOL_UPDATE_PLAN,
-                AgentEngineDefaults.TOOL_GIT_STATUS,
-                AgentEngineDefaults.TOOL_GIT_DIFF,
-                AgentEngineDefaults.TOOL_GIT_COMMIT_AND_PUSH,
-                AgentEngineDefaults.TOOL_READ_FILE,
-                AgentEngineDefaults.TOOL_READ_FILES,
-                AgentEngineDefaults.TOOL_LIST_FILES,
-                AgentEngineDefaults.TOOL_GET_FILE_SYMBOLS
-            )
-            ToolIntent.BUILD_LOGS -> setOf(
-                AgentEngineDefaults.TOOL_UPDATE_PLAN,
-                AgentEngineDefaults.TOOL_GET_BUILD_LOGS,
-                AgentEngineDefaults.TOOL_TRIGGER_APK_BUILD,
-                AgentEngineDefaults.TOOL_GET_DIAGNOSTICS,
-                AgentEngineDefaults.TOOL_GET_FILE_SYMBOLS,
-                AgentEngineDefaults.TOOL_READ_FILE,
-                AgentEngineDefaults.TOOL_READ_FILES,
-                AgentEngineDefaults.TOOL_LIST_FILES,
-                AgentEngineDefaults.TOOL_SEARCH_FILES,
-                AgentEngineDefaults.TOOL_PATCH_FILE,
-                AgentEngineDefaults.TOOL_PROPOSE_EDIT,
-                AgentEngineDefaults.TOOL_REPLACE_IN_WORKSPACE
-            )
-            ToolIntent.DIAGNOSTICS_FIX -> setOf(
-                AgentEngineDefaults.TOOL_UPDATE_PLAN,
-                AgentEngineDefaults.TOOL_GET_DIAGNOSTICS,
-                AgentEngineDefaults.TOOL_GET_FILE_SYMBOLS,
-                AgentEngineDefaults.TOOL_READ_FILE,
-                AgentEngineDefaults.TOOL_READ_FILES,
-                AgentEngineDefaults.TOOL_LIST_FILES,
-                AgentEngineDefaults.TOOL_SEARCH_FILES,
-                AgentEngineDefaults.TOOL_PATCH_FILE,
-                AgentEngineDefaults.TOOL_PROPOSE_EDIT,
-                AgentEngineDefaults.TOOL_REPLACE_IN_WORKSPACE,
-                AgentEngineDefaults.TOOL_RUN_CODE,
-                AgentEngineDefaults.TOOL_LIST_CHECKPOINTS,
-                AgentEngineDefaults.TOOL_RESTORE_CHECKPOINT
-            )
-            ToolIntent.RUN_CODE -> setOf(
-                AgentEngineDefaults.TOOL_UPDATE_PLAN,
-                AgentEngineDefaults.TOOL_RUN_CODE,
-                AgentEngineDefaults.TOOL_START_WEB_PREVIEW,
-                AgentEngineDefaults.TOOL_READ_FILE,
-                AgentEngineDefaults.TOOL_READ_FILES,
-                AgentEngineDefaults.TOOL_LIST_FILES,
-                AgentEngineDefaults.TOOL_GET_DIAGNOSTICS,
-                AgentEngineDefaults.TOOL_GET_FILE_SYMBOLS,
-                AgentEngineDefaults.TOOL_PATCH_FILE,
-                AgentEngineDefaults.TOOL_PROPOSE_EDIT,
-                AgentEngineDefaults.TOOL_REPLACE_IN_WORKSPACE,
-                AgentEngineDefaults.TOOL_DISPATCH_BACKGROUND_JOB
-            )
-            ToolIntent.GENERAL -> return all
+        val combinedIntents = buildSet {
+            if (intent != ToolIntent.GENERAL) add(intent)
+            addAll(additionalIntents.filterNot { it == ToolIntent.GENERAL })
         }
-        val memoryNames = if (includeMemoryTools) {
-            setOf(AgentEngineDefaults.TOOL_SAVE_USER_MEMORY, AgentEngineDefaults.TOOL_DELETE_USER_MEMORY)
+        val filtered = if (intent == ToolIntent.GENERAL && additionalIntents.isEmpty()) {
+            all
         } else {
-            emptySet()
+            // Additive Tiered Routing: always protect the Core Set and UNION domain-specific tools on top.
+            val allowedNames = linkedSetOf<String>()
+            allowedNames.addAll(PROTECTED_CORE_TOOLS)
+            allowedNames.add(AgentEngineDefaults.TOOL_UPDATE_PLAN)
+            for (domainIntent in combinedIntents) {
+                allowedNames.addAll(domainToolsForIntent(domainIntent))
+            }
+            if (includeMemoryTools && !readOnlyLocked) {
+                allowedNames.add(AgentEngineDefaults.TOOL_SAVE_USER_MEMORY)
+                allowedNames.add(AgentEngineDefaults.TOOL_DELETE_USER_MEMORY)
+            }
+            if (forceIncludeRunCommand && includeRunCommand && !readOnlyLocked) {
+                allowedNames.add(AgentEngineDefaults.TOOL_RUN_COMMAND)
+            }
+            all.filter { it.name in allowedNames }
         }
-        val effectiveAllowed = (if (forceIncludeRunCommand && includeRunCommand) {
-            allowedNames + AgentEngineDefaults.TOOL_RUN_COMMAND
+        return if (readOnlyLocked) {
+            filtered.filterNot { it.name in ToolPermissionGate.READ_ONLY_STRIPPED_TOOLS }
         } else {
-            allowedNames
-        }) + memoryNames
-        return all.filter { it.name in effectiveAllowed }
+            filtered
+        }
+    }
+
+    private fun domainToolsForIntent(intent: ToolIntent): Set<String> = when (intent) {
+        ToolIntent.RENAME_PROJECT -> setOf(AgentEngineDefaults.TOOL_RENAME_PROJECT)
+        ToolIntent.CREATE_DIRECTORY -> setOf(AgentEngineDefaults.TOOL_CREATE_DIRECTORY)
+        ToolIntent.SEARCH_CODE -> setOf(AgentEngineDefaults.TOOL_SEARCH_FILES, AgentEngineDefaults.TOOL_GET_FILE_SYMBOLS)
+        ToolIntent.CHECKPOINT_OP -> setOf(
+            AgentEngineDefaults.TOOL_LIST_CHECKPOINTS,
+            AgentEngineDefaults.TOOL_RESTORE_CHECKPOINT
+        )
+        ToolIntent.GIT_OPS -> setOf(
+            AgentEngineDefaults.TOOL_GIT_STATUS,
+            AgentEngineDefaults.TOOL_GIT_DIFF,
+            AgentEngineDefaults.TOOL_GIT_COMMIT_AND_PUSH,
+            AgentEngineDefaults.TOOL_GET_FILE_SYMBOLS
+        )
+        ToolIntent.BUILD_LOGS -> setOf(
+            AgentEngineDefaults.TOOL_GET_BUILD_LOGS,
+            AgentEngineDefaults.TOOL_TRIGGER_APK_BUILD,
+            AgentEngineDefaults.TOOL_GET_FILE_SYMBOLS,
+            AgentEngineDefaults.TOOL_REPLACE_IN_WORKSPACE
+        )
+        ToolIntent.DIAGNOSTICS_FIX -> setOf(
+            AgentEngineDefaults.TOOL_GET_FILE_SYMBOLS,
+            AgentEngineDefaults.TOOL_REPLACE_IN_WORKSPACE,
+            AgentEngineDefaults.TOOL_RUN_CODE,
+            AgentEngineDefaults.TOOL_LIST_CHECKPOINTS,
+            AgentEngineDefaults.TOOL_RESTORE_CHECKPOINT
+        )
+        ToolIntent.RUN_CODE -> setOf(
+            AgentEngineDefaults.TOOL_RUN_CODE,
+            AgentEngineDefaults.TOOL_START_WEB_PREVIEW,
+            AgentEngineDefaults.TOOL_GET_FILE_SYMBOLS,
+            AgentEngineDefaults.TOOL_REPLACE_IN_WORKSPACE,
+            AgentEngineDefaults.TOOL_DISPATCH_BACKGROUND_JOB
+        )
+        ToolIntent.GENERAL -> emptySet()
     }
 
     private fun buildAllDeclaredTools(
@@ -1005,14 +1621,14 @@ internal class AgentPromptBuilder(
                                                         "label",
                                                         buildJsonObject {
                                                             put("type", "STRING")
-                                                            put("description", "Concise plain-English step description.")
+                                                            put("description", "Concise plain-English step description (required for new step IDs; optional when patching status of an existing step ID).")
                                                         }
                                                     )
                                                     put(
                                                         "status",
                                                         buildJsonObject {
                                                             put("type", "STRING")
-                                                            put("description", "Step status: 'pending', 'in_progress', or 'completed'.")
+                                                            put("description", "Step status: 'pending', 'in_progress', 'completed', or 'failed'.")
                                                         }
                                                     )
                                                 }
@@ -1022,7 +1638,6 @@ internal class AgentPromptBuilder(
                                                 JsonArray(
                                                     listOf(
                                                         JsonPrimitive("id"),
-                                                        JsonPrimitive("label"),
                                                         JsonPrimitive("status")
                                                     )
                                                 )
@@ -1284,6 +1899,77 @@ internal class AgentPromptBuilder(
                                 JsonPrimitive("relativePath"),
                                 JsonPrimitive("proposedContent"),
                                 JsonPrimitive("explanation")
+                            )
+                        )
+                    )
+                }
+            )
+        )
+        add(
+            GeminiFunctionDeclaration(
+                name = AgentEngineDefaults.TOOL_WRITE_FILES,
+                description = "Atomically create or update up to 8 independent files (max 256 KB total) in one call with a single unified approval card. New files may be created directly; existing files must be read first. Returns compact status JSON only.",
+                parameters = buildJsonObject {
+                    put("type", "OBJECT")
+                    put(
+                        "properties",
+                        buildJsonObject {
+                            put(
+                                "files",
+                                buildJsonObject {
+                                    put("type", "ARRAY")
+                                    put("description", "List of up to 8 files to write atomically (max 256 KB combined UTF-8 payload).")
+                                    put(
+                                        "items",
+                                        buildJsonObject {
+                                            put("type", "OBJECT")
+                                            put(
+                                                "properties",
+                                                buildJsonObject {
+                                                    put(
+                                                        "relativePath",
+                                                        buildJsonObject {
+                                                            put("type", "STRING")
+                                                            put("description", "Workspace-relative file path.")
+                                                        }
+                                                    )
+                                                    put(
+                                                        "content",
+                                                        buildJsonObject {
+                                                            put("type", "STRING")
+                                                            put("description", "Complete UTF-8 file contents.")
+                                                        }
+                                                    )
+                                                }
+                                            )
+                                            put(
+                                                "required",
+                                                JsonArray(
+                                                    listOf(
+                                                        JsonPrimitive("relativePath"),
+                                                        JsonPrimitive("content")
+                                                    )
+                                                )
+                                            )
+                                        }
+                                    )
+                                }
+                            )
+                            put(
+                                "summary",
+                                buildJsonObject {
+                                    put("type", "STRING")
+                                    put("description", "Concise one-line summary of the batch write.")
+                                }
+                            )
+                        }
+                    )
+                    put(
+                        "required",
+                        JsonArray(
+                            listOf(
+                                JsonPrimitive("files"),
+                                JsonPrimitive("summary")
                             )
                         )
                     )
@@ -1876,9 +2562,74 @@ internal class AgentPromptBuilder(
     companion object {
         const val MAX_PROMPT_WORKSPACE_FILES = 25
         const val SMALL_CONTEXT_MAX_WORKSPACE_FILES = 15
+        const val ACTIVE_FILE_PRESEED_MAX_CHARS = 6_000
+        const val ACTIVE_FILE_PRESEED_MAX_LINES = 180
+        private const val MINIFIED_AVG_LINE_LENGTH_THRESHOLD = 200
         private const val SMALL_CONTEXT_MAX_SYSTEM_CHARS = 4_000
         private const val SMALL_CONTEXT_MAX_HISTORY_TURNS = 6
         private const val SMALL_CONTEXT_MAX_SINGLE_HISTORY_MSG_CHARS = 2_400
         private const val SMALL_CONTEXT_ACTIVE_FILE_SNIPPET_CHARS = 2_400
+        val PROTECTED_CORE_TOOLS: Set<String> = setOf(
+            AgentEngineDefaults.TOOL_READ_FILE,
+            AgentEngineDefaults.TOOL_READ_FILES,
+            AgentEngineDefaults.TOOL_PROPOSE_EDIT,
+            AgentEngineDefaults.TOOL_WRITE_FILES,
+            AgentEngineDefaults.TOOL_PATCH_FILE,
+            AgentEngineDefaults.TOOL_LIST_FILES,
+            AgentEngineDefaults.TOOL_SEARCH_FILES,
+            AgentEngineDefaults.TOOL_GET_DIAGNOSTICS
+        )
+
+        fun buildMilestoneSpecPrompt(
+            rawUserPrompt: String,
+            workspaceName: String,
+            projectTemplate: String?,
+            activeFilePath: String?,
+            topWorkspaceFiles: List<String>
+        ): String {
+            val stack = projectTemplate?.takeIf { it.isNotBlank() } ?: "Unknown"
+            val activeFile = activeFilePath?.takeIf { it.isNotBlank() } ?: "None"
+            val filesBlock = if (topWorkspaceFiles.isEmpty()) {
+                "(empty workspace)"
+            } else {
+                topWorkspaceFiles.take(30).joinToString("\n") { "- $it" }
+            }
+            return """
+                You are Core's planning engine inside Codevean IDE.
+                Convert the user's request into a crisp, realistic sequential build spec grounded strictly in this workspace.
+                If the user asks for an impossible mega-app in one shot, narrow scopeSummary cleanly to the workspace stack and practical deliverable.
+
+                <workspace_context>
+                Project: $workspaceName
+                Stack / template: $stack
+                Active file: $activeFile
+                Top workspace files:
+                $filesBlock
+                </workspace_context>
+
+                <user_request>
+                ${rawUserPrompt.trim()}
+                </user_request>
+
+                Output ONLY valid raw JSON (no markdown fences, no commentary) matching this exact schema:
+                {
+                  "title": "Short build title",
+                  "scopeSummary": "1-sentence scope note (narrowing impossible mega-prompts to the workspace stack cleanly)",
+                  "milestones": [
+                    {
+                      "id": "m1",
+                      "title": "Scaffold & Core State",
+                      "targetFiles": ["index.html", "app.js"],
+                      "prompt": "Detailed self-contained engineering prompt for this milestone, including exact verification step (get_diagnostics or run_code)."
+                    }
+                  ]
+                }
+
+                Rules:
+                - Produce STRICTLY 2 to 4 milestones in execution order (Scaffold -> Core Logic -> UI/Integration -> Verify).
+                - Each milestone prompt must be self-contained and name exact target files from the workspace or clearly marked new files.
+                - Keep titles under 48 characters and scopeSummary to 1 concise sentence.
+            """.trimIndent()
+        }
     }
 }

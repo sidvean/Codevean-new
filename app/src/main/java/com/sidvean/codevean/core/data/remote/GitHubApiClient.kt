@@ -432,6 +432,41 @@ data class RepoCloneResult(
     val detectedTemplateHint: String
 )
 
+@Serializable
+data class GitHubPagesInfo(
+    val isEnabled: Boolean = false,
+    @SerialName("html_url")
+    val htmlUrl: String? = null,
+    val status: String? = null,
+    val branch: String? = null,
+    val path: String? = null
+)
+
+@Serializable
+private data class GitHubPagesSourceDto(
+    val branch: String? = null,
+    val path: String? = null
+)
+
+@Serializable
+private data class GitHubPagesApiResponseDto(
+    @SerialName("html_url")
+    val htmlUrl: String? = null,
+    val status: String? = null,
+    val source: GitHubPagesSourceDto? = null
+)
+
+@Serializable
+private data class EnableGitHubPagesRequest(
+    val source: EnableGitHubPagesSourceRequest
+)
+
+@Serializable
+private data class EnableGitHubPagesSourceRequest(
+    val branch: String,
+    val path: String
+)
+
 sealed class GitHubApiException(
     val userMessage: String,
     val isAuthIssue: Boolean = false,
@@ -477,6 +512,12 @@ sealed class GitHubApiException(
     )
 
     data class WorkspaceLimitExceeded(val detail: String) : GitHubApiException(
+        userMessage = detail
+    )
+
+    data class PagesPlanRestriction(
+        val detail: String = GitHubApiClient.PRIVATE_REPO_PAGES_MESSAGE
+    ) : GitHubApiException(
         userMessage = detail
     )
 
@@ -2113,6 +2154,133 @@ class GitHubApiClient(
     }
 
     // -------------------------------------------------------------------------
+    // GitHub Pages (Static Web Publishing)
+    // -------------------------------------------------------------------------
+
+    suspend fun getGitHubPagesStatus(
+        owner: String,
+        repo: String
+    ): Result<GitHubPagesInfo> = withContext(Dispatchers.IO) {
+        com.sidvean.codevean.core.util.suspendRunCatching {
+            val token = requireToken()
+            val safeOwner = encodeSegment(owner)
+            val safeRepo = encodeSegment(repo)
+            val request = Request.Builder()
+                .url("$API_BASE/repos/$safeOwner/$safeRepo/pages")
+                .header("Accept", GITHUB_ACCEPT)
+                .header("X-GitHub-Api-Version", GITHUB_API_VERSION)
+                .header("User-Agent", USER_AGENT)
+                .header("Authorization", "Bearer $token")
+                .get()
+                .build()
+
+            val response = try {
+                okHttpClient.newCall(request).execute()
+            } catch (io: IOException) {
+                throw GitHubApiException.NetworkFailure(io.message ?: "Connection failed.")
+            }
+
+            response.use { res ->
+                val responseText = res.body?.string().orEmpty()
+                if (res.code == 404) {
+                    return@suspendRunCatching GitHubPagesInfo(
+                        isEnabled = false,
+                        htmlUrl = null,
+                        status = null,
+                        branch = null,
+                        path = null
+                    )
+                }
+                if (!res.isSuccessful) {
+                    val parsedMsg = runCatching {
+                        json.decodeFromString<GitHubErrorBody>(responseText).message
+                    }.getOrNull()
+                    if ((res.code == 403 || res.code == 422) &&
+                        isGitHubPagesPlanOrPrivacyError(responseText, parsedMsg)
+                    ) {
+                        throw GitHubApiException.PagesPlanRestriction()
+                    }
+                    throw mapHttpError(res, responseText)
+                }
+                val dto = json.decodeFromString<GitHubPagesApiResponseDto>(responseText)
+                GitHubPagesInfo(
+                    isEnabled = true,
+                    htmlUrl = dto.htmlUrl?.trim()?.takeIf { it.isNotEmpty() },
+                    status = dto.status?.trim()?.takeIf { it.isNotEmpty() },
+                    branch = dto.source?.branch?.trim()?.takeIf { it.isNotEmpty() },
+                    path = dto.source?.path?.trim()?.takeIf { it.isNotEmpty() }
+                )
+            }
+        }
+    }
+
+    suspend fun enableGitHubPages(
+        owner: String,
+        repo: String,
+        branch: String,
+        path: String = "/"
+    ): Result<GitHubPagesInfo> = withContext(Dispatchers.IO) {
+        com.sidvean.codevean.core.util.suspendRunCatching {
+            val token = requireToken()
+            val safeOwner = encodeSegment(owner)
+            val safeRepo = encodeSegment(repo)
+            val cleanBranch = branch.trim().ifBlank { "main" }
+            val cleanPath = when (path.trim().lowercase(java.util.Locale.US)) {
+                "/docs", "docs", "/docs/" -> "/docs"
+                else -> "/"
+            }
+            val payload = json.encodeToString(
+                EnableGitHubPagesRequest(
+                    source = EnableGitHubPagesSourceRequest(
+                        branch = cleanBranch,
+                        path = cleanPath
+                    )
+                )
+            )
+            val request = Request.Builder()
+                .url("$API_BASE/repos/$safeOwner/$safeRepo/pages")
+                .header("Accept", GITHUB_ACCEPT)
+                .header("X-GitHub-Api-Version", GITHUB_API_VERSION)
+                .header("User-Agent", USER_AGENT)
+                .header("Authorization", "Bearer $token")
+                .post(payload.toRequestBody(JSON_MEDIA_TYPE))
+                .build()
+
+            val response = try {
+                okHttpClient.newCall(request).execute()
+            } catch (io: IOException) {
+                throw GitHubApiException.NetworkFailure(io.message ?: "Connection failed.")
+            }
+
+            response.use { res ->
+                val responseText = res.body?.string().orEmpty()
+                if (res.code == 409) {
+                    return@suspendRunCatching getGitHubPagesStatus(owner, repo).getOrThrow()
+                }
+                if (!res.isSuccessful) {
+                    val parsedMsg = runCatching {
+                        json.decodeFromString<GitHubErrorBody>(responseText).message
+                    }.getOrNull()
+                    if ((res.code == 403 || res.code == 422) &&
+                        isGitHubPagesPlanOrPrivacyError(responseText, parsedMsg)
+                    ) {
+                        throw GitHubApiException.PagesPlanRestriction()
+                    }
+                    throw mapHttpError(res, responseText)
+                }
+                val dto = json.decodeFromString<GitHubPagesApiResponseDto>(responseText)
+                GitHubPagesInfo(
+                    isEnabled = true,
+                    htmlUrl = dto.htmlUrl?.trim()?.takeIf { it.isNotEmpty() },
+                    status = dto.status?.trim()?.takeIf { it.isNotEmpty() },
+                    branch = dto.source?.branch?.trim()?.takeIf { it.isNotEmpty() } ?: cleanBranch,
+                    path = dto.source?.path?.trim()?.takeIf { it.isNotEmpty() } ?: cleanPath
+                )
+            }
+        }
+    }
+
+    // -------------------------------------------------------------------------
     // Internal HTTP & Validation Helpers
     // -------------------------------------------------------------------------
 
@@ -2260,6 +2428,23 @@ class GitHubApiClient(
     }
 
     companion object {
+        internal const val PRIVATE_REPO_PAGES_MESSAGE =
+            "GitHub Pages requires a public repository on free GitHub accounts (or GitHub Pro / Student Pack). Switch the repo to Public on GitHub and retry."
+
+        internal fun isGitHubPagesPlanOrPrivacyError(
+            rawBody: String,
+            parsedMsg: String?
+        ): Boolean {
+            val combined = "${parsedMsg.orEmpty()} $rawBody".lowercase(java.util.Locale.US)
+            return combined.contains("private") ||
+                combined.contains("plan") ||
+                combined.contains("upgrade") ||
+                combined.contains("github pro") ||
+                combined.contains("does not support") ||
+                combined.contains("visibility") ||
+                combined.contains("public repository")
+        }
+
         private const val API_BASE = "https://api.github.com"
         private const val GITHUB_ACCEPT = "application/vnd.github+json"
         private const val GITHUB_API_VERSION = "2022-11-28"

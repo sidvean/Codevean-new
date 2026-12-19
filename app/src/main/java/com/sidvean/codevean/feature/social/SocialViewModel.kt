@@ -697,6 +697,7 @@ class SocialViewModel(
                             statusMessage = "Unblocked @${active.normalizedHandle}"
                         )
                     }
+                    loadPublicProfile(active.normalizedHandle)
                 }
                 .onFailure { err ->
                     _uiState.update {

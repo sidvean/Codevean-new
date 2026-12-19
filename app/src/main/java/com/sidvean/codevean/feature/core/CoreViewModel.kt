@@ -10,8 +10,10 @@ import com.sidvean.codevean.core.data.auth.AuthOutcome
 import com.sidvean.codevean.core.data.auth.AuthRepository
 import com.sidvean.codevean.core.data.local.ChatMessageDao
 import com.sidvean.codevean.core.data.local.ChatMessageEntity
+import com.sidvean.codevean.core.data.local.ChatMessageWithDiffs
 import com.sidvean.codevean.core.data.local.ChatSessionDao
 import com.sidvean.codevean.core.data.local.ChatSessionEntity
+import com.sidvean.codevean.core.data.local.MessageDiffDao
 import com.sidvean.codevean.core.data.preferences.CloudQuotaServerSnapshot
 import com.sidvean.codevean.core.data.preferences.CodeveanCloudQuota
 import com.sidvean.codevean.core.data.preferences.CorePermissionMode
@@ -20,8 +22,11 @@ import com.sidvean.codevean.core.data.remote.AiEffortLevel
 import com.sidvean.codevean.core.data.remote.AiProvider
 import com.sidvean.codevean.core.data.remote.GeminiApiException
 import com.sidvean.codevean.core.data.remote.GeminiContent
+import com.sidvean.codevean.core.data.remote.GeminiGenerateRequest
+import com.sidvean.codevean.core.data.remote.GeminiGenerationConfig
 import com.sidvean.codevean.core.data.remote.GeminiInlineData
 import com.sidvean.codevean.core.data.remote.GeminiPart
+import com.sidvean.codevean.core.data.remote.GeminiStreamEvent
 import com.sidvean.codevean.core.data.remote.GitHubApiClient
 import com.sidvean.codevean.core.data.remote.GitHubApiException
 import com.sidvean.codevean.core.data.remote.GitHubRepoDto
@@ -32,10 +37,12 @@ import com.sidvean.codevean.core.data.workspace.WorkspaceCheckpointManager
 import com.sidvean.codevean.core.data.workspace.WorkspaceFileManager
 import com.sidvean.codevean.core.di.WorkspaceFileChangeEvent
 import com.sidvean.codevean.core.util.suspendRunCatching
+import com.sidvean.codevean.feature.core.engine.AgentPromptBuilder
 import com.sidvean.codevean.feature.projects.ProjectsRepository
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
@@ -73,7 +80,8 @@ class CoreViewModel(
     private val gitHubApiClient: GitHubApiClient,
     private val agentEngine: AgentEngine,
     private val workspaceFileChanges: MutableSharedFlow<WorkspaceFileChangeEvent>,
-    private val authRepository: AuthRepository? = null
+    private val authRepository: AuthRepository? = null,
+    private val messageDiffDao: MessageDiffDao? = null
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(
@@ -85,6 +93,10 @@ class CoreViewModel(
     val composerInput: StateFlow<String> = _composerInput.asStateFlow()
 
     private var streamingJob: Job? = null
+    private var milestoneSpecJob: Job? = null
+    private var milestoneRunnerJob: Job? = null
+    private val milestoneRunner = SequentialMilestoneRunner()
+    private val milestoneContinuationStates = mutableMapOf<String, TurnContinuationState>()
     private var thinkingTimerJob: Job? = null
     private var activeStreamToken: String? = null
     private var activeStreamSessionId: String? = null
@@ -97,6 +109,8 @@ class CoreViewModel(
     private var observedProvider: AiProvider? = null
     private var observedSettingsModelId: String? = null
     private var hasInitializedFirstThread: Boolean = false
+    private val threadContinuationStates = mutableMapOf<String, TurnContinuationState>()
+    private var pendingContinuationForNextSend: Boolean = false
 
     private val deltaBuffer = CoreStreamDeltaBuffer(scope = viewModelScope) { messageId, textToApply, thoughtToApply ->
         updateActiveMessage(messageId) { msg ->
@@ -114,7 +128,15 @@ class CoreViewModel(
         projectsRepository = projectsRepository,
         workspaceFileManager = workspaceFileManager,
         workspaceCheckpointManager = workspaceCheckpointManager,
-        workspaceFileChanges = workspaceFileChanges
+        workspaceFileChanges = workspaceFileChanges,
+        onDiffStatusUpdated = { diffId, status ->
+            val dao = messageDiffDao
+            if (dao != null) {
+                viewModelScope.launch(Dispatchers.IO) {
+                    suspendRunCatching { dao.updateStatus(diffId, status.name) }
+                }
+            }
+        }
     )
 
     private val providerQuotaManager = CoreProviderQuotaManager(
@@ -295,10 +317,18 @@ class CoreViewModel(
     private fun loadThreadFromRoom(sessionId: String) {
         loadThreadJob?.cancel()
         loadThreadJob = viewModelScope.launch {
-            val entities = suspendRunCatching { chatMessageDao.getBySessionOnce(sessionId) }
-                .getOrDefault(emptyList())
-            val messages = entities.map { it.toCoreMessage() }
-            val tokens = entities.sumOf { it.tokenCount }
+            val loadedPairs = withContext(Dispatchers.IO) {
+                val rows = suspendRunCatching { chatMessageDao.getWithDiffsBySessionOnce(sessionId) }
+                    .getOrDefault(emptyList())
+                rows.map { row ->
+                    val restoredDiffs = row.diffs.map { diffEntity ->
+                        MessageDiffStorageHelper.fromEntity(diffEntity, appContext.filesDir)
+                    }
+                    row.message.toCoreMessage(restoredDiffs) to row.message.tokenCount
+                }
+            }
+            val messages = loadedPairs.map { it.first }
+            val tokens = loadedPairs.sumOf { it.second }
             val session = _uiState.value.threads.firstOrNull { it.id == sessionId }
             val matchingModel = session?.modelId?.let { id ->
                 _uiState.value.availableModels.firstOrNull { it.id == id }
@@ -312,7 +342,7 @@ class CoreViewModel(
                     selectedModel = matchingModel ?: state.selectedModel,
                     screenState = if (messages.isEmpty()) CoreScreenState.Empty else CoreScreenState.Content,
                     inlineError = null,
-                    activeReviewWriteId = messages.asReversed().firstNotNullOfOrNull { it.writeApproval?.id },
+                    activeReviewWriteId = messages.asReversed().firstNotNullOfOrNull { it.allWriteApprovals.lastOrNull()?.id },
                     customReviewWriteApproval = null
                 )
             }
@@ -570,14 +600,24 @@ class CoreViewModel(
                 isReviewSideBySideOverride = null,
                 learnState = LearnWalkthroughState(),
                 isCheckpointsSheetVisible = false,
-                activePlanSteps = emptyList()
+                activePlanSteps = emptyList(),
+                isGeneratingMilestoneSpec = false,
+                editingMilestoneSpecId = null,
+                activeMilestoneRunSpecId = null
             )
         }
     }
 
     fun selectThread(threadId: String) {
         stopStreaming()
-        _uiState.update { it.copy(editingUserMessageId = null, activePlanSteps = emptyList()) }
+        _uiState.update {
+            it.copy(
+                editingUserMessageId = null,
+                activePlanSteps = emptyList(),
+                editingMilestoneSpecId = null,
+                activeMilestoneRunSpecId = null
+            )
+        }
         loadThreadFromRoom(threadId)
     }
 
@@ -591,14 +631,80 @@ class CoreViewModel(
     }
 
     fun dismissModelPermissionsSheet() {
-        _uiState.update { it.copy(isModelSheetVisible = false) }
+        _uiState.update {
+            it.copy(
+                isModelSheetVisible = false,
+                pendingResumeAfterModelSwitch = false
+            )
+        }
     }
 
     fun selectModel(model: CoreModelOption) {
         viewModelScope.launch {
             settingsRepository.setSelectedModelId(model.id)
         }
-        _uiState.update { it.copy(selectedModel = model) }
+        val shouldResume = _uiState.value.pendingResumeAfterModelSwitch
+        _uiState.update {
+            it.copy(
+                selectedModel = model,
+                isModelSheetVisible = if (shouldResume) false else it.isModelSheetVisible,
+                pendingResumeAfterModelSwitch = false
+            )
+        }
+        if (shouldResume) {
+            retryAndResume()
+        }
+    }
+
+    fun toggleAutoContinueEnabled() {
+        val current = _uiState.value
+        if (current.selectedProvider == AiProvider.CODEVEAN_CLOUD) {
+            _uiState.update { it.copy(autoContinueEnabled = false) }
+            return
+        }
+        _uiState.update { it.copy(autoContinueEnabled = !it.autoContinueEnabled) }
+    }
+
+    fun openModelPickerForResume() {
+        _uiState.update { it.copy(pendingResumeAfterModelSwitch = true) }
+        openModelPermissionsSheet()
+    }
+
+    fun retryAndResume() {
+        recoverStaleStreamIfNeeded()
+        val snapshot = _uiState.value
+        if (snapshot.isStreaming || activeStreamToken != null) return
+        val activeSpecId = snapshot.activeMilestoneRunSpecId
+        if (activeSpecId != null) {
+            val pausedSpec = findMilestoneSpec(activeSpecId)
+            if (pausedSpec != null && pausedSpec.runState != MilestoneRunState.COMPLETED) {
+                _uiState.update {
+                    it.copy(
+                        inlineError = null,
+                        pendingPauseReason = null,
+                        pendingResumeAfterModelSwitch = false
+                    )
+                }
+                runMilestoneBuildInternal(activeSpecId)
+                return
+            }
+        }
+        val threadKey = snapshot.activeThreadId ?: "__ephemeral__"
+        val preserved = threadContinuationStates[threadKey] ?: snapshot.pendingContinuationState
+        if (preserved != null) {
+            threadContinuationStates[threadKey] = preserved
+            _uiState.update {
+                it.copy(
+                    inlineError = null,
+                    pendingPauseReason = null,
+                    pendingResumeAfterModelSwitch = false
+                )
+            }
+            pendingContinuationForNextSend = true
+            sendQuickPrompt(CONTINUE_AGENT_TURN_PROMPT)
+        } else {
+            retryAfterError()
+        }
     }
 
     fun selectPermissionMode(mode: CorePermissionMode) {
@@ -763,18 +869,30 @@ class CoreViewModel(
     }
 
     /**
-     * One-tap seamless continuation when an agent turn reaches `maxToolTurns`.
+     * One-tap seamless continuation when an agent turn pauses at a milestone or time budget.
      */
     fun continueAgentTurn() {
+        continueAgentTurnInternal(isAutoContinue = false)
+    }
+
+    private fun continueAgentTurnInternal(isAutoContinue: Boolean) {
         recoverStaleStreamIfNeeded()
         val stateSnapshot = _uiState.value
         if (stateSnapshot.isStreaming || activeStreamToken != null) return
         _uiState.update {
             it.copy(
                 editingUserMessageId = null,
-                inlineError = null
+                inlineError = null,
+                pendingPauseReason = null,
+                pendingResumeAfterModelSwitch = false,
+                autoContinueSegmentsUsed = if (isAutoContinue) {
+                    it.autoContinueSegmentsUsed + 1
+                } else {
+                    0
+                }
             )
         }
+        pendingContinuationForNextSend = true
         sendQuickPrompt(CONTINUE_AGENT_TURN_PROMPT)
     }
 
@@ -959,6 +1077,720 @@ class CoreViewModel(
         )
     }
 
+    /**
+     * Phase 15 "Make Prompt": runs ONE fast, tool-free LLM call grounded in the workspace file
+     * list + active file + user's prompt to emit a 2–4 milestone build spec card inside Core.
+     */
+    fun generateMilestoneSpec() {
+        val snapshot = _uiState.value
+        val rawInput = _composerInput.value.trim()
+        if (!shouldShowMakePromptPill(
+                input = rawInput,
+                isStreaming = snapshot.isStreaming,
+                isGeneratingSpec = snapshot.isGeneratingMilestoneSpec,
+                permissionMode = snapshot.permissionMode
+            )
+        ) {
+            return
+        }
+        val activeProvider = snapshot.selectedProvider
+        val hasCredential = providerQuotaManager.hasProviderCredential(activeProvider)
+        if (!hasCredential && activeProvider != AiProvider.CODEVEAN_CLOUD) {
+            _uiState.update {
+                it.copy(
+                    statusMessage = "Add a ${activeProvider.shortLabel} credential before planning milestones."
+                )
+            }
+            return
+        }
+
+        _uiState.update { it.copy(isGeneratingMilestoneSpec = true, inlineError = null) }
+        milestoneSpecJob?.cancel()
+        milestoneSpecJob = viewModelScope.launch {
+            var topFiles: List<String> = emptyList()
+            try {
+                val workspacePath = snapshot.activeWorkspacePath
+                topFiles = if (!workspacePath.isNullOrBlank()) {
+                    withContext(Dispatchers.IO) {
+                        suspendRunCatching {
+                            workspaceFileManager.listWorkspaceTree(workspacePath)
+                                .filter { !it.isDirectory }
+                                .map { it.relativePath }
+                                .take(30)
+                        }.getOrDefault(emptyList())
+                    }
+                } else {
+                    emptyList()
+                }
+
+                val specPrompt = AgentPromptBuilder.buildMilestoneSpecPrompt(
+                    rawUserPrompt = rawInput,
+                    workspaceName = snapshot.workspaceName,
+                    projectTemplate = snapshot.activeWorkspaceTemplate,
+                    activeFilePath = snapshot.activeFilePath,
+                    topWorkspaceFiles = topFiles
+                )
+                val sessionId = ensureActiveSessionPersisted(rawInput, snapshot)
+                val collected = StringBuilder()
+                val request = GeminiGenerateRequest(
+                    contents = listOf(
+                        GeminiContent(
+                            role = "user",
+                            parts = listOf(GeminiPart(text = specPrompt))
+                        )
+                    ),
+                    tools = emptyList(),
+                    generationConfig = GeminiGenerationConfig(
+                        temperature = 0.2,
+                        maxOutputTokens = 1500
+                    )
+                )
+
+                multiProviderAiClient.streamGenerateContent(
+                    provider = activeProvider,
+                    modelId = snapshot.selectedModel.id,
+                    requestPayload = request,
+                    customBaseUrl = snapshot.customBaseUrl.takeIf { it.isNotBlank() },
+                    enableThinking = false,
+                    effortLevel = AiEffortLevel.STANDARD,
+                    sessionId = sessionId
+                ).collect { event ->
+                    when (event) {
+                        is GeminiStreamEvent.TextChunk -> collected.append(event.text)
+                        else -> Unit
+                    }
+                }
+
+                val spec = MilestoneSpecParser.parse(
+                    rawText = collected.toString(),
+                    rawUserPrompt = rawInput,
+                    topWorkspaceFiles = topFiles
+                )
+                appendMilestoneSpecMessage(sessionId = sessionId, rawInput = rawInput, spec = spec)
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (err: Exception) {
+                val sessionId = _uiState.value.activeThreadId
+                val fallback = MilestoneSpecParser.buildFallbackSpec(
+                    rawUserPrompt = rawInput,
+                    topWorkspaceFiles = topFiles
+                )
+                appendMilestoneSpecMessage(sessionId = sessionId, rawInput = rawInput, spec = fallback)
+                _uiState.update {
+                    it.copy(
+                        statusMessage = err.message?.take(90)
+                            ?: "Created a safe 2-milestone fallback plan."
+                    )
+                }
+            } finally {
+                _uiState.update { it.copy(isGeneratingMilestoneSpec = false) }
+                milestoneSpecJob = null
+            }
+        }
+    }
+
+    private suspend fun appendMilestoneSpecMessage(
+        sessionId: String?,
+        rawInput: String,
+        spec: MilestoneSpec
+    ) {
+        val nowMs = System.currentTimeMillis()
+        val userMsg = CoreMessage(
+            id = "user_${UUID.randomUUID()}",
+            role = CoreMessageRole.USER,
+            text = rawInput,
+            timestampLabel = formatTimeShort(nowMs)
+        )
+        val assistantMsg = CoreMessage(
+            id = "ai_${UUID.randomUUID()}",
+            role = CoreMessageRole.ASSISTANT,
+            text = "Built a ${spec.milestones.size}-milestone plan: **${spec.title}**. Review or edit below, then tap **Start Build**.",
+            timestampLabel = formatTimeShort(nowMs),
+            milestoneSpec = spec
+        )
+        _composerInput.value = ""
+        _uiState.update { state ->
+            state.copy(
+                activeThreadId = sessionId ?: state.activeThreadId,
+                activeMessages = state.activeMessages + userMsg + assistantMsg,
+                screenState = CoreScreenState.Content,
+                activePlanSteps = spec.toCorePlanSteps(),
+                isGeneratingMilestoneSpec = false
+            )
+        }
+        if (sessionId != null) {
+            suspendRunCatching {
+                withContext(Dispatchers.IO) {
+                    chatMessageDao.insert(
+                        ChatMessageEntity(
+                            id = userMsg.id,
+                            sessionId = sessionId,
+                            role = ROLE_USER,
+                            content = rawInput,
+                            createdAt = nowMs,
+                            tokenCount = estimateTokens(rawInput)
+                        )
+                    )
+                    chatMessageDao.insert(
+                        ChatMessageEntity(
+                            id = assistantMsg.id,
+                            sessionId = sessionId,
+                            role = ROLE_ASSISTANT,
+                            content = assistantMsg.text,
+                            createdAt = nowMs + 1L,
+                            tokenCount = estimateTokens(assistantMsg.text)
+                        )
+                    )
+                    chatSessionDao.touch(sessionId, nowMs + 1L)
+                }
+            }
+        }
+    }
+
+    private fun findMilestoneSpec(specId: String): MilestoneSpec? =
+        _uiState.value.activeMessages.firstNotNullOfOrNull { msg ->
+            msg.milestoneSpec?.takeIf { it.id == specId }
+        }
+
+    private fun updateMilestoneSpecInUi(updated: MilestoneSpec, syncPlanCard: Boolean = true) {
+        _uiState.update { state ->
+            val updatedMessages = state.activeMessages.map { msg ->
+                if (msg.milestoneSpec?.id == updated.id) {
+                    msg.copy(milestoneSpec = updated)
+                } else {
+                    msg
+                }
+            }
+            val nextPlanSteps = if (syncPlanCard &&
+                (state.activeMilestoneRunSpecId == updated.id || state.activeMilestoneRunSpecId == null)
+            ) {
+                updated.toCorePlanSteps()
+            } else {
+                state.activePlanSteps
+            }
+            state.copy(
+                activeMessages = updatedMessages,
+                activePlanSteps = nextPlanSteps
+            )
+        }
+    }
+
+    fun openMilestoneEditor(specId: String) {
+        if (findMilestoneSpec(specId) == null) return
+        _uiState.update { it.copy(editingMilestoneSpecId = specId) }
+    }
+
+    fun dismissMilestoneEditor() {
+        _uiState.update { it.copy(editingMilestoneSpecId = null) }
+    }
+
+    fun saveMilestoneEdits(specId: String, updatedMilestones: List<MilestoneItem>) {
+        val current = findMilestoneSpec(specId) ?: return
+        val cleaned = updatedMilestones
+            .mapIndexed { idx, item ->
+                item.copy(
+                    id = item.id.ifBlank { "m${idx + 1}" },
+                    title = item.title.trim().ifBlank { "Milestone ${idx + 1}" },
+                    prompt = item.prompt.trim().ifBlank { item.title.trim() }
+                )
+            }
+            .take(MILESTONE_SPEC_MAX_COUNT)
+        if (cleaned.isEmpty()) return
+        val nextIndex = current.currentMilestoneIndex.coerceIn(0, cleaned.lastIndex)
+        val updatedSpec = current.copy(
+            milestones = cleaned,
+            currentMilestoneIndex = nextIndex
+        )
+        updateMilestoneSpecInUi(updatedSpec)
+        _uiState.update { it.copy(editingMilestoneSpecId = null) }
+    }
+
+    fun dismissMilestoneSpec(specId: String) {
+        if (_uiState.value.activeMilestoneRunSpecId == specId) {
+            stopStreaming()
+        }
+        milestoneContinuationStates.remove(specId)
+        _uiState.update { state ->
+            val updatedMessages = state.activeMessages.map { msg ->
+                if (msg.milestoneSpec?.id == specId) {
+                    msg.copy(milestoneSpec = null)
+                } else {
+                    msg
+                }
+            }
+            state.copy(
+                activeMessages = updatedMessages,
+                editingMilestoneSpecId = if (state.editingMilestoneSpecId == specId) null else state.editingMilestoneSpecId,
+                activeMilestoneRunSpecId = if (state.activeMilestoneRunSpecId == specId) null else state.activeMilestoneRunSpecId,
+                activePlanSteps = if (state.activeMilestoneRunSpecId == specId) emptyList() else state.activePlanSteps
+            )
+        }
+    }
+
+    fun startMilestoneBuild(specId: String) {
+        val current = findMilestoneSpec(specId) ?: return
+        val resetItems = current.milestones.map { it.copy(status = MilestoneItemStatus.PENDING) }
+        val freshSpec = current.copy(
+            milestones = resetItems,
+            currentMilestoneIndex = 0,
+            runState = MilestoneRunState.DRAFT,
+            pauseMessage = null,
+            failedVerificationCount = 0,
+            isQuotaOrCapacityPause = false
+        )
+        milestoneContinuationStates.remove(specId)
+        updateMilestoneSpecInUi(freshSpec, syncPlanCard = true)
+        runMilestoneBuildInternal(specId)
+    }
+
+    fun runNextMilestone(specId: String) {
+        runMilestoneBuildInternal(specId)
+    }
+
+    fun retryCurrentMilestone(specId: String) {
+        runMilestoneBuildInternal(specId)
+    }
+
+    fun switchModelAndResumeMilestone(specId: String) {
+        _uiState.update {
+            it.copy(
+                activeMilestoneRunSpecId = specId,
+                pendingResumeAfterModelSwitch = true
+            )
+        }
+        openModelPermissionsSheet()
+    }
+
+    private fun runMilestoneBuildInternal(specId: String) {
+        recoverStaleStreamIfNeeded()
+        val snapshot = _uiState.value
+        if (snapshot.isStreaming || activeStreamToken != null) return
+        val initialSpec = findMilestoneSpec(specId) ?: return
+        if (initialSpec.milestones.isEmpty()) return
+
+        _uiState.update {
+            it.copy(
+                activeMilestoneRunSpecId = specId,
+                activePlanSteps = initialSpec.toCorePlanSteps(),
+                inlineError = null,
+                pendingPauseReason = null,
+                pendingResumeAfterModelSwitch = false
+            )
+        }
+
+        val activeProvider = snapshot.selectedProvider
+        val initialContinuation = milestoneContinuationStates[specId]
+
+        milestoneRunnerJob?.cancel()
+        milestoneRunnerJob = viewModelScope.launch {
+            try {
+                milestoneRunner.run(
+                    initialSpec = initialSpec,
+                    provider = activeProvider,
+                    initialContinuation = initialContinuation,
+                    onSpecUpdated = { updated ->
+                        updateMilestoneSpecInUi(updated, syncPlanCard = true)
+                    },
+                    executeMilestone = { spec, index, prompt, continuation ->
+                        val outcome = executeSingleMilestoneTurn(
+                            spec = spec,
+                            index = index,
+                            prompt = prompt,
+                            continuation = continuation,
+                            stateSnapshot = _uiState.value
+                        )
+                        when (outcome) {
+                            is MilestoneTurnOutcome.Success -> {
+                                milestoneContinuationStates[specId] = outcome.continuationState
+                            }
+                            is MilestoneTurnOutcome.Paused -> {
+                                outcome.continuationState?.let {
+                                    milestoneContinuationStates[specId] = it
+                                }
+                            }
+                            is MilestoneTurnOutcome.Error -> {
+                                outcome.continuationState?.let {
+                                    milestoneContinuationStates[specId] = it
+                                }
+                            }
+                            MilestoneTurnOutcome.Cancelled -> Unit
+                        }
+                        outcome
+                    }
+                )
+            } finally {
+                milestoneRunnerJob = null
+            }
+        }
+    }
+
+    private suspend fun executeSingleMilestoneTurn(
+        spec: MilestoneSpec,
+        index: Int,
+        prompt: String,
+        continuation: TurnContinuationState?,
+        stateSnapshot: CoreUiState
+    ): MilestoneTurnOutcome {
+        val activeProvider = stateSnapshot.selectedProvider
+        val sessionId = ensureActiveSessionPersisted(spec.title, stateSnapshot)
+        val streamToken = "stream_ms_${UUID.randomUUID()}"
+        val nowMs = System.currentTimeMillis()
+        val createdAssistantMsgId = "ai_${UUID.randomUUID()}"
+        activeStreamToken = streamToken
+        activeStreamSessionId = sessionId
+        activeStreamAssistantMsgId = createdAssistantMsgId
+
+        val milestoneLabel = "Milestone ${index + 1}/${spec.milestones.size}: ${spec.milestones[index].title}"
+        val streamingPlaceholder = CoreMessage(
+            id = createdAssistantMsgId,
+            role = CoreMessageRole.ASSISTANT,
+            text = "",
+            timestampLabel = formatTimeShort(nowMs),
+            turnStartedAtMs = nowMs,
+            isStreaming = true
+        )
+
+        val priorHistory = stateSnapshot.activeMessages
+            .filter { !it.isStreaming && it.text.isNotBlank() && it.milestoneSpec == null }
+            .takeLast(12)
+            .map { msg ->
+                GeminiContent(
+                    role = if (msg.role == CoreMessageRole.USER) "user" else "model",
+                    parts = listOf(GeminiPart(text = msg.text))
+                )
+            }
+        val fullHistory = priorHistory + GeminiContent(
+            role = "user",
+            parts = listOf(GeminiPart(text = prompt))
+        )
+
+        _uiState.update { state ->
+            state.copy(
+                activeThreadId = sessionId ?: state.activeThreadId,
+                activeMessages = state.activeMessages + streamingPlaceholder,
+                screenState = CoreScreenState.Content,
+                isStreaming = true,
+                statusMessage = milestoneLabel
+            )
+        }
+
+        val streamCloudAccountKey = if (activeProvider == AiProvider.CODEVEAN_CLOUD) {
+            providerQuotaManager.cachedCloudAccountKey
+        } else {
+            CodeveanCloudQuota.DEFAULT_ACCOUNT_KEY
+        }
+        val streamWorkspaceId = stateSnapshot.activeWorkspaceId
+        val streamWorkspacePath = stateSnapshot.activeWorkspacePath
+        var serverSyncedCloudRequests = false
+
+        val callbacks = object : AgentGateCallbacks {
+            private fun isCurrentStream(): Boolean = activeStreamToken == streamToken
+
+            override val usesIncrementalDeltas: Boolean get() = true
+
+            override fun onThoughtDeltaChunk(delta: String) {
+                if (!isCurrentStream()) return
+                deltaBuffer.appendDelta(streamToken, createdAssistantMsgId, thoughtDelta = delta)
+            }
+
+            override fun onTextDeltaChunk(delta: String) {
+                if (!isCurrentStream()) return
+                deltaBuffer.appendDelta(streamToken, createdAssistantMsgId, textDelta = delta)
+            }
+
+            override fun onThoughtDelta(accumulatedThought: String) {
+                if (!isCurrentStream()) return
+                deltaBuffer.scheduleDeltaFlush(streamToken, createdAssistantMsgId, thought = accumulatedThought)
+            }
+
+            override fun onThinkingStateChanged(isThinking: Boolean, durationMs: Long) {
+                if (!isCurrentStream()) return
+                updateActiveMessage(createdAssistantMsgId) { msg ->
+                    msg.copy(
+                        isThinking = isThinking,
+                        thinkingDurationMs = maxOf(msg.thinkingDurationMs, durationMs)
+                    )
+                }
+            }
+
+            override fun onTraceStepAdded(step: AgentTraceStep) {
+                if (!isCurrentStream()) return
+                deltaBuffer.flushPendingDeltas(streamToken)
+                updateActiveMessage(createdAssistantMsgId) { msg ->
+                    msg.copy(traceSteps = msg.traceSteps + step)
+                }
+            }
+
+            override fun onTextDelta(accumulatedText: String) {
+                if (!isCurrentStream()) return
+                deltaBuffer.scheduleDeltaFlush(streamToken, createdAssistantMsgId, text = accumulatedText)
+            }
+
+            override fun onUsageUpdated(promptTokens: Int, candidatesTokens: Int, totalTokens: Int) {
+                if (!isCurrentStream()) return
+                if (totalTokens > 0) {
+                    _uiState.update {
+                        it.copy(activeThreadTokenCount = maxOf(it.activeThreadTokenCount, totalTokens))
+                    }
+                }
+            }
+
+            override fun onCloudQuotaSynced(snapshot: CloudQuotaServerSnapshot) {
+                if (!isCurrentStream() || activeProvider != AiProvider.CODEVEAN_CLOUD) return
+                serverSyncedCloudRequests = snapshot.usedRequests != null
+                viewModelScope.launch(Dispatchers.IO) {
+                    settingsRepository.recordCodeveanCloudUsage(
+                        accountKey = streamCloudAccountKey,
+                        tokensDelta = 0,
+                        requestsDelta = 0,
+                        serverSnapshot = snapshot
+                    )
+                }
+            }
+
+            override fun onReadActivity(inspectedPaths: List<String>) {
+                if (!isCurrentStream()) return
+                updateActiveMessage(createdAssistantMsgId) { msg ->
+                    if (msg.traceSteps.isNotEmpty()) msg
+                    else msg.copy(
+                        readStatus = ReadStatusCardData(
+                            summary = "No files changed",
+                            inspectedPaths = inspectedPaths
+                        )
+                    )
+                }
+            }
+
+            override fun onWriteAutoApplied(writeApproval: WriteApprovalData, resultMessage: String) {
+                if (!isCurrentStream()) return
+                deltaBuffer.flushPendingDeltas(streamToken)
+                gateCoordinator.attachWriteApprovalToMessage(createdAssistantMsgId, writeApproval)
+                _uiState.update { it.copy(statusMessage = resultMessage) }
+            }
+
+            override suspend fun awaitWriteApproval(writeApproval: WriteApprovalData): WriteGateDecision {
+                if (!isCurrentStream()) return WriteGateDecision.Reject
+                deltaBuffer.flushPendingDeltas(streamToken)
+                return gateCoordinator.awaitWriteApproval(createdAssistantMsgId, writeApproval)
+            }
+
+            override fun onWriteResolved(
+                writeGateId: String,
+                status: WriteGateStatus,
+                updatedProposedContent: String?,
+                message: String
+            ) = gateCoordinator.onWriteResolved(
+                writeGateId = writeGateId,
+                status = status,
+                updatedProposedContent = updatedProposedContent,
+                message = message,
+                isCurrentStream = isCurrentStream()
+            )
+
+            override suspend fun awaitExecuteApproval(executeApproval: ExecuteApprovalData): ExecuteGateDecision {
+                if (!isCurrentStream()) return ExecuteGateDecision.DENY
+                deltaBuffer.flushPendingDeltas(streamToken)
+                return gateCoordinator.awaitExecuteApproval(createdAssistantMsgId, executeApproval)
+            }
+
+            override fun onExecuteResolved(
+                executeGateId: String,
+                status: ExecuteGateStatus,
+                outputMessage: String
+            ) = gateCoordinator.onExecuteResolved(
+                executeGateId = executeGateId,
+                status = status,
+                outputMessage = outputMessage,
+                isCurrentStream = isCurrentStream()
+            )
+
+            override suspend fun onBeforeWorkspaceWrite(relativePaths: List<String>, label: String) {
+                if (!isCurrentStream()) return
+                val projectId = streamWorkspaceId ?: return
+                val path = streamWorkspacePath ?: return
+                suspendRunCatching {
+                    workspaceCheckpointManager.captureOrExtendTurnBaseline(
+                        projectId = projectId,
+                        workspacePath = path,
+                        turnId = streamToken,
+                        relativePaths = relativePaths,
+                        label = label
+                    )
+                }
+            }
+
+            override suspend fun onWorkspaceFilePatched(relativePath: String) {
+                if (!isCurrentStream()) return
+                val path = streamWorkspacePath ?: return
+                workspaceFileChanges.emit(WorkspaceFileChangeEvent(path, relativePath))
+            }
+
+            override fun onProjectRenamed(newName: String) {
+                if (!isCurrentStream()) return
+                _uiState.update { it.copy(workspaceName = newName) }
+            }
+
+            override fun onCheckpointsRestored(restoredPaths: List<String>) {
+                if (!isCurrentStream()) return
+                _uiState.update { it.copy(statusMessage = "Restored ${restoredPaths.size} file(s).") }
+            }
+
+            override fun onPlanUpdated(steps: List<CorePlanStep>) {
+                // Keep milestone spec progress authoritative on CoreActivePlanCard during milestone builds.
+            }
+        }
+
+        return try {
+            val runResult = agentEngine.runAgentTurn(
+                provider = activeProvider,
+                modelId = stateSnapshot.selectedModel.id,
+                customBaseUrl = stateSnapshot.customBaseUrl,
+                enableThinking = stateSnapshot.showThinking,
+                effortLevel = stateSnapshot.aiEffortLevel,
+                workspaceName = stateSnapshot.workspaceName,
+                workspacePath = streamWorkspacePath,
+                permissionMode = stateSnapshot.permissionMode,
+                conversationHistory = fullHistory,
+                sessionAllowedCommands = gateCoordinator.sessionAllowedCommands,
+                callbacks = callbacks,
+                projectId = streamWorkspaceId,
+                projectTemplate = stateSnapshot.activeWorkspaceTemplate,
+                activeFilePath = stateSnapshot.activeFilePath,
+                remoteSlug = stateSnapshot.activeWorkspaceRemoteSlug,
+                branch = stateSnapshot.activeWorkspaceBranch,
+                initialContinuationState = continuation,
+                contextWindowTokens = stateSnapshot.selectedModel.contextWindowTokens,
+                attachedFilePaths = emptyList(),
+                sessionId = sessionId
+            )
+
+            deltaBuffer.flushPendingDeltas(streamToken)
+            val finishedAt = System.currentTimeMillis()
+            val finalText = finalizePartialMarkdown(
+                rawText = runResult.finalText.ifBlank { "Completed $milestoneLabel." },
+                appendMarker = null
+            )
+            var completedSnapshot: CoreMessage? = null
+            _uiState.update { state ->
+                val updatedMessages = state.activeMessages.map { msg ->
+                    if (msg.id == createdAssistantMsgId) {
+                        val workedMs = (finishedAt - msg.turnStartedAtMs).coerceAtLeast(1L)
+                        msg.copy(
+                            text = finalText,
+                            workedDurationMs = maxOf(msg.workedDurationMs, workedMs),
+                            isThinking = false,
+                            isStreaming = false,
+                            reachedMaxToolTurns = runResult.reachedMaxToolTurns,
+                            pauseReason = runResult.pauseReason
+                        ).also { completedSnapshot = it }
+                    } else {
+                        msg
+                    }
+                }
+                state.copy(
+                    activeMessages = updatedMessages,
+                    isStreaming = false
+                )
+            }
+            if (activeProvider == AiProvider.CODEVEAN_CLOUD) {
+                val billedTokens = runResult.cumulativeTokens.takeIf { it > 0 }
+                    ?: (estimateTokens(prompt) + estimateTokens(finalText)).coerceAtLeast(1)
+                val billedRequests = if (serverSyncedCloudRequests) 0 else runResult.apiRequestCount.coerceAtLeast(1)
+                withContext(Dispatchers.IO) {
+                    settingsRepository.recordCodeveanCloudUsage(
+                        accountKey = streamCloudAccountKey,
+                        tokensDelta = billedTokens,
+                        requestsDelta = billedRequests
+                    )
+                }
+            }
+            persistAssistantMessage(
+                sessionId = sessionId,
+                messageId = createdAssistantMsgId,
+                content = finalText,
+                timestampMs = finishedAt,
+                messageSnapshot = completedSnapshot
+            )
+
+            val latestContinuation = runResult.continuationState ?: continuation ?: TurnContinuationState()
+            when {
+                runResult.trippedCircuitBreaker -> MilestoneTurnOutcome.Paused(
+                    reason = runResult.pauseReason ?: TurnPauseReason.TURN_BUDGET_REACHED,
+                    message = "Loop-guard paused Milestone ${index + 1}. Retry or switch model to continue.",
+                    continuationState = latestContinuation,
+                    trippedCircuitBreaker = true
+                )
+                runResult.pauseReason != null -> MilestoneTurnOutcome.Paused(
+                    reason = runResult.pauseReason,
+                    message = "Milestone ${index + 1} paused (${runResult.pauseReason.name.lowercase().replace('_', ' ')}). Tap Retry or Switch Model.",
+                    continuationState = latestContinuation
+                )
+                else -> MilestoneTurnOutcome.Success(
+                    verified = !runResult.madeWorkspaceEdits || runResult.verifiedAfterLastEdit,
+                    continuationState = latestContinuation
+                )
+            }
+        } catch (ce: CancellationException) {
+            MilestoneTurnOutcome.Cancelled
+        } catch (apiErr: GeminiApiException) {
+            deltaBuffer.flushPendingDeltas(streamToken)
+            updateActiveMessage(createdAssistantMsgId) { msg ->
+                msg.copy(
+                    text = msg.text.ifBlank { apiErr.userMessage },
+                    isThinking = false,
+                    isStreaming = false
+                )
+            }
+            _uiState.update { it.copy(isStreaming = false) }
+            val pauseReason = when {
+                apiErr is GeminiApiException.RateLimited -> TurnPauseReason.RATE_LIMITED
+                apiErr is GeminiApiException.ServerError && apiErr.httpCode == 503 -> TurnPauseReason.BRIDGE_BUSY
+                else -> null
+            }
+            if (pauseReason != null) {
+                MilestoneTurnOutcome.Paused(
+                    reason = pauseReason,
+                    message = apiErr.userMessage,
+                    continuationState = continuation
+                )
+            } else {
+                MilestoneTurnOutcome.Error(
+                    message = apiErr.userMessage,
+                    isQuotaOrCapacity = apiErr.isKeyIssue,
+                    continuationState = continuation
+                )
+            }
+        } catch (err: Exception) {
+            deltaBuffer.flushPendingDeltas(streamToken)
+            updateActiveMessage(createdAssistantMsgId) { msg ->
+                msg.copy(
+                    text = msg.text.ifBlank { err.message ?: "Milestone interrupted." },
+                    isThinking = false,
+                    isStreaming = false
+                )
+            }
+            _uiState.update { it.copy(isStreaming = false) }
+            MilestoneTurnOutcome.Error(
+                message = err.message ?: "Milestone interrupted.",
+                isQuotaOrCapacity = false,
+                continuationState = continuation
+            )
+        } finally {
+            if (!streamWorkspaceId.isNullOrBlank()) {
+                withContext(NonCancellable) {
+                    suspendRunCatching {
+                        workspaceCheckpointManager.releaseTurnPin(streamWorkspaceId, streamToken)
+                    }
+                }
+            }
+            if (activeStreamToken == streamToken) {
+                activeStreamToken = null
+                activeStreamSessionId = null
+                activeStreamAssistantMsgId = null
+            }
+        }
+    }
+
     private fun executePromptTurn(
         stateSnapshot: CoreUiState,
         rawInput: String,
@@ -1056,7 +1888,19 @@ class CoreViewModel(
 
         val streamToken = "stream_${UUID.randomUUID()}"
         activeStreamToken = streamToken
-        _uiState.update { it.copy(isStreaming = true, inlineError = null, editingUserMessageId = null) }
+        val isContinuingTurn = pendingContinuationForNextSend || rawPrompt == CONTINUE_AGENT_TURN_PROMPT
+        _uiState.update {
+            it.copy(
+                isStreaming = true,
+                inlineError = null,
+                editingUserMessageId = null,
+                pendingPauseReason = null,
+                pendingResumeAfterModelSwitch = false,
+                pendingContinuationState = if (isContinuingTurn) it.pendingContinuationState else null,
+                autoContinueSegmentsUsed = if (isContinuingTurn) it.autoContinueSegmentsUsed else 0,
+                activePlanSteps = if (isContinuingTurn) it.activePlanSteps else emptyList()
+            )
+        }
 
         streamingJob?.cancel()
         streamingJob = viewModelScope.launch {
@@ -1064,6 +1908,7 @@ class CoreViewModel(
             var assistantMsgId: String? = null
             var createdUserMsgId: String? = null
             var completedNormally = false
+            var autoContinueAfterFinish = false
             try {
                 sessionId = ensureActiveSessionPersisted(rawPrompt, stateSnapshot)
                 currentCoroutineContext().ensureActive()
@@ -1198,6 +2043,26 @@ class CoreViewModel(
                 var serverSyncedCloudRequests = false
                 val callbacks = object : AgentGateCallbacks {
                     private fun isCurrentStream(): Boolean = activeStreamToken == streamToken
+
+                    override val usesIncrementalDeltas: Boolean get() = true
+
+                    override fun onThoughtDeltaChunk(delta: String) {
+                        if (!isCurrentStream()) return
+                        deltaBuffer.appendDelta(
+                            streamToken = streamToken,
+                            messageId = createdAssistantMsgId,
+                            thoughtDelta = delta
+                        )
+                    }
+
+                    override fun onTextDeltaChunk(delta: String) {
+                        if (!isCurrentStream()) return
+                        deltaBuffer.appendDelta(
+                            streamToken = streamToken,
+                            messageId = createdAssistantMsgId,
+                            textDelta = delta
+                        )
+                    }
 
                     override fun onThoughtDelta(accumulatedThought: String) {
                         if (!isCurrentStream()) return
@@ -1355,12 +2220,15 @@ class CoreViewModel(
                         val projectId = streamWorkspaceId ?: return
                         val path = streamWorkspacePath ?: return
                         suspendRunCatching {
-                            workspaceCheckpointManager.captureBeforeMutation(
+                            workspaceCheckpointManager.captureOrExtendTurnBaseline(
                                 projectId = projectId,
                                 workspacePath = path,
+                                turnId = streamToken,
                                 relativePaths = relativePaths,
                                 label = label
                             )
+                        }.getOrNull()?.getOrNull()?.skippedFilesWarning?.let { warning ->
+                            _uiState.update { it.copy(statusMessage = warning) }
                         }
                     }
 
@@ -1396,6 +2264,18 @@ class CoreViewModel(
                     }
                 }
 
+                val threadKey = sessionId ?: "__ephemeral__"
+                val shouldPassContinuation = pendingContinuationForNextSend ||
+                    rawPrompt == CONTINUE_AGENT_TURN_PROMPT
+                pendingContinuationForNextSend = false
+                val continuationToPass = if (shouldPassContinuation) {
+                    threadContinuationStates[threadKey]
+                } else {
+                    null
+                }
+                val attachedFilePaths = attachments
+                    .filter { it.kind == CoreAttachmentKind.FILE }
+                    .mapNotNull { it.displayName.takeIf { name -> name.isNotBlank() } }
                 val runResult = agentEngine.runAgentTurn(
                     provider = activeProvider,
                     modelId = streamModelId,
@@ -1412,8 +2292,15 @@ class CoreViewModel(
                     projectTemplate = streamWorkspaceTemplate,
                     activeFilePath = streamActiveFilePath,
                     remoteSlug = streamWorkspaceRemoteSlug,
-                    branch = streamWorkspaceBranch
+                    branch = streamWorkspaceBranch,
+                    initialContinuationState = continuationToPass,
+                    contextWindowTokens = stateSnapshot.selectedModel.contextWindowTokens,
+                    attachedFilePaths = attachedFilePaths,
+                    sessionId = sessionId
                 )
+                runResult.continuationState?.let { updatedContinuation ->
+                    threadContinuationStates[threadKey] = updatedContinuation
+                }
 
                 if (activeStreamToken != streamToken) return@launch
 
@@ -1439,7 +2326,9 @@ class CoreViewModel(
                                 workedDurationMs = maxOf(msg.workedDurationMs, workedMs),
                                 isThinking = false,
                                 isStreaming = false,
-                                reachedMaxToolTurns = runResult.reachedMaxToolTurns
+                                reachedMaxToolTurns = runResult.reachedMaxToolTurns,
+                                isTutorResponse = runResult.isTutorResponse,
+                                pauseReason = runResult.pauseReason
                             ).also { completedSnapshot = it }
                         } else {
                             msg
@@ -1450,10 +2339,22 @@ class CoreViewModel(
                     } else {
                         state.activeThreadTokenCount + estimateTokens(finalText)
                     }
+                    val nextSegmentsUsed = if (runResult.pauseReason == null && !runResult.reachedMaxToolTurns) {
+                        0
+                    } else {
+                        state.autoContinueSegmentsUsed
+                    }
                     state.copy(
                         activeMessages = updatedMessages,
                         isStreaming = false,
-                        activeThreadTokenCount = recordedTokens
+                        activeThreadTokenCount = recordedTokens,
+                        pendingPauseReason = runResult.pauseReason,
+                        pendingContinuationState = if (runResult.pauseReason != null) {
+                            runResult.continuationState
+                        } else {
+                            state.pendingContinuationState
+                        },
+                        autoContinueSegmentsUsed = nextSegmentsUsed
                     )
                 }
                 if (activeProvider == AiProvider.CODEVEAN_CLOUD) {
@@ -1484,6 +2385,15 @@ class CoreViewModel(
                     content = finalText,
                     timestampMs = finishedAt,
                     messageSnapshot = completedSnapshot
+                )
+                val latestUi = _uiState.value
+                autoContinueAfterFinish = shouldAutoContinue(
+                    autoContinueEnabled = latestUi.autoContinueEnabled,
+                    provider = activeProvider,
+                    pauseReason = runResult.pauseReason,
+                    trippedCircuitBreaker = runResult.trippedCircuitBreaker,
+                    activePlanSteps = runResult.continuationState?.activePlanSteps.orEmpty(),
+                    segmentsUsed = latestUi.autoContinueSegmentsUsed
                 )
                 completedNormally = true
             } catch (timeoutErr: TimeoutCancellationException) {
@@ -1517,6 +2427,38 @@ class CoreViewModel(
                 if (requiresGitHubReconnect) {
                     authRepository?.reportGitHubAuthExpired()
                 }
+                val quotaPauseReason = when {
+                    apiErr is GeminiApiException.RateLimited -> TurnPauseReason.RATE_LIMITED
+                    apiErr is GeminiApiException.ServerError && apiErr.httpCode == 503 -> TurnPauseReason.BRIDGE_BUSY
+                    else -> null
+                }
+                if (quotaPauseReason != null) {
+                    val pauseThreadKey = sessionId ?: "__ephemeral__"
+                    val currentSnapshot = _uiState.value
+                    val preservedContinuation = threadContinuationStates[pauseThreadKey]
+                        ?: currentSnapshot.pendingContinuationState
+                        ?: TurnContinuationState(
+                            modifiedPaths = assistantMsgId?.let { id ->
+                                currentSnapshot.activeMessages.firstOrNull { it.id == id }
+                                    ?.traceSteps
+                                    ?.filterIsInstance<AgentTraceStep.ProposedEdit>()
+                                    ?.filter { it.applied }
+                                    ?.map { it.path }
+                                    ?.toSet()
+                            }.orEmpty(),
+                            activePlanSteps = currentSnapshot.activePlanSteps,
+                            nextMilestoneLabel = currentSnapshot.activePlanSteps.firstOrNull {
+                                it.status == PlanStepStatus.IN_PROGRESS || it.status == PlanStepStatus.PENDING
+                            }?.label
+                        )
+                    threadContinuationStates[pauseThreadKey] = preservedContinuation
+                    _uiState.update {
+                        it.copy(
+                            pendingPauseReason = quotaPauseReason,
+                            pendingContinuationState = preservedContinuation
+                        )
+                    }
+                }
                 if (activeStreamToken == streamToken) {
                     deltaBuffer.flushPendingDeltas(streamToken)
                     handleStreamFailure(
@@ -1532,6 +2474,8 @@ class CoreViewModel(
                                 (activeProvider == AiProvider.CODEVEAN_CLOUD && apiErr is GeminiApiException.RateLimited)
                         },
                         requiresGitHubReconnect = requiresGitHubReconnect,
+                        isQuotaOrCapacityPause = quotaPauseReason != null,
+                        pauseReason = quotaPauseReason,
                         rawPrompt = rawPrompt,
                         attachments = attachments,
                         contextChips = selectedChips
@@ -1555,6 +2499,14 @@ class CoreViewModel(
                     )
                 }
             } finally {
+                val projectIdForPin = streamWorkspaceId
+                if (!projectIdForPin.isNullOrBlank()) {
+                    withContext(NonCancellable) {
+                        suspendRunCatching {
+                            workspaceCheckpointManager.releaseTurnPin(projectIdForPin, streamToken)
+                        }
+                    }
+                }
                 if (activeStreamToken == streamToken) {
                     deltaBuffer.flushPendingDeltas(streamToken)
                     thinkingTimerJob?.cancel()
@@ -1591,10 +2543,29 @@ class CoreViewModel(
                                 }
                             }
                         }
+                        val reconciledPlanSteps = if (!completedNormally &&
+                            state.activePlanSteps.any { it.status == PlanStepStatus.IN_PROGRESS }
+                        ) {
+                            state.activePlanSteps.map { step ->
+                                if (step.status == PlanStepStatus.IN_PROGRESS) {
+                                    step.copy(status = PlanStepStatus.FAILED)
+                                } else {
+                                    step
+                                }
+                            }
+                        } else {
+                            state.activePlanSteps
+                        }
                         state.copy(
                             activeMessages = updatedMessages,
-                            isStreaming = false
+                            isStreaming = false,
+                            activePlanSteps = reconciledPlanSteps
                         )
+                    }
+                    if (autoContinueAfterFinish) {
+                        viewModelScope.launch {
+                            continueAgentTurnInternal(isAutoContinue = true)
+                        }
                     }
                 }
             }
@@ -1734,13 +2705,14 @@ class CoreViewModel(
 
         _uiState.update { current ->
             val updatedMessages = current.activeMessages.map { msg ->
-                val resolvedWrite = msg.writeApproval?.let { gate ->
+                val resolvedWrites = msg.allWriteApprovals.map { gate ->
                     if (gate.status == WriteGateStatus.PENDING) {
                         gate.copy(status = WriteGateStatus.REJECTED, conflictMessage = null)
                     } else {
                         gate
                     }
                 }
+                val resolvedWrite = resolvedWrites.lastOrNull()
                 val resolvedExecute = msg.executeApproval?.let { gate ->
                     if (gate.status == ExecuteGateStatus.PENDING) {
                         gate.copy(status = ExecuteGateStatus.DENIED, commandOutput = "Cancelled after stream interrupted.")
@@ -1763,13 +2735,15 @@ class CoreViewModel(
                         text = finalized,
                         workedDurationMs = maxOf(msg.workedDurationMs, workedMs),
                         writeApproval = resolvedWrite,
+                        writeApprovals = resolvedWrites,
                         executeApproval = resolvedExecute,
                         isThinking = false,
                         isStreaming = false
                     )
-                } else if (resolvedWrite != msg.writeApproval || resolvedExecute != msg.executeApproval) {
+                } else if (resolvedWrites != msg.allWriteApprovals || resolvedExecute != msg.executeApproval) {
                     msg.copy(
                         writeApproval = resolvedWrite,
+                        writeApprovals = resolvedWrites,
                         executeApproval = resolvedExecute
                     )
                 } else {
@@ -1825,20 +2799,51 @@ class CoreViewModel(
 
         thinkingTimerJob?.cancel()
         thinkingTimerJob = null
+        milestoneSpecJob?.cancel()
+        milestoneSpecJob = null
+        milestoneRunnerJob?.cancel()
+        milestoneRunnerJob = null
         streamingJob?.cancel()
         streamingJob = null
         gateCoordinator.cancelAndClearPendingGateDeferreds()
 
+        val activeSpecId = _uiState.value.activeMilestoneRunSpecId
+        if (activeSpecId != null) {
+            val runningSpec = findMilestoneSpec(activeSpecId)
+            if (runningSpec != null && runningSpec.runState == MilestoneRunState.RUNNING) {
+                val pausedItems = runningSpec.milestones.map { item ->
+                    if (item.status == MilestoneItemStatus.IN_PROGRESS) {
+                        item.copy(status = MilestoneItemStatus.PAUSED)
+                    } else {
+                        item
+                    }
+                }
+                val pausedSpec = runningSpec.copy(
+                    milestones = pausedItems,
+                    runState = MilestoneRunState.PAUSED_BY_USER,
+                    pauseMessage = "Paused at Milestone ${(runningSpec.currentMilestoneIndex + 1).coerceAtMost(runningSpec.milestones.size)}."
+                )
+                updateMilestoneSpecInUi(pausedSpec, syncPlanCard = true)
+            }
+        }
+
         val hadStreamingUiState = _uiState.value.isStreaming ||
+            _uiState.value.isGeneratingMilestoneSpec ||
             stoppedAssistantMsgId != null ||
             _uiState.value.activeMessages.any { msg ->
                 msg.isStreaming ||
                     msg.isThinking ||
-                    msg.writeApproval?.status == WriteGateStatus.PENDING ||
+                    msg.allWriteApprovals.any { it.status == WriteGateStatus.PENDING } ||
                     msg.executeApproval?.status == ExecuteGateStatus.PENDING
             }
         if (!hadStreamingUiState) {
-            _uiState.update { if (it.isStreaming) it.copy(isStreaming = false) else it }
+            _uiState.update {
+                if (it.isStreaming || it.isGeneratingMilestoneSpec) {
+                    it.copy(isStreaming = false, isGeneratingMilestoneSpec = false)
+                } else {
+                    it
+                }
+            }
             return
         }
 
@@ -1846,13 +2851,14 @@ class CoreViewModel(
         var capturedStoppedMessage: CoreMessage? = null
         _uiState.update { state ->
             val updatedMessages = state.activeMessages.map { msg ->
-                val resolvedWrite = msg.writeApproval?.let { gate ->
+                val resolvedWrites = msg.allWriteApprovals.map { gate ->
                     if (gate.status == WriteGateStatus.PENDING) {
                         gate.copy(status = WriteGateStatus.REJECTED, conflictMessage = null)
                     } else {
                         gate
                     }
                 }
+                val resolvedWrite = resolvedWrites.lastOrNull()
                 val resolvedExecute = msg.executeApproval?.let { gate ->
                     if (gate.status == ExecuteGateStatus.PENDING) {
                         gate.copy(status = ExecuteGateStatus.DENIED, commandOutput = "Cancelled when generation stopped.")
@@ -1881,13 +2887,15 @@ class CoreViewModel(
                         text = finalized,
                         workedDurationMs = maxOf(msg.workedDurationMs, workedMs),
                         writeApproval = resolvedWrite,
+                        writeApprovals = resolvedWrites,
                         executeApproval = resolvedExecute,
                         isThinking = false,
                         isStreaming = false
                     )
-                } else if (resolvedWrite != msg.writeApproval || resolvedExecute != msg.executeApproval) {
+                } else if (resolvedWrites != msg.allWriteApprovals || resolvedExecute != msg.executeApproval) {
                     msg.copy(
                         writeApproval = resolvedWrite,
+                        writeApprovals = resolvedWrites,
                         executeApproval = resolvedExecute
                     )
                 } else {
@@ -1931,34 +2939,48 @@ class CoreViewModel(
     ) {
         if (sessionId == null) return
         val currentMsg = messageSnapshot ?: _uiState.value.activeMessages.firstOrNull { it.id == messageId }
+        val allDiffs = currentMsg?.allWriteApprovals.orEmpty()
         val hasPersistedMetadata = currentMsg != null && (
             currentMsg.thoughtText.isNotBlank() ||
                 currentMsg.traceSteps.isNotEmpty() ||
-                currentMsg.writeApproval != null ||
+                allDiffs.isNotEmpty() ||
                 currentMsg.executeApproval != null
             )
         if (content.isBlank() && !hasPersistedMetadata) return
         val normalizedContent = content.ifBlank {
-            currentMsg?.writeApproval?.shortSummary
+            allDiffs.lastOrNull()?.shortSummary
                 ?: currentMsg?.executeApproval?.command
                 ?: "Completed tool step."
         }
         suspendRunCatching {
-            chatMessageDao.insert(
-                ChatMessageEntity(
-                    id = messageId,
-                    sessionId = sessionId,
-                    role = ROLE_ASSISTANT,
-                    content = normalizedContent,
-                    createdAt = timestampMs,
-                    tokenCount = estimateTokens(normalizedContent),
-                    thoughtText = currentMsg?.thoughtText.orEmpty(),
-                    thinkingDurationMs = currentMsg?.thinkingDurationMs ?: 0L,
-                    workedDurationMs = currentMsg?.workedDurationMs ?: 0L,
-                    traceStepsJson = CoreTraceSerializer.encodeTraceSteps(currentMsg?.traceSteps.orEmpty())
+            withContext(Dispatchers.IO) {
+                chatMessageDao.insert(
+                    ChatMessageEntity(
+                        id = messageId,
+                        sessionId = sessionId,
+                        role = ROLE_ASSISTANT,
+                        content = normalizedContent,
+                        createdAt = timestampMs,
+                        tokenCount = estimateTokens(normalizedContent),
+                        thoughtText = currentMsg?.thoughtText.orEmpty(),
+                        thinkingDurationMs = currentMsg?.thinkingDurationMs ?: 0L,
+                        workedDurationMs = currentMsg?.workedDurationMs ?: 0L,
+                        traceStepsJson = CoreTraceSerializer.encodeTraceSteps(currentMsg?.traceSteps.orEmpty())
+                    )
                 )
-            )
-            chatSessionDao.touch(sessionId, timestampMs)
+                val diffDao = messageDiffDao
+                if (diffDao != null && allDiffs.isNotEmpty()) {
+                    val diffEntities = allDiffs.map { diff ->
+                        MessageDiffStorageHelper.toEntity(
+                            messageId = messageId,
+                            data = diff,
+                            filesDir = appContext.filesDir
+                        )
+                    }
+                    diffDao.insertAll(diffEntities)
+                }
+                chatSessionDao.touch(sessionId, timestampMs)
+            }
         }
     }
 
@@ -1970,6 +2992,8 @@ class CoreViewModel(
         message: String,
         isKeyIssue: Boolean,
         requiresGitHubReconnect: Boolean = false,
+        isQuotaOrCapacityPause: Boolean = false,
+        pauseReason: TurnPauseReason? = null,
         rawPrompt: String,
         attachments: List<ComposerAttachment>,
         contextChips: Set<ComposerContextChip> = emptySet()
@@ -1983,7 +3007,7 @@ class CoreViewModel(
         val hasToolOrThoughtActivity = currentMsg != null && (
             currentMsg.thoughtText.isNotBlank() ||
                 currentMsg.traceSteps.isNotEmpty() ||
-                currentMsg.writeApproval != null ||
+                currentMsg.allWriteApprovals.isNotEmpty() ||
                 currentMsg.executeApproval != null
             )
 
@@ -1999,7 +3023,8 @@ class CoreViewModel(
                 text = cleanedPartial,
                 workedDurationMs = maxOf(currentMsg.workedDurationMs, workedMs),
                 isThinking = false,
-                isStreaming = false
+                isStreaming = false,
+                pauseReason = pauseReason ?: currentMsg.pauseReason
             )
             updateActiveMessage(assistantMsgId) { snapshot }
             persistAssistantMessage(
@@ -2014,6 +3039,7 @@ class CoreViewModel(
                 message = "$message Partial response preserved.",
                 isKeyIssue = isKeyIssue,
                 requiresGitHubReconnect = requiresGitHubReconnect,
+                isQuotaOrCapacityPause = isQuotaOrCapacityPause,
                 restoreDraft = "",
                 restoreAttachments = emptyList(),
                 restoreContextChips = emptySet()
@@ -2029,7 +3055,8 @@ class CoreViewModel(
                 text = "",
                 workedDurationMs = maxOf(currentMsg.workedDurationMs, workedMs),
                 isThinking = false,
-                isStreaming = false
+                isStreaming = false,
+                pauseReason = pauseReason ?: currentMsg.pauseReason
             )
             updateActiveMessage(assistantMsgId) { snapshot }
             persistAssistantMessage(
@@ -2044,6 +3071,7 @@ class CoreViewModel(
                 message = message,
                 isKeyIssue = isKeyIssue,
                 requiresGitHubReconnect = requiresGitHubReconnect,
+                isQuotaOrCapacityPause = isQuotaOrCapacityPause,
                 restoreDraft = "",
                 restoreAttachments = emptyList(),
                 restoreContextChips = emptySet()
@@ -2052,7 +3080,7 @@ class CoreViewModel(
             if (assistantMsgId != null) {
                 removeEmptyStreamingPlaceholder(assistantMsgId)
             }
-            if (userMsgId != null) {
+            if (userMsgId != null && !isQuotaOrCapacityPause) {
                 _uiState.update { state ->
                     state.copy(activeMessages = state.activeMessages.filterNot { it.id == userMsgId })
                 }
@@ -2065,7 +3093,8 @@ class CoreViewModel(
                 message = message,
                 isKeyIssue = isKeyIssue,
                 requiresGitHubReconnect = requiresGitHubReconnect,
-                restoreDraft = if (userMsgId != null) rawPrompt else "",
+                isQuotaOrCapacityPause = isQuotaOrCapacityPause,
+                restoreDraft = if (userMsgId != null && !isQuotaOrCapacityPause) rawPrompt else "",
                 restoreAttachments = attachments,
                 restoreContextChips = contextChips
             )
@@ -2105,6 +3134,7 @@ class CoreViewModel(
         message: String,
         isKeyIssue: Boolean,
         requiresGitHubReconnect: Boolean = false,
+        isQuotaOrCapacityPause: Boolean = false,
         restoreDraft: String,
         restoreAttachments: List<ComposerAttachment> = emptyList(),
         restoreContextChips: Set<ComposerContextChip> = emptySet()
@@ -2125,7 +3155,13 @@ class CoreViewModel(
             } else {
                 state.copy(
                     screenState = CoreScreenState.Content,
-                    inlineError = CoreInlineError(title, message, isKeyIssue, requiresGitHubReconnect),
+                    inlineError = CoreInlineError(
+                        title = title,
+                        message = message,
+                        isKeyIssue = isKeyIssue,
+                        requiresGitHubReconnect = requiresGitHubReconnect,
+                        isQuotaOrCapacityPause = isQuotaOrCapacityPause
+                    ),
                     pendingAttachments = keptAttachments,
                     selectedContextChips = keptChips,
                     isStreaming = false
@@ -2138,7 +3174,7 @@ class CoreViewModel(
         _uiState.update { state ->
             val cleaned = state.activeMessages.mapNotNull { msg ->
                 if (msg.id == messageId && msg.text.isBlank() &&
-                    msg.writeApproval == null && msg.executeApproval == null
+                    msg.allWriteApprovals.isEmpty() && msg.executeApproval == null
                 ) {
                     null
                 } else if (msg.id == messageId) {
@@ -2178,7 +3214,9 @@ class CoreViewModel(
         )
     }
 
-    private fun ChatMessageEntity.toCoreMessage(): CoreMessage = CoreMessage(
+    private fun ChatMessageEntity.toCoreMessage(
+        restoredDiffs: List<WriteApprovalData> = emptyList()
+    ): CoreMessage = CoreMessage(
         id = id,
         role = if (role == ROLE_USER) CoreMessageRole.USER else CoreMessageRole.ASSISTANT,
         text = content,
@@ -2189,6 +3227,8 @@ class CoreViewModel(
         workedDurationMs = workedDurationMs,
         isThinking = false,
         traceSteps = CoreTraceSerializer.decodeTraceSteps(traceStepsJson),
+        writeApproval = restoredDiffs.lastOrNull(),
+        writeApprovals = restoredDiffs,
         isStreaming = false
     )
 
@@ -2250,6 +3290,28 @@ class CoreViewModel(
             provider: AiProvider,
             error: GeminiApiException
         ): Boolean = CoreContextPromptBuilder.isCloudOrCopilot401(provider, error)
+
+        internal const val MAX_AUTO_CONTINUE_SEGMENTS = 2
+
+        internal fun shouldAutoContinue(
+            autoContinueEnabled: Boolean,
+            provider: AiProvider,
+            pauseReason: TurnPauseReason?,
+            trippedCircuitBreaker: Boolean,
+            activePlanSteps: List<CorePlanStep>,
+            segmentsUsed: Int
+        ): Boolean {
+            if (!autoContinueEnabled) return false
+            if (provider == AiProvider.CODEVEAN_CLOUD) return false
+            if (trippedCircuitBreaker) return false
+            if (segmentsUsed >= MAX_AUTO_CONTINUE_SEGMENTS) return false
+            val eligiblePause = pauseReason == TurnPauseReason.TURN_BUDGET_REACHED ||
+                pauseReason == TurnPauseReason.OUTER_TIMEOUT_REACHED
+            if (!eligiblePause) return false
+            return activePlanSteps.any {
+                it.status == PlanStepStatus.PENDING || it.status == PlanStepStatus.IN_PROGRESS
+            }
+        }
     }
 
     class Factory(
@@ -2265,7 +3327,8 @@ class CoreViewModel(
         private val gitHubApiClient: GitHubApiClient,
         private val agentEngine: AgentEngine,
         private val workspaceFileChanges: MutableSharedFlow<WorkspaceFileChangeEvent>,
-        private val authRepository: AuthRepository? = null
+        private val authRepository: AuthRepository? = null,
+        private val messageDiffDao: MessageDiffDao? = null
     ) : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")
         override fun <T : ViewModel> create(modelClass: Class<T>): T {
@@ -2282,7 +3345,8 @@ class CoreViewModel(
                 gitHubApiClient = gitHubApiClient,
                 agentEngine = agentEngine,
                 workspaceFileChanges = workspaceFileChanges,
-                authRepository = authRepository
+                authRepository = authRepository,
+                messageDiffDao = messageDiffDao
             ) as T
         }
     }

@@ -1,6 +1,7 @@
 package com.sidvean.codevean.feature.core.components
 
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.animateFloatAsState
@@ -37,6 +38,7 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.ArrowUpward
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material3.CircularProgressIndicator
@@ -44,6 +46,7 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -72,6 +75,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.sidvean.codevean.R
+import com.sidvean.codevean.core.data.preferences.CorePermissionMode
 import com.sidvean.codevean.core.data.preferences.CodeveanCloudQuota
 import com.sidvean.codevean.core.data.preferences.SettingsRepository
 import com.sidvean.codevean.core.data.remote.AiEffortLevel
@@ -86,6 +90,7 @@ import com.sidvean.codevean.core.designsystem.codeveanQuickSpring
 import com.sidvean.codevean.core.designsystem.pillShape
 import com.sidvean.codevean.feature.core.ComposerContextChip
 import com.sidvean.codevean.feature.core.NO_LIGATURES_FEATURE_SETTINGS
+import com.sidvean.codevean.feature.core.shouldShowMakePromptPill
 import com.sidvean.codevean.feature.tools.formatCopilotResetDate
 import kotlinx.coroutines.flow.StateFlow
 import java.util.Locale
@@ -135,8 +140,8 @@ internal fun EditingMessageBanner(
 internal data class ActiveQuotaDisplay(
     val providerTitle: String,
     val planBadge: String?,
-    val remainingFraction: Float,
-    val percentRemaining: Int,
+    val usedFraction: Float,
+    val percentUsed: Int,
     val detailLine: String,
     val resetLabel: String?,
     val isUnlimited: Boolean,
@@ -160,8 +165,8 @@ internal fun resolveActiveQuotaDisplay(
             ActiveQuotaDisplay(
                 providerTitle = "GitHub Copilot",
                 planBadge = planBadge,
-                remainingFraction = 1f,
-                percentRemaining = 100,
+                usedFraction = 0f,
+                percentUsed = 0,
                 detailLine = "Unlimited quota",
                 resetLabel = resetLabel,
                 isUnlimited = true,
@@ -169,7 +174,8 @@ internal fun resolveActiveQuotaDisplay(
             )
         } else {
             val remainingFrac = snapshot.remainingFraction.coerceIn(0f, 1f)
-            val pctRemaining = (remainingFrac * 100f).toInt().coerceIn(0, 100)
+            val usedFrac = (1f - remainingFrac).coerceIn(0f, 1f)
+            val pctUsed = (usedFrac * 100f).toInt().coerceIn(0, 100)
             val detail = if (snapshot.entitlement > 0) {
                 "${snapshot.remaining} / ${snapshot.entitlement} left"
             } else {
@@ -178,8 +184,8 @@ internal fun resolveActiveQuotaDisplay(
             ActiveQuotaDisplay(
                 providerTitle = "GitHub Copilot",
                 planBadge = planBadge,
-                remainingFraction = remainingFrac,
-                percentRemaining = pctRemaining,
+                usedFraction = usedFrac,
+                percentUsed = pctUsed,
                 detailLine = detail,
                 resetLabel = resetLabel,
                 isUnlimited = false,
@@ -189,8 +195,8 @@ internal fun resolveActiveQuotaDisplay(
     }
     AiProvider.CODEVEAN_CLOUD -> {
         val quota = cloudQuota ?: return null
-        val remainingFrac = (1f - quota.effectiveUsageFraction).coerceIn(0f, 1f)
-        val pctRemaining = (remainingFrac * 100f).toInt().coerceIn(0, 100)
+        val usedFrac = quota.effectiveUsageFraction.coerceIn(0f, 1f)
+        val pctUsed = (usedFrac * 100f).toInt().coerceIn(0, 100)
         val detail = "${quota.remainingRequests}/${quota.requestLimit} req · " +
             "${formatCompactQuotaCount(quota.remainingTokens)} tok left"
         val resetLabel = SettingsRepository.formatQuotaResetCountdown(quota.resetAtEpochMs)
@@ -198,8 +204,8 @@ internal fun resolveActiveQuotaDisplay(
         ActiveQuotaDisplay(
             providerTitle = "Codevean Cloud",
             planBadge = null,
-            remainingFraction = remainingFrac,
-            percentRemaining = pctRemaining,
+            usedFraction = usedFrac,
+            percentUsed = pctUsed,
             detailLine = detail,
             resetLabel = resetLabel,
             isUnlimited = false,
@@ -245,7 +251,10 @@ fun CoreComposerBar(
     copilotUsage: CopilotUsageReport? = null,
     cloudQuota: CodeveanCloudQuota? = null,
     isRefreshingQuota: Boolean = false,
-    onRefreshQuota: () -> Unit = {}
+    onRefreshQuota: () -> Unit = {},
+    permissionMode: CorePermissionMode = CorePermissionMode.DEFAULT,
+    isGeneratingMilestoneSpec: Boolean = false,
+    onMakePrompt: () -> Unit = {}
 ) {
     val input by inputFlow.collectAsStateWithLifecycle()
     val colors = LocalCodeveanColors.current
@@ -265,12 +274,27 @@ fun CoreComposerBar(
         )
     }
 
+    val composerBorderColor by animateColorAsState(
+        targetValue = if (permissionMode == CorePermissionMode.LEARN) {
+            colors.codeBlue.copy(alpha = 0.45f)
+        } else {
+            colors.hairline
+        },
+        animationSpec = tween(180),
+        label = "core_composer_border_color"
+    )
+    val placeholderRes = when (permissionMode) {
+        CorePermissionMode.LEARN -> R.string.core_composer_placeholder_learn
+        CorePermissionMode.PLAN_READ_ONLY -> R.string.core_composer_placeholder_plan
+        CorePermissionMode.DEFAULT, CorePermissionMode.AUTO_EDIT -> R.string.core_composer_placeholder
+    }
+
     Column(
         modifier = modifier
             .fillMaxWidth()
             .clip(shape)
             .background(colors.surface)
-            .border(1.dp, colors.hairline, shape)
+            .border(1.dp, composerBorderColor, shape)
             .animateContentSize(animationSpec = codeveanQuickSpring())
     ) {
         // Row 1: Auto-growing 16.sp input field
@@ -297,7 +321,7 @@ fun CoreComposerBar(
                 Box {
                     if (input.isEmpty()) {
                         Text(
-                            text = stringResource(R.string.core_composer_placeholder),
+                            text = stringResource(placeholderRes),
                             style = MaterialTheme.typography.bodyLarge.copy(
                                 fontSize = 16.sp,
                                 lineHeight = 23.sp
@@ -369,6 +393,70 @@ fun CoreComposerBar(
                 }
             }
 
+            val showMakePromptPill = isGeneratingMilestoneSpec || shouldShowMakePromptPill(
+                input = input,
+                isStreaming = isStreaming,
+                isGeneratingSpec = isGeneratingMilestoneSpec,
+                permissionMode = permissionMode
+            )
+            AnimatedVisibility(
+                visible = showMakePromptPill,
+                enter = fadeIn(tween(150)) + scaleIn(tween(150), initialScale = 0.9f),
+                exit = fadeOut(tween(120)) + scaleOut(tween(120), targetScale = 0.9f)
+            ) {
+                Row(
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .clip(colors.pillShape)
+                        .background(colors.accent.copy(alpha = 0.14f))
+                        .border(1.dp, colors.accent.copy(alpha = 0.40f), colors.pillShape)
+                        .clickable(
+                            enabled = !isGeneratingMilestoneSpec && !isStreaming,
+                            role = Role.Button,
+                            onClick = {
+                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                onMakePrompt()
+                            }
+                        )
+                        .padding(horizontal = 10.dp, vertical = 6.dp)
+                        .testTag("core_make_prompt_button"),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                ) {
+                    if (isGeneratingMilestoneSpec) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(12.dp),
+                            strokeWidth = 1.6.dp,
+                            color = colors.accent,
+                            trackColor = colors.accent.copy(alpha = 0.22f)
+                        )
+                    } else {
+                        Icon(
+                            imageVector = Icons.Rounded.AutoAwesome,
+                            contentDescription = null,
+                            tint = colors.accent,
+                            modifier = Modifier.size(13.dp)
+                        )
+                    }
+                    Text(
+                        text = stringResource(
+                            if (isGeneratingMilestoneSpec) {
+                                R.string.core_make_prompt_generating
+                            } else {
+                                R.string.core_make_prompt_cta
+                            }
+                        ),
+                        style = MaterialTheme.typography.labelMedium.copy(
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold
+                        ),
+                        color = colors.accent,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+
             if (quotaDisplay != null) {
                 ComposerQuotaMicroPill(
                     quota = quotaDisplay,
@@ -389,6 +477,7 @@ fun CoreComposerBar(
                 if (streamingNow) {
                     Box(
                         modifier = Modifier
+                            .minimumInteractiveComponentSize()
                             .size(40.dp)
                             .clip(actionBtnShape)
                             .background(colors.surfaceElevated)
@@ -410,6 +499,7 @@ fun CoreComposerBar(
                 } else {
                     Box(
                         modifier = Modifier
+                            .minimumInteractiveComponentSize()
                             .size(40.dp)
                             .clip(actionBtnShape)
                             .background(if (canSend) colors.primaryButtonBg else colors.surfaceElevated)
@@ -448,8 +538,8 @@ private fun ComposerQuotaMicroPill(
     var isPopoverExpanded by remember { mutableStateOf(false) }
 
     val targetCueColor = when {
-        quota.remainingFraction < 0.10f -> colors.redDot
-        quota.remainingFraction <= 0.25f -> QUOTA_AMBER_CUE
+        quota.usedFraction >= 0.95f -> colors.redDot
+        quota.usedFraction >= 0.80f -> QUOTA_AMBER_CUE
         else -> colors.textMuted
     }
     val cueColor by animateColorAsState(
@@ -457,12 +547,12 @@ private fun ComposerQuotaMicroPill(
         animationSpec = tween(durationMillis = 220),
         label = "core_quota_cue_color"
     )
-    val animatedRemaining by animateFloatAsState(
-        targetValue = quota.remainingFraction.coerceIn(0f, 1f),
+    val animatedUsed by animateFloatAsState(
+        targetValue = quota.usedFraction.coerceIn(0f, 1f),
         animationSpec = spring(dampingRatio = 0.85f, stiffness = 420f),
         label = "core_quota_ring_fraction"
     )
-    val pillLabel = if (quota.isUnlimited) "∞" else "${quota.percentRemaining}%"
+    val pillLabel = if (quota.isUnlimited) "∞" else "${quota.percentUsed}%"
     val trackColor = colors.hairline
 
     Box(contentAlignment = Alignment.Center) {
@@ -499,11 +589,11 @@ private fun ComposerQuotaMicroPill(
                         color = trackColor,
                         style = Stroke(width = strokePx)
                     )
-                    if (animatedRemaining > 0f) {
+                    if (animatedUsed > 0f) {
                         drawArc(
                             color = cueColor,
                             startAngle = -90f,
-                            sweepAngle = 360f * animatedRemaining,
+                            sweepAngle = 360f * animatedUsed,
                             useCenter = false,
                             style = Stroke(width = strokePx, cap = StrokeCap.Round)
                         )
@@ -582,13 +672,13 @@ private fun ComposerQuotaMicroPill(
                     }
                     Spacer(modifier = Modifier.width(8.dp))
                     Text(
-                        text = if (quota.isUnlimited) "Unlimited" else "${quota.percentRemaining}% left",
+                        text = if (quota.isUnlimited) "Unlimited" else "${quota.percentUsed}% used",
                         style = MaterialTheme.typography.labelMedium.copy(
                             fontFamily = JetBrainsMonoFontFamily,
                             fontSize = 12.sp,
                             fontWeight = FontWeight.Bold
                         ),
-                        color = if (quota.remainingFraction <= 0.25f) cueColor else colors.textPrimary,
+                        color = if (quota.usedFraction >= 0.80f) cueColor else colors.textPrimary,
                         maxLines = 1
                     )
                 }
@@ -601,10 +691,10 @@ private fun ComposerQuotaMicroPill(
                         .background(colors.hairline)
                         .testTag("core_quota_popover_bar")
                 ) {
-                    if (animatedRemaining > 0f) {
+                    if (animatedUsed > 0f) {
                         Box(
                             modifier = Modifier
-                                .fillMaxWidth(animatedRemaining.coerceIn(0.03f, 1f))
+                                .fillMaxWidth(animatedUsed.coerceIn(0.03f, 1f))
                                 .fillMaxHeight()
                                 .clip(CircleShape)
                                 .background(cueColor)

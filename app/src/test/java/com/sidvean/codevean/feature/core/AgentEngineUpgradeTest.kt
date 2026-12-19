@@ -124,7 +124,7 @@ class AgentEngineUpgradeTest {
 
     @Test
     fun `turn budget constants and read-only classification match spec`() {
-        assertEquals(25, AgentEngine.MAX_TOOL_TURNS)
+        assertEquals(40, AgentEngine.MAX_TOOL_TURNS)
         assertEquals(8, AgentEngine.CODEVEAN_CLOUD_MAX_TOOL_TURNS)
 
         val expectedReadOnly = listOf(

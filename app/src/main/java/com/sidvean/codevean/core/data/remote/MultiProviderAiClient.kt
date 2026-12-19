@@ -2,30 +2,23 @@ package com.sidvean.codevean.core.data.remote
 
 import com.sidvean.codevean.BuildConfig
 import com.sidvean.codevean.core.data.preferences.CloudQuotaServerSnapshot
+import com.sidvean.codevean.core.data.remote.providers.AnthropicProviderAdapter
+import com.sidvean.codevean.core.data.remote.providers.CopilotProviderAdapter
+import com.sidvean.codevean.core.data.remote.providers.GeminiProviderAdapter
+import com.sidvean.codevean.core.data.remote.providers.OpenAiCompatibleProviderAdapter
 import com.sidvean.codevean.core.data.security.SecretVault
 import com.sidvean.codevean.core.util.suspendRunCatching
 import com.sidvean.codevean.feature.tools.AdminDiagnosticsHelper
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineStart
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.channels.awaitClose
-import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.buffer
-import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.flow.channelFlow
 import kotlinx.coroutines.flow.flow
-import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
-import java.util.concurrent.TimeUnit
-import java.util.concurrent.atomic.AtomicLong
-import java.util.concurrent.atomic.AtomicReference
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
@@ -33,36 +26,30 @@ import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
-import kotlinx.serialization.json.booleanOrNull
-import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
-import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import okhttp3.Headers
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
-import okhttp3.Request
-import okhttp3.RequestBody.Companion.toRequestBody
-import okhttp3.Response
-import okhttp3.sse.EventSource
-import okhttp3.sse.EventSourceListener
-import okhttp3.sse.EventSources
-import java.io.IOException
 import java.time.Instant
 import java.time.OffsetDateTime
+import java.util.Locale
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
 
 /**
  * Multi-provider BYOK streaming & model discovery client supporting:
- * - Google Gemini (delegates directly to [GeminiApiClient])
+ * - Google Gemini (delegates directly to [GeminiProviderAdapter])
  * - OpenRouter (`https://openrouter.ai/api/v1`)
- * - Anthropic Claude (`https://api.anthropic.com/v1/messages` native SSE + tool_use)
- * - OpenAI (`https://api.openai.com/v1/chat/completions` SSE + tool_calls)
- * - Custom OpenAI-compatible endpoints (DeepSeek, Groq, Mistral, Together, Ollama, etc.)
+ * - Anthropic Claude (`https://api.anthropic.com/v1/messages` via [AnthropicProviderAdapter])
+ * - OpenAI & Custom OpenAI-compatible endpoints (via [OpenAiCompatibleProviderAdapter])
+ * - GitHub Copilot Bridge & Codevean Cloud (with [CopilotProviderAdapter])
  *
  * Reads API keys strictly at request time from [SecretVault] and never logs credentials.
  */
@@ -71,10 +58,10 @@ class MultiProviderAiClient private constructor(
     private val geminiApiClient: GeminiApiClient?,
     private val okHttpClient: OkHttpClient,
     private val codeveanCloudBaseUrlOverride: String? = null,
-    private val copilotBridgeBaseUrlOverride: String? = null,
+    internal val copilotBridgeBaseUrlOverride: String? = null,
     private val onUnauthorizedSilentRefresh: (suspend (AiProvider) -> Boolean)? = null,
-    private val chunkIdleTimeoutMs: Long = DEFAULT_CHUNK_IDLE_TIMEOUT_MS,
-    private val turnTotalTimeoutMs: Long = DEFAULT_TURN_TOTAL_TIMEOUT_MS
+    private val chunkIdleTimeoutMsOverride: Long? = null,
+    private val turnTotalTimeoutMsOverride: Long? = null
 ) {
 
     constructor(
@@ -91,13 +78,13 @@ class MultiProviderAiClient private constructor(
         onUnauthorizedSilentRefresh = onUnauthorizedSilentRefresh
     )
 
-    private val json = Json {
+    internal val json = Json {
         ignoreUnknownKeys = true
         encodeDefaults = true
         explicitNulls = false
     }
 
-    private val restHttpClient: OkHttpClient by lazy {
+    internal val restHttpClient: OkHttpClient by lazy {
         okHttpClient.newBuilder()
             .readTimeout(30, TimeUnit.SECONDS)
             .build()
@@ -105,8 +92,10 @@ class MultiProviderAiClient private constructor(
 
     internal val streamingHttpClient: OkHttpClient by lazy {
         val currentReadMs = okHttpClient.readTimeoutMillis.toLong()
+        val maxIdleMs = chunkIdleTimeoutMsOverride
+            ?: ModelCapabilities.SSE_IDLE_TIMEOUT_REASONING_MS
         val targetReadMs = maxOf(
-            chunkIdleTimeoutMs.coerceAtLeast(1L) + 10_000L,
+            maxIdleMs.coerceAtLeast(1L) + 10_000L,
             MIN_STREAM_SOCKET_READ_TIMEOUT_MS
         )
         if (currentReadMs == 0L || currentReadMs < targetReadMs) {
@@ -118,24 +107,28 @@ class MultiProviderAiClient private constructor(
         }
     }
 
+    private val geminiAdapter by lazy { GeminiProviderAdapter(geminiApiClient) }
+    private val anthropicAdapter by lazy { AnthropicProviderAdapter(secretLookup, this) }
+    private val openAiCompatibleAdapter by lazy { OpenAiCompatibleProviderAdapter(this) }
+    private val copilotAdapter by lazy { CopilotProviderAdapter(this) }
+
     fun streamGenerateContent(
         provider: AiProvider,
         modelId: String,
         requestPayload: GeminiGenerateRequest,
         customBaseUrl: String? = null,
         enableThinking: Boolean = true,
-        effortLevel: AiEffortLevel = AiEffortLevel.STANDARD
+        effortLevel: AiEffortLevel = AiEffortLevel.STANDARD,
+        sessionId: String? = null
     ): Flow<GeminiStreamEvent> {
         val rawFlow = when (provider) {
-            AiProvider.GEMINI -> requireNotNull(geminiApiClient) {
-                "GeminiApiClient is required for AiProvider.GEMINI"
-            }.streamGenerateContent(
+            AiProvider.GEMINI -> geminiAdapter.streamGenerateContent(
                 modelId = modelId,
                 requestPayload = requestPayload,
                 enableThinking = enableThinking,
                 effortLevel = effortLevel
             )
-            AiProvider.ANTHROPIC -> streamAnthropicMessages(
+            AiProvider.ANTHROPIC -> anthropicAdapter.streamMessages(
                 modelId = modelId,
                 requestPayload = requestPayload,
                 enableThinking = enableThinking,
@@ -145,19 +138,24 @@ class MultiProviderAiClient private constructor(
             AiProvider.GITHUB_COPILOT,
             AiProvider.OPENROUTER,
             AiProvider.OPENAI,
-            AiProvider.CUSTOM_OPENAI -> streamOpenAiCompatible(
+            AiProvider.CUSTOM_OPENAI -> openAiCompatibleAdapter.streamChatCompletions(
                 provider = provider,
                 modelId = modelId,
                 requestPayload = requestPayload,
                 customBaseUrl = customBaseUrl,
                 enableThinking = enableThinking,
-                effortLevel = effortLevel
+                effortLevel = effortLevel,
+                sessionId = sessionId
             )
         }
+        val effectiveIdleTimeoutMs = chunkIdleTimeoutMsOverride
+            ?: ModelCapabilities.sseIdleTimeoutMs(provider, modelId)
+        val effectiveTotalTimeoutMs = turnTotalTimeoutMsOverride
+            ?: ModelCapabilities.sseTotalTimeoutMs(provider, modelId)
         return rawFlow
             .enforceStreamTimeouts(
-                chunkIdleTimeoutMs = chunkIdleTimeoutMs,
-                turnTotalTimeoutMs = turnTotalTimeoutMs
+                chunkIdleTimeoutMs = effectiveIdleTimeoutMs,
+                turnTotalTimeoutMs = effectiveTotalTimeoutMs
             )
             .sanitizeStreamOutput(provider = provider)
     }
@@ -166,24 +164,13 @@ class MultiProviderAiClient private constructor(
         provider: AiProvider,
         customBaseUrl: String? = null
     ): Result<List<GeminiModelDescriptor>> = when (provider) {
-        AiProvider.CODEVEAN_CLOUD -> Result.success(
-            AiProvider.CODEVEAN_CLOUD.fallbackModels().map { model ->
-                GeminiModelDescriptor(
-                    id = model.id,
-                    displayName = model.displayName,
-                    contextWindowTokens = model.contextWindowTokens,
-                    description = model.description
-                )
-            }
-        )
-        AiProvider.GEMINI -> requireNotNull(geminiApiClient) {
-            "GeminiApiClient is required for AiProvider.GEMINI"
-        }.fetchAvailableModels()
-        AiProvider.ANTHROPIC -> fetchAnthropicModels()
+        AiProvider.CODEVEAN_CLOUD -> geminiAdapter.codeveanCloudFallbackModels()
+        AiProvider.GEMINI -> geminiAdapter.fetchAvailableModels()
+        AiProvider.ANTHROPIC -> anthropicAdapter.fetchModels()
         AiProvider.GITHUB_COPILOT,
         AiProvider.OPENROUTER,
         AiProvider.OPENAI,
-        AiProvider.CUSTOM_OPENAI -> fetchOpenAiCompatibleModels(provider, customBaseUrl)
+        AiProvider.CUSTOM_OPENAI -> openAiCompatibleAdapter.fetchModels(provider, customBaseUrl)
     }
 
     internal suspend fun resolveBearerToken(provider: AiProvider): String = when (provider) {
@@ -193,10 +180,10 @@ class MultiProviderAiClient private constructor(
         else -> secretLookup(provider.vaultKey)?.trim().orEmpty()
     }
 
-    private fun supportsSilent401Refresh(provider: AiProvider): Boolean =
+    internal fun supportsSilent401Refresh(provider: AiProvider): Boolean =
         provider == AiProvider.CODEVEAN_CLOUD || provider == AiProvider.GITHUB_COPILOT
 
-    private suspend fun attemptSilentRefreshFor401(provider: AiProvider): String? {
+    internal suspend fun attemptSilentRefreshFor401(provider: AiProvider): String? {
         if (!supportsSilent401Refresh(provider)) return null
         val refreshFn = onUnauthorizedSilentRefresh ?: return null
         val refreshed = suspendRunCatching { refreshFn(provider) }.getOrDefault(false)
@@ -204,788 +191,11 @@ class MultiProviderAiClient private constructor(
         return resolveBearerToken(provider).takeIf { it.isNotEmpty() }
     }
 
-    // -------------------------------------------------------------------------
-    // Codevean Cloud / OpenRouter / OpenAI / Custom OpenAI-compatible SSE Streaming
-    // -------------------------------------------------------------------------
-
-    private fun streamOpenAiCompatible(
-        provider: AiProvider,
-        modelId: String,
-        requestPayload: GeminiGenerateRequest,
-        customBaseUrl: String?,
-        enableThinking: Boolean,
-        effortLevel: AiEffortLevel = AiEffortLevel.STANDARD
-    ): Flow<GeminiStreamEvent> = flow {
-        val apiKey = resolveBearerToken(provider)
-        if (apiKey.isEmpty()) {
-            when (provider) {
-                AiProvider.CODEVEAN_CLOUD -> throw GeminiApiException.InvalidApiKey(
-                    httpCode = 401,
-                    providerName = provider.displayName,
-                    customMessage = CODEVEAN_CLOUD_401_MESSAGE
-                )
-                AiProvider.GITHUB_COPILOT -> throw GeminiApiException.InvalidApiKey(
-                    httpCode = 401,
-                    providerName = provider.displayName,
-                    customMessage = GITHUB_COPILOT_401_MESSAGE
-                )
-                AiProvider.CUSTOM_OPENAI -> Unit
-                else -> throw GeminiApiException.MissingProviderApiKey(provider.displayName)
-            }
-        }
-
-        val baseUrl = resolveBaseUrl(provider, customBaseUrl)
-            ?: throw GeminiApiException.ServerError(
-                httpCode = 0,
-                detail = localHttpErrorDetail()
-            )
-
-        val normalizedModel = modelId.trim().ifEmpty { provider.defaultModelId }
-        val payloadJson = buildOpenAiChatPayload(
-            provider = provider,
-            modelId = normalizedModel,
-            requestPayload = requestPayload,
-            enableThinking = enableThinking,
-            effortLevel = effortLevel
-        )
-
-        fun buildStreamRequest(bearerToken: String): Request {
-            val builder = Request.Builder()
-                .url("$baseUrl/chat/completions")
-                .header("Accept", "text/event-stream, application/json")
-                .header("Content-Type", "application/json")
-                .post(payloadJson.toString().toRequestBody(JSON_MEDIA_TYPE))
-
-            if (bearerToken.isNotEmpty()) {
-                builder.header("Authorization", "Bearer $bearerToken")
-            }
-
-            if (provider == AiProvider.OPENROUTER) {
-                builder
-                    .header("HTTP-Referer", OPENROUTER_REFERER)
-                    .header("X-Title", OPENROUTER_TITLE)
-            }
-            return builder.build()
-        }
-
-        val pendingToolCalls = linkedMapOf<Int, MutableOpenAiToolCall>()
-        val reasoningDetailsAccumulator = mutableListOf<JsonElement>()
-        var lastToolCallIndex = 0
-        var emittedToolCalls = false
-        var emittedReasoningDetails = false
-        var completedSent = false
-        var receivedAnyEvent = false
-        var sawDone = false
-        var lastFinishReason: String? = null
-
-        suspend fun flushReasoningDetailsOnce() {
-            if (emittedReasoningDetails || reasoningDetailsAccumulator.isEmpty()) return
-            emittedReasoningDetails = true
-            emit(
-                GeminiStreamEvent.ReasoningDetailsReceived(
-                    reasoningDetailsAccumulator.toList()
-                )
-            )
-        }
-
-        suspend fun flushToolCallsOnce() {
-            if (emittedToolCalls || pendingToolCalls.isEmpty()) return
-            emittedToolCalls = true
-            pendingToolCalls.entries.sortedBy { it.key }.forEach { (idx, acc) ->
-                val fnName = acc.name.trim()
-                if (fnName.isNotEmpty()) {
-                    val parsedArgs = parseToolArgsJsonObject(
-                        raw = acc.argumentsBuffer.toString(),
-                        toolName = fnName
-                    )
-                    emit(
-                        GeminiStreamEvent.FunctionCallReceived(
-                            GeminiFunctionCall(
-                                name = fnName,
-                                args = parsedArgs,
-                                callId = acc.id.ifBlank { "call_$idx" },
-                                thoughtSignature = acc.thoughtSignature,
-                                extraContent = acc.extraContent
-                            )
-                        )
-                    )
-                }
-            }
-        }
-
-        suspend fun emitCompletedOnce() {
-            if (!completedSent) {
-                completedSent = true
-                emit(GeminiStreamEvent.Completed(lastFinishReason))
-            }
-        }
-
-        suspend fun processOpenAiJsonObject(root: JsonObject) {
-            // Parse embedded SSE/JSON error payloads (top-level error or choices[0].error)
-            parseEmbeddedSseError(provider, root)?.let { embeddedError ->
-                throw embeddedError
-            }
-
-            // Extract usage if present
-            root["usage"]?.let { usageElem ->
-                suspendRunCatching { usageElem.jsonObject }.getOrNull()?.let { u ->
-                    val prompt = (u["prompt_tokens"] as? JsonPrimitive)?.intOrNull ?: 0
-                    val completion = (u["completion_tokens"] as? JsonPrimitive)?.intOrNull ?: 0
-                    val rawTotal = (u["total_tokens"] as? JsonPrimitive)?.intOrNull
-                    val total = rawTotal?.takeIf { it > 0 } ?: (prompt + completion)
-                    if (total > 0 || prompt > 0 || completion > 0) {
-                        receivedAnyEvent = true
-                        emit(
-                            GeminiStreamEvent.UsageUpdated(
-                                promptTokens = prompt,
-                                candidatesTokens = completion,
-                                totalTokens = total
-                            )
-                        )
-                    }
-                }
-            }
-
-            val choices = root["choices"]?.let { suspendRunCatching { it.jsonArray }.getOrNull() }
-                ?: return
-            receivedAnyEvent = true
-            for (choiceElem in choices) {
-                val choice = suspendRunCatching { choiceElem.jsonObject }.getOrNull() ?: continue
-                val finish = (choice["finish_reason"] as? JsonPrimitive)?.contentOrNull
-                if (!finish.isNullOrBlank()) {
-                    lastFinishReason = finish
-                }
-
-                val delta = choice["delta"]?.let { suspendRunCatching { it.jsonObject }.getOrNull() }
-                    ?: choice["message"]?.let { suspendRunCatching { it.jsonObject }.getOrNull() }
-                    ?: continue
-
-                // Capture provider-specific reasoning_details (OpenRouter Gemini/Claude/o-series)
-                delta["reasoning_details"]
-                    ?.let { suspendRunCatching { it.jsonArray }.getOrNull() }
-                    ?.let { rdArray ->
-                        appendReasoningDetails(reasoningDetailsAccumulator, rdArray)
-                    }
-
-                if (enableThinking) {
-                    val reasoningDelta = (delta["reasoning_content"] as? JsonPrimitive)?.contentOrNull
-                        ?: (delta["reasoning"] as? JsonPrimitive)?.contentOrNull
-                    if (!reasoningDelta.isNullOrEmpty()) {
-                        emit(GeminiStreamEvent.ThoughtChunk(reasoningDelta))
-                    }
-                }
-
-                when (val contentElem = delta["content"]) {
-                    is JsonPrimitive -> {
-                        val textDelta = contentElem.contentOrNull
-                        if (!textDelta.isNullOrEmpty()) {
-                            emit(GeminiStreamEvent.TextChunk(textDelta))
-                        }
-                    }
-                    is JsonArray -> {
-                        val combined = contentElem.mapNotNull { partElem ->
-                            val partObj = suspendRunCatching { partElem.jsonObject }.getOrNull()
-                            (partObj?.get("text") as? JsonPrimitive)?.contentOrNull
-                        }.joinToString("")
-                        if (combined.isNotEmpty()) {
-                            emit(GeminiStreamEvent.TextChunk(combined))
-                        }
-                    }
-                    else -> Unit
-                }
-
-                val toolCalls = delta["tool_calls"]
-                    ?.let { suspendRunCatching { it.jsonArray }.getOrNull() }
-                if (toolCalls != null) {
-                    for (tcElem in toolCalls) {
-                        val tc = suspendRunCatching { tcElem.jsonObject }.getOrNull() ?: continue
-                        val explicitIndex = (tc["index"] as? JsonPrimitive)?.intOrNull
-                        val incomingId = (tc["id"] as? JsonPrimitive)?.contentOrNull
-                            ?.takeIf { it.isNotBlank() }
-                        val index = when {
-                            explicitIndex != null -> explicitIndex
-                            incomingId != null -> {
-                                pendingToolCalls.entries.firstOrNull { it.value.id == incomingId }?.key
-                                    ?: ((pendingToolCalls.keys.maxOrNull() ?: -1) + 1)
-                            }
-                            pendingToolCalls.isNotEmpty() -> lastToolCallIndex
-                            else -> 0
-                        }
-                        lastToolCallIndex = index
-                        val acc = pendingToolCalls.getOrPut(index) { MutableOpenAiToolCall() }
-                        if (incomingId != null) {
-                            acc.id = incomingId
-                        }
-                        val fn = tc["function"]?.let { suspendRunCatching { it.jsonObject }.getOrNull() }
-                        (fn?.get("name") as? JsonPrimitive)?.contentOrNull
-                            ?.takeIf { it.isNotBlank() }
-                            ?.let { acc.name += it }
-                        when (val argsElem = fn?.get("arguments")) {
-                            is JsonPrimitive -> argsElem.contentOrNull?.let { acc.argumentsBuffer.append(it) }
-                            is JsonObject -> acc.argumentsBuffer.append(argsElem.toString())
-                            else -> Unit
-                        }
-                        val incomingSig = (tc["thought_signature"] as? JsonPrimitive)?.contentOrNull
-                            ?.takeIf { it.isNotBlank() }
-                            ?: (fn?.get("thought_signature") as? JsonPrimitive)?.contentOrNull
-                                ?.takeIf { it.isNotBlank() }
-                        if (incomingSig != null) {
-                            acc.thoughtSignature = incomingSig
-                        }
-                        tc["extra_content"]
-                            ?.let { suspendRunCatching { it.jsonObject }.getOrNull() }
-                            ?.let { acc.extraContent = it }
-                    }
-                }
-            }
-        }
-
-        suspend fun dispatchSseData(rawPayload: String): Boolean {
-            val payload = rawPayload.trim()
-            if (payload.isEmpty()) return false
-            if (payload == "[DONE]") {
-                sawDone = true
-                receivedAnyEvent = true
-                flushReasoningDetailsOnce()
-                flushToolCallsOnce()
-                return true
-            }
-            val root = suspendRunCatching { json.parseToJsonElement(payload).jsonObject }
-                .getOrNull() ?: return false
-            processOpenAiJsonObject(root)
-            return false
-        }
-
-        suspend fun parseBufferedSseText(rawText: String) {
-            val dataBuffer = StringBuilder()
-            for (rawLine in rawText.lineSequence()) {
-                val line = rawLine.trimEnd('\r')
-                when {
-                    line.isEmpty() -> {
-                        if (dataBuffer.isNotEmpty()) {
-                            val done = dispatchSseData(dataBuffer.toString())
-                            dataBuffer.setLength(0)
-                            if (done) return
-                        }
-                    }
-                    line.startsWith(":") -> {
-                        emit(GeminiStreamEvent.KeepAlive)
-                    }
-                    line.startsWith("data:") -> {
-                        val value = line.substring(5).removePrefix(" ")
-                        if (dataBuffer.isNotEmpty()) {
-                            val existing = dataBuffer.toString().trim()
-                            if (existing == "[DONE]" || (existing.startsWith("{") && existing.endsWith("}"))) {
-                                val done = dispatchSseData(existing)
-                                dataBuffer.setLength(0)
-                                if (done) return
-                            } else {
-                                dataBuffer.append('\n')
-                            }
-                        }
-                        dataBuffer.append(value)
-                    }
-                }
-            }
-            if (dataBuffer.isNotEmpty()) {
-                dispatchSseData(dataBuffer.toString())
-            }
-        }
-
-        var currentApiKey = apiKey
-        var attempt = 0
-        while (true) {
-            val call = streamingHttpClient.newCall(buildStreamRequest(currentApiKey))
-            val cancelHandle = currentCoroutineContext()[Job]?.invokeOnCompletion {
-                call.cancel()
-            }
-            var shouldRetryAfter401Refresh = false
-            var deferred401Error: GeminiApiException? = null
-
-            try {
-                call.execute().use { response ->
-                    val cloudQuotaSnapshot = if (provider == AiProvider.CODEVEAN_CLOUD) {
-                        parseCloudQuotaHeaders(response.headers)
-                    } else {
-                        null
-                    }
-                    val body = response.body
-                    if (!response.isSuccessful) {
-                        val code = response.code
-                        val rawError = suspendRunCatching { body?.string().orEmpty() }.getOrDefault("")
-                        val mappedErr = if (code == 401 || code == 403 || code == 429) {
-                            mapProviderHttpError(provider, code, rawError, cloudQuotaSnapshot)
-                        } else {
-                            val embedded = suspendRunCatching {
-                                json.parseToJsonElement(rawError).jsonObject
-                            }.getOrNull()?.let { parsedRoot ->
-                                parseEmbeddedSseError(provider, parsedRoot, cloudQuotaSnapshot)
-                            }
-                            embedded ?: mapProviderHttpError(provider, code, rawError, cloudQuotaSnapshot)
-                        }
-                        if (code == 401 && attempt == 0 && supportsSilent401Refresh(provider)) {
-                            shouldRetryAfter401Refresh = true
-                            deferred401Error = mappedErr
-                            return@use
-                        }
-                        throw mappedErr
-                    }
-
-                    if (cloudQuotaSnapshot != null) {
-                        emit(GeminiStreamEvent.CloudQuotaSynced(cloudQuotaSnapshot))
-                    }
-
-                if (body == null) {
-                    throw GeminiApiException.ServerError(
-                        httpCode = 0,
-                        detail = "${provider.displayName} returned an empty response body."
-                    )
-                }
-
-                val contentType = body.contentType()
-                val isExplicitJson = contentType?.subtype?.contains("json", ignoreCase = true) == true
-
-                if (isExplicitJson) {
-                    val rawBody = body.string().trimStart('\uFEFF').trim()
-                    if (rawBody.isEmpty()) {
-                        throw GeminiApiException.ServerError(
-                            httpCode = 0,
-                            detail = "${provider.displayName} returned an empty JSON response."
-                        )
-                    }
-                    if (rawBody.startsWith("data:") || rawBody.startsWith("event:") || rawBody.startsWith(":")) {
-                        parseBufferedSseText(rawBody)
-                    } else {
-                        val root = suspendRunCatching { json.parseToJsonElement(rawBody).jsonObject }
-                            .getOrNull()
-                            ?: run {
-                                detectUpstreamErrorPayload(rawBody, provider, streamFinished = true)?.let { throw it }
-                                throw GeminiApiException.ServerError(
-                                    httpCode = 0,
-                                    detail = "${provider.displayName} returned an invalid JSON payload: ${sanitizeErrorReason(rawBody)}"
-                                )
-                            }
-                        processOpenAiJsonObject(root)
-                    }
-                    flushReasoningDetailsOnce()
-                    flushToolCallsOnce()
-                    emitCompletedOnce()
-                } else {
-                    val source = body.source()
-                    val dataBuffer = StringBuilder()
-                    val fallbackBodyBuffer = StringBuilder()
-                    var isFirstLine = true
-                    var sawSseFrame = false
-                    var bufferingFallbackJson = false
-
-                    while (true) {
-                        currentCoroutineContext().ensureActive()
-                        val rawLine = source.readUtf8Line() ?: break
-                        val line = if (isFirstLine) {
-                            isFirstLine = false
-                            rawLine.removePrefix("\uFEFF")
-                        } else {
-                            rawLine
-                        }
-
-                        if (bufferingFallbackJson) {
-                            if (fallbackBodyBuffer.length < 512_000) {
-                                fallbackBodyBuffer.append(line).append('\n')
-                            }
-                            continue
-                        }
-
-                        when {
-                            line.isEmpty() -> {
-                                if (dataBuffer.isNotEmpty()) {
-                                    val done = dispatchSseData(dataBuffer.toString())
-                                    dataBuffer.setLength(0)
-                                    if (done) break
-                                }
-                            }
-                            line.startsWith(":") -> {
-                                sawSseFrame = true
-                                emit(GeminiStreamEvent.KeepAlive)
-                            }
-                            line.startsWith("data:") -> {
-                                sawSseFrame = true
-                                val value = line.substring(5).removePrefix(" ")
-                                if (dataBuffer.isNotEmpty()) {
-                                    val existing = dataBuffer.toString().trim()
-                                    if (existing == "[DONE]" || (existing.startsWith("{") && existing.endsWith("}"))) {
-                                        val done = dispatchSseData(existing)
-                                        dataBuffer.setLength(0)
-                                        if (done) break
-                                    } else {
-                                        dataBuffer.append('\n')
-                                    }
-                                }
-                                dataBuffer.append(value)
-                            }
-                            line.startsWith("event:") || line.startsWith("id:") || line.startsWith("retry:") -> {
-                                sawSseFrame = true
-                            }
-                            !sawSseFrame && line.trimStart().startsWith("{") -> {
-                                // Some OpenAI-compatible gateways return raw JSON without application/json Content-Type
-                                bufferingFallbackJson = true
-                                fallbackBodyBuffer.append(line).append('\n')
-                            }
-                            !sawSseFrame && fallbackBodyBuffer.length < 4_096 -> {
-                                fallbackBodyBuffer.append(line).append('\n')
-                            }
-                        }
-                    }
-
-                    if (!sawDone && dataBuffer.isNotEmpty()) {
-                        dispatchSseData(dataBuffer.toString())
-                    }
-
-                    if (!receivedAnyEvent && fallbackBodyBuffer.isNotEmpty()) {
-                        val fallbackText = fallbackBodyBuffer.toString().trim()
-                        val parsedFallback = suspendRunCatching {
-                            json.parseToJsonElement(fallbackText).jsonObject
-                        }.getOrNull()
-                        if (parsedFallback != null) {
-                            processOpenAiJsonObject(parsedFallback)
-                        } else {
-                            detectUpstreamErrorPayload(fallbackText, provider, streamFinished = true)?.let { throw it }
-                            val ctLabel = contentType?.toString() ?: "unknown content-type"
-                            throw GeminiApiException.ServerError(
-                                httpCode = 0,
-                                detail = "${provider.displayName} returned a non-stream response ($ctLabel): ${sanitizeErrorReason(fallbackText)}"
-                            )
-                        }
-                    }
-
-                    if (!receivedAnyEvent && !sawDone) {
-                        throw GeminiApiException.NetworkUnavailable(
-                            "Stream terminated without response."
-                        )
-                    }
-
-                    flushReasoningDetailsOnce()
-                    flushToolCallsOnce()
-                    emitCompletedOnce()
-                }
-            }
-            } catch (ce: CancellationException) {
-                throw ce
-            } catch (apiErr: GeminiApiException) {
-                throw apiErr
-            } catch (ioe: IOException) {
-                currentCoroutineContext().ensureActive()
-                if (sawDone || lastFinishReason != null) {
-                    flushReasoningDetailsOnce()
-                    flushToolCallsOnce()
-                    emitCompletedOnce()
-                } else {
-                    throw GeminiApiException.NetworkUnavailable(
-                        sanitizeErrorReason(ioe.message ?: "connection interrupted")
-                    )
-                }
-            } finally {
-                cancelHandle?.dispose()
-                call.cancel()
-            }
-
-            if (shouldRetryAfter401Refresh) {
-                val refreshedKey = attemptSilentRefreshFor401(provider)
-                if (!refreshedKey.isNullOrEmpty()) {
-                    currentApiKey = refreshedKey
-                    attempt += 1
-                    continue
-                }
-                throw deferred401Error ?: mapProviderHttpError(provider, 401, "")
-            }
-            break
-        }
-    }.flowOn(Dispatchers.IO)
-
-    private suspend fun fetchOpenAiCompatibleModels(
-        provider: AiProvider,
-        customBaseUrl: String?
-    ): Result<List<GeminiModelDescriptor>> = withContext(Dispatchers.IO) {
-        val apiKey = resolveBearerToken(provider)
-        if (apiKey.isEmpty() && provider != AiProvider.CUSTOM_OPENAI) {
-            val missingErr = if (provider == AiProvider.GITHUB_COPILOT) {
-                GeminiApiException.InvalidApiKey(
-                    httpCode = 401,
-                    providerName = provider.displayName,
-                    customMessage = GITHUB_COPILOT_401_MESSAGE
-                )
-            } else {
-                GeminiApiException.MissingProviderApiKey(provider.displayName)
-            }
-            return@withContext Result.failure(missingErr)
-        }
-        val baseUrl = resolveBaseUrl(provider, customBaseUrl)
-            ?: return@withContext Result.failure(
-                GeminiApiException.ServerError(
-                    httpCode = 0,
-                    detail = localHttpErrorDetail()
-                )
-            )
-
-        fun buildModelsRequest(bearerToken: String): Request {
-            val requestBuilder = Request.Builder()
-                .url("$baseUrl/models")
-                .header("Accept", "application/json")
-                .get()
-
-            if (bearerToken.isNotEmpty()) {
-                requestBuilder.header("Authorization", "Bearer $bearerToken")
-            }
-
-            if (provider == AiProvider.OPENROUTER) {
-                requestBuilder
-                    .header("HTTP-Referer", OPENROUTER_REFERER)
-                    .header("X-Title", OPENROUTER_TITLE)
-            }
-            return requestBuilder.build()
-        }
-
-        try {
-            var currentKey = apiKey
-            var attempt = 0
-            while (true) {
-                var retryAfter401 = false
-                var deferred401: GeminiApiException? = null
-                var modelsResult: Result<List<GeminiModelDescriptor>>? = null
-
-                restHttpClient.newCall(buildModelsRequest(currentKey)).execute().use { response ->
-                    val rawBody = response.body?.string().orEmpty()
-                    if (!response.isSuccessful) {
-                        val mappedErr = mapProviderHttpError(provider, response.code, rawBody)
-                        if (response.code == 401 && attempt == 0 && supportsSilent401Refresh(provider)) {
-                            retryAfter401 = true
-                            deferred401 = mappedErr
-                            return@use
-                        }
-                        modelsResult = Result.failure(mappedErr)
-                        return@use
-                    }
-
-                    val parsedRoot = json.parseToJsonElement(rawBody)
-                val dataArray = when (parsedRoot) {
-                    is JsonArray -> parsedRoot
-                    is JsonObject -> parsedRoot["data"]?.let { suspendRunCatching { it.jsonArray }.getOrNull() }
-                        ?: JsonArray(emptyList())
-                    else -> JsonArray(emptyList())
-                }
-
-                val rawModels = dataArray.mapNotNull { elem ->
-                    val obj = suspendRunCatching { elem.jsonObject }.getOrNull() ?: return@mapNotNull null
-                    val id = (obj["id"] as? JsonPrimitive)?.contentOrNull?.trim().orEmpty()
-                    if (id.isEmpty()) return@mapNotNull null
-                    if (provider == AiProvider.OPENAI && !isChatCapableOpenAiModel(id)) {
-                        return@mapNotNull null
-                    }
-                    val displayName = (obj["name"] as? JsonPrimitive)?.contentOrNull
-                        ?.trim()
-                        ?.ifEmpty { id }
-                        ?: id
-                    val ctx = (obj["context_length"] as? JsonPrimitive)?.intOrNull
-                        ?: obj["limits"]?.let {
-                            suspendRunCatching {
-                                (it.jsonObject["max_input_tokens"] as? JsonPrimitive)?.intOrNull
-                            }.getOrNull()
-                        }
-                        ?: obj["top_provider"]?.let {
-                            suspendRunCatching {
-                                (it.jsonObject["context_length"] as? JsonPrimitive)?.intOrNull
-                            }.getOrNull()
-                        }
-                        ?: defaultContextForModel(id)
-                    val description = (
-                        (obj["description"] as? JsonPrimitive)?.contentOrNull
-                            ?: (obj["summary"] as? JsonPrimitive)?.contentOrNull
-                        )
-                        ?.trim()
-                        ?.replace("\n", " ")
-                        ?.take(120)
-                        .orEmpty()
-
-                    val boundedContext = if (provider == AiProvider.CODEVEAN_CLOUD) {
-                        ctx.coerceIn(8_000, AiProvider.CODEVEAN_CLOUD_CONTEXT_WINDOW_TOKENS)
-                    } else {
-                        ctx.coerceAtLeast(16_000)
-                    }
-                    GeminiModelDescriptor(
-                        id = id,
-                        displayName = displayName,
-                        contextWindowTokens = boundedContext,
-                        description = description.ifEmpty { id }
-                    )
-                }
-
-                val models = if (provider == AiProvider.GITHUB_COPILOT) {
-                    val distinctLive = rawModels.distinctBy { it.id }
-                    val existingAuto = distinctLive.firstOrNull {
-                        it.id.equals(AiProvider.COPILOT_AUTO_MODEL_ID, ignoreCase = true)
-                    }
-                    val autoEntry = existingAuto ?: GeminiModelDescriptor(
-                        id = AiProvider.COPILOT_AUTO_MODEL_ID,
-                        displayName = "Auto",
-                        contextWindowTokens = 128_000,
-                        description = AiProvider.COPILOT_AUTO_MODEL_DESCRIPTION
-                    )
-                    val fusionVariants = distinctLive.filter { AiProvider.isCopilotFusionModelId(it.id) }
-                    val collapsedFusion = if (fusionVariants.isNotEmpty()) {
-                        GeminiModelDescriptor(
-                            id = AiProvider.COPILOT_FUSION_MODEL_ID,
-                            displayName = AiProvider.COPILOT_FUSION_DISPLAY_NAME,
-                            contextWindowTokens = fusionVariants
-                                .maxOfOrNull { it.contextWindowTokens }
-                                ?.coerceAtLeast(128_000)
-                                ?: 200_000,
-                            description = AiProvider.COPILOT_FUSION_DESCRIPTION
-                        )
-                    } else {
-                        null
-                    }
-                    buildList {
-                        add(autoEntry)
-                        if (collapsedFusion != null) {
-                            add(collapsedFusion)
-                        }
-                        distinctLive.forEach { descriptor ->
-                            if (!descriptor.id.equals(AiProvider.COPILOT_AUTO_MODEL_ID, ignoreCase = true) &&
-                                !AiProvider.isCopilotFusionModelId(descriptor.id)
-                            ) {
-                                add(descriptor)
-                            }
-                        }
-                    }
-                } else {
-                    rawModels
-                        .sortedWith(
-                            compareByDescending<GeminiModelDescriptor> { modelPriority(provider, it.id) }
-                                .thenBy { it.displayName.lowercase() }
-                        )
-                        .distinctBy { it.id }
-                }
-
-                    modelsResult = Result.success(models)
-                }
-
-                if (retryAfter401) {
-                    val refreshedKey = attemptSilentRefreshFor401(provider)
-                    if (!refreshedKey.isNullOrEmpty()) {
-                        currentKey = refreshedKey
-                        attempt += 1
-                        continue
-                    }
-                    modelsResult = Result.failure(deferred401 ?: mapProviderHttpError(provider, 401, ""))
-                }
-                return@withContext modelsResult
-                    ?: Result.failure(mapProviderHttpError(provider, 500, "Empty models response"))
-            }
-            Result.failure(mapProviderHttpError(provider, 500, "Empty models response"))
-        } catch (ce: kotlinx.coroutines.CancellationException) {
-            throw ce
-        } catch (ioe: IOException) {
-            Result.failure(
-                GeminiApiException.NetworkUnavailable(
-                    sanitizeErrorReason(ioe.message ?: "offline or timed out")
-                )
-            )
-        } catch (e: Exception) {
-            if (e is CancellationException) throw e
-            Result.failure(
-                GeminiApiException.ServerError(
-                    httpCode = 0,
-                    detail = sanitizeErrorReason(e.message ?: "Failed to parse models response")
-                )
-            )
-        }
-    }
-
     /**
      * Fetches live GitHub Copilot plan & quota snapshots from `GET /v1/copilot/usage`.
      */
-    suspend fun fetchCopilotUsage(): Result<CopilotUsageReport> = withContext(Dispatchers.IO) {
-        val provider = AiProvider.GITHUB_COPILOT
-        val token = resolveBearerToken(provider)
-        if (token.isEmpty()) {
-            return@withContext Result.failure(
-                GeminiApiException.InvalidApiKey(
-                    httpCode = 401,
-                    providerName = provider.displayName,
-                    customMessage = GITHUB_COPILOT_401_MESSAGE
-                )
-            )
-        }
-        val baseUrl = resolveBaseUrl(provider, null)
-            ?: return@withContext Result.failure(
-                GeminiApiException.ServerError(
-                    httpCode = 0,
-                    detail = "Invalid GitHub Copilot bridge base URL."
-                )
-            )
-
-        fun buildUsageRequest(bearerToken: String): Request =
-            Request.Builder()
-                .url("$baseUrl/copilot/usage")
-                .header("Accept", "application/json")
-                .header("Authorization", "Bearer $bearerToken")
-                .get()
-                .build()
-
-        try {
-            var currentToken = token
-            var attempt = 0
-            while (true) {
-                var retryAfter401 = false
-                var deferred401: GeminiApiException? = null
-                var usageResult: Result<CopilotUsageReport>? = null
-
-                restHttpClient.newCall(buildUsageRequest(currentToken)).execute().use { response ->
-                    val rawBody = response.body?.string().orEmpty()
-                    if (!response.isSuccessful) {
-                        val mappedErr = mapProviderHttpError(provider, response.code, rawBody)
-                        if (response.code == 401 && attempt == 0) {
-                            retryAfter401 = true
-                            deferred401 = mappedErr
-                            return@use
-                        }
-                        usageResult = Result.failure(mappedErr)
-                        return@use
-                    }
-                    val root = json.parseToJsonElement(rawBody).jsonObject
-                    usageResult = Result.success(parseCopilotUsageJson(root))
-                }
-
-                if (retryAfter401) {
-                    val refreshedToken = attemptSilentRefreshFor401(provider)
-                    if (!refreshedToken.isNullOrEmpty()) {
-                        currentToken = refreshedToken
-                        attempt += 1
-                        continue
-                    }
-                    usageResult = Result.failure(deferred401 ?: mapProviderHttpError(provider, 401, ""))
-                }
-                return@withContext usageResult
-                    ?: Result.failure(mapProviderHttpError(provider, 500, "Empty usage response"))
-            }
-            Result.failure(mapProviderHttpError(provider, 500, "Empty usage response"))
-        } catch (ce: CancellationException) {
-            throw ce
-        } catch (ioe: IOException) {
-            Result.failure(
-                GeminiApiException.NetworkUnavailable(
-                    sanitizeErrorReason(ioe.message ?: "offline or timed out")
-                )
-            )
-        } catch (e: Exception) {
-            if (e is CancellationException) throw e
-            Result.failure(
-                GeminiApiException.ServerError(
-                    httpCode = 0,
-                    detail = sanitizeErrorReason(e.message ?: "Failed to parse Copilot usage response")
-                )
-            )
-        }
-    }
+    suspend fun fetchCopilotUsage(): Result<CopilotUsageReport> =
+        copilotAdapter.fetchCopilotUsage()
 
     /**
      * Asks the Azure Copilot Bridge (`POST {bridgeBaseUrl}/v1/chat/completions`) to transform
@@ -996,639 +206,11 @@ class MultiProviderAiClient private constructor(
         commitMessages: List<String>,
         versionTag: String,
         bridgeBaseUrl: String = BuildConfig.DEFAULT_COPILOT_BRIDGE_URL
-    ): Result<CopilotDraftReleaseNotes> = withContext(Dispatchers.IO) {
-        val provider = AiProvider.GITHUB_COPILOT
-        val token = resolveBearerToken(provider)
-        if (token.isEmpty()) {
-            return@withContext Result.failure(
-                GeminiApiException.InvalidApiKey(
-                    httpCode = 401,
-                    providerName = provider.displayName,
-                    customMessage = "Sign in with GitHub Copilot in AI Brain (or GitHub in Profile) to draft notes with Copilot."
-                )
-            )
-        }
+    ): Result<CopilotDraftReleaseNotes> =
+        copilotAdapter.draftReleaseNotesWithCopilot(commitMessages, versionTag, bridgeBaseUrl)
 
-        val trustedOriginBase = (copilotBridgeBaseUrlOverride?.trim()?.takeIf { it.isNotEmpty() }
-            ?: BuildConfig.DEFAULT_COPILOT_BRIDGE_URL)
-            .trimEnd('/')
-            .removeSuffix("/v1")
-            .trimEnd('/')
-        val effectiveRawUrl = if (!copilotBridgeBaseUrlOverride.isNullOrBlank() &&
-            bridgeBaseUrl.trim() == BuildConfig.DEFAULT_COPILOT_BRIDGE_URL
-        ) {
-            copilotBridgeBaseUrlOverride.trim()
-        } else {
-            bridgeBaseUrl.trim()
-        }.trimEnd('/').removeSuffix("/v1").trimEnd('/')
-
-        val parsedHost = okhttp3.HttpUrl.run { "$effectiveRawUrl/v1/chat/completions".toHttpUrlOrNull() }
-        val trustedHost = okhttp3.HttpUrl.run { trustedOriginBase.toHttpUrlOrNull() }
-        val isTrustedOrigin = parsedHost != null && trustedHost != null &&
-            parsedHost.scheme.equals(trustedHost.scheme, ignoreCase = true) &&
-            parsedHost.host.equals(trustedHost.host, ignoreCase = true) &&
-            parsedHost.port == trustedHost.port &&
-            (parsedHost.scheme.equals("https", ignoreCase = true) ||
-                (parsedHost.scheme.equals("http", ignoreCase = true) && isAllowedLocalHttpHost(parsedHost.host.lowercase())))
-        if (!isTrustedOrigin || parsedHost == null) {
-            return@withContext Result.failure(
-                GeminiApiException.ServerError(
-                    httpCode = 0,
-                    detail = "Untrusted or invalid Copilot Bridge URL."
-                )
-            )
-        }
-
-        val cleanCommits = commitMessages
-            .mapNotNull { sanitizeReleaseNoteBullet(it) }
-            .distinct()
-            .take(10)
-        if (cleanCommits.isEmpty()) {
-            return@withContext Result.success(
-                CopilotDraftReleaseNotes(
-                    whatsNew = emptyList(),
-                    whatsFixed = listOf("General performance and stability improvements.")
-                )
-            )
-        }
-
-        val cleanTag = versionTag.trim().ifEmpty { "latest" }
-        val systemPrompt = """
-            You are writing concise, friendly mobile app release notes for Codevean $cleanTag.
-            Respond with STRICT JSON ONLY (no markdown fences, no commentary) matching:
-            {"whatsNew": ["..."], "whatsFixed": ["..."]}
-            Rules:
-            - Put new user-facing features or enhancements in "whatsNew" (2 to 4 items max, or [] if none).
-            - Put bug fixes, reliability, performance, or crash fixes in "whatsFixed" (2 to 4 items max, or [] if none).
-            - Write plain, clear English for Android developers.
-            - NEVER include git commit hashes, PR numbers, file paths, or CI/workflow names.
-        """.trimIndent()
-        val userPrompt = buildString {
-            appendLine("Target release: $cleanTag")
-            appendLine("Recent changes:")
-            cleanCommits.forEach { msg ->
-                appendLine("- $msg")
-            }
-        }
-
-        val payloadJson = buildJsonObject {
-            put("model", AiProvider.COPILOT_AUTO_MODEL_ID)
-            put("stream", false)
-            put("temperature", 0.2)
-            put(
-                "messages",
-                buildJsonArray {
-                    add(
-                        buildJsonObject {
-                            put("role", "system")
-                            put("content", systemPrompt)
-                        }
-                    )
-                    add(
-                        buildJsonObject {
-                            put("role", "user")
-                            put("content", userPrompt)
-                        }
-                    )
-                }
-            )
-        }
-
-        val request = Request.Builder()
-            .url(parsedHost)
-            .header("Accept", "application/json")
-            .header("Content-Type", "application/json")
-            .header("Authorization", "Bearer $token")
-            .post(payloadJson.toString().toRequestBody(JSON_MEDIA_TYPE))
-            .build()
-
-        try {
-            restHttpClient.newCall(request).execute().use { response ->
-                val rawBody = response.body?.string().orEmpty()
-                if (!response.isSuccessful) {
-                    return@withContext Result.failure(
-                        mapProviderHttpError(provider, response.code, rawBody)
-                    )
-                }
-                val contentText = extractCopilotChatCompletionText(rawBody)
-                    ?: return@withContext Result.failure(
-                        GeminiApiException.ServerError(
-                            httpCode = 0,
-                            detail = "Copilot returned an empty response while drafting release notes."
-                        )
-                    )
-                val parsed = parseCopilotDraftReleaseNotes(contentText)
-                Result.success(parsed)
-            }
-        } catch (ce: CancellationException) {
-            throw ce
-        } catch (ioe: IOException) {
-            Result.failure(
-                GeminiApiException.NetworkUnavailable(
-                    sanitizeErrorReason(ioe.message ?: "offline or timed out")
-                )
-            )
-        } catch (e: Exception) {
-            if (e is CancellationException) throw e
-            Result.failure(
-                GeminiApiException.ServerError(
-                    httpCode = 0,
-                    detail = sanitizeErrorReason(e.message ?: "Failed to draft release notes with Copilot")
-                )
-            )
-        }
-    }
-
-    private fun extractCopilotChatCompletionText(rawBody: String): String? {
-        val trimmed = rawBody.trimStart('\uFEFF').trim()
-        if (trimmed.isEmpty()) return null
-        if (trimmed.startsWith("{")) {
-            val root = runCatching { json.parseToJsonElement(trimmed).jsonObject }.getOrNull()
-                ?: return null
-            val choices = root["choices"] as? JsonArray ?: return null
-            val first = choices.firstOrNull() as? JsonObject ?: return null
-            val msgObj = first["message"] as? JsonObject
-            val msgContent = (msgObj?.get("content") as? JsonPrimitive)?.contentOrNull
-            if (!msgContent.isNullOrBlank()) return msgContent
-            val deltaObj = first["delta"] as? JsonObject
-            val deltaContent = (deltaObj?.get("content") as? JsonPrimitive)?.contentOrNull
-            if (!deltaContent.isNullOrBlank()) return deltaContent
-            return null
-        }
-        // Fallback if bridge streams SSE lines even when stream=false
-        val acc = StringBuilder()
-        trimmed.lineSequence().forEach { line ->
-            val cleanLine = line.trim()
-            if (cleanLine.startsWith("data:")) {
-                val data = cleanLine.removePrefix("data:").trim()
-                if (data.isNotEmpty() && data != "[DONE]" && data.startsWith("{")) {
-                    runCatching {
-                        val chunk = json.parseToJsonElement(data).jsonObject
-                        val choices = chunk["choices"] as? JsonArray
-                        val first = choices?.firstOrNull() as? JsonObject
-                        val delta = first?.get("delta") as? JsonObject
-                        val token = (delta?.get("content") as? JsonPrimitive)?.contentOrNull
-                        if (!token.isNullOrEmpty()) acc.append(token)
-                    }
-                }
-            }
-        }
-        return acc.toString().takeIf { it.isNotBlank() }
-    }
-
-    internal fun parseCopilotUsageJson(root: JsonObject): CopilotUsageReport {
-        val plan = (
-            (root["plan"] as? JsonPrimitive)?.contentOrNull
-                ?: (root["copilot_plan"] as? JsonPrimitive)?.contentOrNull
-            )?.trim().orEmpty()
-        val resetDate = (
-            (root["resetDate"] as? JsonPrimitive)?.contentOrNull
-                ?: (root["reset_date"] as? JsonPrimitive)?.contentOrNull
-                ?: (root["quota_reset_date"] as? JsonPrimitive)?.contentOrNull
-            )?.trim()?.takeIf { it.isNotEmpty() }
-
-        val snapshotsObj = root["snapshots"]?.let { runCatching { it.jsonObject }.getOrNull() }
-            ?: root["quota_snapshots"]?.let { runCatching { it.jsonObject }.getOrNull() }
-
-        val parsedSnapshots = linkedMapOf<String, CopilotQuotaSnapshot>()
-        snapshotsObj?.forEach { (key, value) ->
-            val obj = runCatching { value.jsonObject }.getOrNull() ?: return@forEach
-            val unlimited = (obj["unlimited"] as? JsonPrimitive)?.booleanOrNull ?: false
-            val entitlement = (obj["entitlement"] as? JsonPrimitive)?.intOrNull?.coerceAtLeast(0) ?: 0
-            val remaining = (obj["remaining"] as? JsonPrimitive)?.intOrNull?.coerceAtLeast(0) ?: 0
-            val rawPercent = (obj["percentRemaining"] as? JsonPrimitive)?.doubleOrNull
-                ?: (obj["percent_remaining"] as? JsonPrimitive)?.doubleOrNull
-            val percentRemaining = when {
-                unlimited -> 100.0
-                rawPercent != null -> rawPercent.coerceIn(0.0, 100.0)
-                entitlement > 0 -> ((remaining.toDouble() / entitlement.toDouble()) * 100.0).coerceIn(0.0, 100.0)
-                else -> 0.0
-            }
-            parsedSnapshots[key.trim().lowercase()] = CopilotQuotaSnapshot(
-                entitlement = entitlement,
-                remaining = remaining,
-                percentRemaining = percentRemaining,
-                unlimited = unlimited
-            )
-        }
-
-        return CopilotUsageReport(
-            plan = plan,
-            resetDate = resetDate,
-            snapshots = parsedSnapshots
-        )
-    }
-
-    // -------------------------------------------------------------------------
-    // Anthropic Claude Messages API Native SSE Streaming
-    // -------------------------------------------------------------------------
-
-    private fun streamAnthropicMessages(
-        modelId: String,
-        requestPayload: GeminiGenerateRequest,
-        enableThinking: Boolean,
-        effortLevel: AiEffortLevel = AiEffortLevel.STANDARD
-    ): Flow<GeminiStreamEvent> = callbackFlow {
-        val apiKey = secretLookup(AiProvider.ANTHROPIC.vaultKey)?.trim().orEmpty()
-        if (apiKey.isEmpty()) {
-            close(GeminiApiException.MissingProviderApiKey(AiProvider.ANTHROPIC.displayName))
-            return@callbackFlow
-        }
-
-        val normalizedModel = modelId.trim().ifEmpty { AiProvider.ANTHROPIC.defaultModelId }
-        val payloadJson = buildAnthropicPayload(
-            modelId = normalizedModel,
-            requestPayload = requestPayload,
-            enableThinking = enableThinking,
-            effortLevel = effortLevel
-        )
-
-        val request = Request.Builder()
-            .url("${AiProvider.ANTHROPIC.defaultBaseUrl}/messages")
-            .header("x-api-key", apiKey)
-            .header("anthropic-version", ANTHROPIC_VERSION)
-            .header("Accept", "text/event-stream")
-            .header("Content-Type", "application/json")
-            .post(payloadJson.toString().toRequestBody(JSON_MEDIA_TYPE))
-            .build()
-
-        val activeToolBlocks = mutableMapOf<Int, MutableAnthropicToolBlock>()
-        val activeThinkingBlocks = mutableMapOf<Int, MutableAnthropicThinkingBlock>()
-        var inputTokens = 0
-        var outputTokens = 0
-        var lastStopReason: String? = null
-        var sawMessageStop = false
-        var completedSent = false
-        var receivedAnyEvent = false
-
-        fun emitCompletedOnce() {
-            if (!completedSent) {
-                completedSent = true
-                trySend(GeminiStreamEvent.Completed(lastStopReason))
-            }
-        }
-
-        val eventSource = EventSources.createFactory(streamingHttpClient).newEventSource(
-            request,
-            object : EventSourceListener() {
-                override fun onEvent(
-                    eventSource: EventSource,
-                    id: String?,
-                    type: String?,
-                    data: String
-                ) {
-                    val payload = data.trim()
-                    if (payload.isEmpty()) return
-                    receivedAnyEvent = true
-
-                    val root = runCatching { json.parseToJsonElement(payload).jsonObject }
-                        .getOrNull() ?: return
-                    val eventType = type?.takeIf { it.isNotBlank() }
-                        ?: (root["type"] as? JsonPrimitive)?.contentOrNull.orEmpty()
-
-                    when (eventType) {
-                        "message_start" -> {
-                            val usage = root["message"]
-                                ?.let { runCatching { it.jsonObject["usage"]?.jsonObject }.getOrNull() }
-                            inputTokens = (usage?.get("input_tokens") as? JsonPrimitive)?.intOrNull ?: inputTokens
-                            if (inputTokens > 0) {
-                                trySend(
-                                    GeminiStreamEvent.UsageUpdated(
-                                        promptTokens = inputTokens,
-                                        candidatesTokens = outputTokens,
-                                        totalTokens = inputTokens + outputTokens
-                                    )
-                                )
-                            }
-                        }
-
-                        "content_block_start" -> {
-                            val index = (root["index"] as? JsonPrimitive)?.intOrNull ?: return
-                            val block = root["content_block"]
-                                ?.let { runCatching { it.jsonObject }.getOrNull() } ?: return
-                            val blockType = (block["type"] as? JsonPrimitive)?.contentOrNull
-                            when (blockType) {
-                                "thinking" -> {
-                                    val initialThinking = (block["thinking"] as? JsonPrimitive)?.contentOrNull.orEmpty()
-                                    val initialSig = (block["signature"] as? JsonPrimitive)?.contentOrNull.orEmpty()
-                                    val acc = MutableAnthropicThinkingBlock(isRedacted = false)
-                                    if (initialThinking.isNotEmpty()) {
-                                        acc.thinkingBuffer.append(initialThinking)
-                                        if (enableThinking) {
-                                            trySend(GeminiStreamEvent.ThoughtChunk(initialThinking))
-                                        }
-                                    }
-                                    if (initialSig.isNotEmpty()) {
-                                        acc.signatureBuffer.append(initialSig)
-                                    }
-                                    activeThinkingBlocks[index] = acc
-                                }
-                                "redacted_thinking" -> {
-                                    val redacted = (block["data"] as? JsonPrimitive)?.contentOrNull.orEmpty()
-                                    activeThinkingBlocks[index] = MutableAnthropicThinkingBlock(
-                                        isRedacted = true,
-                                        redactedData = redacted
-                                    )
-                                }
-                                "tool_use" -> {
-                                    val toolId = (block["id"] as? JsonPrimitive)?.contentOrNull
-                                        .orEmpty()
-                                        .ifBlank { "toolu_$index" }
-                                    val toolName = (block["name"] as? JsonPrimitive)?.contentOrNull.orEmpty()
-                                    val initialInput = block["input"]
-                                        ?.let { runCatching { it.jsonObject }.getOrNull() }
-                                    activeToolBlocks[index] = MutableAnthropicToolBlock(
-                                        id = toolId,
-                                        name = toolName,
-                                        initialInput = initialInput
-                                    )
-                                }
-                            }
-                        }
-
-                        "content_block_delta" -> {
-                            val index = (root["index"] as? JsonPrimitive)?.intOrNull
-                            val delta = root["delta"]
-                                ?.let { runCatching { it.jsonObject }.getOrNull() } ?: return
-                            when ((delta["type"] as? JsonPrimitive)?.contentOrNull) {
-                                "thinking_delta" -> {
-                                    val thinking = (delta["thinking"] as? JsonPrimitive)?.contentOrNull
-                                    if (!thinking.isNullOrEmpty()) {
-                                        if (index != null) {
-                                            activeThinkingBlocks
-                                                .getOrPut(index) { MutableAnthropicThinkingBlock(isRedacted = false) }
-                                                .thinkingBuffer
-                                                .append(thinking)
-                                        }
-                                        if (enableThinking) {
-                                            trySend(GeminiStreamEvent.ThoughtChunk(thinking))
-                                        }
-                                    }
-                                }
-                                "signature_delta" -> {
-                                    val sig = (delta["signature"] as? JsonPrimitive)?.contentOrNull
-                                    if (index != null && !sig.isNullOrEmpty()) {
-                                        activeThinkingBlocks
-                                            .getOrPut(index) { MutableAnthropicThinkingBlock(isRedacted = false) }
-                                            .signatureBuffer
-                                            .append(sig)
-                                    }
-                                }
-                                "text_delta" -> {
-                                    val text = (delta["text"] as? JsonPrimitive)?.contentOrNull
-                                    if (!text.isNullOrEmpty()) {
-                                        trySend(GeminiStreamEvent.TextChunk(text))
-                                    }
-                                }
-                                "input_json_delta" -> {
-                                    val partial = (delta["partial_json"] as? JsonPrimitive)?.contentOrNull
-                                    if (index != null && !partial.isNullOrEmpty()) {
-                                        activeToolBlocks[index]?.jsonBuffer?.append(partial)
-                                    }
-                                }
-                            }
-                        }
-
-                        "content_block_stop" -> {
-                            val index = (root["index"] as? JsonPrimitive)?.intOrNull ?: return
-                            val thinkingBlock = activeThinkingBlocks.remove(index)
-                            if (thinkingBlock != null) {
-                                val blockJson = if (thinkingBlock.isRedacted) {
-                                    thinkingBlock.redactedData.takeIf { it.isNotEmpty() }?.let { dataVal ->
-                                        buildJsonObject {
-                                            put("type", "redacted_thinking")
-                                            put("data", dataVal)
-                                        }
-                                    }
-                                } else {
-                                    val thinkingText = thinkingBlock.thinkingBuffer.toString()
-                                    val signatureText = thinkingBlock.signatureBuffer.toString()
-                                    if (thinkingText.isNotEmpty() || signatureText.isNotEmpty()) {
-                                        buildJsonObject {
-                                            put("type", "thinking")
-                                            put("thinking", thinkingText)
-                                            if (signatureText.isNotEmpty()) {
-                                                put("signature", signatureText)
-                                            }
-                                        }
-                                    } else {
-                                        null
-                                    }
-                                }
-                                if (blockJson != null) {
-                                    trySend(GeminiStreamEvent.ReasoningDetailsReceived(listOf(blockJson)))
-                                }
-                                return
-                            }
-
-                            val toolBlock = activeToolBlocks.remove(index) ?: return
-                            if (toolBlock.name.isNotBlank()) {
-                                val rawArgs = toolBlock.jsonBuffer.toString().trim()
-                                val args = if (rawArgs.isNotEmpty()) {
-                                    try {
-                                        parseToolArgsJsonObject(rawArgs, toolBlock.name)
-                                    } catch (err: GeminiApiException) {
-                                        close(err)
-                                        eventSource.cancel()
-                                        return
-                                    }
-                                } else {
-                                    toolBlock.initialInput ?: JsonObject(emptyMap())
-                                }
-                                trySend(
-                                    GeminiStreamEvent.FunctionCallReceived(
-                                        GeminiFunctionCall(
-                                            name = toolBlock.name,
-                                            args = args,
-                                            callId = toolBlock.id
-                                        )
-                                    )
-                                )
-                            }
-                        }
-
-                        "message_delta" -> {
-                            val delta = root["delta"]
-                                ?.let { runCatching { it.jsonObject }.getOrNull() }
-                            (delta?.get("stop_reason") as? JsonPrimitive)?.contentOrNull
-                                ?.takeIf { it.isNotBlank() }
-                                ?.let { lastStopReason = it }
-
-                            val usage = root["usage"]
-                                ?.let { runCatching { it.jsonObject }.getOrNull() }
-                            outputTokens = (usage?.get("output_tokens") as? JsonPrimitive)?.intOrNull
-                                ?: outputTokens
-                            val total = inputTokens + outputTokens
-                            if (total > 0) {
-                                trySend(
-                                    GeminiStreamEvent.UsageUpdated(
-                                        promptTokens = inputTokens,
-                                        candidatesTokens = outputTokens,
-                                        totalTokens = total
-                                    )
-                                )
-                            }
-                        }
-
-                        "message_stop" -> {
-                            sawMessageStop = true
-                        }
-
-                        "ping" -> {
-                            trySend(GeminiStreamEvent.KeepAlive)
-                        }
-
-                        "error" -> {
-                            val msg = root["error"]?.let(::extractErrorMessage)
-                                ?: "Anthropic streaming error."
-                            close(GeminiApiException.ServerError(0, sanitizeErrorReason(msg)))
-                            eventSource.cancel()
-                        }
-                    }
-                }
-
-                override fun onClosed(eventSource: EventSource) {
-                    emitCompletedOnce()
-                    close()
-                }
-
-                override fun onFailure(
-                    eventSource: EventSource,
-                    t: Throwable?,
-                    response: Response?
-                ) {
-                    if (response != null && !response.isSuccessful) {
-                        val code = response.code
-                        val rawError = runCatching { response.body?.string().orEmpty() }.getOrDefault("")
-                        response.close()
-                        close(mapProviderHttpError(AiProvider.ANTHROPIC, code, rawError))
-                    } else if (t is IOException) {
-                        response?.close()
-                        if (sawMessageStop || lastStopReason != null) {
-                            emitCompletedOnce()
-                            close()
-                        } else {
-                            close(
-                                GeminiApiException.NetworkUnavailable(
-                                    sanitizeErrorReason(t.message ?: "connection interrupted")
-                                )
-                            )
-                        }
-                    } else if (sawMessageStop || lastStopReason != null) {
-                        response?.close()
-                        emitCompletedOnce()
-                        close()
-                    } else if (t != null) {
-                        response?.close()
-                        close(
-                            GeminiApiException.NetworkUnavailable(
-                                sanitizeErrorReason(t.message ?: "request cancelled")
-                            )
-                        )
-                    } else {
-                        response?.close()
-                        close(
-                            GeminiApiException.NetworkUnavailable(
-                                "Stream terminated without response."
-                            )
-                        )
-                    }
-                }
-            }
-        )
-
-        awaitClose { eventSource.cancel() }
-    }.buffer(Channel.UNLIMITED).flowOn(Dispatchers.IO)
-
-    private suspend fun fetchAnthropicModels(): Result<List<GeminiModelDescriptor>> =
-        withContext(Dispatchers.IO) {
-            val apiKey = secretLookup(AiProvider.ANTHROPIC.vaultKey)?.trim().orEmpty()
-            if (apiKey.isEmpty()) {
-                return@withContext Result.failure(
-                    GeminiApiException.MissingProviderApiKey(AiProvider.ANTHROPIC.displayName)
-                )
-            }
-
-            val request = Request.Builder()
-                .url("${AiProvider.ANTHROPIC.defaultBaseUrl}/models?limit=100")
-                .header("x-api-key", apiKey)
-                .header("anthropic-version", ANTHROPIC_VERSION)
-                .header("Accept", "application/json")
-                .get()
-                .build()
-
-            try {
-                restHttpClient.newCall(request).execute().use { response ->
-                    val rawBody = response.body?.string().orEmpty()
-                    if (!response.isSuccessful) {
-                        return@withContext Result.failure(
-                            mapProviderHttpError(AiProvider.ANTHROPIC, response.code, rawBody)
-                        )
-                    }
-                    val root = json.parseToJsonElement(rawBody).jsonObject
-                    val data = root["data"]?.let { suspendRunCatching { it.jsonArray }.getOrNull() }
-                        ?: JsonArray(emptyList())
-                    val models = data.mapNotNull { elem ->
-                        val obj = suspendRunCatching { elem.jsonObject }.getOrNull() ?: return@mapNotNull null
-                        val id = (obj["id"] as? JsonPrimitive)?.contentOrNull?.trim().orEmpty()
-                        if (id.isEmpty()) return@mapNotNull null
-                        val name = (obj["display_name"] as? JsonPrimitive)?.contentOrNull
-                            ?.trim()
-                            ?.ifEmpty { id }
-                            ?: id
-                        GeminiModelDescriptor(
-                            id = id,
-                            displayName = name,
-                            contextWindowTokens = 200_000,
-                            description = id
-                        )
-                    }
-                        .sortedWith(
-                            compareByDescending<GeminiModelDescriptor> {
-                                modelPriority(AiProvider.ANTHROPIC, it.id)
-                            }.thenBy { it.displayName.lowercase() }
-                        )
-                        .distinctBy { it.id }
-
-                    Result.success(models)
-                }
-            } catch (ce: kotlinx.coroutines.CancellationException) {
-                throw ce
-            } catch (ioe: IOException) {
-                Result.failure(
-                    GeminiApiException.NetworkUnavailable(
-                        sanitizeErrorReason(ioe.message ?: "offline or timed out")
-                    )
-                )
-            } catch (e: Exception) {
-                if (e is CancellationException) throw e
-                Result.failure(
-                    GeminiApiException.ServerError(
-                        httpCode = 0,
-                        detail = sanitizeErrorReason(e.message ?: "Failed to parse Anthropic models")
-                    )
-                )
-            }
-        }
-
-    // -------------------------------------------------------------------------
-    // Wire Payload Translators (Gemini Canonical Request -> OpenAI / Anthropic)
-    // -------------------------------------------------------------------------
-
-    private fun defaultFilenameForMimeType(mimeType: String): String {
-        val normalized = mimeType.substringBefore(';').trim().lowercase()
-        return when (normalized) {
-            "application/pdf" -> "document.pdf"
-            "text/plain" -> "attachment.txt"
-            "text/markdown", "text/x-markdown" -> "document.md"
-            "text/csv" -> "data.csv"
-            "application/json" -> "data.json"
-            "application/xml", "text/xml" -> "document.xml"
-            "text/html" -> "document.html"
-            "application/zip" -> "archive.zip"
-            else -> "attachment.bin"
-        }
-    }
+    internal fun parseCopilotUsageJson(root: JsonObject): CopilotUsageReport =
+        copilotAdapter.parseCopilotUsageJson(root)
 
     internal fun buildOpenAiChatPayload(
         provider: AiProvider,
@@ -1636,626 +218,28 @@ class MultiProviderAiClient private constructor(
         requestPayload: GeminiGenerateRequest,
         enableThinking: Boolean = true,
         effortLevel: AiEffortLevel = AiEffortLevel.STANDARD
-    ): JsonObject {
-        val callIdQueue = ArrayDeque<String>()
-        val openCallIds = linkedSetOf<String>()
-        var syntheticCounter = 0
-
-        val messages = buildJsonArray {
-            val sysText = requestPayload.systemInstruction?.parts
-                ?.filter { it.thought != true }
-                ?.mapNotNull { it.text }
-                ?.joinToString("\n")
-                ?.trim()
-                .orEmpty()
-            if (sysText.isNotEmpty()) {
-                add(
-                    buildJsonObject {
-                        put("role", "system")
-                        put("content", sysText)
-                    }
-                )
-            }
-
-            requestPayload.contents.forEach { content ->
-                val nonThoughtText = content.parts
-                    .filter { it.thought != true }
-                    .mapNotNull { it.text }
-                    .joinToString("\n")
-                    .trim()
-                val nonImageAttachments = content.parts
-                    .mapNotNull { it.inlineData }
-                    .filterNot { it.mimeType.startsWith("image/", ignoreCase = true) }
-                val attachmentNotice = if (nonImageAttachments.isNotEmpty() && provider != AiProvider.GITHUB_COPILOT) {
-                    nonImageAttachments.joinToString("\n") { att ->
-                        "[Binary attachment (${att.mimeType}) omitted: ${provider.displayName} OpenAI chat endpoint only supports image attachments or text files.]"
-                    }
-                } else {
-                    ""
-                }
-                val textBody = listOf(nonThoughtText, attachmentNotice)
-                    .filter { it.isNotEmpty() }
-                    .joinToString("\n\n")
-
-                val functionCalls = content.parts.mapNotNull { it.functionCall }
-                val functionResponses = content.parts.mapNotNull { it.functionResponse }
-
-                when {
-                    functionResponses.isNotEmpty() -> {
-                        functionResponses.forEach { resp ->
-                            val explicitId = resp.callId?.takeIf { it.isNotBlank() }
-                            val resolvedCallId = when {
-                                explicitId != null && openCallIds.remove(explicitId) -> {
-                                    callIdQueue.remove(explicitId)
-                                    explicitId
-                                }
-                                callIdQueue.isNotEmpty() -> {
-                                    val nextId = callIdQueue.removeFirst()
-                                    openCallIds.remove(nextId)
-                                    nextId
-                                }
-                                explicitId != null -> explicitId
-                                else -> "call_resp_${syntheticCounter++}"
-                            }
-                            add(
-                                buildJsonObject {
-                                    put("role", "tool")
-                                    put("tool_call_id", resolvedCallId)
-                                    put("content", resp.response.toString())
-                                }
-                            )
-                        }
-                        if (textBody.isNotEmpty()) {
-                            add(
-                                buildJsonObject {
-                                    put("role", "user")
-                                    put("content", textBody)
-                                }
-                            )
-                        }
-                    }
-
-                    content.role == "model" -> {
-                        add(
-                            buildJsonObject {
-                                put("role", "assistant")
-                                when {
-                                    textBody.isNotEmpty() -> put("content", textBody)
-                                    functionCalls.isNotEmpty() -> put("content", JsonNull)
-                                    else -> put("content", "")
-                                }
-                                if (content.reasoningDetails.isNotEmpty()) {
-                                    put("reasoning_details", JsonArray(content.reasoningDetails))
-                                }
-                                if (functionCalls.isNotEmpty()) {
-                                    put(
-                                        "tool_calls",
-                                        buildJsonArray {
-                                            functionCalls.forEach { fc ->
-                                                val cid = fc.callId
-                                                    ?.takeIf { it.isNotBlank() }
-                                                    ?: "call_${syntheticCounter++}"
-                                                callIdQueue.addLast(cid)
-                                                openCallIds.add(cid)
-                                                add(
-                                                    buildJsonObject {
-                                                        put("id", cid)
-                                                        put("type", "function")
-                                                        put(
-                                                            "function",
-                                                            buildJsonObject {
-                                                                put("name", fc.name)
-                                                                put("arguments", fc.args.toString())
-                                                            }
-                                                        )
-                                                        fc.thoughtSignature?.takeIf { it.isNotBlank() }?.let { sig ->
-                                                            put("thought_signature", sig)
-                                                        }
-                                                        fc.extraContent?.let { extra ->
-                                                            put("extra_content", extra)
-                                                        }
-                                                    }
-                                                )
-                                            }
-                                        }
-                                    )
-                                }
-                            }
-                        )
-                    }
-
-                    else -> {
-                        val inlineImages = content.parts
-                            .mapNotNull { it.inlineData }
-                            .filter { it.mimeType.startsWith("image/", ignoreCase = true) }
-                        val copilotFileAttachments = if (provider == AiProvider.GITHUB_COPILOT) {
-                            nonImageAttachments
-                        } else {
-                            emptyList()
-                        }
-                        if (inlineImages.isNotEmpty() || copilotFileAttachments.isNotEmpty()) {
-                            add(
-                                buildJsonObject {
-                                    put("role", "user")
-                                    put(
-                                        "content",
-                                        buildJsonArray {
-                                            if (textBody.isNotEmpty()) {
-                                                add(
-                                                    buildJsonObject {
-                                                        put("type", "text")
-                                                        put("text", textBody)
-                                                    }
-                                                )
-                                            }
-                                            inlineImages.forEach { img ->
-                                                add(
-                                                    buildJsonObject {
-                                                        put("type", "image_url")
-                                                        put(
-                                                            "image_url",
-                                                            buildJsonObject {
-                                                                put("url", "data:${img.mimeType};base64,${img.data}")
-                                                            }
-                                                        )
-                                                    }
-                                                )
-                                            }
-                                            copilotFileAttachments.forEach { att ->
-                                                add(
-                                                    buildJsonObject {
-                                                        put("type", "file")
-                                                        put(
-                                                            "file",
-                                                            buildJsonObject {
-                                                                put("filename", defaultFilenameForMimeType(att.mimeType))
-                                                                put("file_data", "data:${att.mimeType};base64,${att.data}")
-                                                            }
-                                                        )
-                                                    }
-                                                )
-                                            }
-                                        }
-                                    )
-                                }
-                            )
-                        } else if (textBody.isNotEmpty()) {
-                            add(
-                                buildJsonObject {
-                                    put("role", "user")
-                                    put("content", textBody)
-                                }
-                            )
-                        }
-                    }
-                }
-            }
-        }
-
-        val declaredTools = requestPayload.tools
-            ?.flatMap { it.functionDeclarations }
-            .orEmpty()
-
-        val isCopilotFusion = provider == AiProvider.GITHUB_COPILOT &&
-            AiProvider.isCopilotFusionModelId(modelId)
-        val wireModelId = if (isCopilotFusion) {
-            AiProvider.resolveCopilotFusionWireModel(modelId, effortLevel)
-        } else {
-            modelId
-        }
-        val lowerModel = wireModelId.lowercase()
-        val isOpenAiReasoningModel = lowerModel.startsWith("o1") ||
-            lowerModel.startsWith("o3") ||
-            lowerModel.startsWith("o4") ||
-            lowerModel.startsWith("gpt-5") ||
-            lowerModel.contains("/o1") ||
-            lowerModel.contains("/o3") ||
-            lowerModel.contains("/o4") ||
-            lowerModel.contains("/gpt-5")
-        val isReasoningModel = isOpenAiReasoningModel ||
-            lowerModel.contains("deepseek-reasoner") ||
-            lowerModel.contains("deepseek-r1") ||
-            lowerModel.contains("qwq") ||
-            (provider == AiProvider.CODEVEAN_CLOUD && lowerModel == "deep")
-
-        return buildJsonObject {
-            put("model", wireModelId)
-            put("messages", messages)
-            put("stream", true)
-            if (provider == AiProvider.OPENAI ||
-                provider == AiProvider.OPENROUTER ||
-                provider == AiProvider.CODEVEAN_CLOUD ||
-                provider == AiProvider.GITHUB_COPILOT
-            ) {
-                put(
-                    "stream_options",
-                    buildJsonObject {
-                        put("include_usage", true)
-                    }
-                )
-            }
-            when (provider) {
-                AiProvider.GITHUB_COPILOT -> {
-                    if (!isCopilotFusion) {
-                        val copilotEffort = when (effortLevel) {
-                            AiEffortLevel.STANDARD -> "low"
-                            AiEffortLevel.HIGH -> "high"
-                            AiEffortLevel.MAX -> "max"
-                        }
-                        put("reasoning_effort", copilotEffort)
-                    }
-                }
-                AiProvider.OPENAI -> {
-                    if (isOpenAiReasoningModel && enableThinking) {
-                        val effortValue = when (effortLevel) {
-                            AiEffortLevel.STANDARD -> "medium"
-                            AiEffortLevel.HIGH, AiEffortLevel.MAX -> "high"
-                        }
-                        put("reasoning_effort", effortValue)
-                    }
-                }
-                AiProvider.OPENROUTER,
-                AiProvider.CUSTOM_OPENAI,
-                AiProvider.CODEVEAN_CLOUD -> {
-                    if (enableThinking && (isReasoningModel || effortLevel != AiEffortLevel.STANDARD)) {
-                        val effortValue = when (effortLevel) {
-                            AiEffortLevel.STANDARD -> "medium"
-                            AiEffortLevel.HIGH, AiEffortLevel.MAX -> "high"
-                        }
-                        put("reasoning_effort", effortValue)
-                    }
-                }
-                else -> Unit
-            }
-            if (!isOpenAiReasoningModel) {
-                requestPayload.generationConfig?.temperature?.let { put("temperature", it) }
-            }
-            val requestedMaxTokens = requestPayload.generationConfig?.maxOutputTokens
-            val effectiveMaxTokens = if (provider == AiProvider.CODEVEAN_CLOUD) {
-                val cloudCap = resolveCodeveanCloudMaxOutputTokens(wireModelId)
-                requestedMaxTokens?.coerceIn(256, cloudCap) ?: cloudCap
-            } else {
-                requestedMaxTokens
-            }
-            effectiveMaxTokens?.let { maxTokens ->
-                if (provider == AiProvider.OPENAI && isReasoningModel) {
-                    put("max_completion_tokens", maxTokens)
-                } else {
-                    put("max_tokens", maxTokens)
-                }
-            }
-            if (declaredTools.isNotEmpty()) {
-                put(
-                    "tools",
-                    buildJsonArray {
-                        declaredTools.forEach { decl ->
-                            add(
-                                buildJsonObject {
-                                    put("type", "function")
-                                    put(
-                                        "function",
-                                        buildJsonObject {
-                                            put("name", decl.name)
-                                            put("description", decl.description)
-                                            put(
-                                                "parameters",
-                                                normalizeJsonSchemaForStandardApi(decl.parameters)
-                                            )
-                                        }
-                                    )
-                                }
-                            )
-                        }
-                    }
-                )
-            }
-        }
-    }
+    ): JsonObject = openAiCompatibleAdapter.buildOpenAiChatPayload(
+        provider = provider,
+        modelId = modelId,
+        requestPayload = requestPayload,
+        enableThinking = enableThinking,
+        effortLevel = effortLevel
+    )
 
     internal fun buildAnthropicPayload(
         modelId: String,
         requestPayload: GeminiGenerateRequest,
         enableThinking: Boolean = true,
         effortLevel: AiEffortLevel = AiEffortLevel.STANDARD
-    ): JsonObject {
-        val toolUseIdQueue = ArrayDeque<String>()
-        var syntheticCounter = 0
-
-        val sysText = requestPayload.systemInstruction?.parts
-            ?.filter { it.thought != true }
-            ?.mapNotNull { it.text }
-            ?.joinToString("\n")
-            ?.trim()
-            .orEmpty()
-
-        val coalescedMessages = mutableListOf<Pair<String, MutableList<JsonObject>>>()
-
-        fun appendMessageBlocks(role: String, newBlocks: List<JsonObject>) {
-            if (newBlocks.isEmpty()) return
-            val last = coalescedMessages.lastOrNull()
-            if (last != null && last.first == role) {
-                last.second.addAll(newBlocks)
-            } else {
-                coalescedMessages += role to newBlocks.toMutableList()
-            }
-        }
-
-        requestPayload.contents.forEach { content ->
-            val nonThoughtText = content.parts
-                .filter { it.thought != true }
-                .mapNotNull { it.text }
-                .joinToString("\n")
-                .trim()
-            val unsupportedAttachments = content.parts
-                .mapNotNull { it.inlineData }
-                .filterNot {
-                    it.mimeType.startsWith("image/", ignoreCase = true) ||
-                        it.mimeType.equals("application/pdf", ignoreCase = true)
-                }
-            val unsupportedNotice = if (unsupportedAttachments.isNotEmpty()) {
-                unsupportedAttachments.joinToString("\n") { att ->
-                    "[Binary attachment (${att.mimeType}) omitted: Anthropic supports image and PDF attachments.]"
-                }
-            } else {
-                ""
-            }
-            val textBody = listOf(nonThoughtText, unsupportedNotice)
-                .filter { it.isNotEmpty() }
-                .joinToString("\n\n")
-
-            val functionCalls = content.parts.mapNotNull { it.functionCall }
-            val functionResponses = content.parts.mapNotNull { it.functionResponse }
-
-            when {
-                functionResponses.isNotEmpty() -> {
-                    val blocks = buildList {
-                        functionResponses.forEach { resp ->
-                            val explicitId = resp.callId?.takeIf { it.isNotBlank() }
-                            val resolvedId = if (explicitId != null) {
-                                toolUseIdQueue.remove(explicitId)
-                                explicitId
-                            } else {
-                                toolUseIdQueue.removeFirstOrNull()
-                                    ?: "toolu_resp_${syntheticCounter++}"
-                            }
-                            add(
-                                buildJsonObject {
-                                    put("type", "tool_result")
-                                    put("tool_use_id", resolvedId)
-                                    put("content", resp.response.toString())
-                                }
-                            )
-                        }
-                        if (textBody.isNotEmpty()) {
-                            add(
-                                buildJsonObject {
-                                    put("type", "text")
-                                    put("text", textBody)
-                                }
-                            )
-                        }
-                    }
-                    appendMessageBlocks("user", blocks)
-                }
-
-                content.role == "model" -> {
-                    val blocks = buildList {
-                        var emittedAnyThinking = false
-                        content.reasoningDetails.forEach { detail ->
-                            val obj = runCatching { detail.jsonObject }.getOrNull() ?: return@forEach
-                            when ((obj["type"] as? JsonPrimitive)?.contentOrNull) {
-                                "thinking" -> {
-                                    val thinkingText = (obj["thinking"] as? JsonPrimitive)?.contentOrNull.orEmpty()
-                                    val signature = (obj["signature"] as? JsonPrimitive)?.contentOrNull.orEmpty()
-                                    if (signature.isNotEmpty()) {
-                                        emittedAnyThinking = true
-                                        add(
-                                            buildJsonObject {
-                                                put("type", "thinking")
-                                                put("thinking", thinkingText)
-                                                put("signature", signature)
-                                            }
-                                        )
-                                    }
-                                }
-                                "redacted_thinking" -> {
-                                    val redactedData = (obj["data"] as? JsonPrimitive)?.contentOrNull.orEmpty()
-                                    if (redactedData.isNotEmpty()) {
-                                        emittedAnyThinking = true
-                                        add(
-                                            buildJsonObject {
-                                                put("type", "redacted_thinking")
-                                                put("data", redactedData)
-                                            }
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                        if (!emittedAnyThinking) {
-                            content.parts
-                                .filter { it.thought == true && !it.thoughtSignature.isNullOrBlank() }
-                                .forEach { part ->
-                                    add(
-                                        buildJsonObject {
-                                            put("type", "thinking")
-                                            put("thinking", part.text.orEmpty())
-                                            put("signature", part.thoughtSignature.orEmpty())
-                                        }
-                                    )
-                                }
-                        }
-                        if (textBody.isNotEmpty()) {
-                            add(
-                                buildJsonObject {
-                                    put("type", "text")
-                                    put("text", textBody)
-                                }
-                            )
-                        }
-                        functionCalls.forEach { fc ->
-                            val tid = fc.callId
-                                ?.takeIf { it.isNotBlank() }
-                                ?: "toolu_${syntheticCounter++}"
-                            toolUseIdQueue.addLast(tid)
-                            add(
-                                buildJsonObject {
-                                    put("type", "tool_use")
-                                    put("id", tid)
-                                    put("name", fc.name)
-                                    put("input", fc.args)
-                                }
-                            )
-                        }
-                    }
-                    appendMessageBlocks("assistant", blocks)
-                }
-
-                else -> {
-                    val inlineImages = content.parts
-                        .mapNotNull { it.inlineData }
-                        .filter { it.mimeType.startsWith("image/", ignoreCase = true) }
-                    val inlinePdfs = content.parts
-                        .mapNotNull { it.inlineData }
-                        .filter { it.mimeType.equals("application/pdf", ignoreCase = true) }
-                    val blocks = buildList {
-                        inlineImages.forEach { img ->
-                            add(
-                                buildJsonObject {
-                                    put("type", "image")
-                                    put(
-                                        "source",
-                                        buildJsonObject {
-                                            put("type", "base64")
-                                            put("media_type", img.mimeType)
-                                            put("data", img.data)
-                                        }
-                                    )
-                                }
-                            )
-                        }
-                        inlinePdfs.forEach { pdf ->
-                            add(
-                                buildJsonObject {
-                                    put("type", "document")
-                                    put(
-                                        "source",
-                                        buildJsonObject {
-                                            put("type", "base64")
-                                            put("media_type", "application/pdf")
-                                            put("data", pdf.data)
-                                        }
-                                    )
-                                }
-                            )
-                        }
-                        if (textBody.isNotEmpty()) {
-                            add(
-                                buildJsonObject {
-                                    put("type", "text")
-                                    put("text", textBody)
-                                }
-                            )
-                        }
-                    }
-                    appendMessageBlocks("user", blocks)
-                }
-            }
-        }
-
-        val messages = buildJsonArray {
-            coalescedMessages.forEach { (role, blocks) ->
-                if (role == "user" &&
-                    blocks.size == 1 &&
-                    (blocks[0]["type"] as? JsonPrimitive)?.contentOrNull == "text"
-                ) {
-                    val plainText = (blocks[0]["text"] as? JsonPrimitive)?.contentOrNull.orEmpty()
-                    add(
-                        buildJsonObject {
-                            put("role", role)
-                            put("content", plainText)
-                        }
-                    )
-                } else {
-                    add(
-                        buildJsonObject {
-                            put("role", role)
-                            put("content", JsonArray(blocks))
-                        }
-                    )
-                }
-            }
-        }
-
-        val declaredTools = requestPayload.tools
-            ?.flatMap { it.functionDeclarations }
-            .orEmpty()
-
-        val lowerModel = modelId.lowercase()
-        val isClaudeThinkingCapable = lowerModel.contains("claude-3-7") ||
-            lowerModel.contains("claude-sonnet-4") ||
-            lowerModel.contains("claude-opus-4") ||
-            lowerModel.contains("claude-haiku-4") ||
-            lowerModel.contains("claude-4")
-        val anthropicThinkingBudget = if (enableThinking && isClaudeThinkingCapable) {
-            when (effortLevel) {
-                AiEffortLevel.STANDARD -> null
-                AiEffortLevel.HIGH -> 8_192
-                AiEffortLevel.MAX -> 16_384
-            }
-        } else {
-            null
-        }
-        val requestedMaxTokens = requestPayload.generationConfig?.maxOutputTokens ?: 8192
-        val effectiveMaxTokens = if (anthropicThinkingBudget != null) {
-            maxOf(requestedMaxTokens, anthropicThinkingBudget + 4_096)
-        } else {
-            requestedMaxTokens
-        }
-
-        return buildJsonObject {
-            put("model", modelId)
-            put("max_tokens", effectiveMaxTokens)
-            if (anthropicThinkingBudget != null) {
-                put(
-                    "thinking",
-                    buildJsonObject {
-                        put("type", "enabled")
-                        put("budget_tokens", anthropicThinkingBudget)
-                    }
-                )
-            } else {
-                requestPayload.generationConfig?.temperature?.let { put("temperature", it) }
-            }
-            if (sysText.isNotEmpty()) {
-                put("system", sysText)
-            }
-            put("messages", messages)
-            put("stream", true)
-            if (declaredTools.isNotEmpty()) {
-                put(
-                    "tools",
-                    buildJsonArray {
-                        declaredTools.forEach { decl ->
-                            add(
-                                buildJsonObject {
-                                    put("name", decl.name)
-                                    put("description", decl.description)
-                                    put(
-                                        "input_schema",
-                                        normalizeJsonSchemaForStandardApi(decl.parameters)
-                                    )
-                                }
-                            )
-                        }
-                    }
-                )
-            }
-        }
-    }
+    ): JsonObject = anthropicAdapter.buildAnthropicPayload(
+        modelId = modelId,
+        requestPayload = requestPayload,
+        enableThinking = enableThinking,
+        effortLevel = effortLevel
+    )
 
     // -------------------------------------------------------------------------
-    // Helpers
+    // Shared Helpers, Validation, Error Mapping & Stream Hygiene
     // -------------------------------------------------------------------------
 
     internal fun resolveBaseUrl(provider: AiProvider, customBaseUrl: String?): String? {
@@ -2269,7 +253,7 @@ class MultiProviderAiClient private constructor(
             else -> provider.defaultBaseUrl
         }
         val cleaned = raw.trim().trimEnd('/')
-        val parsed = okhttp3.HttpUrl.run { cleaned.toHttpUrlOrNull() } ?: return null
+        val parsed = cleaned.toHttpUrlOrNull() ?: return null
         val scheme = parsed.scheme.lowercase()
         val host = parsed.host.lowercase()
         return when (scheme) {
@@ -2279,7 +263,7 @@ class MultiProviderAiClient private constructor(
         }
     }
 
-    private fun localHttpErrorDetail(): String = if (BuildConfig.DEBUG) {
+    internal fun localHttpErrorDetail(): String = if (BuildConfig.DEBUG) {
         "Invalid base URL. Use an https:// endpoint (cleartext http:// is only allowed for localhost, 127.0.0.1, or 10.0.2.2)."
     } else {
         "Invalid base URL. Use an https:// endpoint (cleartext http:// is only allowed for localhost or 127.0.0.1)."
@@ -2292,7 +276,7 @@ class MultiProviderAiClient private constructor(
         host == "127.0.0.1" ||
         (allowEmulatorHost && host == "10.0.2.2")
 
-    private fun normalizeJsonSchemaForStandardApi(element: JsonElement): JsonElement = when (element) {
+    internal fun normalizeJsonSchemaForStandardApi(element: JsonElement): JsonElement = when (element) {
         is JsonObject -> buildJsonObject {
             element.forEach { (key, value) ->
                 if (key == "type" && value is JsonPrimitive && value.isString) {
@@ -2315,17 +299,42 @@ class MultiProviderAiClient private constructor(
         if (parsed == null) {
             throw GeminiApiException.ServerError(
                 httpCode = 0,
-                detail = "Malformed or truncated JSON arguments for tool '$toolName'. Please retry."
+                detail = "$MALFORMED_TOOL_ARGS_PREFIX$toolName'. Please retry."
             )
         }
         return parsed
+    }
+
+    internal fun isMalformedToolArgsError(err: Throwable): Boolean =
+        err is GeminiApiException.ServerError &&
+            err.httpCode == 0 &&
+            err.detail.startsWith(MALFORMED_TOOL_ARGS_PREFIX)
+
+    internal fun extractMalformedToolName(err: Throwable): String? =
+        (err as? GeminiApiException.ServerError)?.detail
+            ?.takeIf { it.startsWith(MALFORMED_TOOL_ARGS_PREFIX) }
+            ?.removePrefix(MALFORMED_TOOL_ARGS_PREFIX)
+            ?.substringBefore("'")
+            ?.takeIf { it.isNotBlank() }
+
+    internal fun isContextLengthExceededError(err: Throwable): Boolean {
+        val serverErr = err as? GeminiApiException.ServerError ?: return false
+        if (serverErr.httpCode != 400 && serverErr.httpCode != 0) return false
+        val hay = "${serverErr.detail} ${serverErr.userMessage}".lowercase()
+        return hay.contains("context_length_exceeded") ||
+            hay.contains("maximum context length") ||
+            hay.contains("prompt is too long") ||
+            hay.contains("exceeds the context") ||
+            hay.contains("context window") ||
+            hay.contains("token limit")
     }
 
     internal fun mapProviderHttpError(
         provider: AiProvider,
         code: Int,
         rawBody: String,
-        cloudQuotaSnapshot: CloudQuotaServerSnapshot? = null
+        cloudQuotaSnapshot: CloudQuotaServerSnapshot? = null,
+        retryAfterMs: Long? = null
     ): GeminiApiException {
         val parsedMsg = runCatching {
             val root = json.parseToJsonElement(rawBody).jsonObject
@@ -2333,6 +342,9 @@ class MultiProviderAiClient private constructor(
                 ?: (root["message"] as? JsonPrimitive)?.contentOrNull
         }.getOrNull()?.let(::sanitizeErrorReason)
             ?: detectUpstreamErrorPayload(rawBody, provider, streamFinished = true, httpCodeHint = code)?.userMessage
+
+        val isBridgeCapacity = code == 503 &&
+            (StreamRetryPolicy.isBridgeCapacityError(rawBody) || StreamRetryPolicy.isBridgeCapacityError(parsedMsg))
 
         if (provider == AiProvider.CODEVEAN_CLOUD) {
             return when (code) {
@@ -2343,15 +355,18 @@ class MultiProviderAiClient private constructor(
                 )
                 429 -> GeminiApiException.RateLimited(
                     retryHint = CODEVEAN_CLOUD_429_MESSAGE,
-                    cloudQuotaSnapshot = cloudQuotaSnapshot
+                    cloudQuotaSnapshot = cloudQuotaSnapshot,
+                    retryAfterMs = retryAfterMs
                 )
                 502, 503 -> GeminiApiException.ServerError(
                     httpCode = code,
-                    detail = CODEVEAN_CLOUD_BUSY_MESSAGE
+                    detail = CODEVEAN_CLOUD_BUSY_MESSAGE,
+                    isBridgeCapacity = isBridgeCapacity
                 )
                 else -> GeminiApiException.ServerError(
                     httpCode = code,
-                    detail = parsedMsg ?: "Unexpected response from ${provider.displayName} (HTTP $code)."
+                    detail = parsedMsg ?: "Unexpected response from ${provider.displayName} (HTTP $code).",
+                    isBridgeCapacity = isBridgeCapacity
                 )
             }
         }
@@ -2366,10 +381,11 @@ class MultiProviderAiClient private constructor(
 
         return when (code) {
             401, 403 -> GeminiApiException.InvalidApiKey(code, provider.displayName)
-            429 -> GeminiApiException.RateLimited(parsedMsg)
+            429 -> GeminiApiException.RateLimited(parsedMsg, retryAfterMs = retryAfterMs)
             else -> GeminiApiException.ServerError(
                 httpCode = code,
-                detail = parsedMsg ?: "Unexpected response from ${provider.displayName} (HTTP $code)."
+                detail = parsedMsg ?: "Unexpected response from ${provider.displayName} (HTTP $code).",
+                isBridgeCapacity = isBridgeCapacity
             )
         }
     }
@@ -2415,45 +431,7 @@ class MultiProviderAiClient private constructor(
         }
     }
 
-    private fun appendReasoningDetails(
-        accumulator: MutableList<JsonElement>,
-        incoming: JsonArray
-    ) {
-        for (elem in incoming) {
-            val obj = runCatching { elem.jsonObject }.getOrNull()
-            if (obj == null) {
-                accumulator.add(elem)
-                continue
-            }
-            val type = (obj["type"] as? JsonPrimitive)?.contentOrNull.orEmpty()
-            val prevObj = accumulator.lastOrNull()?.let { runCatching { it.jsonObject }.getOrNull() }
-            val sameGroup = prevObj != null &&
-                (type == "reasoning.text" || type == "reasoning.summary") &&
-                (prevObj["type"] as? JsonPrimitive)?.contentOrNull == type &&
-                (prevObj["id"] as? JsonPrimitive)?.contentOrNull == (obj["id"] as? JsonPrimitive)?.contentOrNull &&
-                (prevObj["index"] as? JsonPrimitive)?.intOrNull == (obj["index"] as? JsonPrimitive)?.intOrNull
-            if (sameGroup) {
-                val merged = buildJsonObject {
-                    prevObj.forEach { (k, v) -> put(k, v) }
-                    obj.forEach { (k, v) ->
-                        when (k) {
-                            "text", "summary" -> {
-                                val prevStr = (prevObj[k] as? JsonPrimitive)?.contentOrNull.orEmpty()
-                                val nextStr = (v as? JsonPrimitive)?.contentOrNull.orEmpty()
-                                put(k, prevStr + nextStr)
-                            }
-                            else -> if (v !is JsonNull) put(k, v)
-                        }
-                    }
-                }
-                accumulator[accumulator.lastIndex] = merged
-            } else {
-                accumulator.add(elem)
-            }
-        }
-    }
-
-    private fun extractErrorMessage(elem: JsonElement): String? = when (elem) {
+    internal fun extractErrorMessage(elem: JsonElement): String? = when (elem) {
         is JsonPrimitive -> elem.contentOrNull?.takeIf { it.isNotBlank() }
         is JsonObject -> {
             val baseMsg = (elem["message"] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
@@ -2482,7 +460,7 @@ class MultiProviderAiClient private constructor(
         else -> null
     }
 
-    private fun sanitizeErrorReason(raw: String): String {
+    internal fun sanitizeErrorReason(raw: String): String {
         val normalized = summarizeRawErrorMarkupIfNeeded(raw)
         return AdminDiagnosticsHelper
             .redactSensitiveTokens(normalized)
@@ -2604,21 +582,7 @@ class MultiProviderAiClient private constructor(
         flushRemaining()
     }
 
-    private fun isChatCapableOpenAiModel(id: String): Boolean {
-        val lower = id.lowercase()
-        val excluded = listOf(
-            "embedding", "whisper", "tts", "dall-e", "moderation",
-            "babbage", "davinci", "realtime", "audio", "transcribe", "image"
-        )
-        if (excluded.any { it in lower }) return false
-        return lower.startsWith("gpt-") ||
-            lower.startsWith("o1") ||
-            lower.startsWith("o3") ||
-            lower.startsWith("o4") ||
-            lower.startsWith("chatgpt-")
-    }
-
-    private fun defaultContextForModel(id: String): Int {
+    internal fun defaultContextForModel(id: String): Int {
         val lower = id.lowercase()
         return when {
             "gemini" in lower || "gpt-4.1" in lower -> 1_048_576
@@ -2627,7 +591,7 @@ class MultiProviderAiClient private constructor(
         }
     }
 
-    private fun modelPriority(provider: AiProvider, id: String): Int {
+    internal fun modelPriority(provider: AiProvider, id: String): Int {
         val lower = id.lowercase()
         return when (provider) {
             AiProvider.OPENROUTER -> when {
@@ -2672,33 +636,11 @@ class MultiProviderAiClient private constructor(
         }
     }
 
-    private class MutableOpenAiToolCall(
-        var id: String = "",
-        var name: String = "",
-        val argumentsBuffer: StringBuilder = StringBuilder(),
-        var thoughtSignature: String? = null,
-        var extraContent: JsonObject? = null
-    )
-
-    private class MutableAnthropicToolBlock(
-        val id: String,
-        val name: String,
-        val initialInput: JsonObject? = null,
-        val jsonBuffer: StringBuilder = StringBuilder()
-    )
-
-    private class MutableAnthropicThinkingBlock(
-        val isRedacted: Boolean,
-        val redactedData: String = "",
-        val thinkingBuffer: StringBuilder = StringBuilder(),
-        val signatureBuffer: StringBuilder = StringBuilder()
-    )
-
     companion object {
-        private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
-        private const val ANTHROPIC_VERSION = "2023-06-01"
-        private const val OPENROUTER_REFERER = "https://codevean.app"
-        private const val OPENROUTER_TITLE = "Codevean"
+        internal val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
+        internal const val ANTHROPIC_VERSION = "2023-06-01"
+        internal const val OPENROUTER_REFERER = "https://codevean.app"
+        internal const val OPENROUTER_TITLE = "Codevean"
 
         private val GEMINI_KEY_REDACTION_REGEX = Regex("AIza[0-9A-Za-z_-]{10,}")
         private val SK_KEY_REDACTION_REGEX = Regex("sk-(or-|ant-|proj-)?[0-9A-Za-z_-]{10,}")
@@ -2723,7 +665,7 @@ class MultiProviderAiClient private constructor(
         internal const val CODEVEAN_CLOUD_MAX_OUTPUT_DEEP: Int = 3_072
 
         internal fun resolveCodeveanCloudMaxOutputTokens(modelId: String): Int =
-            when (modelId.trim().lowercase(java.util.Locale.US)) {
+            when (modelId.trim().lowercase(Locale.US)) {
                 "fast" -> CODEVEAN_CLOUD_MAX_OUTPUT_FAST
                 "deep" -> CODEVEAN_CLOUD_MAX_OUTPUT_DEEP
                 else -> CODEVEAN_CLOUD_MAX_OUTPUT_AUTO
@@ -2778,7 +720,6 @@ class MultiProviderAiClient private constructor(
             if (raw.isNullOrBlank()) return null
             raw.toLongOrNull()?.let { numeric ->
                 if (numeric <= 0L) return null
-                // Treat 10-digit values as epoch seconds, 13-digit values as epoch milliseconds
                 return if (numeric < 100_000_000_000L) numeric * 1_000L else numeric
             }
             return runCatching { Instant.parse(raw).toEpochMilli() }
@@ -2787,87 +728,15 @@ class MultiProviderAiClient private constructor(
                 ?.takeIf { it > 0L }
         }
 
-        private val DRAFT_COMMIT_HASH_REGEX = Regex("""\b[0-9a-f]{7,40}\b""", RegexOption.IGNORE_CASE)
-        private val DRAFT_PARENS_HASH_REGEX = Regex("""\s*\(([0-9a-f]{7,40})\)\s*""", RegexOption.IGNORE_CASE)
-        private val DRAFT_WORKFLOW_REGEX = Regex("""(?i)\b[\w.-]*\.ya?ml\b|\.github/workflows/?[\w./-]*""")
+        internal fun sanitizeReleaseNoteBullet(raw: String): String? =
+            CopilotProviderAdapter.sanitizeReleaseNoteBullet(raw)
 
-        internal fun sanitizeReleaseNoteBullet(raw: String): String? {
-            var cleaned = raw.trim()
-                .removePrefix("-")
-                .removePrefix("*")
-                .removePrefix("•")
-                .trim()
-            if (cleaned.isEmpty()) return null
-            cleaned = cleaned
-                .replace(DRAFT_PARENS_HASH_REGEX, " ")
-                .replace(DRAFT_COMMIT_HASH_REGEX, "")
-                .replace(DRAFT_WORKFLOW_REGEX, "")
-                .replace(Regex("""\s{2,}"""), " ")
-                .trim()
-                .trimEnd(':', ';')
-                .trim()
-            if (cleaned.length < 3) return null
-            return cleaned
-        }
+        internal fun parseCopilotDraftReleaseNotes(rawContent: String): CopilotDraftReleaseNotes =
+            CopilotProviderAdapter.parseCopilotDraftReleaseNotes(rawContent)
 
-        internal fun parseCopilotDraftReleaseNotes(rawContent: String): CopilotDraftReleaseNotes {
-            val unfenced = rawContent.trim()
-                .removePrefix("```json")
-                .removePrefix("```")
-                .removeSuffix("```")
-                .trim()
-            val jsonCandidate = run {
-                val start = unfenced.indexOf('{')
-                val end = unfenced.lastIndexOf('}')
-                if (start >= 0 && end > start) unfenced.substring(start, end + 1) else unfenced
-            }
-            val parsedObj = runCatching {
-                SHARED_LENIENT_JSON.parseToJsonElement(jsonCandidate).jsonObject
-            }.getOrNull()
-
-            if (parsedObj != null) {
-                val newItems = (parsedObj["whatsNew"] as? JsonArray)
-                    ?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull?.let(::sanitizeReleaseNoteBullet) }
-                    ?.distinct()
-                    ?.take(6)
-                    .orEmpty()
-                val fixedItems = (parsedObj["whatsFixed"] as? JsonArray)
-                    ?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull?.let(::sanitizeReleaseNoteBullet) }
-                    ?.distinct()
-                    ?.take(6)
-                    .orEmpty()
-                if (newItems.isNotEmpty() || fixedItems.isNotEmpty()) {
-                    return CopilotDraftReleaseNotes(
-                        whatsNew = newItems,
-                        whatsFixed = fixedItems
-                    )
-                }
-            }
-
-            // Fallback: classify plain bullet lines if Copilot returned prose instead of strict JSON
-            val fallbackBullets = rawContent.lineSequence()
-                .mapNotNull(::sanitizeReleaseNoteBullet)
-                .distinct()
-                .take(8)
-                .toList()
-            val fixed = fallbackBullets.filter {
-                val l = it.lowercase(java.util.Locale.US)
-                l.startsWith("fix") || l.contains("bug") || l.contains("crash") || l.contains("resolv")
-            }
-            val added = fallbackBullets.filterNot { it in fixed }
-            return CopilotDraftReleaseNotes(
-                whatsNew = added,
-                whatsFixed = if (fixed.isEmpty() && added.isEmpty()) {
-                    listOf("General performance and stability improvements.")
-                } else {
-                    fixed
-                }
-            )
-        }
-
-        internal const val DEFAULT_CHUNK_IDLE_TIMEOUT_MS: Long = 150_000L
-        internal const val DEFAULT_TURN_TOTAL_TIMEOUT_MS: Long = 300_000L
-        internal const val MIN_STREAM_SOCKET_READ_TIMEOUT_MS: Long = 160_000L
+        internal const val DEFAULT_CHUNK_IDLE_TIMEOUT_MS: Long = ModelCapabilities.SSE_IDLE_TIMEOUT_STANDARD_MS
+        internal const val DEFAULT_TURN_TOTAL_TIMEOUT_MS: Long = ModelCapabilities.SSE_TOTAL_TIMEOUT_STANDARD_MS
+        internal const val MIN_STREAM_SOCKET_READ_TIMEOUT_MS: Long = ModelCapabilities.SSE_IDLE_TIMEOUT_REASONING_MS + 10_000L
 
         private val SHARED_LENIENT_JSON = Json {
             ignoreUnknownKeys = true
@@ -2987,7 +856,7 @@ class MultiProviderAiClient private constructor(
         private fun isAmbiguousLeadingErrorPrefix(raw: String): Boolean {
             val trimmed = raw.trimStart('\uFEFF', ' ', '\t', '\r', '\n')
             if (trimmed.isEmpty() || trimmed.length > 512) return false
-            val lower = trimmed.lowercase(java.util.Locale.US)
+            val lower = trimmed.lowercase(Locale.US)
             return listOf("<!doctype html", "<html", "[bridge error:").any { marker ->
                 marker.startsWith(lower) || lower.startsWith(marker)
             }
@@ -3001,7 +870,6 @@ class MultiProviderAiClient private constructor(
         ): GeminiApiException? {
             if (rawText.isBlank()) return null
 
-            // Check outside markdown fenced code blocks so legitimate HTML/docs tutorials in ```html never trip
             val nonFencedText = extractNonFencedSegments(rawText)
             if (nonFencedText.isBlank()) return null
 
@@ -3255,14 +1123,14 @@ class MultiProviderAiClient private constructor(
                 val ch = segment[idx]
                 if (ch != '<' && ch != '[') continue
                 val tail = segment.substring(idx)
-                val tailLower = tail.lowercase(java.util.Locale.US)
+                val tailLower = tail.lowercase(Locale.US)
                 if (tailLower.startsWith("<|") || tailLower.startsWith("<｜")) {
                     if (!tail.contains("|>") && !tail.contains("｜>")) {
                         return idx
                     }
                 }
                 if (STREAM_TRAILING_PREFIX_MARKERS.any { marker ->
-                        val mLower = marker.lowercase(java.util.Locale.US)
+                        val mLower = marker.lowercase(Locale.US)
                         mLower.startsWith(tailLower)
                     }
                 ) {
@@ -3320,14 +1188,16 @@ class MultiProviderAiClient private constructor(
             }
         }
 
+        internal const val MALFORMED_TOOL_ARGS_PREFIX = "Malformed or truncated JSON arguments for tool '"
+
         internal fun forTesting(
             secrets: Map<String, String>,
             okHttpClient: OkHttpClient,
             codeveanCloudBaseUrl: String? = null,
             copilotBridgeBaseUrl: String? = null,
             onUnauthorizedSilentRefresh: (suspend (AiProvider) -> Boolean)? = null,
-            chunkIdleTimeoutMs: Long = DEFAULT_CHUNK_IDLE_TIMEOUT_MS,
-            turnTotalTimeoutMs: Long = DEFAULT_TURN_TOTAL_TIMEOUT_MS
+            chunkIdleTimeoutMs: Long? = null,
+            turnTotalTimeoutMs: Long? = null
         ): MultiProviderAiClient {
             val readSecret: suspend (String) -> String? = { key -> secrets[key] }
             return MultiProviderAiClient(
@@ -3337,8 +1207,8 @@ class MultiProviderAiClient private constructor(
                 codeveanCloudBaseUrlOverride = codeveanCloudBaseUrl,
                 copilotBridgeBaseUrlOverride = copilotBridgeBaseUrl,
                 onUnauthorizedSilentRefresh = onUnauthorizedSilentRefresh,
-                chunkIdleTimeoutMs = chunkIdleTimeoutMs,
-                turnTotalTimeoutMs = turnTotalTimeoutMs
+                chunkIdleTimeoutMsOverride = chunkIdleTimeoutMs,
+                turnTotalTimeoutMsOverride = turnTotalTimeoutMs
             )
         }
 
@@ -3348,8 +1218,8 @@ class MultiProviderAiClient private constructor(
             codeveanCloudBaseUrl: String? = null,
             copilotBridgeBaseUrl: String? = null,
             onUnauthorizedSilentRefresh: (suspend (AiProvider) -> Boolean)? = null,
-            chunkIdleTimeoutMs: Long = DEFAULT_CHUNK_IDLE_TIMEOUT_MS,
-            turnTotalTimeoutMs: Long = DEFAULT_TURN_TOTAL_TIMEOUT_MS
+            chunkIdleTimeoutMs: Long? = null,
+            turnTotalTimeoutMs: Long? = null
         ): MultiProviderAiClient = MultiProviderAiClient(
             secretLookup = secretLookup,
             geminiApiClient = null,
@@ -3357,8 +1227,8 @@ class MultiProviderAiClient private constructor(
             codeveanCloudBaseUrlOverride = codeveanCloudBaseUrl,
             copilotBridgeBaseUrlOverride = copilotBridgeBaseUrl,
             onUnauthorizedSilentRefresh = onUnauthorizedSilentRefresh,
-            chunkIdleTimeoutMs = chunkIdleTimeoutMs,
-            turnTotalTimeoutMs = turnTotalTimeoutMs
+            chunkIdleTimeoutMsOverride = chunkIdleTimeoutMs,
+            turnTotalTimeoutMsOverride = turnTotalTimeoutMs
         )
     }
 }

@@ -315,6 +315,12 @@ val CodeveanColors.chipShape: RoundedCornerShape
 val CodeveanColors.inputShape: RoundedCornerShape
     get() = if (isPaperTheme) RoundedCornerShape(4.dp) else RoundedCornerShape(12.dp)
 
+val CodeveanColors.badgeShape: RoundedCornerShape
+    get() = if (isPaperTheme) RoundedCornerShape(2.dp) else RoundedCornerShape(6.dp)
+
+val CodeveanColors.microShape: RoundedCornerShape
+    get() = if (isPaperTheme) RoundedCornerShape(2.dp) else RoundedCornerShape(8.dp)
+
 val CodeveanColors.dockShape: RoundedCornerShape
     get() = if (isPaperTheme) RoundedCornerShape(6.dp) else RoundedCornerShape(percent = 50)
 

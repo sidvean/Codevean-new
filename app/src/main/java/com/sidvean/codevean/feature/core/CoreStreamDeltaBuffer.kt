@@ -6,21 +6,59 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 /**
- * Throttles streaming text and thought delta updates into 70 ms batches so rapid SSE
- * chunks do not saturate Jetpack Compose recompositions while preserving exact token
- * isolation across overlapping/cancelled turns.
+ * Accumulates incremental streaming text and thought chunks inside reusable [StringBuilder]s
+ * and flushes immutable UI snapshots on a 50 ms frame-paced throttle (with immediate flush on
+ * ToolCall, Done, or Error). Eliminates O(N^2) per-chunk string copying.
  */
 internal class CoreStreamDeltaBuffer(
     private val scope: CoroutineScope,
+    private val throttleMs: Long = DELTA_THROTTLE_MS,
     private val onApplyDelta: (messageId: String, text: String?, thought: String?) -> Unit
 ) {
     private val lock = Any()
+    private val textBuilder = StringBuilder()
+    private val thoughtBuilder = StringBuilder()
+    private var hasTextUpdate = false
+    private var hasThoughtUpdate = false
     private var flushJob: Job? = null
     private var pendingStreamToken: String? = null
     private var pendingMessageId: String? = null
-    private var pendingText: String? = null
-    private var pendingThought: String? = null
 
+    /**
+     * Appends an incremental [textDelta] and/or [thoughtDelta] chunk to the reusable buffer
+     * and schedules a throttled flush if one is not already active.
+     */
+    fun appendDelta(
+        streamToken: String,
+        messageId: String,
+        textDelta: String? = null,
+        thoughtDelta: String? = null
+    ) {
+        if (textDelta.isNullOrEmpty() && thoughtDelta.isNullOrEmpty()) return
+        synchronized(lock) {
+            if (pendingStreamToken != null && pendingStreamToken != streamToken) {
+                textBuilder.setLength(0)
+                thoughtBuilder.setLength(0)
+                hasTextUpdate = false
+                hasThoughtUpdate = false
+            }
+            pendingStreamToken = streamToken
+            pendingMessageId = messageId
+            if (!textDelta.isNullOrEmpty()) {
+                textBuilder.append(textDelta)
+                hasTextUpdate = true
+            }
+            if (!thoughtDelta.isNullOrEmpty()) {
+                thoughtBuilder.append(thoughtDelta)
+                hasThoughtUpdate = true
+            }
+            scheduleFlushLocked(streamToken)
+        }
+    }
+
+    /**
+     * Backwards-compatible replacement API for tests or full-snapshot callers.
+     */
     fun scheduleDeltaFlush(
         streamToken: String,
         messageId: String,
@@ -30,13 +68,25 @@ internal class CoreStreamDeltaBuffer(
         synchronized(lock) {
             pendingStreamToken = streamToken
             pendingMessageId = messageId
-            if (text != null) pendingText = text
-            if (thought != null) pendingThought = thought
-            if (flushJob?.isActive != true) {
-                flushJob = scope.launch {
-                    delay(DELTA_THROTTLE_MS)
-                    flushPendingDeltas(streamToken)
-                }
+            if (text != null) {
+                textBuilder.setLength(0)
+                textBuilder.append(text)
+                hasTextUpdate = true
+            }
+            if (thought != null) {
+                thoughtBuilder.setLength(0)
+                thoughtBuilder.append(thought)
+                hasThoughtUpdate = true
+            }
+            scheduleFlushLocked(streamToken)
+        }
+    }
+
+    private fun scheduleFlushLocked(streamToken: String) {
+        if (flushJob?.isActive != true) {
+            flushJob = scope.launch {
+                delay(throttleMs)
+                flushPendingDeltas(streamToken)
             }
         }
     }
@@ -55,12 +105,10 @@ internal class CoreStreamDeltaBuffer(
             flushJob?.cancel()
             flushJob = null
             messageId = pendingMessageId
-            textToApply = pendingText
-            thoughtToApply = pendingThought
-            pendingStreamToken = null
-            pendingMessageId = null
-            pendingText = null
-            pendingThought = null
+            textToApply = if (hasTextUpdate) textBuilder.toString() else null
+            thoughtToApply = if (hasThoughtUpdate) thoughtBuilder.toString() else null
+            hasTextUpdate = false
+            hasThoughtUpdate = false
         }
         if (messageId != null && (textToApply != null || thoughtToApply != null)) {
             onApplyDelta(messageId, textToApply, thoughtToApply)
@@ -73,12 +121,14 @@ internal class CoreStreamDeltaBuffer(
             flushJob = null
             pendingStreamToken = null
             pendingMessageId = null
-            pendingText = null
-            pendingThought = null
+            textBuilder.setLength(0)
+            thoughtBuilder.setLength(0)
+            hasTextUpdate = false
+            hasThoughtUpdate = false
         }
     }
 
-    private companion object {
-        const val DELTA_THROTTLE_MS = 70L
+    companion object {
+        const val DELTA_THROTTLE_MS = 50L
     }
 }

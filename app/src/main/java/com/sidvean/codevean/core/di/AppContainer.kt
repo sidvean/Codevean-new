@@ -334,7 +334,8 @@ class AppContainer(context: Context) {
             gitHubApiClient = gitHubApiClient,
             agentEngine = agentEngine,
             workspaceFileChanges = workspaceFileChanges,
-            authRepository = authRepository
+            authRepository = authRepository,
+            messageDiffDao = database.messageDiffDao()
         )
 
     fun provideToolsViewModelFactory(): ToolsViewModel.Factory =

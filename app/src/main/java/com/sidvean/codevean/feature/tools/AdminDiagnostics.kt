@@ -29,51 +29,19 @@ sealed interface AdminEndpointPingStatus {
     }
 }
 
-data class AdminRunnerTelemetrySnapshot(
-    val status: String,
-    val uptimeLabel: String? = null,
-    val activeRuns: Int? = null,
-    val maxConcurrentRuns: Int? = null,
-    val memoryLabel: String? = null
-) {
-    val runsLabel: String?
-        get() = when {
-            activeRuns != null && maxConcurrentRuns != null -> "$activeRuns/$maxConcurrentRuns"
-            activeRuns != null -> activeRuns.toString()
-            else -> null
-        }
-}
-
-sealed interface AdminRunnerTelemetryState {
-    data object Idle : AdminRunnerTelemetryState
-    data object Loading : AdminRunnerTelemetryState
-    data class Loaded(
-        val snapshot: AdminRunnerTelemetrySnapshot,
-        val latencyMs: Long
-    ) : AdminRunnerTelemetryState
-    data class Unavailable(val reason: String) : AdminRunnerTelemetryState
-    data class Failed(val reason: String) : AdminRunnerTelemetryState
-}
-
 data class AdminAzurePingState(
     val isPinging: Boolean = false,
     val copilotStatus: AdminEndpointPingStatus = AdminEndpointPingStatus.Idle,
-    val runnerStatus: AdminEndpointPingStatus = AdminEndpointPingStatus.Idle,
-    val runnerTelemetry: AdminRunnerTelemetryState = AdminRunnerTelemetryState.Idle
+    val runnerStatus: AdminEndpointPingStatus = AdminEndpointPingStatus.Idle
 )
 
 /**
  * Pure-Kotlin helpers for the local Admin Tools sheet:
- * resolves /health and Founder-only /admin/status endpoints for Copilot Bridge and Cloud Runner,
- * parses runner telemetry safely, and produces strictly sanitized diagnostic summaries excluding
+ * resolves /health endpoints for Copilot Bridge and Cloud Runner,
+ * and produces strictly sanitized diagnostic summaries excluding
  * all API keys and OAuth tokens.
  */
 object AdminDiagnosticsHelper {
-
-    private val telemetryJson = Json {
-        ignoreUnknownKeys = true
-        isLenient = true
-    }
 
     fun resolveCopilotBridgeHealthUrl(
         baseUrl: String = AiProvider.GITHUB_COPILOT.defaultBaseUrl
@@ -110,72 +78,6 @@ object AdminDiagnosticsHelper {
         }
     }
 
-    /**
-     * Resolves the Founder-only `<runnerBaseUrl>/admin/status` endpoint strictly when
-     * [runnerBaseUrl] matches [defaultRunnerUrl]. Returns null for any third-party runner host so
-     * a GitHub OAuth token is never sent outside the official Codevean Cloud Runner.
-     */
-    fun resolveCloudRunnerAdminStatusUrl(
-        runnerBaseUrl: String,
-        defaultRunnerUrl: String = ExecutionRuntimeManager.DEFAULT_CLOUD_RUNNER_URL
-    ): String? {
-        val candidate = runnerBaseUrl.trim().ifEmpty { defaultRunnerUrl.trim() }
-        if (!ExecutionRuntimeManager.isDefaultCloudRunnerUrl(candidate, defaultRunnerUrl)) {
-            return null
-        }
-        val normalizedBase = ExecutionRuntimeManager.normalizeCustomRunnerEndpoints(candidate)
-            .getOrNull()
-            ?.normalizedBaseString
-            ?: candidate.trimEnd('/').removeSuffix("/health").removeSuffix("/run")
-        if (normalizedBase.isBlank()) return null
-        return "$normalizedBase/admin/status"
-    }
-
-    /**
-     * Tolerantly parses JSON returned by `GET /admin/status` on the Azure Cloud Runner.
-     * Unknown keys are ignored and common field naming variations are normalized cleanly.
-     */
-    fun parseRunnerAdminStatusJson(bodyText: String): AdminRunnerTelemetrySnapshot? {
-        val trimmed = bodyText.trim()
-        if (trimmed.isEmpty()) return null
-        return runCatching {
-            val root = telemetryJson.parseToJsonElement(trimmed).jsonObject
-            val status = root.stringValue("status", "state", "health")
-                ?.replaceFirstChar { it.uppercase() }
-                ?: if (root.booleanValue("ok", "healthy") == false) "Degraded" else "Healthy"
-
-            val uptimeLabel = root.stringValue("uptimeFormatted", "uptime_formatted", "uptimeHuman", "uptime_human")
-                ?: root.stringValue("uptime")?.takeIf { it.any(Char::isLetter) }
-                ?: root.longValue("uptimeSeconds", "uptime_seconds", "uptimeSec", "uptime_sec", "uptime")
-                    ?.let(::formatUptimeSeconds)
-                ?: root.longValue("uptimeMs", "uptime_ms")
-                    ?.let { formatUptimeSeconds(it / 1000L) }
-
-            val runsObj = root["runs"] as? JsonObject ?: root["concurrency"] as? JsonObject
-            val activeRuns = root.intValue("activeRuns", "active_runs", "activeJobs", "active_jobs", "running", "inFlight", "in_flight")
-                ?: runsObj?.intValue("active", "current", "running", "inFlight", "in_flight")
-            val maxConcurrentRuns = root.intValue(
-                "maxConcurrentRuns",
-                "max_concurrent_runs",
-                "maxConcurrency",
-                "max_concurrency",
-                "maxRuns",
-                "max_runs",
-                "concurrencyLimit",
-                "concurrency_limit"
-            ) ?: runsObj?.intValue("max", "limit", "maxConcurrent", "max_concurrent")
-
-            val memoryLabel = extractMemoryLabel(root)
-
-            AdminRunnerTelemetrySnapshot(
-                status = status.take(32),
-                uptimeLabel = uptimeLabel?.take(32),
-                activeRuns = activeRuns?.coerceAtLeast(0),
-                maxConcurrentRuns = maxConcurrentRuns?.coerceAtLeast(0),
-                memoryLabel = memoryLabel?.take(32)
-            )
-        }.getOrNull()
-    }
 
     private fun extractMemoryLabel(root: JsonObject): String? {
         root.stringValue("memoryFormatted", "memory_formatted")?.let { return it }

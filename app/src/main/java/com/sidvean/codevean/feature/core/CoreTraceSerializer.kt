@@ -26,7 +26,8 @@ private data class PersistedTraceStepDto(
     val query: String = "",
     val isCreated: Boolean = false,
     val writeGateId: String? = null,
-    val diffLines: List<PersistedDiffLineDto> = emptyList()
+    val diffLines: List<PersistedDiffLineDto> = emptyList(),
+    val matchedPaths: List<String> = emptyList()
 )
 
 @Serializable
@@ -90,7 +91,8 @@ object CoreTraceSerializer {
                 is AgentTraceStep.SearchedFiles -> PersistedTraceStepDto(
                     type = "searched_files",
                     query = step.query,
-                    count = step.matchCount
+                    count = step.matchCount,
+                    matchedPaths = step.matchedPaths
                 )
                 is AgentTraceStep.FileOperation -> PersistedTraceStepDto(
                     type = "file_operation",
@@ -141,7 +143,8 @@ object CoreTraceSerializer {
                 )
                 "searched_files" -> AgentTraceStep.SearchedFiles(
                     query = dto.query,
-                    matchCount = dto.count
+                    matchCount = dto.count,
+                    matchedPaths = dto.matchedPaths
                 )
                 "file_operation" -> AgentTraceStep.FileOperation(
                     actionLabel = dto.secondaryPath.ifBlank { "Updated" },

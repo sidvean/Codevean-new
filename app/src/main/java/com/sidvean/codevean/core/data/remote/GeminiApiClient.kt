@@ -45,7 +45,7 @@ data class GeminiThinkingConfig(
 
 @Serializable
 data class GeminiGenerationConfig(
-    val temperature: Double = 0.25,
+    val temperature: Double? = 0.25,
     val maxOutputTokens: Int = 8192,
     val thinkingConfig: GeminiThinkingConfig? = null
 )
@@ -213,7 +213,8 @@ sealed class GeminiApiException(
 
     data class RateLimited(
         val retryHint: String?,
-        val cloudQuotaSnapshot: CloudQuotaServerSnapshot? = null
+        val cloudQuotaSnapshot: CloudQuotaServerSnapshot? = null,
+        val retryAfterMs: Long? = null
     ) : GeminiApiException(
         userTitle = "Quota or rate limit reached (HTTP 429)",
         userMessage = retryHint ?: "Provider rate limit or quota exceeded. Wait a moment and tap Retry, or switch models.",
@@ -226,7 +227,11 @@ sealed class GeminiApiException(
         isKeyIssue = false
     )
 
-    data class ServerError(val httpCode: Int, val detail: String) : GeminiApiException(
+    data class ServerError(
+        val httpCode: Int,
+        val detail: String,
+        val isBridgeCapacity: Boolean = false
+    ) : GeminiApiException(
         userTitle = if (httpCode > 0) "AI request failed (HTTP $httpCode)" else "AI request failed",
         userMessage = detail,
         isKeyIssue = false
@@ -345,6 +350,7 @@ class GeminiApiClient(
                     if (response != null) {
                         val code = response.code
                         val rawError = runCatching { response.body?.string().orEmpty() }.getOrDefault("")
+                        val retryAfterMs = StreamRetryPolicy.parseRetryAfterHeaderMs(response.header("Retry-After"))
                         response.close()
 
                         // Graceful fallback: if model rejects thinkingConfig with HTTP 400 before
@@ -360,7 +366,7 @@ class GeminiApiClient(
                                 return
                             }
                         }
-                        close(mapHttpError(code, rawError))
+                        close(mapHttpError(code, rawError, retryAfterMs))
                     } else if (t is IOException) {
                         close(
                             GeminiApiException.NetworkUnavailable(
@@ -509,7 +515,7 @@ class GeminiApiClient(
             }
         }
 
-    private fun mapHttpError(code: Int, rawBody: String): GeminiApiException {
+    private fun mapHttpError(code: Int, rawBody: String, retryAfterMs: Long? = null): GeminiApiException {
         val parsedMessage = runCatching {
             json.decodeFromString<GeminiErrorEnvelope>(rawBody).error?.message
         }.getOrNull()?.let(::sanitizeErrorReason)
@@ -521,7 +527,7 @@ class GeminiApiClient(
                 if (lower.contains("api key") || lower.contains("api_key") || lower.contains("unauthenticated") || lower.contains("credential") || lower.isEmpty()) {
                     GeminiApiException.InvalidApiKey(code)
                 } else if (lower.contains("quota") || lower.contains("rate limit") || lower.contains("resource_exhausted")) {
-                    GeminiApiException.RateLimited(parsedMessage)
+                    GeminiApiException.RateLimited(parsedMessage, retryAfterMs = retryAfterMs)
                 } else {
                     GeminiApiException.ServerError(
                         httpCode = code,
@@ -529,10 +535,11 @@ class GeminiApiClient(
                     )
                 }
             }
-            429 -> GeminiApiException.RateLimited(parsedMessage)
+            429 -> GeminiApiException.RateLimited(parsedMessage, retryAfterMs = retryAfterMs)
             else -> GeminiApiException.ServerError(
                 httpCode = code,
-                detail = parsedMessage ?: "Unexpected response from Gemini API (HTTP $code)."
+                detail = parsedMessage ?: "Unexpected response from Gemini API (HTTP $code).",
+                isBridgeCapacity = code == 503 && StreamRetryPolicy.isBridgeCapacityError(rawBody)
             )
         }
     }
@@ -601,6 +608,15 @@ class GeminiApiClient(
             effortLevel: AiEffortLevel = AiEffortLevel.STANDARD
         ): GeminiGenerateRequest {
             val baseConfig = requestPayload.generationConfig ?: GeminiGenerationConfig()
+            val isReasoning = modelId.isNotBlank() && ModelCapabilities.isReasoningModel(modelId)
+            val resolvedTemperature = if (isReasoning) null else baseConfig.temperature
+            val cappedMaxTokens = baseConfig.maxOutputTokens.coerceAtMost(
+                if (modelId.isNotBlank()) {
+                    ModelCapabilities.maxOutputTokensCap(AiProvider.GEMINI, modelId)
+                } else {
+                    ModelCapabilities.MAX_OUTPUT_TOKENS_REASONING
+                }
+            )
             val updatedConfig = if (enableThinking) {
                 val budget = if (modelId.isNotBlank() && isGeminiThinkingModel(modelId)) {
                     thinkingBudgetForEffort(effortLevel)
@@ -610,13 +626,19 @@ class GeminiApiClient(
                     null
                 }
                 baseConfig.copy(
+                    temperature = resolvedTemperature,
+                    maxOutputTokens = cappedMaxTokens,
                     thinkingConfig = GeminiThinkingConfig(
                         includeThoughts = true,
                         thinkingBudget = budget
                     )
                 )
             } else {
-                baseConfig.copy(thinkingConfig = null)
+                baseConfig.copy(
+                    temperature = resolvedTemperature,
+                    maxOutputTokens = cappedMaxTokens,
+                    thinkingConfig = null
+                )
             }
             return requestPayload.copy(generationConfig = updatedConfig)
         }

@@ -1,6 +1,9 @@
 package com.sidvean.codevean.feature.projects
 
 import androidx.activity.compose.BackHandler
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -174,11 +177,16 @@ fun ProjectsScreen(
         if (onShowInFiles != null) {
             onShowInFiles(project)
         } else {
-            openInSystemFiles(
-                context = context,
-                targetFile = File(project.workspacePath),
-                workspacesRoot = WorkspaceFileManager(context).workspacesRoot
-            )
+            kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Main).launch {
+                val root = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    WorkspaceFileManager(context).workspacesRoot
+                }
+                openInSystemFiles(
+                    context = context,
+                    targetFile = File(project.workspacePath),
+                    workspacesRoot = root
+                )
+            }
         }
     }
     var renameCandidateId by rememberSaveable { mutableStateOf<String?>(null) }

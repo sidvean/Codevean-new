@@ -48,11 +48,15 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.Edit
+import androidx.compose.material.icons.outlined.FactCheck
+import androidx.compose.material.icons.outlined.Lightbulb
 import androidx.compose.material.icons.outlined.Quiz
+import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material.icons.rounded.ArrowDownward
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Timeline
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -94,6 +98,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.sidvean.codevean.R
+import com.sidvean.codevean.core.data.preferences.CorePermissionMode
 import com.sidvean.codevean.core.designsystem.CodeveanIcons
 import com.sidvean.codevean.core.designsystem.InterFontFamily
 import com.sidvean.codevean.core.designsystem.LocalCodeveanColors
@@ -109,9 +114,11 @@ import com.sidvean.codevean.feature.core.CoreBlockList
 import com.sidvean.codevean.feature.core.CoreInlineError
 import com.sidvean.codevean.feature.core.CoreMessage
 import com.sidvean.codevean.feature.core.CoreMessageRole
+import com.sidvean.codevean.feature.core.CorePlanStep
 import com.sidvean.codevean.feature.core.CoreScreenState
 import com.sidvean.codevean.feature.core.CoreViewModel
 import com.sidvean.codevean.feature.core.ExecuteApprovalCard
+import com.sidvean.codevean.feature.core.PlanStepStatus
 import com.sidvean.codevean.feature.core.ReadStatusCardData
 import com.sidvean.codevean.feature.core.WriteApprovalCard
 import com.sidvean.codevean.feature.core.stripColorTokens
@@ -125,6 +132,7 @@ internal fun CoreInlineErrorBar(
     onRetry: () -> Unit,
     onCheckKey: () -> Unit,
     onReconnectGitHub: () -> Unit,
+    onSwitchModelAndResume: () -> Unit = onCheckKey,
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -177,7 +185,22 @@ internal fun CoreInlineErrorBar(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                if (error.requiresGitHubReconnect) {
+                if (error.isQuotaOrCapacityPause) {
+                    PrimaryPillButton(
+                        text = stringResource(R.string.core_retry_and_resume_cta),
+                        onClick = onRetry,
+                        minHeight = 48.dp,
+                        modifier = Modifier.weight(1f),
+                        testTag = "core_inline_error_retry_resume"
+                    )
+                    SecondaryPillButton(
+                        text = stringResource(R.string.core_switch_model_and_resume_cta),
+                        onClick = onSwitchModelAndResume,
+                        minHeight = 48.dp,
+                        modifier = Modifier.weight(1.1f),
+                        testTag = "core_inline_error_switch_model_resume"
+                    )
+                } else if (error.requiresGitHubReconnect) {
                     PrimaryPillButton(
                         text = stringResource(
                             if (isReconnectingGitHub) {
@@ -511,6 +534,12 @@ internal fun CoreConversationFeed(
     messages: List<CoreMessage>,
     isStreaming: Boolean,
     showThinking: Boolean,
+    permissionMode: CorePermissionMode = CorePermissionMode.DEFAULT,
+    activePlanSteps: List<CorePlanStep> = emptyList(),
+    showAutoContinueToggle: Boolean = false,
+    autoContinueEnabled: Boolean = false,
+    autoContinueSegmentsUsed: Int = 0,
+    onToggleAutoContinue: () -> Unit = {},
     bottomContentPadding: Dp = 16.dp,
     onSetDockHidden: (Boolean) -> Unit = {},
     onQuickPromptClick: (String) -> Unit,
@@ -525,7 +554,12 @@ internal fun CoreConversationFeed(
     onOpenFileInWeave: (String) -> Unit = {},
     onDenyExecuteGate: (String) -> Unit,
     onAllowSessionExecuteGate: (String) -> Unit,
-    onRunOnceExecuteGate: (String) -> Unit
+    onRunOnceExecuteGate: (String) -> Unit,
+    onEditMilestonePlan: (String) -> Unit = {},
+    onStartMilestoneBuild: (String) -> Unit = {},
+    onRunNextMilestone: (String) -> Unit = {},
+    onRetryMilestone: (String) -> Unit = {},
+    onSwitchModelForMilestone: (String) -> Unit = {}
 ) {
     val colors = LocalCodeveanColors.current
     val haptics = LocalHapticFeedback.current
@@ -624,12 +658,21 @@ internal fun CoreConversationFeed(
                             messages.take(index).any { it.role == CoreMessageRole.USER && it.text.isNotBlank() }
                         }
                         val isLastMessage = index == messages.lastIndex
+                        val showTutorChips = isLastMessage && !isStreaming &&
+                            (permissionMode == CorePermissionMode.LEARN || message.isTutorResponse)
                         AssistantMessageBlock(
                             message = message,
                             showThinking = showThinking,
                             canTriggerFollowUp = !isStreaming,
                             canRegenerate = hasPreviousUserPrompt,
-                            showContinueAction = isLastMessage && !isStreaming && message.hasReachedMaxToolTurns,
+                            showContinueAction = isLastMessage && !isStreaming &&
+                                (message.hasReachedMaxToolTurns || message.pauseReason != null),
+                            activePlanSteps = activePlanSteps,
+                            showAutoContinueToggle = showAutoContinueToggle,
+                            autoContinueEnabled = autoContinueEnabled,
+                            autoContinueSegmentsUsed = autoContinueSegmentsUsed,
+                            onToggleAutoContinue = onToggleAutoContinue,
+                            showTutorChips = showTutorChips,
                             onRegenerate = { onRegenerateMessage(message.id) },
                             onContinueTurn = onContinueTurn,
                             onQuizMe = {
@@ -637,6 +680,7 @@ internal fun CoreConversationFeed(
                                     "Give me a 1-question interactive ```quiz``` check on the topic above."
                                 )
                             },
+                            onTutorPrompt = onQuickPromptClick,
                             onToggleWriteInlineExpand = onToggleWriteInlineExpand,
                             onOpenFullReviewEdit = onOpenFullReviewEdit,
                             onAcceptWriteGate = onAcceptWriteGate,
@@ -648,7 +692,13 @@ internal fun CoreConversationFeed(
                             },
                             onDenyExecuteGate = onDenyExecuteGate,
                             onAllowSessionExecuteGate = onAllowSessionExecuteGate,
-                            onRunOnceExecuteGate = onRunOnceExecuteGate
+                            onRunOnceExecuteGate = onRunOnceExecuteGate,
+                            isAnyStreaming = isStreaming,
+                            onEditMilestonePlan = onEditMilestonePlan,
+                            onStartMilestoneBuild = onStartMilestoneBuild,
+                            onRunNextMilestone = onRunNextMilestone,
+                            onRetryMilestone = onRetryMilestone,
+                            onSwitchModelForMilestone = onSwitchModelForMilestone
                         )
                     }
                 }
@@ -851,9 +901,16 @@ private fun AssistantMessageBlock(
     canTriggerFollowUp: Boolean,
     canRegenerate: Boolean,
     showContinueAction: Boolean = false,
+    activePlanSteps: List<CorePlanStep> = emptyList(),
+    showAutoContinueToggle: Boolean = false,
+    autoContinueEnabled: Boolean = false,
+    autoContinueSegmentsUsed: Int = 0,
+    onToggleAutoContinue: () -> Unit = {},
+    showTutorChips: Boolean = false,
     onRegenerate: () -> Unit,
     onContinueTurn: () -> Unit = {},
     onQuizMe: () -> Unit,
+    onTutorPrompt: (String) -> Unit = {},
     onToggleWriteInlineExpand: (String) -> Unit,
     onOpenFullReviewEdit: (String) -> Unit,
     onAcceptWriteGate: (String) -> Unit,
@@ -863,7 +920,13 @@ private fun AssistantMessageBlock(
     onExplainPath: (String) -> Unit = {},
     onDenyExecuteGate: (String) -> Unit,
     onAllowSessionExecuteGate: (String) -> Unit,
-    onRunOnceExecuteGate: (String) -> Unit
+    onRunOnceExecuteGate: (String) -> Unit,
+    isAnyStreaming: Boolean = false,
+    onEditMilestonePlan: (String) -> Unit = {},
+    onStartMilestoneBuild: (String) -> Unit = {},
+    onRunNextMilestone: (String) -> Unit = {},
+    onRetryMilestone: (String) -> Unit = {},
+    onSwitchModelForMilestone: (String) -> Unit = {}
 ) {
     val hasVisibleThought = showThinking && message.thoughtText.isNotBlank()
     val hasTraceSteps = message.traceSteps.isNotEmpty()
@@ -913,21 +976,80 @@ private fun AssistantMessageBlock(
 
         if (showContinueAction) {
             val haptics = LocalHapticFeedback.current
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.Start
+            val colors = LocalCodeveanColors.current
+            val completedSteps = activePlanSteps.count { it.status == PlanStepStatus.COMPLETED }
+            val totalSteps = activePlanSteps.size
+            val pausePillText = when (message.pauseReason) {
+                com.sidvean.codevean.feature.core.TurnPauseReason.OUTER_TIMEOUT_REACHED -> {
+                    if (totalSteps > 0) {
+                        stringResource(R.string.core_pause_timeout_progress, completedSteps, totalSteps)
+                    } else {
+                        stringResource(R.string.core_pause_timeout_generic)
+                    }
+                }
+                com.sidvean.codevean.feature.core.TurnPauseReason.CONTEXT_COMPACTED ->
+                    stringResource(R.string.core_pause_context_compacted)
+                com.sidvean.codevean.feature.core.TurnPauseReason.RATE_LIMITED ->
+                    stringResource(R.string.core_pause_rate_limited)
+                com.sidvean.codevean.feature.core.TurnPauseReason.BRIDGE_BUSY ->
+                    stringResource(R.string.core_pause_bridge_busy)
+                else -> {
+                    if (totalSteps > 0) {
+                        stringResource(R.string.core_milestone_paused_progress, completedSteps, totalSteps)
+                    } else {
+                        stringResource(R.string.core_milestone_paused_generic)
+                    }
+                }
+            }
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(colors.innerCardShape)
+                    .background(colors.surface)
+                    .border(1.dp, colors.hairline, colors.innerCardShape)
+                    .padding(horizontal = 12.dp, vertical = 10.dp)
+                    .testTag("core_milestone_pause_pill"),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                PrimaryPillButton(
-                    text = stringResource(R.string.core_continue_turn_cta),
-                    leadingIcon = Icons.Rounded.PlayArrow,
-                    enabled = canTriggerFollowUp,
-                    minHeight = 48.dp,
-                    onClick = {
-                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        onContinueTurn()
-                    },
-                    testTag = "core_continue_turn_button"
+                Text(
+                    text = pausePillText,
+                    style = MaterialTheme.typography.labelLarge,
+                    color = colors.textPrimary,
+                    modifier = Modifier.testTag("core_milestone_pause_label")
                 )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    PrimaryPillButton(
+                        text = stringResource(R.string.core_continue_turn_cta),
+                        leadingIcon = Icons.Rounded.PlayArrow,
+                        enabled = canTriggerFollowUp,
+                        minHeight = 48.dp,
+                        onClick = {
+                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onContinueTurn()
+                        },
+                        testTag = "core_continue_turn_button"
+                    )
+                    if (showAutoContinueToggle) {
+                        SecondaryPillButton(
+                            text = if (autoContinueEnabled) {
+                                stringResource(R.string.core_auto_continue_active, autoContinueSegmentsUsed)
+                            } else {
+                                stringResource(R.string.core_auto_continue_toggle)
+                            },
+                            enabled = canTriggerFollowUp,
+                            minHeight = 48.dp,
+                            onClick = {
+                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                onToggleAutoContinue()
+                            },
+                            testTag = "core_auto_continue_toggle"
+                        )
+                    }
+                }
             }
         }
 
@@ -938,8 +1060,8 @@ private fun AssistantMessageBlock(
             }
         }
 
-        // Explicit Write approval / applied diff card (stays attached, compact collapsed once applied)
-        message.writeApproval?.let { writeData ->
+        // Explicit Write approval / applied diff cards (durable multi-write diffs on the real message)
+        message.allWriteApprovals.forEach { writeData ->
             WriteApprovalCard(
                 data = writeData,
                 onToggleInlineExpand = { onToggleWriteInlineExpand(writeData.id) },
@@ -961,6 +1083,19 @@ private fun AssistantMessageBlock(
             )
         }
 
+        // Phase 15 "Make Prompt" sequential milestone spec card
+        message.milestoneSpec?.let { spec ->
+            MilestoneSpecCard(
+                spec = spec,
+                isStreaming = isAnyStreaming,
+                onEditPlan = { onEditMilestonePlan(spec.id) },
+                onStartBuild = { onStartMilestoneBuild(spec.id) },
+                onRunNextMilestone = { onRunNextMilestone(spec.id) },
+                onRetryMilestone = { onRetryMilestone(spec.id) },
+                onSwitchModelAndResume = { onSwitchModelForMilestone(spec.id) }
+            )
+        }
+
         // Low-profile Message Action Row below every completed Core reply
         if (!message.isStreaming && message.text.isNotBlank()) {
             CoreMessageActionRow(
@@ -968,8 +1103,10 @@ private fun AssistantMessageBlock(
                 rawMarkdown = message.text,
                 canRegenerate = canRegenerate,
                 canTriggerFollowUp = canTriggerFollowUp,
+                showTutorChips = showTutorChips,
                 onRegenerate = onRegenerate,
-                onQuizMe = onQuizMe
+                onQuizMe = onQuizMe,
+                onTutorPrompt = onTutorPrompt
             )
         }
     }
@@ -981,8 +1118,10 @@ private fun CoreMessageActionRow(
     rawMarkdown: String,
     canRegenerate: Boolean,
     canTriggerFollowUp: Boolean,
+    showTutorChips: Boolean,
     onRegenerate: () -> Unit,
-    onQuizMe: () -> Unit
+    onQuizMe: () -> Unit,
+    onTutorPrompt: (String) -> Unit
 ) {
     val colors = LocalCodeveanColors.current
     val clipboard = LocalClipboardManager.current
@@ -1042,6 +1181,65 @@ private fun CoreMessageActionRow(
             },
             testTag = "core_msg_quiz_$messageId"
         )
+
+        if (showTutorChips) {
+            val tutorTint = if (canTriggerFollowUp) colors.codeBlue else colors.codeBlue.copy(alpha = 0.45f)
+            MessageActionChip(
+                icon = Icons.Outlined.Lightbulb,
+                label = stringResource(R.string.core_tutor_chip_next_hint),
+                tint = tutorTint,
+                enabled = canTriggerFollowUp,
+                onClick = {
+                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    onTutorPrompt("Give me the next small hint in a ```hint``` block without revealing the full solution.")
+                },
+                testTag = "core_msg_tutor_hint_$messageId"
+            )
+            MessageActionChip(
+                icon = Icons.Rounded.Timeline,
+                label = stringResource(R.string.core_tutor_chip_trace),
+                tint = tutorTint,
+                enabled = canTriggerFollowUp,
+                onClick = {
+                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    onTutorPrompt("Walk through a step-by-step ```trace``` dry-run of the variables and execution path.")
+                },
+                testTag = "core_msg_tutor_trace_$messageId"
+            )
+            MessageActionChip(
+                icon = Icons.Outlined.Quiz,
+                label = stringResource(R.string.core_tutor_chip_viva),
+                tint = tutorTint,
+                enabled = canTriggerFollowUp,
+                onClick = {
+                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    onTutorPrompt("Ask me 1 sharp viva / oral-exam question on this concept and wait for my answer.")
+                },
+                testTag = "core_msg_tutor_viva_$messageId"
+            )
+            MessageActionChip(
+                icon = Icons.Outlined.FactCheck,
+                label = stringResource(R.string.core_tutor_chip_check_fix),
+                tint = tutorTint,
+                enabled = canTriggerFollowUp,
+                onClick = {
+                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    onTutorPrompt("Inspect my current file in the workspace and review my fix without editing it.")
+                },
+                testTag = "core_msg_tutor_check_$messageId"
+            )
+            MessageActionChip(
+                icon = Icons.Outlined.Visibility,
+                label = stringResource(R.string.core_tutor_chip_reveal_fix),
+                tint = if (canTriggerFollowUp) colors.textSecondary else colors.textMuted.copy(alpha = 0.45f),
+                enabled = canTriggerFollowUp,
+                onClick = {
+                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    onTutorPrompt("Reveal the complete fix and explain why each changed line works.")
+                },
+                testTag = "core_msg_tutor_reveal_$messageId"
+            )
+        }
     }
 }
 
@@ -1054,10 +1252,11 @@ private fun MessageActionChip(
     onClick: () -> Unit,
     testTag: String
 ) {
+    val colors = LocalCodeveanColors.current
     Row(
         modifier = Modifier
-            .defaultMinSize(minHeight = 48.dp)
-            .clip(RoundedCornerShape(8.dp))
+            .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+            .clip(colors.chipShape)
             .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
             .padding(horizontal = 8.dp, vertical = 6.dp)
             .testTag(testTag),

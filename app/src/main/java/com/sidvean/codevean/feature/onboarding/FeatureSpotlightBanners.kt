@@ -50,6 +50,7 @@ import androidx.compose.ui.unit.sp
 import com.sidvean.codevean.core.designsystem.InterFontFamily
 import com.sidvean.codevean.core.designsystem.JetBrainsMonoFontFamily
 import com.sidvean.codevean.core.designsystem.LocalCodeveanColors
+import com.sidvean.codevean.core.designsystem.LocalReducedMotion
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.sin
@@ -97,7 +98,8 @@ private fun rememberLoopProgress(
     staticProgress: Float,
     label: String
 ): Float {
-    if (reduceMotion) return staticProgress
+    val systemReducedMotion = LocalReducedMotion.current
+    if (reduceMotion || systemReducedMotion) return staticProgress
     val transition = rememberInfiniteTransition(label = label)
     val progress by transition.animateFloat(
         initialValue = 0f,
